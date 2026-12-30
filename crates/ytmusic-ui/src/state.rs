@@ -9,7 +9,7 @@ use ytmusic_core::{
     AccountInfo, AppConfig, AppearanceScheme, AudioQuality, BrowseTarget, DownloadQuality,
     DownloadSnapshot, EqPreset, Item, LibraryTab, LikeStatus, ListeningSummary, Lyrics, Page,
     PanelTab, PinnedItem, PlayerSnapshot, Route, SearchSuggestion, SettingsTab, SidebarLibraryTab,
-    StatsRange, TrayIconStyle, UpdateInfo, VideoQuality, WatchEndpoint,
+    StatsRange, TrayIconStyle, UpdateInfo, VideoQuality, WatchEndpoint, active_line_index,
 };
 
 /// Active right-hand or global floating drawer/overlay state.
@@ -23,6 +23,8 @@ pub struct ContextMenuState {
     pub anchor_y: f32,
 }
 
+const LYRICS_LEAD_SECS: f64 = 0.18;
+
 /// Active lyrics view state for the currently playing track.
 #[derive(Debug, Clone, Default)]
 pub struct LyricsState {
@@ -31,17 +33,26 @@ pub struct LyricsState {
     pub lyrics: Option<Lyrics>,
     pub offset_secs: f64,
     pub active_line: Option<usize>,
-    /// Smooth spring-interpolated scroll offset in logical pixels for synced lyrics.
-    pub scroll_y: f32,
-    pub scroll_velocity: f32,
-    /// True when the user manually scrolled away from the active line.
-    pub manual_scroll: bool,
+    /// Goes up each time someone reading ahead should be taken back to the line being sung.
+    pub recalled: u64,
     /// Interactive "Line up here" mode — clicking a lyric line aligns it to current position.
     pub lining_up: bool,
     /// Lyric Card export selection mode.
     pub card_picker_open: bool,
     pub card_selected_lines: Vec<usize>,
     pub card_exporting: bool,
+}
+
+impl LyricsState {
+    /// The line being sung at `position_secs`. A touch early, so it is lit when the first word lands.
+    pub fn line_at(&self, position_secs: f64) -> Option<usize> {
+        let lines = &self.lyrics.as_ref()?.lines;
+        active_line_index(lines, position_secs + LYRICS_LEAD_SECS, self.offset_secs)
+    }
+
+    pub fn recall(&mut self) {
+        self.recalled = self.recalled.wrapping_add(1);
+    }
 }
 
 /// Active Sound Panel UI state (mirrors `config.sound` + live A–B loop & sleep timer).
@@ -503,8 +514,6 @@ pub enum UiMessage {
     LyricsResetOffset,
     LyricsToggleLineUp,
     LyricsLineUpAt(usize),
-    LyricsScrolled(f32),
-    LyricsReturnToActive,
     LyricsToggleCardPicker,
     LyricsToggleCardLine(usize),
     LyricsExportCardPng,

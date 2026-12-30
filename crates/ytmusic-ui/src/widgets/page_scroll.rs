@@ -57,11 +57,11 @@ struct State {
 
 /// What is known about the page at the moment.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Page {
-    bounds: Rectangle,
+pub(super) struct Page {
+    pub(super) bounds: Rectangle,
     /// How far it can scroll, and how far it has.
-    reach: f32,
-    offset: f32,
+    pub(super) reach: f32,
+    pub(super) offset: f32,
 }
 
 impl Page {
@@ -129,20 +129,19 @@ impl Operation for Reading {
     }
 }
 
-impl<Message> PageScroll<'_, Message> {
-    fn read(
-        &mut self,
-        tree: &mut Tree,
-        layout: Layout<'_>,
-        renderer: &Renderer,
-        to: Option<f32>,
-    ) -> Option<Page> {
-        let mut reading = Reading { to, page: None };
-        self.content
-            .as_widget_mut()
-            .operate(tree, layout, renderer, &mut reading);
-        reading.page
-    }
+/// Where the scrollable `content` is, after moving it if asked to.
+pub(super) fn scrolled<Message>(
+    content: &mut Element<'_, Message>,
+    tree: &mut Tree,
+    layout: Layout<'_>,
+    renderer: &Renderer,
+    to: Option<f32>,
+) -> Option<Page> {
+    let mut reading = Reading { to, page: None };
+    content
+        .as_widget_mut()
+        .operate(tree, layout, renderer, &mut reading);
+    reading.page
 }
 
 impl<Message> Widget<Message, Theme, Renderer> for PageScroll<'_, Message> {
@@ -212,7 +211,7 @@ impl<Message> Widget<Message, Theme, Renderer> for PageScroll<'_, Message> {
         let state = tree.state.downcast_mut::<State>();
         let content = &mut tree.children[0];
 
-        let page = self.read(content, inner, renderer, None);
+        let page = scrolled(&mut self.content, content, inner, renderer, None);
         let thumb = page.and_then(|page| page.thumb(covered));
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
@@ -233,7 +232,13 @@ impl<Message> Widget<Message, Theme, Renderer> for PageScroll<'_, Message> {
                     && run > 0.0
                 {
                     let along = (at.y - held - page.bounds.y - GAP) / run;
-                    self.read(content, inner, renderer, Some(along * page.reach));
+                    scrolled(
+                        &mut self.content,
+                        content,
+                        inner,
+                        renderer,
+                        Some(along * page.reach),
+                    );
                     shell.capture_event();
                     shell.request_redraw();
                 }
@@ -262,7 +267,7 @@ impl<Message> Widget<Message, Theme, Renderer> for PageScroll<'_, Message> {
             );
         }
 
-        let page = self.read(content, inner, renderer, None);
+        let page = scrolled(&mut self.content, content, inner, renderer, None);
         let over_thumb = page
             .and_then(|page| page.thumb(covered))
             .is_some_and(|(thumb, _)| cursor.is_over(target(thumb)));

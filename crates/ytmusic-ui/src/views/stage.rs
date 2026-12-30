@@ -42,8 +42,7 @@ use iced::{
 };
 use ytmusic_audio::VideoFrame;
 use ytmusic_core::{
-    LikeStatus, Lyrics, QueueItem, RepeatMode, Track, VideoType, active_line_index, best_thumbnail,
-    clock,
+    LikeStatus, Lyrics, QueueItem, RepeatMode, Track, VideoType, best_thumbnail, clock,
 };
 
 use crate::icons;
@@ -56,6 +55,7 @@ use crate::widgets::controls::{
     SeekBarProps, dock_play_button, icon_button, seek_bar, solid_skip_next_glyph,
     solid_skip_prev_glyph,
 };
+use crate::widgets::lyrics_follow::{Follow, lyrics_follow};
 use crate::widgets::media::{cover, empty_state, playing_bars};
 
 /// Stable scrollable widget ID for Stage synced lyrics auto-scrolling.
@@ -1142,13 +1142,10 @@ fn stage_lyrics_view<'a>(state: &'a UiState, dark: Palette) -> Element<'a, UiMes
     }
 
     let active_idx = if has_synced {
-        state.lyrics.active_line.or_else(|| {
-            active_line_index(
-                &lyrics.lines,
-                state.effective_position(),
-                state.lyrics.offset_secs,
-            )
-        })
+        let lyrics = &state.lyrics;
+        lyrics
+            .active_line
+            .or_else(|| lyrics.line_at(state.effective_position()))
     } else {
         None
     };
@@ -1187,19 +1184,12 @@ fn stage_lyrics_view<'a>(state: &'a UiState, dark: Palette) -> Element<'a, UiMes
         top_banners = top_banners.push(stage_lyrics_info_caption(caption, dark));
     }
 
-    if has_synced
-        && state.lyrics.manual_scroll
-        && active_idx.is_some()
-        && !state.lyrics.lining_up
-        && !state.lyrics.card_picker_open
-    {
-        has_banner = true;
-        top_banners = top_banners.push(stage_return_to_active_pill(dark));
-    }
-
-    if has_banner {
-        root = root.push(top_banners);
-    }
+    // Always there, or the list below would lose its place when a banner comes or goes
+    root = root.push(if has_banner {
+        top_banners
+    } else {
+        Column::new()
+    });
 
     let scroll_body: Element<'a, UiMessage> = if has_synced {
         stage_synced_lyrics_list(state, lyrics, active_idx, dark)
@@ -1211,17 +1201,19 @@ fn stage_lyrics_view<'a>(state: &'a UiState, dark: Palette) -> Element<'a, UiMes
 
     // Zero-width hidden scrollbar + `clip(true)` wrapper so `ViewportFadeLine`
     // always receives the exact lyrics viewport rectangle even on short lyrics.
-    let viewport = container(
-        scrollable(scroll_body)
-            .id(STAGE_LYRICS_SCROLL_ID)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .direction(scrollable::Direction::Vertical(
-                scrollable::Scrollbar::hidden(),
-            ))
-            .style(hidden_scrollable_style())
-            .on_scroll(|vp| UiMessage::LyricsScrolled(vp.absolute_offset().y)),
-    )
+    let list = scrollable(scroll_body)
+        .id(STAGE_LYRICS_SCROLL_ID)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::hidden(),
+        ))
+        .style(hidden_scrollable_style());
+    let viewport = container(if has_synced {
+        lyrics_follow(list, Follow::new(&state.lyrics, active_idx, 0.40))
+    } else {
+        list.into()
+    })
     .width(Length::Fill)
     .height(Length::Fill)
     .clip(true);
@@ -1236,18 +1228,23 @@ fn stage_synced_lyrics_list<'a>(
     dark: Palette,
 ) -> Element<'a, UiMessage> {
     let font_size = 28.0_f32;
-    let line_spacing = 20.0_f32;
     let pad_x = 16.0_f32;
-    let pad_top = 64.0_f32;
-    let pad_bottom = 360.0_f32;
-    let btn_pad = [2.0, 4.0];
+    // Room for the first line and the last to get to where the active one belongs
+    let (above, below) = if state.viewport_h > 700.0 {
+        (0.30, 0.50)
+    } else {
+        (0.16, 0.36)
+    };
+    let pad_top = state.viewport_h * above;
+    let pad_bottom = state.viewport_h * below;
+    // The lines touch, so there is no gap between them to miss with a click
+    let btn_pad = [12.0, 4.0];
 
     let inactive_color = Color::from_rgba(1.0, 1.0, 1.0, 0.34);
     let unsure_color = Color::from_rgba(1.0, 1.0, 1.0, 0.86);
 
     let mut lines_col = Column::with_capacity(lyrics.lines.len() + 1)
         .width(Length::Fill)
-        .spacing(line_spacing)
         .padding(Padding {
             top: pad_top,
             right: pad_x,
@@ -1551,52 +1548,6 @@ fn stage_lyrics_info_caption<'a>(caption: &'static str, dark: Palette) -> Elemen
         },
         ..container::Style::default()
     })
-    .into()
-}
-
-fn stage_return_to_active_pill<'a>(dark: Palette) -> Element<'a, UiMessage> {
-    container(
-        button(
-            row![
-                icons::lyrics(12.5, dark.ink),
-                text("Return to active line")
-                    .size(12.5)
-                    .font(FONT_SEMIBOLD)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(6.0)
-            .align_y(Vertical::Center)
-            .height(Length::Fill),
-        )
-        .height(Length::Fixed(34.0))
-        .padding([0.0, 14.0])
-        .style(move |_theme: &Theme, status| {
-            let alpha = match status {
-                button::Status::Hovered => 0.92,
-                button::Status::Pressed => 0.98,
-                button::Status::Disabled => 0.50,
-                button::Status::Active => 0.82,
-            };
-            button::Style {
-                background: Some(Background::Color(dark.raise.scale_alpha(alpha))),
-                text_color: dark.ink,
-                border: Border {
-                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
-                    width: 1.0,
-                    radius: border::radius(17.0),
-                },
-                shadow: Shadow {
-                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.34),
-                    offset: Vector::new(0.0, 4.0),
-                    blur_radius: 14.0,
-                },
-                ..button::Style::default()
-            }
-        })
-        .on_press(UiMessage::LyricsReturnToActive),
-    )
-    .width(Length::Fill)
-    .align_x(Horizontal::Center)
     .into()
 }
 

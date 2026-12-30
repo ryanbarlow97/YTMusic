@@ -20,7 +20,7 @@ use lucide_icons::iced as lc;
 use ytmusic_audio::VideoFrame;
 use ytmusic_core::{
     BrowseTarget, Item, ItemKind, LikeStatus, Lyrics, PanelTab, QueueItem, Route, Section,
-    SectionLayout, Track, VideoType, WatchEndpoint, active_line_index, best_thumbnail, clock,
+    SectionLayout, Track, VideoType, WatchEndpoint, best_thumbnail, clock,
 };
 
 use crate::icons;
@@ -28,6 +28,7 @@ use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::widgets::cards::{self, CardActions};
+use crate::widgets::lyrics_follow::{Follow, lyrics_follow};
 use crate::widgets::media::{cover, cover_rect, empty_state, playing_bars, skeleton_rows};
 
 /// Stable scrollable widget ID for the side-panel Lyrics viewport so smooth
@@ -151,13 +152,10 @@ pub fn lyrics_lines_view<'a>(
     }
 
     let active_idx = if has_synced {
-        state.lyrics.active_line.or_else(|| {
-            active_line_index(
-                &lyrics.lines,
-                state.effective_position(),
-                state.lyrics.offset_secs,
-            )
-        })
+        let lyrics = &state.lyrics;
+        lyrics
+            .active_line
+            .or_else(|| lyrics.line_at(state.effective_position()))
     } else {
         None
     };
@@ -201,19 +199,12 @@ pub fn lyrics_lines_view<'a>(
         ));
     }
 
-    if has_synced
-        && state.lyrics.manual_scroll
-        && active_idx.is_some()
-        && !state.lyrics.lining_up
-        && !state.lyrics.card_picker_open
-    {
-        has_banner = true;
-        top_banners = top_banners.push(return_to_active_pill(palette));
-    }
-
-    if has_banner {
-        root = root.push(top_banners);
-    }
+    // Always there, or the list below would lose its place when a banner comes or goes
+    root = root.push(if has_banner {
+        top_banners
+    } else {
+        Column::new()
+    });
 
     let scroll_body: Element<'a, UiMessage> = if has_synced {
         synced_lyrics_list(state, lyrics, active_idx, palette, large)
@@ -226,15 +217,18 @@ pub fn lyrics_lines_view<'a>(
     // Zero-width hidden scrollbar + `clip(true)` wrapper so `SideLyricsFadeLine`
     // always receives the exact visible lyrics viewport rectangle even on short
     // lyrics, producing a seam-free per-line bottom fade over the glass pane.
-    let viewport = container(
-        scrollable(scroll_body)
-            .id(scroll_id)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .direction(hidden_vertical_scrollbar())
-            .style(hidden_scrollable_style(palette))
-            .on_scroll(|vp| UiMessage::LyricsScrolled(vp.absolute_offset().y)),
-    )
+    let list = scrollable(scroll_body)
+        .id(scroll_id)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .direction(hidden_vertical_scrollbar())
+        .style(hidden_scrollable_style(palette));
+    let viewport = container(if has_synced {
+        let place = if large { 0.40 } else { 0.34 };
+        lyrics_follow(list, Follow::new(&state.lyrics, active_idx, place))
+    } else {
+        list.into()
+    })
     .width(Length::Fill)
     .height(Length::Fill)
     .clip(true);
@@ -1691,30 +1685,6 @@ fn card_picker_banner<'a>(
         },
         ..container::Style::default()
     })
-    .into()
-}
-
-fn return_to_active_pill<'a>(palette: Palette) -> Element<'a, UiMessage> {
-    container(
-        button(
-            row![
-                icons::lyrics(12.0, palette.ink),
-                text("Return to active line")
-                    .size(12.0)
-                    .font(FONT_SEMIBOLD)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(6.0)
-            .align_y(Vertical::Center)
-            .height(Length::Fill),
-        )
-        .height(Length::Fixed(32.0))
-        .padding([0.0, 14.0])
-        .style(frosted_pill_button_style(palette))
-        .on_press(UiMessage::LyricsReturnToActive),
-    )
-    .width(Length::Fill)
-    .align_x(Horizontal::Center)
     .into()
 }
 
@@ -3192,32 +3162,6 @@ fn frosted_pill_container_style(palette: Palette) -> container::Style {
             blur_radius: 18.0,
         },
         ..container::Style::default()
-    }
-}
-
-fn frosted_pill_button_style(palette: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme, status| {
-        let alpha = match status {
-            button::Status::Hovered => 0.96,
-            button::Status::Pressed => 1.0,
-            button::Status::Disabled => 0.55,
-            button::Status::Active => 0.90,
-        };
-        button::Style {
-            background: Some(Background::Color(palette.raise.scale_alpha(alpha))),
-            text_color: palette.ink,
-            border: Border {
-                color: palette.border_strong,
-                width: 1.0,
-                radius: 18.0.into(),
-            },
-            shadow: Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.26 } else { 0.10 }),
-                offset: Vector::new(0.0, 4.0),
-                blur_radius: 14.0,
-            },
-            ..button::Style::default()
-        }
     }
 }
 
