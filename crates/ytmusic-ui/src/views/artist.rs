@@ -284,8 +284,7 @@ fn artist_hero_banner<'a>(
             image(handle)
                 .width(Length::Fill)
                 .height(Length::Fixed(hero_h))
-                .content_fit(ContentFit::Cover)
-                .border_radius(border::radius(16.0)),
+                .content_fit(ContentFit::Cover),
         )
         .width(Length::Fill)
         .height(Length::Fixed(hero_h))

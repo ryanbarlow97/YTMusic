@@ -8487,6 +8487,7 @@ dependencies = [
  "bytemuck",
  "chrono",
  "directories",
+ "futures-util",
  "iced",
  "image",
  "lucide-icons",
@@ -8510,7 +8511,6 @@ version = "0.1.0"
 dependencies = [
  "cpal",
  "futures-util",
- "image",
  "reqwest",
  "rustfft",
  "symphonia",
@@ -8526,12 +8526,15 @@ dependencies = [
 name = "ytmusic-auth"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "directories",
  "open",
+ "rand 0.10.5",
  "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha1 0.11.0",
  "tao",
  "thiserror 2.0.27",
  "tokio",
@@ -8576,7 +8579,6 @@ dependencies = [
  "discord-rich-presence",
  "global-hotkey",
  "hex",
- "image",
  "md-5",
  "mdns-sd",
  "notify-rust",

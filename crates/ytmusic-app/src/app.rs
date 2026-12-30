@@ -51,6 +51,13 @@ const TOAST_LIFETIME: Duration = Duration::from_millis(4500);
 const PLAY_RECORD_THRESHOLD_SECS: f64 = 20.0;
 const INTEGRATION_PROGRESS_THROTTLE: Duration = Duration::from_secs(1);
 
+#[derive(Debug, Default)]
+struct AwaitedCover {
+    for_track: bool,
+    /// The page that wants it.
+    for_page: Option<u64>,
+}
+
 /// Command-line launch options parsed in `main.rs` and passed into [`YtMusicApp::boot`].
 #[derive(Debug, Clone, Default)]
 pub struct LaunchOptions {
@@ -102,6 +109,8 @@ pub struct YtMusicApp {
     next_toast_id: u64,
     last_anim_instant: Option<Instant>,
     artwork_bytes_cache: HashMap<String, Vec<u8>>,
+    /// Covers that light a track or a page, but were already on their way as an ordinary picture.
+    awaited_covers: HashMap<String, AwaitedCover>,
     page_cache_mem: HashMap<String, Page>,
     prev_seed: Seed,
     display_seed: Seed,
@@ -234,6 +243,7 @@ impl YtMusicApp {
             next_toast_id: 1,
             last_anim_instant: None,
             artwork_bytes_cache: HashMap::new(),
+            awaited_covers: HashMap::new(),
             page_cache_mem: HashMap::new(),
             prev_seed: Seed::DEFAULT,
             display_seed: Seed::DEFAULT,
@@ -3206,8 +3216,16 @@ impl YtMusicApp {
         }
         let url = trimmed.to_owned();
 
-        // Reuse cached bytes immediately for seed & ambient extraction when switching tracks/pages
-        if let Some(cached_bytes) = self.artwork_bytes_cache.get(&url).cloned() {
+        // Reuse cached bytes immediately for seed & ambient extraction when switching tracks/pages.
+        // A cover that a card or a row has already loaded lights its page just the same.
+        let gives_light = is_track_cover || is_page_cover;
+        let cached_bytes = self.artwork_bytes_cache.get(&url).cloned().or_else(|| {
+            match self.ui.images.get(&url) {
+                Some(iced_image::Handle::Bytes(_, bytes)) if gives_light => Some(bytes.to_vec()),
+                _ => None,
+            }
+        });
+        if let Some(cached_bytes) = cached_bytes {
             if (is_track_cover || is_page_cover) && !self.ui.images.has_ambient(&url) {
                 self.ui
                     .images
@@ -3260,6 +3278,13 @@ impl YtMusicApp {
         }
 
         if self.ui.images.has_or_pending(&url) {
+            if gives_light && self.ui.images.get(&url).is_none() {
+                let awaited = self.awaited_covers.entry(url).or_default();
+                awaited.for_track |= is_track_cover;
+                if is_page_cover {
+                    awaited.for_page = Some(self.page_gen);
+                }
+            }
             return;
         }
 
@@ -3382,6 +3407,11 @@ impl YtMusicApp {
         is_page_cover: bool,
         page_gen: u64,
     ) {
+        let awaited = self.awaited_covers.remove(&url).unwrap_or_default();
+        let is_track_cover = is_track_cover || awaited.for_track;
+        let is_page_cover = is_page_cover || awaited.for_page.is_some();
+        let page_gen = awaited.for_page.unwrap_or(page_gen);
+
         let Some(bytes) = bytes else {
             self.ui.images.mark_failed(url);
             return;

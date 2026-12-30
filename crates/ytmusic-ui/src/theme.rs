@@ -961,6 +961,9 @@ pub fn contrast_ratio(a: Color, b: Color) -> f32 {
     (hi + 0.05) / (lo + 0.05)
 }
 
+/// Corner radius of the three panes of the main window.
+pub const PANE_RADIUS: f32 = 16.0;
+
 /// Translucent borderless glass pane style (`.pane` / `.view` parity) with a
 /// `16px` radius, `p.ground` scaled by `opacity` (`0.72` for Sidebar/SidePanel,
 /// `0.82` for the center view), and zero outer stroke so the floating panes sit
@@ -975,7 +978,7 @@ pub fn pane_style(p: Palette, opacity: f32) -> container::Style {
         border: Border {
             color: Color::TRANSPARENT,
             width: 0.0,
-            radius: 16.0.into(),
+            radius: PANE_RADIUS.into(),
         },
         ..container::Style::default()
     }

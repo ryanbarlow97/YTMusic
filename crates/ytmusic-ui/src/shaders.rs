@@ -7,7 +7,7 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytemuck::{Pod, Zeroable};
-use iced::widget::shader;
+use iced::widget::{image, shader};
 use iced::{Color, Element, Length, Rectangle, mouse, wgpu};
 
 const INITIAL_UNIFORM_SLOTS: usize = 8;
@@ -212,7 +212,7 @@ impl<U: Pod> UniformPool<U> {
             label: Some(label),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: true,
@@ -866,7 +866,8 @@ pub struct GlowPipeline {
     is_srgb: bool,
 }
 
-const GLOW_WGSL: &str = r#"
+/// The backdrop at one place of the window, shared by [`GlowShader`] and [`CornerMask`].
+const GLOW_COLOUR_WGSL: &str = r#"
 struct GlowUniforms {
     well: vec4<f32>,
     colors: array<vec4<f32>, 3>,
@@ -875,32 +876,6 @@ struct GlowUniforms {
     // x = width (px), y = height (px), z = 0.0, w = 0.0
     viewport: vec4<f32>,
 };
-
-@group(0) @binding(0)
-var<uniform> u: GlowUniforms;
-
-struct VertexOutput {
-    @builtin(position) clip_position: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-};
-
-@vertex
-fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOutput {
-    var positions = array<vec2<f32>, 3>(
-        vec2<f32>(-1.0,  1.0),
-        vec2<f32>(-1.0, -3.0),
-        vec2<f32>( 3.0,  1.0),
-    );
-    var uvs = array<vec2<f32>, 3>(
-        vec2<f32>(0.0, 0.0),
-        vec2<f32>(0.0, 2.0),
-        vec2<f32>(2.0, 0.0),
-    );
-    var out: VertexOutput;
-    out.clip_position = vec4<f32>(positions[idx], 0.0, 1.0);
-    out.uv = uvs[idx];
-    return out;
-}
 
 fn srgb_channel_to_linear(v: f32) -> f32 {
     if (v < 0.04045) {
@@ -923,24 +898,19 @@ fn ign(pixel: vec2<f32>) -> f32 {
     return fract(magic.z * fract(dot(pixel, magic.xy)));
 }
 
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let intensity = clamp(u.params.x, 0.0, 1.0);
-    let t = u.params.y;
-    let is_dark = u.params.z > 0.5;
-    let is_srgb = u.params.w > 0.5;
-
-    let well = clamp(u.well.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-    let alpha = clamp(u.well.a, 0.0, 1.0);
+fn glow_colour(g: GlowUniforms, uv: vec2<f32>, pixel: vec2<f32>) -> vec3<f32> {
+    let intensity = clamp(g.params.x, 0.0, 1.0);
+    let t = g.params.y;
+    let is_dark = g.params.z > 0.5;
+    let well = clamp(g.well.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
 
     var color = well;
 
     if (intensity > 0.0005) {
-        let width = max(u.viewport.x, 1.0);
-        let height = max(u.viewport.y, 1.0);
+        let width = max(g.viewport.x, 1.0);
+        let height = max(g.viewport.y, 1.0);
         let aspect = clamp(width / height, 0.65, 2.4);
 
-        let uv = in.uv;
         let drift = t * 0.06;
 
         // Full-room blurred-sleeve color lobes mirroring Electron's `.room { opacity: 0.6 }`.
@@ -969,9 +939,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let w1 = g1 * 0.85;
         let w2 = g2 * 0.78;
 
-        let c0 = clamp(u.colors[0].rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-        let c1 = clamp(u.colors[1].rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-        let c2 = clamp(u.colors[2].rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        let c0 = clamp(g.colors[0].rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        let c1 = clamp(g.colors[1].rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        let c2 = clamp(g.colors[2].rgb, vec3<f32>(0.0), vec3<f32>(1.0));
 
         let wash_raw = (c0 * w0 + c1 * w1 + c2 * w2) / max(w0 + w1 + w2, 0.0001);
 
@@ -1014,15 +984,50 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             color = mix(well, pastel, mix_amt);
         }
 
-        let dither = (ign(in.clip_position.xy) + ign(in.clip_position.xy + vec2<f32>(17.0, 31.0)) - 1.0) / 255.0;
+        let dither = (ign(pixel) + ign(pixel + vec2<f32>(17.0, 31.0)) - 1.0) / 255.0;
         color = clamp(color + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0));
     }
 
-    if (is_srgb) {
+    if (g.params.w > 0.5) {
         color = srgb_to_linear(color);
     }
+    return color;
+}
+"#;
 
-    return vec4<f32>(color, alpha);
+const GLOW_WGSL: &str = r#"
+@group(0) @binding(0)
+var<uniform> u: GlowUniforms;
+
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOutput {
+    var positions = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0,  1.0),
+        vec2<f32>(-1.0, -3.0),
+        vec2<f32>( 3.0,  1.0),
+    );
+    var uvs = array<vec2<f32>, 3>(
+        vec2<f32>(0.0, 0.0),
+        vec2<f32>(0.0, 2.0),
+        vec2<f32>(2.0, 0.0),
+    );
+    var out: VertexOutput;
+    out.clip_position = vec4<f32>(positions[idx], 0.0, 1.0);
+    out.uv = uvs[idx];
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    return vec4<f32>(
+        glow_colour(u, in.uv, in.clip_position.xy),
+        clamp(u.well.a, 0.0, 1.0),
+    );
 }
 "#;
 
@@ -1033,7 +1038,7 @@ impl shader::Pipeline for GlowPipeline {
             device,
             format,
             &uniforms.bind_group_layout,
-            GLOW_WGSL,
+            &[GLOW_COLOUR_WGSL, GLOW_WGSL].concat(),
             "ytmusic_glow_pipeline",
         );
 
@@ -1088,13 +1093,306 @@ impl<Message> shader::Program<Message> for GlowShader {
         _cursor: mouse::Cursor,
         _bounds: Rectangle,
     ) -> Self::Primitive {
-        GlowPrimitive {
+        GlowPrimitive::from(self)
+    }
+}
+
+impl From<&GlowShader> for GlowPrimitive {
+    fn from(glow: &GlowShader) -> Self {
+        Self {
             instance_id: next_instance_id(),
-            well: self.well,
-            colors: self.colors,
-            intensity: self.intensity,
-            dark: self.dark,
-            time: self.time,
+            well: glow.well,
+            colors: glow.colors,
+            intensity: glow.intensity,
+            dark: glow.dark,
+            time: glow.time,
+        }
+    }
+}
+
+// ============================================================================
+// CornerMask — round corners for a pane whose content scrolls
+// ============================================================================
+
+/// One picture of the backdrop, stretched to cover the window.
+#[derive(Debug, Clone)]
+pub struct BackdropImage {
+    pub handle: image::Handle,
+    pub opacity: f32,
+}
+
+/// Paints the backdrop over the four corners of a pane, outside their curve.
+///
+/// Iced clips to rectangles only, so whatever scrolls to the edge of a rounded pane would square its
+/// corners off. The backdrop has to be described just as it is drawn behind the pane.
+#[derive(Debug, Clone)]
+pub struct CornerMask {
+    pub radius: f32,
+    /// What is drawn when there are no pictures, and the colour below them.
+    pub glow: GlowShader,
+    pub images: Vec<BackdropImage>,
+}
+
+/// Creates a [`CornerMask`] over the full size of the pane it is stacked on.
+pub fn corner_mask<Message: 'static>(mask: CornerMask) -> Element<'static, Message> {
+    shader(mask).width(Length::Fill).height(Length::Fill).into()
+}
+
+/// GPU primitive produced per frame by [`CornerMask`].
+#[derive(Debug, Clone)]
+pub struct CornerPrimitive {
+    instance_id: u64,
+    mask: CornerMask,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct CornerUniforms {
+    glow: GlowUniforms,
+    // The pane in physical pixels
+    pane: [f32; 4],
+    // [radius, pictured (1.0/0.0), 0.0, 0.0]
+    shape: [f32; 4],
+    // The backdrop at the four ends of each corner square, for one corner after the other
+    colours: [[f32; 4]; 16],
+}
+
+/// Shared `wgpu` pipeline state for [`CornerPrimitive`].
+pub struct CornerPipeline {
+    render_pipeline: wgpu::RenderPipeline,
+    uniforms: UniformPool<CornerUniforms>,
+    is_srgb: bool,
+}
+
+const CORNER_WGSL: &str = r#"
+struct CornerUniforms {
+    glow: GlowUniforms,
+    pane: vec4<f32>,
+    // x = radius (px), y = pictured (1.0/0.0)
+    shape: vec4<f32>,
+    colours: array<vec4<f32>, 16>,
+};
+
+@group(0) @binding(0)
+var<uniform> u: CornerUniforms;
+
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    // Place inside the corner square, 0 to 1 from its top left
+    @location(0) at: vec2<f32>,
+    @location(1) @interpolate(flat) corner: u32,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOutput {
+    var ends = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0),
+        vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 1.0),
+    );
+    let corner = idx / 6u;
+    let at = ends[idx % 6u];
+    let side = vec2<f32>(f32(corner % 2u), f32(corner / 2u));
+    let size = u.shape.x / u.pane.zw;
+    let place = side * (1.0 - size) + at * size;
+
+    var out: VertexOutput;
+    out.clip_position = vec4<f32>(place.x * 2.0 - 1.0, 1.0 - place.y * 2.0, 0.0, 1.0);
+    out.at = at;
+    out.corner = corner;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let pixel = in.clip_position.xy;
+    let side = vec2<f32>(f32(in.corner % 2u), f32(in.corner / 2u));
+    let centre = u.pane.xy + mix(vec2<f32>(u.shape.x), u.pane.zw - u.shape.x, side);
+    // The rest of what iced leaves of the pane along its own rounded edge
+    let outside = clamp(0.5 + length(pixel - centre) - u.shape.x, 0.0, 1.0);
+
+    let first = in.corner * 4u;
+    let pictured = mix(
+        mix(u.colours[first].rgb, u.colours[first + 1u].rgb, in.at.x),
+        mix(u.colours[first + 2u].rgb, u.colours[first + 3u].rgb, in.at.x),
+        in.at.y,
+    );
+    let glow = glow_colour(u.glow, pixel / u.glow.viewport.xy, pixel);
+    return vec4<f32>(select(glow, pictured, u.shape.y > 0.5), outside);
+}
+"#;
+
+fn to_linear(v: f32) -> f32 {
+    if v < 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// The colour of a picture that covers a window, at a place given in shares of the window.
+fn covering_colour(
+    (width, height, pixels): (u32, u32, &[u8]),
+    window: [f32; 2],
+    at: [f32; 2],
+    is_srgb: bool,
+) -> [f32; 3] {
+    let size = [width as f32, height as f32];
+    let scale = (window[0] / size[0]).max(window[1] / size[1]);
+    let texel = |axis: usize| {
+        let place = (at[axis] - 0.5) * window[axis] / scale + size[axis] / 2.0 - 0.5;
+        let place = place.clamp(0.0, size[axis] - 1.0);
+        (place.floor() as usize, place.fract())
+    };
+    let ((x, right), (y, down)) = (texel(0), texel(1));
+    let sample = |x: usize, y: usize, channel: usize| {
+        let (x, y) = (x.min(width as usize - 1), y.min(height as usize - 1));
+        let value = pixels
+            .get((y * width as usize + x) * 4 + channel)
+            .map_or(0.0, |v| f32::from(*v) / 255.0);
+        if is_srgb { to_linear(value) } else { value }
+    };
+    std::array::from_fn(|channel| {
+        let row = |y| sample(x, y, channel) * (1.0 - right) + sample(x + 1, y, channel) * right;
+        row(y) * (1.0 - down) + row(y + 1) * down
+    })
+}
+
+impl CornerUniforms {
+    fn new(mask: &CornerMask, pane: Rectangle, window: [f32; 2], is_srgb: bool) -> Self {
+        let glow = GlowPrimitive::from(&mask.glow);
+        // Iced puts the pane on whole pixels
+        let (x, y) = (pane.x.round(), pane.y.round());
+        let (w, h) = (
+            ((pane.x + pane.width).round() - x).max(1.0),
+            ((pane.y + pane.height).round() - y).max(1.0),
+        );
+        let radius = mask.radius.min(w / 2.0).min(h / 2.0).max(1.0);
+
+        let mut colours = [[0.0, 0.0, 0.0, 1.0]; 16];
+        for (index, colour) in colours.iter_mut().enumerate() {
+            let (corner, end) = (index / 4, index % 4);
+            let along = |far: usize, end: usize, length: f32| {
+                far as f32 * (length - radius) + end as f32 * radius
+            };
+            let at = [
+                (x + along(corner % 2, end % 2, w)) / window[0],
+                (y + along(corner / 2, end / 2, h)) / window[1],
+            ];
+            let well = sanitize_color(mask.glow.well);
+            for channel in 0..3 {
+                colour[channel] = if is_srgb {
+                    to_linear(well[channel])
+                } else {
+                    well[channel]
+                };
+            }
+            for picture in &mask.images {
+                let image::Handle::Rgba {
+                    width,
+                    height,
+                    pixels,
+                    ..
+                } = &picture.handle
+                else {
+                    continue;
+                };
+                let over = covering_colour((*width, *height, pixels), window, at, is_srgb);
+                let opacity = sanitize_unit(picture.opacity);
+                for channel in 0..3 {
+                    colour[channel] += (over[channel] - colour[channel]) * opacity;
+                }
+            }
+        }
+
+        Self {
+            glow: GlowUniforms::from_primitive(&glow, window, is_srgb),
+            pane: [x, y, w, h],
+            shape: [
+                radius,
+                if mask.images.is_empty() { 0.0 } else { 1.0 },
+                0.0,
+                0.0,
+            ],
+            colours,
+        }
+    }
+}
+
+impl shader::Pipeline for CornerPipeline {
+    fn new(device: &wgpu::Device, _queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        let uniforms = UniformPool::<CornerUniforms>::new(device, "ytmusic_corner_uniforms");
+        let render_pipeline = build_fullscreen_pipeline(
+            device,
+            format,
+            &uniforms.bind_group_layout,
+            &[GLOW_COLOUR_WGSL, CORNER_WGSL].concat(),
+            "ytmusic_corner_pipeline",
+        );
+
+        Self {
+            render_pipeline,
+            uniforms,
+            is_srgb: format.is_srgb(),
+        }
+    }
+
+    fn trim(&mut self) {
+        self.uniforms.trim();
+    }
+}
+
+impl shader::Primitive for CornerPrimitive {
+    type Pipeline = CornerPipeline;
+
+    fn prepare(
+        &self,
+        pipeline: &mut Self::Pipeline,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bounds: &Rectangle,
+        viewport: &shader::Viewport,
+    ) {
+        let scale = viewport.scale_factor();
+        let window = viewport.physical_size();
+        let mask = CornerMask {
+            radius: self.mask.radius * scale,
+            ..self.mask.clone()
+        };
+        let data = CornerUniforms::new(
+            &mask,
+            *bounds * scale,
+            [window.width.max(1) as f32, window.height.max(1) as f32],
+            pipeline.is_srgb,
+        );
+        pipeline
+            .uniforms
+            .prepare_slot(device, queue, self.instance_id, data);
+    }
+
+    fn draw(&self, pipeline: &Self::Pipeline, render_pass: &mut wgpu::RenderPass<'_>) -> bool {
+        let Some(offset) = pipeline.uniforms.offset_for(self.instance_id) else {
+            return false;
+        };
+        render_pass.set_pipeline(&pipeline.render_pipeline);
+        render_pass.set_bind_group(0, &pipeline.uniforms.bind_group, &[offset]);
+        render_pass.draw(0..24, 0..1);
+        true
+    }
+}
+
+impl<Message> shader::Program<Message> for CornerMask {
+    type State = ();
+    type Primitive = CornerPrimitive;
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        _cursor: mouse::Cursor,
+        _bounds: Rectangle,
+    ) -> Self::Primitive {
+        CornerPrimitive {
+            instance_id: next_instance_id(),
+            mask: self.clone(),
         }
     }
 }
@@ -1125,6 +1423,62 @@ mod tests {
         assert_eq!(offset_of!(GlowUniforms, params), 64);
         assert_eq!(offset_of!(GlowUniforms, viewport), 80);
         assert!(align_of::<GlowUniforms>() <= 16);
+    }
+
+    #[test]
+    fn corner_uniforms_wgsl_layout_is_16_byte_aligned() {
+        assert_eq!(size_of::<CornerUniforms>(), 384);
+        assert_eq!(offset_of!(CornerUniforms, pane), 96);
+        assert_eq!(offset_of!(CornerUniforms, shape), 112);
+        assert_eq!(offset_of!(CornerUniforms, colours), 128);
+    }
+
+    #[test]
+    fn corners_take_the_colour_of_the_backdrop_behind_them() {
+        // Left half black, right half white, in a window of the same shape
+        let pixels: Vec<u8> = (0..8 * 4)
+            .flat_map(|i| [if i % 8 < 4 { 0 } else { 255 }; 4])
+            .collect();
+        let mask = CornerMask {
+            radius: 16.0,
+            glow: GlowShader {
+                well: [1.0, 0.0, 0.0, 1.0],
+                ..GlowShader::default()
+            },
+            images: vec![BackdropImage {
+                handle: image::Handle::from_rgba(8, 4, pixels),
+                opacity: 0.5,
+            }],
+        };
+        let pane = Rectangle {
+            x: 10.0,
+            y: 10.0,
+            width: 780.0,
+            height: 380.0,
+        };
+        let data = CornerUniforms::new(&mask, pane, [800.0, 400.0], false);
+        assert_eq!(data.pane, [10.0, 10.0, 780.0, 380.0]);
+        for left in [0..4, 8..12] {
+            assert!(data.colours[left].iter().all(|c| c[..3] == [0.5, 0.0, 0.0]));
+        }
+        for right in [4..8, 12..16] {
+            assert!(
+                data.colours[right]
+                    .iter()
+                    .all(|c| c[..3] == [1.0, 0.5, 0.5])
+            );
+        }
+    }
+
+    #[test]
+    fn covering_colour_crops_the_longer_side() {
+        // Four columns over a square window: only the middle two show
+        let pixels: Vec<u8> = [0_u8, 50, 200, 255].iter().flat_map(|v| [*v; 4]).collect();
+        let square = |x| covering_colour((4, 1, &pixels), [100.0, 100.0], [x, 0.5], false)[0];
+        assert!((square(0.5) - 125.0 / 255.0).abs() < 0.001);
+        let tall = |x| covering_colour((4, 1, &pixels), [100.0, 50.0], [x, 0.5], false)[0];
+        assert!((tall(0.25) - 50.0 / 255.0).abs() < 0.001);
+        assert!((tall(0.75) - 200.0 / 255.0).abs() < 0.001);
     }
 
     #[test]

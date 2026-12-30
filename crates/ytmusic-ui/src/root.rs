@@ -1,8 +1,10 @@
 use crate::overlays::{lyric_card, sound_panel};
-use crate::shaders::{GlowShader, color_to_f32, glow_widget};
+use crate::shaders::{
+    BackdropImage, CornerMask, GlowShader, color_to_f32, corner_mask, glow_widget,
+};
 use crate::shell::{player_dock, side_panel, sidebar, top_bar};
 use crate::state::{UiMessage, UiState};
-use crate::theme::{self, subtle_scrollable_style};
+use crate::theme::{self, hidden_scrollable_style};
 use crate::views::{
     artist, collection, downloads, home_browse, library, listening, search, settings, stage,
 };
@@ -11,6 +13,7 @@ use crate::widgets::overlays::{
     MenuEntry, ModalCallbacks, PaletteCommand, command_palette_overlay, context_menu_overlay,
     modal_dialog_overlay, shortcut_sheet_overlay,
 };
+use crate::widgets::page_scroll::page_scroll;
 use iced::alignment::Vertical;
 use iced::widget::{column, container, image, mouse_area, opaque, row, scrollable, space, stack};
 use iced::{Background, ContentFit, Element, Length, Padding, mouse, window};
@@ -21,12 +24,14 @@ use ytmusic_core::{
 
 pub const MAIN_SCROLLABLE_ID: &str = "ytmusic-main-content-scroll";
 
-const ROOM_AMBIENT_OPACITY_DARK: f32 = 0.72_f32;
-const ROOM_AMBIENT_OPACITY_LIGHT: f32 = 0.45_f32;
-const PAGE_WASH_OPACITY_DARK: f32 = 0.70_f32;
+const ROOM_AMBIENT_OPACITY_DARK: f32 = 0.60_f32;
+const ROOM_AMBIENT_OPACITY_LIGHT: f32 = 0.40_f32;
+const PAGE_WASH_OPACITY_DARK: f32 = 0.85_f32;
 const PAGE_WASH_OPACITY_LIGHT: f32 = 0.24_f32;
 const SIDE_PANE_OPACITY: f32 = 0.72_f32;
 const CENTER_PANE_OPACITY: f32 = 0.84_f32;
+/// The player floats 20 px above the window's edge, and the panes end 10 px above it.
+const DOCK_COVERS: f32 = player_dock::PLAYER_DOCK_HEIGHT + 10.0;
 
 /// Renders the complete Main Window UI tree (adaptive backdrop, shell chrome,
 /// active route view, optional Stage fullscreen showcase, and floating overlays).
@@ -63,7 +68,19 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             None
         };
 
-        let backdrop_layer: Element<'a, UiMessage> = if let Some(handle) = room_ambient_handle {
+        let glow = GlowShader {
+            well: color_to_f32(p.well),
+            colors: [
+                color_to_f32(p.glow[0]),
+                color_to_f32(p.glow[1]),
+                color_to_f32(p.glow[2]),
+            ],
+            intensity: glow_intensity,
+            dark: p.dark,
+            time: state.anim_time,
+        };
+        let mut room = Vec::new();
+        if let Some(handle) = room_ambient_handle {
             let base_op = if p.dark {
                 ROOM_AMBIENT_OPACITY_DARK
             } else {
@@ -71,48 +88,37 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             };
             let blend = state.room_ambient_blend.clamp(0.0, 1.0);
             let ease = 1.0 - (1.0 - blend).powi(3);
-            let prev_handle = if blend < 1.0 {
-                state
-                    .prev_room_ambient_url
-                    .as_deref()
-                    .and_then(|url| state.images.ambient_room(url, p.dark))
+            let before = state
+                .prev_room_ambient_url
+                .as_deref()
+                .filter(|_| blend < 1.0)
+                .and_then(|url| state.images.ambient_room(url, p.dark));
+            let opacity = if before.is_some() {
+                base_op * ease
             } else {
-                None
+                base_op
             };
-            let next_img = image(handle)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .content_fit(ContentFit::Cover)
-                .opacity(if prev_handle.is_some() {
-                    base_op * ease
-                } else {
-                    base_op
-                });
-            if let Some(prev) = prev_handle {
-                let prev_img = image(prev)
+            room.extend(before.map(|handle| BackdropImage {
+                handle,
+                opacity: base_op,
+            }));
+            room.push(BackdropImage { handle, opacity });
+        }
+
+        let backdrop_layer: Element<'a, UiMessage> = if room.is_empty() {
+            glow_widget(glow.clone())
+        } else {
+            iced::widget::Stack::with_children(room.iter().map(|picture| {
+                image(picture.handle.clone())
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .content_fit(ContentFit::Cover)
-                    .opacity(base_op);
-                stack![prev_img, next_img]
-                    .width(Length::Fill)
-                    .height(Length::Fill)
+                    .opacity(picture.opacity)
                     .into()
-            } else {
-                next_img.into()
-            }
-        } else {
-            glow_widget::<UiMessage>(GlowShader {
-                well: color_to_f32(p.well),
-                colors: [
-                    color_to_f32(p.glow[0]),
-                    color_to_f32(p.glow[1]),
-                    color_to_f32(p.glow[2]),
-                ],
-                intensity: glow_intensity,
-                dark: p.dark,
-                time: state.anim_time,
-            })
+            }))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
         };
 
         let backdrop = container(backdrop_layer)
@@ -176,7 +182,6 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
                 .width(Length::Fill)
                 .height(Length::Fixed(640.0))
                 .content_fit(ContentFit::Fill)
-                .border_radius(iced::border::radius(16.0))
                 .opacity(if prev_handle.is_some() {
                     base_op * ease
                 } else {
@@ -187,7 +192,6 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
                     .width(Length::Fill)
                     .height(Length::Fixed(640.0))
                     .content_fit(ContentFit::Fill)
-                    .border_radius(iced::border::radius(16.0))
                     .opacity(base_op);
                 stack![prev_wash, next_wash]
                     .width(Length::Fill)
@@ -213,12 +217,9 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         let main_scrollable = scrollable(scrollable_body)
             .id(MAIN_SCROLLABLE_ID)
             .direction(scrollable::Direction::Vertical(
-                scrollable::Scrollbar::new()
-                    .width(6.0)
-                    .scroller_width(6.0)
-                    .margin(2.0),
+                scrollable::Scrollbar::hidden(),
             ))
-            .style(subtle_scrollable_style(p))
+            .style(hidden_scrollable_style(p))
             .width(Length::Fill)
             .height(Length::Fill);
 
@@ -227,11 +228,19 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             .style(move |_| theme::pane_style(p, SIDE_PANE_OPACITY))
             .clip(true);
 
-        let center_pane = container(main_scrollable)
+        let center_pane = container(page_scroll(main_scrollable, DOCK_COVERS, p))
             .width(Length::Fill)
             .height(Length::Fill)
             .style(move |_| theme::pane_style(p, CENTER_PANE_OPACITY))
             .clip(true);
+        let center_pane = stack![
+            center_pane,
+            corner_mask(CornerMask {
+                radius: theme::PANE_RADIUS,
+                glow,
+                images: room,
+            })
+        ];
 
         let mut middle = row![left_pane, center_pane]
             .spacing(10.0)
@@ -1029,9 +1038,9 @@ mod tests {
     #[test]
     fn main_window_view_builds_floating_glass_shell_in_dark_and_light() {
         assert_eq!(MAIN_SCROLLABLE_ID, "ytmusic-main-content-scroll");
-        assert_eq!(ROOM_AMBIENT_OPACITY_DARK, 0.72_f32);
-        assert_eq!(ROOM_AMBIENT_OPACITY_LIGHT, 0.45_f32);
-        assert_eq!(PAGE_WASH_OPACITY_DARK, 0.70_f32);
+        assert_eq!(ROOM_AMBIENT_OPACITY_DARK, 0.60_f32);
+        assert_eq!(ROOM_AMBIENT_OPACITY_LIGHT, 0.40_f32);
+        assert_eq!(PAGE_WASH_OPACITY_DARK, 0.85_f32);
         assert_eq!(PAGE_WASH_OPACITY_LIGHT, 0.24_f32);
         assert_eq!(SIDE_PANE_OPACITY, 0.72_f32);
         assert_eq!(CENTER_PANE_OPACITY, 0.84_f32);
