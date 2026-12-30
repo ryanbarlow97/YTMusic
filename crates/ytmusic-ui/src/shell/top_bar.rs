@@ -1,4 +1,4 @@
-//! Clean-room Top Bar navigation chrome and floating live SearchBox dropdown
+//! Clean-room unified 60px Top Bar chrome and floating live SearchBox dropdown
 //! overlay for `ytmusic-ui`.
 
 use iced::advanced::widget::Operation;
@@ -10,17 +10,18 @@ use iced::widget::{
     text_input,
 };
 use iced::{
-    Alignment, Background, Border, Color, Element, Event, Font, Length, Padding, Point, Rectangle,
-    Renderer, Shadow, Size, Theme, Vector, font, mouse, touch,
+    Alignment, Background, Border, Color, Element, Event, Length, Padding, Point, Rectangle,
+    Renderer, Shadow, Size, Theme, Vector, mouse, touch,
 };
 use ytmusic_core::{
-    AccountInfo, Item, ItemKind, Route, SearchSuggestion, SettingsTab, best_thumbnail, fold_search,
+    Item, ItemKind, Route, SearchSuggestion, SettingsTab, best_thumbnail, fold_search,
 };
 
 use crate::icons;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{
-    Palette, accent_button_style, ghost_button_style, glass_card_style, subtle_scrollable_style,
+    FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD, Palette, ghost_button_style, primary_button_style,
+    secondary_button_style, subtle_scrollable_style,
 };
 use crate::widgets::controls::icon_button;
 use crate::widgets::media::cover;
@@ -29,49 +30,39 @@ use crate::widgets::media::cover;
 pub const SEARCH_INPUT_ID: &str = "ytmusic-top-search-input";
 
 /// Fixed logical height of the top bar chrome strip.
-pub const TOP_BAR_HEIGHT: f32 = 56.0;
+pub const TOP_BAR_HEIGHT: f32 = 60.0;
 
-const SEARCH_BOX_MAX_WIDTH: f32 = 460.0;
-const SEARCH_BOX_HEIGHT: f32 = 38.0;
+const CENTER_CLUSTER_MAX_WIDTH: f32 = 560.0;
+const HOME_BUTTON_SIZE: f32 = 44.0;
+const CENTER_CLUSTER_GAP: f32 = 8.0;
+const SEARCH_BOX_HEIGHT: f32 = 44.0;
+const SEARCH_BOX_RADIUS: f32 = 22.0;
 const SEARCH_DROPDOWN_MAX_HEIGHT: f32 = 420.0;
+const SEARCH_DROPDOWN_RADIUS: f32 = 18.0;
 const TOP_BAR_CLUSTER_GAP: f32 = 12.0;
-const TOP_BAR_SIDE_PADDING: f32 = 16.0;
-const ACCOUNT_LABEL_MAX_CHARS: usize = 18;
+const TOP_BAR_SIDE_PADDING: f32 = 6.0;
+const SHELL_OUTER_SIDE_PADDING: f32 = 10.0;
 const HISTORY_LABEL_MAX_CHARS: usize = 48;
 const SUGGESTION_TITLE_MAX_CHARS: usize = 50;
 const SUGGESTION_SUBTITLE_MAX_CHARS: usize = 58;
 const MAX_MATCHING_HISTORY_FALLBACK: usize = 5;
 
-const FONT_MEDIUM: Font = Font {
-    weight: font::Weight::Medium,
-    ..Font::DEFAULT
-};
-
-const FONT_SEMIBOLD: Font = Font {
-    weight: font::Weight::Semibold,
-    ..Font::DEFAULT
-};
-
-const FONT_MONO_MEDIUM: Font = Font {
-    weight: font::Weight::Medium,
-    ..Font::DEFAULT
-};
-
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
-/// Renders the fixed-height top bar with navigation buttons on the left, a
-/// centered frosted-glass SearchBox pill, and status/palette/account controls
-/// on the right without overlapping or wrapping at any width.
+/// Renders the fixed-height transparent 60px top bar with borderless back and
+/// forward navigation on the left, a centered translucent Home button paired
+/// with a borderless frosted SearchBox pill in the middle, and understated
+/// utility/account controls on the right without overlapping at any width.
 pub fn top_bar<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     let palette = state.palette;
 
     let bar_inner = BalancedTopBar::new(
         left_cluster(state, palette),
-        search_box(state, palette),
+        center_cluster(state, palette),
         right_cluster(state, palette),
-        SEARCH_BOX_MAX_WIDTH,
+        CENTER_CLUSTER_MAX_WIDTH,
         TOP_BAR_CLUSTER_GAP,
         state
             .search
@@ -79,19 +70,10 @@ pub fn top_bar<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             .then_some(UiMessage::SearchFocusChanged(false)),
     );
 
-    let strip = container(bar_inner)
-        .width(Length::Fill)
-        .height(Length::Fixed(TOP_BAR_HEIGHT - 1.0))
-        .padding([0.0, TOP_BAR_SIDE_PADDING]);
-
-    let body = column![strip, hairline_divider(palette)]
-        .spacing(0.0)
-        .width(Length::Fill)
-        .height(Length::Fixed(TOP_BAR_HEIGHT));
-
-    container(body)
+    container(bar_inner)
         .width(Length::Fill)
         .height(Length::Fixed(TOP_BAR_HEIGHT))
+        .padding([0.0, TOP_BAR_SIDE_PADDING])
         .style(move |_| top_bar_container_style(palette))
         .into()
 }
@@ -118,21 +100,33 @@ pub fn search_dropdown<'a>(state: &'a UiState) -> Option<Element<'a, UiMessage>>
 
     let card = container(card_body)
         .width(Length::Fill)
-        .max_width(SEARCH_BOX_MAX_WIDTH)
         .style(move |_| dropdown_card_style(palette));
+
+    // Align directly beneath the SearchBox (offset past the 44px Home button + 8px gap)
+    // within the centered 560px center cluster footprint.
+    let aligned_dropdown = container(
+        row![
+            space().width(Length::Fixed(HOME_BUTTON_SIZE + CENTER_CLUSTER_GAP)),
+            opaque(card),
+        ]
+        .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .max_width(CENTER_CLUSTER_MAX_WIDTH);
 
     let backdrop = below_top_bar_backdrop(UiMessage::SearchFocusChanged(false));
 
-    let positioned_card = container(opaque(card))
+    let side_inset = SHELL_OUTER_SIDE_PADDING + TOP_BAR_SIDE_PADDING;
+    let positioned_card = container(aligned_dropdown)
         .width(Length::Fill)
         .height(Length::Fill)
         .align_x(Horizontal::Center)
         .align_y(Vertical::Top)
         .padding(Padding {
-            top: TOP_BAR_HEIGHT + 4.0,
-            right: TOP_BAR_SIDE_PADDING,
+            top: TOP_BAR_HEIGHT,
+            right: side_inset,
             bottom: 24.0,
-            left: TOP_BAR_SIDE_PADDING,
+            left: side_inset,
         });
 
     Some(
@@ -148,19 +142,20 @@ pub fn search_dropdown<'a>(state: &'a UiState) -> Option<Element<'a, UiMessage>>
 // ---------------------------------------------------------------------------
 
 fn left_cluster<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {
-    let disabled_ink = palette.ink3.scale_alpha(0.42);
+    let enabled_ink = palette.ink2;
+    let disabled_ink = palette.ink2.scale_alpha(0.32);
 
     let back_btn = icon_button(
         icons::chevron_left(
-            17.0,
+            19.0,
             if state.can_go_back {
-                palette.ink
+                enabled_ink
             } else {
                 disabled_ink
             },
         )
         .into(),
-        32.0,
+        36.0,
         false,
         palette,
         state.can_go_back.then_some(UiMessage::GoBack),
@@ -168,39 +163,49 @@ fn left_cluster<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessa
 
     let forward_btn = icon_button(
         icons::chevron_right(
-            17.0,
+            19.0,
             if state.can_go_forward {
-                palette.ink
+                enabled_ink
             } else {
                 disabled_ink
             },
         )
         .into(),
-        32.0,
+        36.0,
         false,
         palette,
         state.can_go_forward.then_some(UiMessage::GoForward),
     );
 
-    let refresh_btn = icon_button(
-        icons::refresh(
-            15.0,
-            if state.page_loading {
-                palette.accent
-            } else {
-                palette.ink2
-            },
-        )
-        .into(),
-        32.0,
-        state.page_loading,
-        palette,
-        Some(UiMessage::RefreshPage),
-    );
-
-    row![back_btn, forward_btn, refresh_btn]
+    row![back_btn, forward_btn]
         .spacing(4.0)
         .align_y(Alignment::Center)
+        .into()
+}
+
+fn center_cluster<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {
+    container(
+        row![home_button(state, palette), search_box(state, palette)]
+            .spacing(CENTER_CLUSTER_GAP)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .max_width(CENTER_CLUSTER_MAX_WIDTH)
+    .align_y(Vertical::Center)
+    .into()
+}
+
+fn home_button<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {
+    let active = matches!(state.route, Route::Home);
+    let icon_color = if active { palette.ink } else { palette.ink2 };
+
+    button(container(icons::home(20.0, icon_color)).center(Length::Fill))
+        .width(Length::Fixed(HOME_BUTTON_SIZE))
+        .height(Length::Fixed(HOME_BUTTON_SIZE))
+        .padding(0.0)
+        .style(home_button_style(palette, active))
+        .on_press(UiMessage::Navigate(Route::Home))
         .into()
 }
 
@@ -208,26 +213,20 @@ fn search_box<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage
     let focused = state.search.focused;
     let is_empty = state.search.input.is_empty();
 
-    let search_icon = icons::search(
-        15.0,
-        if focused {
-            palette.accent
-        } else {
-            palette.ink3
-        },
-    );
+    let search_icon = icons::search(18.0, if focused { palette.ink } else { palette.ink2 });
 
     let input = text_input("Search songs, albums, artists…", &state.search.input)
         .id(SEARCH_INPUT_ID)
-        .size(13.5)
-        .padding([7.0, 2.0])
+        .size(14.5)
+        .font(FONT_REGULAR)
+        .padding([10.0, 2.0])
         .width(Length::Fill)
         .style(search_input_style(palette))
         .on_input(UiMessage::SearchInputChanged)
         .on_submit(UiMessage::SearchSubmit);
 
     let mut focus_row = row![search_icon, input]
-        .spacing(8.0)
+        .spacing(10.0)
         .align_y(Alignment::Center)
         .width(Length::Fill)
         .height(Length::Fill);
@@ -247,8 +246,8 @@ fn search_box<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage
 
     if !is_empty {
         let clear_btn = icon_button(
-            icons::close(13.0, palette.ink2).into(),
-            24.0,
+            icons::close(14.0, palette.ink2).into(),
+            30.0,
             false,
             palette,
             Some(UiMessage::SearchInputChanged(String::new())),
@@ -258,13 +257,12 @@ fn search_box<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage
 
     container(pill_row)
         .width(Length::Fill)
-        .max_width(SEARCH_BOX_MAX_WIDTH)
         .height(Length::Fixed(SEARCH_BOX_HEIGHT))
         .padding(Padding {
             top: 0.0,
-            right: if is_empty { 10.0 } else { 7.0 },
+            right: if is_empty { 12.0 } else { 7.0 },
             bottom: 0.0,
-            left: 14.0,
+            left: 16.0,
         })
         .align_y(Vertical::Center)
         .style(move |_| search_pill_style(palette, focused))
@@ -272,7 +270,7 @@ fn search_box<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage
 }
 
 fn right_cluster<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {
-    let mut items: Vec<Element<'a, UiMessage>> = Vec::with_capacity(4);
+    let mut items: Vec<Element<'a, UiMessage>> = Vec::with_capacity(5);
 
     if state.config.downloads.offline_mode {
         items.push(offline_pill(palette));
@@ -282,151 +280,178 @@ fn right_cluster<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMess
         items.push(update_pill(palette));
     }
 
-    items.push(command_palette_button(state.command_palette_open, palette));
+    let mini_active = state.miniplayer_open;
+    items.push(icon_button(
+        icons::pip(
+            18.0,
+            if mini_active {
+                palette.accent
+            } else {
+                palette.ink2
+            },
+        )
+        .into(),
+        36.0,
+        mini_active,
+        palette,
+        Some(UiMessage::ToggleMiniplayer),
+    ));
+
+    let on_settings = matches!(state.route, Route::Settings { .. });
+    items.push(icon_button(
+        icons::settings(
+            18.0,
+            if on_settings {
+                palette.accent
+            } else {
+                palette.ink2
+            },
+        )
+        .into(),
+        36.0,
+        on_settings,
+        palette,
+        Some(UiMessage::Navigate(Route::Settings {
+            tab: SettingsTab::General,
+        })),
+    ));
+
     items.push(account_control(state, palette));
 
-    row(items).spacing(8.0).align_y(Alignment::Center).into()
+    row(items).spacing(4.0).align_y(Alignment::Center).into()
 }
 
 fn offline_pill<'a>(palette: Palette) -> Element<'a, UiMessage> {
     let content = row![
-        icons::wifi_off(13.0, palette.danger),
+        icons::wifi_off(13.0, palette.ink),
         text("Offline")
-            .size(12.0)
+            .size(12.5)
             .font(FONT_SEMIBOLD)
-            .color(palette.danger)
-            .wrapping(text::Wrapping::None),
-    ]
-    .spacing(5.0)
-    .align_y(Alignment::Center);
-
-    button(content)
-        .padding([6.0, 10.0])
-        .style(status_pill_style(palette, palette.danger))
-        .on_press(UiMessage::ToggleOfflineMode(false))
-        .into()
-}
-
-fn update_pill<'a>(palette: Palette) -> Element<'a, UiMessage> {
-    let content = row![
-        icons::circle_arrow_down(13.0, palette.accent),
-        text("Update")
-            .size(12.0)
-            .font(FONT_SEMIBOLD)
-            .color(palette.accent)
-            .wrapping(text::Wrapping::None),
-    ]
-    .spacing(5.0)
-    .align_y(Alignment::Center);
-
-    button(content)
-        .padding([6.0, 10.0])
-        .style(status_pill_style(palette, palette.accent))
-        .on_press(UiMessage::Navigate(Route::Settings {
-            tab: SettingsTab::About,
-        }))
-        .into()
-}
-
-fn command_palette_button<'a>(active: bool, palette: Palette) -> Element<'a, UiMessage> {
-    let fg = if active { palette.accent } else { palette.ink2 };
-
-    let content = row![
-        icons::sparkles(13.5, fg),
-        text("Ctrl+K")
-            .size(11.0)
-            .font(FONT_MONO_MEDIUM)
-            .color(fg)
+            .color(palette.ink)
             .wrapping(text::Wrapping::None),
     ]
     .spacing(6.0)
     .align_y(Alignment::Center);
 
-    button(content)
-        .padding([6.0, 10.0])
-        .style(command_palette_button_style(palette, active))
-        .on_press(UiMessage::OpenCommandPalette)
-        .into()
+    container(
+        button(container(content).center_y(Length::Fill))
+            .height(Length::Fixed(32.0))
+            .padding([0.0, 12.0])
+            .style(secondary_button_style(palette))
+            .on_press(UiMessage::ToggleOfflineMode(false)),
+    )
+    .padding(Padding {
+        top: 0.0,
+        right: 4.0,
+        bottom: 0.0,
+        left: 0.0,
+    })
+    .into()
+}
+
+fn update_pill<'a>(palette: Palette) -> Element<'a, UiMessage> {
+    let content = row![
+        icons::circle_arrow_down(14.0, palette.well),
+        text("Update")
+            .size(12.5)
+            .font(FONT_SEMIBOLD)
+            .color(palette.well)
+            .wrapping(text::Wrapping::None),
+    ]
+    .spacing(6.0)
+    .align_y(Alignment::Center);
+
+    container(
+        button(container(content).center_y(Length::Fill))
+            .height(Length::Fixed(32.0))
+            .padding([0.0, 14.0])
+            .style(primary_button_style(palette))
+            .on_press(UiMessage::Navigate(Route::Settings {
+                tab: SettingsTab::About,
+            })),
+    )
+    .padding(Padding {
+        top: 0.0,
+        right: 4.0,
+        bottom: 0.0,
+        left: 0.0,
+    })
+    .into()
 }
 
 fn account_control<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {
     if state.account.signed_in {
-        let active = state.route
-            == Route::Settings {
-                tab: SettingsTab::General,
-            };
-        let avatar = cover(
-            state.account.avatar.as_deref(),
-            26.0,
-            13.0,
-            true,
-            &state.images,
+        let avatar_content: Element<'a, UiMessage> = if let Some(url) = state
+            .account
+            .avatar
+            .as_deref()
+            .filter(|u| !u.is_empty() && state.images.get(u).is_some())
+        {
+            cover(Some(url), 28.0, 14.0, true, &state.images, palette)
+        } else {
+            container(icons::user(16.0, palette.ink))
+                .center_x(Length::Fixed(28.0))
+                .center_y(Length::Fixed(28.0))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(palette.ink.scale_alpha(0.12))),
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: 14.0.into(),
+                    },
+                    ..container::Style::default()
+                })
+                .into()
+        };
+
+        icon_button(
+            avatar_content,
+            36.0,
+            false,
             palette,
-        );
-        let label = ellipsize_chars(
-            account_display_label(&state.account),
-            ACCOUNT_LABEL_MAX_CHARS,
-        );
-
-        let content = row![
-            avatar,
-            text(label)
-                .size(12.5)
-                .font(FONT_MEDIUM)
-                .color(palette.ink)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(7.0)
-        .align_y(Alignment::Center);
-
-        button(content)
-            .padding(Padding {
-                top: 3.0,
-                right: 11.0,
-                bottom: 3.0,
-                left: 4.0,
-            })
-            .style(account_pill_style(palette, active))
-            .on_press(UiMessage::Navigate(Route::Settings {
+            Some(UiMessage::Navigate(Route::Settings {
                 tab: SettingsTab::General,
-            }))
-            .into()
+            })),
+        )
     } else {
-        let content = row![
-            icons::user(13.5, palette.on_accent),
-            text("Sign in")
-                .size(12.5)
-                .font(FONT_SEMIBOLD)
-                .color(palette.on_accent)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(6.0)
-        .align_y(Alignment::Center);
+        let label = text("Sign in")
+            .size(13.5)
+            .font(FONT_SEMIBOLD)
+            .color(palette.well)
+            .wrapping(text::Wrapping::None);
 
-        button(content)
-            .padding([7.0, 14.0])
-            .style(accent_button_style(palette))
-            .on_press(UiMessage::OpenSignInModal)
-            .into()
+        container(
+            button(container(label).center_y(Length::Fill))
+                .height(Length::Fixed(36.0))
+                .padding([0.0, 16.0])
+                .style(primary_button_style(palette))
+                .on_press(UiMessage::OpenSignInModal),
+        )
+        .padding(Padding {
+            top: 0.0,
+            right: 2.0,
+            bottom: 0.0,
+            left: 6.0,
+        })
+        .into()
     }
 }
 
 fn slash_keycap_hint<'a>(palette: Palette) -> Element<'a, UiMessage> {
     container(
         text("/")
-            .size(11.0)
-            .font(FONT_MONO_MEDIUM)
+            .size(11.5)
+            .font(FONT_MEDIUM)
             .color(palette.ink3)
             .wrapping(text::Wrapping::None),
     )
-    .padding([2.0, 6.0])
+    .padding([2.0, 7.0])
     .style(move |_| container::Style {
-        background: Some(Background::Color(palette.raise)),
+        background: Some(Background::Color(palette.ink.scale_alpha(0.08))),
         border: Border {
-            color: palette.border_strong,
-            width: 1.0,
-            radius: 5.0.into(),
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 6.0.into(),
         },
         ..container::Style::default()
     })
@@ -521,22 +546,23 @@ fn suggestions_body<'a>(
 
     for suggestion in text_completions {
         let label = ellipsize_chars(suggestion.text.trim(), SUGGESTION_TITLE_MAX_CHARS);
+        let glyph = container(icons::search(16.0, palette.ink3)).center_x(Length::Fixed(40.0));
         let row_btn = button(
             row![
-                icons::search(14.0, palette.ink3),
+                glyph,
                 text(label)
-                    .size(13.5)
+                    .size(14.0)
                     .font(FONT_MEDIUM)
                     .color(palette.ink)
                     .shaping(text::Shaping::Auto)
                     .wrapping(text::Wrapping::None),
             ]
-            .spacing(10.0)
+            .spacing(12.0)
             .align_y(Alignment::Center)
             .width(Length::Fill),
         )
         .width(Length::Fill)
-        .padding([8.0, 10.0])
+        .padding([9.0, 10.0])
         .style(dropdown_row_button_style(palette))
         .on_press(UiMessage::SearchPickSuggestion(suggestion.text.clone()));
 
@@ -556,7 +582,7 @@ fn suggestions_body<'a>(
         rows.push(
             container(
                 text("Top matches")
-                    .size(11.0)
+                    .size(11.5)
                     .font(FONT_SEMIBOLD)
                     .color(palette.ink3)
                     .wrapping(text::Wrapping::None),
@@ -565,7 +591,7 @@ fn suggestions_body<'a>(
                 top: 4.0,
                 right: 10.0,
                 bottom: 4.0,
-                left: 10.0,
+                left: 12.0,
             })
             .width(Length::Fill)
             .into(),
@@ -578,22 +604,23 @@ fn suggestions_body<'a>(
 
     if rows.is_empty() && !trimmed_input.is_empty() {
         let query_label = ellipsize_chars(trimmed_input, SUGGESTION_TITLE_MAX_CHARS);
+        let glyph = container(icons::search(16.0, palette.accent)).center_x(Length::Fixed(40.0));
         let submit_row = button(
             row![
-                icons::search(14.0, palette.accent),
+                glyph,
                 text(format!("Search for \"{query_label}\""))
-                    .size(13.5)
+                    .size(14.0)
                     .font(FONT_MEDIUM)
                     .color(palette.ink)
                     .shaping(text::Shaping::Auto)
                     .wrapping(text::Wrapping::None),
             ]
-            .spacing(10.0)
+            .spacing(12.0)
             .align_y(Alignment::Center)
             .width(Length::Fill),
         )
         .width(Length::Fill)
-        .padding([8.0, 10.0])
+        .padding([9.0, 10.0])
         .style(dropdown_row_button_style(palette))
         .on_press(UiMessage::SearchSubmit);
 
@@ -624,8 +651,8 @@ fn suggestions_body<'a>(
             }
         } else if state.search.loading_suggestions {
             rows.push(
-                container(text("Loading suggestions…").size(12.0).color(palette.ink3))
-                    .padding([6.0, 10.0])
+                container(text("Loading suggestions…").size(12.5).color(palette.ink3))
+                    .padding([6.0, 12.0])
                     .width(Length::Fill)
                     .into(),
             );
@@ -636,27 +663,28 @@ fn suggestions_body<'a>(
 }
 
 fn history_row<'a>(raw_entry: &str, trimmed: &str, palette: Palette) -> Element<'a, UiMessage> {
+    let glyph = container(icons::clock(16.0, palette.ink3)).center_x(Length::Fixed(40.0));
     let pick_btn = button(
         row![
-            icons::clock(14.0, palette.ink3),
+            glyph,
             text(ellipsize_chars(trimmed, HISTORY_LABEL_MAX_CHARS))
-                .size(13.5)
+                .size(14.0)
                 .font(FONT_MEDIUM)
                 .color(palette.ink)
                 .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::None),
         ]
-        .spacing(10.0)
+        .spacing(12.0)
         .align_y(Alignment::Center)
         .width(Length::Fill),
     )
     .width(Length::Fill)
-    .padding([8.0, 10.0])
+    .padding([9.0, 10.0])
     .style(dropdown_row_button_style(palette))
     .on_press(UiMessage::SearchPickSuggestion(raw_entry.to_owned()));
 
     let remove_btn = icon_button(
-        icons::close(13.0, palette.ink3).into(),
+        icons::close(12.0, palette.ink3).into(),
         26.0,
         false,
         palette,
@@ -676,8 +704,8 @@ fn rich_suggestion_row<'a>(
     palette: Palette,
 ) -> Element<'a, UiMessage> {
     let is_artist = item.kind == ItemKind::Artist;
-    let thumb_url = best_thumbnail(&item.thumbs, 72);
-    let art = cover(thumb_url, 36.0, 6.0, is_artist, &state.images, palette);
+    let thumb_url = best_thumbnail(&item.thumbs, 80);
+    let art = cover(thumb_url, 40.0, 8.0, is_artist, &state.images, palette);
 
     let title_color = if item.unavailable {
         palette.ink3
@@ -689,7 +717,7 @@ fn rich_suggestion_row<'a>(
 
     let mut meta = column![
         text(title_text)
-            .size(13.5)
+            .size(14.0)
             .font(FONT_SEMIBOLD)
             .color(title_color)
             .shaping(text::Shaping::Auto)
@@ -701,7 +729,7 @@ fn rich_suggestion_row<'a>(
     if !subtitle.is_empty() {
         meta = meta.push(
             text(ellipsize_chars(&subtitle, SUGGESTION_SUBTITLE_MAX_CHARS))
-                .size(12.0)
+                .size(13.0)
                 .color(palette.ink2)
                 .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::None),
@@ -709,19 +737,19 @@ fn rich_suggestion_row<'a>(
     }
 
     let trailing: Element<'a, UiMessage> = if item.kind.is_playable_track() {
-        icons::play(12.0, palette.ink3).into()
+        icons::play(13.0, palette.ink3).into()
     } else {
         icons::chevron_right(14.0, palette.ink3).into()
     };
 
     button(
         row![art, meta, trailing]
-            .spacing(10.0)
+            .spacing(12.0)
             .align_y(Alignment::Center)
             .width(Length::Fill),
     )
     .width(Length::Fill)
-    .padding([7.0, 10.0])
+    .padding([6.0, 10.0])
     .style(dropdown_row_button_style(palette))
     .on_press(UiMessage::SearchPickItem(item.clone()))
     .into()
@@ -731,7 +759,7 @@ fn dropdown_scroll_list<'a>(
     rows: Vec<Element<'a, UiMessage>>,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
-    let list = column(rows).spacing(2.0).padding(6.0).width(Length::Fill);
+    let list = column(rows).spacing(2.0).padding(8.0).width(Length::Fill);
 
     container(
         scrollable(list)
@@ -1286,22 +1314,6 @@ impl<'a, M: Clone + 'a> From<SearchFocusTrigger<'a, M>> for Element<'a, M> {
 // Text & Metadata Helpers
 // ---------------------------------------------------------------------------
 
-fn account_display_label(account: &AccountInfo) -> &str {
-    account
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            account
-                .handle
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or("Account")
-}
-
 fn item_kind_label(kind: ItemKind) -> &'static str {
     match kind {
         ItemKind::Song => "Song",
@@ -1386,7 +1398,7 @@ fn ellipsize_chars(raw: &str, max_chars: usize) -> String {
 fn hairline_divider<'a, M: 'a>(palette: Palette) -> Element<'a, M> {
     rule::horizontal(1.0)
         .style(move |_| rule::Style {
-            color: palette.border,
+            color: palette.ink.scale_alpha(0.08),
             radius: 0.0.into(),
             fill_mode: rule::FillMode::Full,
             snap: true,
@@ -1406,43 +1418,58 @@ fn thin_scrollbar() -> scrollable::Direction {
 fn top_bar_container_style(p: Palette) -> container::Style {
     container::Style {
         text_color: Some(p.ink),
-        background: Some(Background::Color(p.glass)),
+        background: None,
         ..container::Style::default()
     }
 }
 
+fn home_button_style(p: Palette, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let border = Border {
+        color: Color::TRANSPARENT,
+        width: 0.0,
+        radius: 999.0.into(),
+    };
+    let rest_color = if active { p.ink } else { p.ink2 };
+
+    move |_theme, status| match status {
+        button::Status::Active => button::Style {
+            background: Some(Background::Color(p.ink.scale_alpha(0.09))),
+            text_color: rest_color,
+            border,
+            ..button::Style::default()
+        },
+        button::Status::Hovered => button::Style {
+            background: Some(Background::Color(p.ink.scale_alpha(0.15))),
+            text_color: p.ink,
+            border,
+            ..button::Style::default()
+        },
+        button::Status::Pressed => button::Style {
+            background: Some(Background::Color(p.ink.scale_alpha(0.18))),
+            text_color: p.ink,
+            border,
+            ..button::Style::default()
+        },
+        button::Status::Disabled => button::Style {
+            background: Some(Background::Color(p.ink.scale_alpha(0.05))),
+            text_color: p.ink3.scale_alpha(0.45),
+            border,
+            ..button::Style::default()
+        },
+    }
+}
+
 fn search_pill_style(p: Palette, focused: bool) -> container::Style {
-    if focused {
-        container::Style {
-            text_color: Some(p.ink),
-            background: Some(Background::Color(if p.dark { p.raise } else { p.surface })),
-            border: Border {
-                color: p.accent.scale_alpha(0.75),
-                width: 1.5,
-                radius: 999.0.into(),
-            },
-            shadow: Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.30 } else { 0.08 }),
-                offset: Vector::new(0.0, 2.0),
-                blur_radius: 12.0,
-            },
-            ..container::Style::default()
-        }
-    } else {
-        container::Style {
-            text_color: Some(p.ink),
-            background: Some(Background::Color(if p.dark {
-                p.surface.scale_alpha(0.84)
-            } else {
-                p.surface.scale_alpha(0.94)
-            })),
-            border: Border {
-                color: p.border,
-                width: 1.0,
-                radius: 999.0.into(),
-            },
-            ..container::Style::default()
-        }
+    let bg_alpha = if focused { 0.13 } else { 0.09 };
+    container::Style {
+        text_color: Some(p.ink),
+        background: Some(Background::Color(p.ink.scale_alpha(bg_alpha))),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: SEARCH_BOX_RADIUS.into(),
+        },
+        ..container::Style::default()
     }
 }
 
@@ -1456,8 +1483,8 @@ fn search_input_style(p: Palette) -> impl Fn(&Theme, text_input::Status) -> text
             width: 0.0,
             radius: 0.0.into(),
         },
-        icon: p.ink3,
-        placeholder: p.ink3,
+        icon: p.ink2,
+        placeholder: p.ink2,
         value: match status {
             text_input::Status::Disabled => p.ink3,
             _ => p.ink,
@@ -1466,218 +1493,43 @@ fn search_input_style(p: Palette) -> impl Fn(&Theme, text_input::Status) -> text
     }
 }
 
-fn status_pill_style(p: Palette, tone: Color) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let active_alpha = if p.dark { 0.16 } else { 0.12 };
-    let hover_alpha = if p.dark { 0.24 } else { 0.18 };
-    let press_alpha = if p.dark { 0.30 } else { 0.24 };
-
-    move |_theme, status| {
-        let base_border = Border {
-            color: tone.scale_alpha(0.38),
-            width: 1.0,
-            radius: 999.0.into(),
-        };
-
-        match status {
-            button::Status::Active => button::Style {
-                background: Some(Background::Color(tone.scale_alpha(active_alpha))),
-                text_color: tone,
-                border: base_border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Color(tone.scale_alpha(hover_alpha))),
-                text_color: tone,
-                border: Border {
-                    color: tone.scale_alpha(0.58),
-                    ..base_border
-                },
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(tone.scale_alpha(press_alpha))),
-                text_color: tone,
-                border: Border {
-                    color: tone.scale_alpha(0.65),
-                    ..base_border
-                },
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: Some(Background::Color(tone.scale_alpha(0.08))),
-                text_color: tone.scale_alpha(0.45),
-                border: Border {
-                    color: tone.scale_alpha(0.20),
-                    ..base_border
-                },
-                ..button::Style::default()
-            },
-        }
-    }
-}
-
-fn command_palette_button_style(
-    p: Palette,
-    active: bool,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme, status| {
-        if active {
-            let base = if p.dark { 0.18 } else { 0.14 };
-            let hover = if p.dark { 0.26 } else { 0.20 };
-            let border = Border {
-                color: p.accent.scale_alpha(0.42),
-                width: 1.0,
-                radius: 999.0.into(),
-            };
-            return match status {
-                button::Status::Hovered | button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(p.accent.scale_alpha(hover))),
-                    text_color: p.accent,
-                    border,
-                    ..button::Style::default()
-                },
-                _ => button::Style {
-                    background: Some(Background::Color(p.accent.scale_alpha(base))),
-                    text_color: p.accent,
-                    border,
-                    ..button::Style::default()
-                },
-            };
-        }
-
-        let base_border = Border {
-            color: p.border,
-            width: 1.0,
-            radius: 999.0.into(),
-        };
-
-        match status {
-            button::Status::Active => button::Style {
-                background: Some(Background::Color(p.surface.scale_alpha(0.78))),
-                text_color: p.ink2,
-                border: base_border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.raise)),
-                text_color: p.ink,
-                border: Border {
-                    color: p.border_strong,
-                    ..base_border
-                },
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.raise2)),
-                text_color: p.ink,
-                border: Border {
-                    color: p.border_strong,
-                    ..base_border
-                },
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: Some(Background::Color(p.surface.scale_alpha(0.45))),
-                text_color: p.ink3,
-                border: Border {
-                    color: p.border.scale_alpha(0.50),
-                    ..base_border
-                },
-                ..button::Style::default()
-            },
-        }
-    }
-}
-
-fn account_pill_style(
-    p: Palette,
-    active: bool,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme, status| {
-        let base_border = Border {
-            color: if active {
-                p.accent.scale_alpha(0.55)
-            } else {
-                p.border
-            },
-            width: 1.0,
-            radius: 999.0.into(),
-        };
-
-        match status {
-            button::Status::Active => button::Style {
-                background: Some(Background::Color(p.raise)),
-                text_color: p.ink,
-                border: base_border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.raise2)),
-                text_color: p.ink,
-                border: Border {
-                    color: if active { p.accent } else { p.border_strong },
-                    ..base_border
-                },
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.surface)),
-                text_color: p.ink,
-                border: Border {
-                    color: p.border_strong,
-                    ..base_border
-                },
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: Some(Background::Color(p.surface.scale_alpha(0.55))),
-                text_color: p.ink3,
-                border: Border {
-                    color: p.border.scale_alpha(0.50),
-                    ..base_border
-                },
-                ..button::Style::default()
-            },
-        }
-    }
-}
-
 fn dropdown_card_style(p: Palette) -> container::Style {
-    let base = glass_card_style(p, 14.0);
     let shadow = if p.dark {
         Shadow {
             color: Color::from_rgba(0.0, 0.0, 0.0, 0.50),
-            offset: Vector::new(0.0, 12.0),
-            blur_radius: 32.0,
+            offset: Vector::new(0.0, 18.0),
+            blur_radius: 46.0,
         }
     } else {
         Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.16),
-            offset: Vector::new(0.0, 10.0),
-            blur_radius: 26.0,
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.20),
+            offset: Vector::new(0.0, 16.0),
+            blur_radius: 40.0,
         }
     };
 
     container::Style {
+        text_color: Some(p.ink),
+        background: Some(Background::Color(p.raise.scale_alpha(0.97))),
         border: Border {
-            color: p.border_strong,
+            color: p.border,
             width: 1.0,
-            radius: 14.0.into(),
+            radius: SEARCH_DROPDOWN_RADIUS.into(),
         },
         shadow,
-        ..base
+        ..container::Style::default()
     }
 }
 
 fn dropdown_row_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hover_bg = p.ink.scale_alpha(if p.dark { 0.09 } else { 0.06 });
-    let press_bg = p.ink.scale_alpha(if p.dark { 0.15 } else { 0.11 });
+    let hover_bg = p.ink.scale_alpha(if p.dark { 0.13 } else { 0.09 });
+    let press_bg = p.ink.scale_alpha(if p.dark { 0.18 } else { 0.14 });
 
     move |_theme, status| {
         let border = Border {
             color: Color::TRANSPARENT,
             width: 0.0,
-            radius: 9.0.into(),
+            radius: 10.0.into(),
         };
 
         match status {
@@ -1717,7 +1569,7 @@ fn dropdown_row_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> b
 mod tests {
     use super::*;
     use crate::theme::Seed;
-    use ytmusic_core::{Link, Thumbnail, UpdateInfo};
+    use ytmusic_core::{AccountInfo, Link, Thumbnail, UpdateInfo};
 
     fn sample_item(kind: ItemKind, title: &str) -> Item {
         Item {
@@ -1761,30 +1613,36 @@ mod tests {
     #[test]
     fn exported_constants_match_contract() {
         assert_eq!(SEARCH_INPUT_ID, "ytmusic-top-search-input");
-        assert_eq!(TOP_BAR_HEIGHT, 56.0);
+        assert_eq!(TOP_BAR_HEIGHT, 60.0);
     }
 
     #[test]
     fn balanced_slots_center_when_wide_and_never_overlap_when_narrow() {
-        // Wide bar: SearchBox sits at exact horizontal center.
-        let wide = compute_top_bar_slots(1200.0, 104.0, 210.0, 460.0, 12.0);
-        assert_eq!(wide.center_width, 460.0);
-        assert!((wide.center_x - 370.0).abs() < 1e-4);
-        assert!(wide.left_x + 104.0 + 12.0 <= wide.center_x);
+        // Wide bar: center cluster sits at exact horizontal center.
+        let wide = compute_top_bar_slots(1200.0, 80.0, 160.0, CENTER_CLUSTER_MAX_WIDTH, 12.0);
+        assert_eq!(wide.center_width, CENTER_CLUSTER_MAX_WIDTH);
+        assert!((wide.center_x - 320.0).abs() < 1e-4);
+        assert!(wide.left_x + 80.0 + 12.0 <= wide.center_x);
         assert!(wide.center_x + wide.center_width + 12.0 <= wide.right_x);
 
         // Tight bar with both Offline + Update pills visible: shrinks smoothly, zero overlap.
-        let narrow = compute_top_bar_slots(720.0, 104.0, 320.0, 460.0, 12.0);
-        assert!(narrow.center_width > 0.0 && narrow.center_width < 460.0);
-        assert!(narrow.left_x + 104.0 + 12.0 <= narrow.center_x + 1e-4);
+        let narrow = compute_top_bar_slots(720.0, 80.0, 290.0, CENTER_CLUSTER_MAX_WIDTH, 12.0);
+        assert!(narrow.center_width > 0.0 && narrow.center_width < CENTER_CLUSTER_MAX_WIDTH);
+        assert!(narrow.left_x + 80.0 + 12.0 <= narrow.center_x + 1e-4);
         assert!(narrow.center_x + narrow.center_width + 12.0 <= narrow.right_x + 1e-4);
 
         // Pathological tiny & non-finite dimensions never panic or produce NaN.
-        let tiny = compute_top_bar_slots(180.0, 104.0, 140.0, 460.0, 12.0);
+        let tiny = compute_top_bar_slots(180.0, 80.0, 140.0, CENTER_CLUSTER_MAX_WIDTH, 12.0);
         assert!(tiny.center_width >= 0.0);
         assert!(tiny.center_x.is_finite());
 
-        let nan = compute_top_bar_slots(f32::NAN, f32::INFINITY, -5.0, 460.0, 12.0);
+        let nan = compute_top_bar_slots(
+            f32::NAN,
+            f32::INFINITY,
+            -5.0,
+            CENTER_CLUSTER_MAX_WIDTH,
+            12.0,
+        );
         assert_eq!(nan.center_width, 0.0);
         assert_eq!(nan.center_x, 0.0);
     }
@@ -1813,28 +1671,7 @@ mod tests {
     }
 
     #[test]
-    fn helpers_format_account_labels_ellipses_and_subtitles() {
-        let empty = AccountInfo::default();
-        assert_eq!(account_display_label(&empty), "Account");
-
-        let handle_only = AccountInfo {
-            signed_in: true,
-            name: Some("   ".to_owned()),
-            handle: Some("@listener".to_owned()),
-            avatar: None,
-            premium: false,
-        };
-        assert_eq!(account_display_label(&handle_only), "@listener");
-
-        let named = AccountInfo {
-            signed_in: true,
-            name: Some("Alex Rivera".to_owned()),
-            handle: Some("@alex".to_owned()),
-            avatar: None,
-            premium: true,
-        };
-        assert_eq!(account_display_label(&named), "Alex Rivera");
-
+    fn helpers_format_ellipses_and_subtitles() {
         assert_eq!(ellipsize_chars("Short", 10), "Short");
         assert_eq!(ellipsize_chars("音楽コレクション", 5), "音楽コレ…");
 
@@ -1853,7 +1690,7 @@ mod tests {
                 can_go_back: true,
                 can_go_forward: false,
                 page_loading: dark,
-                command_palette_open: !dark,
+                miniplayer_open: !dark,
                 ..UiState::default()
             };
             state.config.downloads.offline_mode = true;
@@ -1864,10 +1701,16 @@ mod tests {
                 url: "https://example.invalid/release".to_owned(),
             });
 
-            // Signed-out unfocused state
+            // Signed-out unfocused state on Home
             let _ = top_bar(&state);
 
-            // Signed-in focused state with recent searches
+            // Settings active state
+            state.route = Route::Settings {
+                tab: SettingsTab::General,
+            };
+            let _ = top_bar(&state);
+
+            // Signed-in focused state with recent searches (fallback avatar & cached avatar)
             state.account = AccountInfo {
                 signed_in: true,
                 name: Some("Very Long Listener Display Name".to_owned()),
@@ -1880,6 +1723,12 @@ mod tests {
 
             let _ = top_bar(&state);
             assert!(search_dropdown(&state).is_some());
+
+            state.images.insert(
+                "https://example.invalid/avatar.png".to_owned(),
+                iced::widget::image::Handle::from_rgba(2, 2, vec![255_u8; 16]),
+            );
+            let _ = top_bar(&state);
 
             // Non-empty query with text completions + rich item suggestions
             state.search.input = "daft".to_owned();

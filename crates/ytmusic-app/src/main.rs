@@ -8,6 +8,12 @@ use lucide_icons::LUCIDE_FONT_BYTES;
 use std::path::PathBuf;
 use tracing_subscriber::EnvFilter;
 
+const MONA_SANS_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/MonaSans-Regular.ttf");
+const MONA_SANS_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/MonaSans-Medium.ttf");
+const MONA_SANS_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/MonaSans-SemiBold.ttf");
+const MONA_SANS_BOLD: &[u8] = include_bytes!("../../../assets/fonts/MonaSans-Bold.ttf");
+const MONA_SANS_EXTRABOLD: &[u8] = include_bytes!("../../../assets/fonts/MonaSans-ExtraBold.ttf");
+
 fn init_logging() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         EnvFilter::new(
@@ -87,6 +93,12 @@ fn main() -> iced::Result {
     .title(YtMusicApp::title)
     .subscription(YtMusicApp::subscription)
     .theme(YtMusicApp::theme)
+    .default_font(iced::Font::with_name("Mona Sans"))
+    .font(MONA_SANS_REGULAR)
+    .font(MONA_SANS_MEDIUM)
+    .font(MONA_SANS_SEMIBOLD)
+    .font(MONA_SANS_BOLD)
+    .font(MONA_SANS_EXTRABOLD)
     .font(LUCIDE_FONT_BYTES)
     .antialiasing(true)
     .run()

@@ -2,7 +2,7 @@ use crate::overlays::{lyric_card, sound_panel};
 use crate::shaders::{GlowShader, color_to_f32, glow_widget};
 use crate::shell::{player_dock, side_panel, sidebar, top_bar};
 use crate::state::{UiMessage, UiState};
-use crate::theme::subtle_scrollable_style;
+use crate::theme::{self, subtle_scrollable_style};
 use crate::views::{
     artist, collection, downloads, home_browse, library, listening, search, settings, stage,
 };
@@ -11,8 +11,9 @@ use crate::widgets::overlays::{
     MenuEntry, ModalCallbacks, PaletteCommand, command_palette_overlay, context_menu_overlay,
     modal_dialog_overlay, shortcut_sheet_overlay,
 };
-use iced::widget::{column, container, row, scrollable, stack};
-use iced::{Element, Length, Padding};
+use iced::alignment::Vertical;
+use iced::widget::{column, container, opaque, row, scrollable, stack};
+use iced::{Background, Element, Length, Padding};
 use ytmusic_core::{
     AppearanceScheme, ItemKind, LibraryTab, LikeStatus, PanelTab, Route, SettingsTab,
     kind_of_browse,
@@ -30,11 +31,12 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         0.0
     };
 
-    // Base layer: Stage fullscreen OR standard main window shell
+    // Base layer: Stage fullscreen OR floating 3-pane glass shell + detached PlayerDock
     let base: Element<'a, UiMessage> = if state.stage.open {
         stage::stage_view(state)
     } else {
-        let backdrop = glow_widget(GlowShader {
+        // Layer 0: Full-window ambient artwork wash over the deep well canvas
+        let backdrop = container(glow_widget::<UiMessage>(GlowShader {
             well: color_to_f32(p.well),
             colors: [
                 color_to_f32(p.glow[0]),
@@ -44,40 +46,87 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             intensity: glow_intensity,
             dark: p.dark,
             time: state.anim_time,
+        }))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.well)),
+            ..container::Style::default()
         });
 
-        let main_content = scrollable(
+        // Layer 1: Unified 60px TopBar over 3 floating 16px-rounded glass panes
+        let main_scrollable = scrollable(
             container(active_route_view(state))
                 .width(Length::Fill)
                 .padding(Padding {
-                    top: 20.0,
-                    right: 28.0,
-                    bottom: 40.0,
-                    left: 28.0,
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 136.0,
+                    left: 0.0,
                 }),
         )
         .id(MAIN_SCROLLABLE_ID)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new()
+                .width(6.0)
+                .scroller_width(6.0)
+                .margin(2.0),
+        ))
         .style(subtle_scrollable_style(p))
         .width(Length::Fill)
         .height(Length::Fill);
 
-        let center_column = column![top_bar::top_bar(state), main_content]
-            .width(Length::Fill)
-            .height(Length::Fill);
+        let left_pane = container(sidebar::sidebar(state))
+            .height(Length::Fill)
+            .style(move |_| theme::pane_style(p, 0.72))
+            .clip(true);
 
-        let mut workspace = row![sidebar::sidebar(state), center_column]
+        let center_pane = container(main_scrollable)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| theme::pane_style(p, 0.84))
+            .clip(true);
+
+        let mut middle = row![left_pane, center_pane]
+            .spacing(10.0)
             .width(Length::Fill)
             .height(Length::Fill);
 
         if state.config.appearance.panel_open && state.viewport_w >= 880.0 {
-            workspace = workspace.push(side_panel::side_panel(state));
+            let right_pane = container(side_panel::side_panel(state))
+                .height(Length::Fill)
+                .style(move |_| theme::pane_style(p, 0.72))
+                .clip(true);
+            middle = middle.push(right_pane);
         }
 
-        let shell = column![workspace, player_dock::player_dock(state)]
+        let shell = column![top_bar::top_bar(state), middle]
+            .spacing(0.0)
+            .padding(Padding {
+                top: 0.0,
+                right: 10.0,
+                bottom: 10.0,
+                left: 10.0,
+            })
             .width(Length::Fill)
             .height(Length::Fill);
 
-        stack![backdrop, shell].into()
+        // Layer 2: Detached floating PlayerDock pill anchored above the 3 glass panes
+        let floating_dock = container(opaque(player_dock::player_dock(state)))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Vertical::Bottom)
+            .padding(Padding {
+                top: 0.0,
+                right: 20.0,
+                bottom: 20.0,
+                left: 20.0,
+            });
+
+        stack![backdrop, shell, floating_dock]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     };
 
     let mut layers: Vec<Element<'a, UiMessage>> = vec![base];
@@ -728,5 +777,55 @@ fn cmd(
         detail,
         shortcut: shortcut.map(ToString::to_string),
         action,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{Palette, Seed};
+
+    #[test]
+    fn main_window_view_builds_floating_glass_shell_in_dark_and_light() {
+        assert_eq!(MAIN_SCROLLABLE_ID, "ytmusic-main-content-scroll");
+
+        for dark in [true, false] {
+            let mut state = UiState {
+                palette: Palette::build(Seed::DEFAULT, dark),
+                viewport_w: 1380.0,
+                viewport_h: 880.0,
+                ..UiState::default()
+            };
+
+            // 2-pane shell (side panel closed) + detached dock
+            state.config.appearance.panel_open = false;
+            let _ = main_window_view(&state);
+
+            // 3-pane shell (side panel open at wide viewport) + detached dock
+            state.config.appearance.panel_open = true;
+            let _ = main_window_view(&state);
+
+            // Narrow viewport hides right pane cleanly
+            state.viewport_w = 800.0;
+            let _ = main_window_view(&state);
+
+            // Fullscreen Stage view
+            state.stage.open = true;
+            let _ = main_window_view(&state);
+        }
+    }
+
+    #[test]
+    fn filtered_palette_commands_filters_and_caps_results() {
+        let mut state = UiState::default();
+        let (all, total_all) = filtered_palette_commands(&state);
+        assert!(!all.is_empty());
+        assert!(all.len() <= 24);
+        assert!(total_all >= all.len());
+
+        state.command_palette_query = "settings".to_owned();
+        let (matched, total_matched) = filtered_palette_commands(&state);
+        assert_eq!(matched.len(), total_matched);
+        assert!(matched.iter().any(|c| c.id == "nav.settings"));
     }
 }

@@ -1,16 +1,17 @@
-//! Clean-room browsing cards, quick-pick tiles, search feature heroes, mood pills,
-//! shelves, grids, section headers, and collection detail headers for `ytmusic-ui`.
+//! Clean-room browsing cards, quick-pick tiles, editorial feature heroes, mood
+//! tiles, shelves, grids, section headers, and open collection headers for
+//! `ytmusic-ui`.
 
 use std::borrow::Cow;
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, Stack, button, column, container, hover, mouse_area, row, scrollable, space,
-    stack, text,
+    Column, Row, Stack, button, column, container, hover, image, mouse_area, row, scrollable,
+    space, stack, text,
 };
 use iced::{
-    Background, Border, Color, Element, Font, Gradient, Length, Padding, Radians, Shadow, Theme,
-    Vector, border, font, gradient,
+    Background, Border, Color, ContentFit, Element, Font, Gradient, Length, Padding, Radians,
+    Shadow, Theme, Vector, border, font, gradient,
 };
 use ytmusic_core::{
     CollectionDownloadProgress, CollectionDownloadState, Item, ItemKind, best_thumbnail,
@@ -18,9 +19,9 @@ use ytmusic_core::{
 
 use crate::icons;
 use crate::image_cache::ImageCache;
-use crate::theme::{self, Palette, oklch_to_color};
-use crate::widgets::controls::{icon_button, play_disc_button};
-use crate::widgets::media::{cover, cover_rect, fit_title};
+use crate::theme::{Palette, oklch_to_color};
+use crate::widgets::controls::play_disc_button;
+use crate::widgets::media::fit_title;
 
 const FONT_MEDIUM: Font = Font {
     weight: font::Weight::Medium,
@@ -37,6 +38,12 @@ const FONT_BOLD: Font = Font {
     ..Font::DEFAULT
 };
 
+/// Always-dark hero base surface (`#1b1718`) for editorial feature cards.
+const FEATURE_BASE: Color = Color::from_rgba(27.0 / 255.0, 23.0 / 255.0, 24.0 / 255.0, 1.0);
+
+/// Deep bottom-right readability anchor (`#120f10`) for feature card washes.
+const FEATURE_DEEP: Color = Color::from_rgba(18.0 / 255.0, 15.0 / 255.0, 16.0 / 255.0, 1.0);
+
 /// Interactive callbacks bound to a browsing [`card`].
 #[derive(Clone)]
 pub struct CardActions<M> {
@@ -45,9 +52,11 @@ pub struct CardActions<M> {
     pub on_menu: Option<M>,
 }
 
-/// Fixed-width browsing card with square artwork (circular for artists),
-/// subtle hover surface fill, strictly single-line non-reflowing title and
-/// subtitle, optional download badge, and a bottom-right artwork play overlay.
+/// Borderless fixed-width browsing card with square artwork (`8px` radius,
+/// circular for artists) cast with a soft sleeve drop shadow, transparent rest
+/// state with soft translucent hover wash, stationary single-line title and
+/// subtitle, and a `44px` accent play disc revealed only on hover or while
+/// actively playing.
 #[allow(clippy::too_many_arguments)]
 pub fn card<'a, M: Clone + 'a>(
     item: &'a Item,
@@ -59,7 +68,7 @@ pub fn card<'a, M: Clone + 'a>(
     palette: Palette,
     actions: CardActions<M>,
 ) -> Element<'a, M> {
-    const CARD_PAD: f32 = 8.0;
+    const CARD_PAD: f32 = 10.0;
 
     let card_width = if width.is_finite() {
         width.max(96.0)
@@ -68,10 +77,32 @@ pub fn card<'a, M: Clone + 'a>(
     };
     let art_size = (card_width - CARD_PAD * 2.0).max(64.0);
     let is_artist = item.kind == ItemKind::Artist;
+    let art_radius = if is_artist { art_size * 0.5 } else { 8.0 };
     let thumb_url = best_thumbnail(&item.thumbs, (art_size.ceil() as u32).max(200));
-    let play_diameter = (art_size * 0.24).clamp(34.0, 44.0).round();
+    let play_diameter = 44.0_f32.min((art_size * 0.34).round()).max(32.0);
+    let play_inset = if is_artist { 4.0 } else { 8.0 };
 
-    let artwork = cover(thumb_url, art_size, 10.0, is_artist, images, palette);
+    let artwork = container(borderless_cover(
+        thumb_url,
+        art_size,
+        art_size,
+        border::radius(art_radius),
+        is_artist,
+        images,
+        palette,
+    ))
+    .width(Length::Fixed(art_size))
+    .height(Length::Fixed(art_size))
+    .style(move |_theme| container::Style {
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: art_radius.into(),
+        },
+        shadow: sleeve_shadow(palette.dark),
+        ..container::Style::default()
+    });
+
     let mut art_layers: Stack<'a, M> = stack![artwork];
 
     if is_downloaded {
@@ -82,23 +113,6 @@ pub fn card<'a, M: Clone + 'a>(
                 .align_x(Horizontal::Left)
                 .align_y(Vertical::Bottom)
                 .padding(8.0),
-        );
-    }
-
-    let show_persistent_play = is_current && actions.on_play.is_some();
-    if show_persistent_play && let Some(play_msg) = actions.on_play.clone() {
-        art_layers = art_layers.push(
-            container(play_disc_button(
-                is_playing,
-                play_diameter,
-                palette,
-                (!item.unavailable).then_some(play_msg),
-            ))
-            .width(Length::Fixed(art_size))
-            .height(Length::Fixed(art_size))
-            .align_x(Horizontal::Right)
-            .align_y(Vertical::Bottom)
-            .padding(8.0),
         );
     }
 
@@ -120,18 +134,18 @@ pub fn card<'a, M: Clone + 'a>(
         Horizontal::Left
     };
 
-    let title_label = ellipsize_for_width(&item.title, art_size, 14.0);
+    let title_label = ellipsize_for_width(&item.title, art_size, 14.5);
     let title_row = container(
         text(title_label)
-            .size(14.0)
+            .size(14.5)
             .font(FONT_SEMIBOLD)
-            .line_height(1.25)
+            .line_height(1.28)
             .color(title_color)
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::None),
     )
     .width(Length::Fixed(art_size))
-    .height(Length::Fixed(20.0))
+    .height(Length::Fixed(21.0))
     .align_x(text_align)
     .align_y(Vertical::Center)
     .clip(true);
@@ -147,10 +161,10 @@ pub fn card<'a, M: Clone + 'a>(
     } else {
         art_size
     };
-    let subtitle_label = ellipsize_for_width(&subtitle_raw, sub_budget, 12.0).into_owned();
+    let subtitle_label = ellipsize_for_width(&subtitle_raw, sub_budget, 13.0).into_owned();
     let subtitle_text = text(subtitle_label)
-        .size(12.0)
-        .line_height(1.25)
+        .size(13.0)
+        .line_height(1.28)
         .color(sub_color)
         .shaping(text::Shaping::Auto)
         .wrapping(text::Wrapping::None);
@@ -166,7 +180,7 @@ pub fn card<'a, M: Clone + 'a>(
 
     let subtitle_row = container(subtitle_content)
         .width(Length::Fixed(art_size))
-        .height(Length::Fixed(18.0))
+        .height(Length::Fixed(19.0))
         .align_x(text_align)
         .align_y(Vertical::Center)
         .clip(true);
@@ -177,7 +191,7 @@ pub fn card<'a, M: Clone + 'a>(
             .spacing(2.0)
             .width(Length::Fixed(art_size)),
     ]
-    .spacing(9.0)
+    .spacing(10.0)
     .width(Length::Fixed(art_size));
 
     let card_button = button(card_body)
@@ -188,11 +202,41 @@ pub fn card<'a, M: Clone + 'a>(
             bottom: CARD_PAD + 2.0,
             left: CARD_PAD,
         })
-        .style(card_surface_style(palette, is_current))
+        .style(card_surface_style(palette))
         .on_press(actions.on_open);
 
+    let show_persistent_play = is_current && actions.on_play.is_some();
     let show_hover_play = !is_current && actions.on_play.is_some();
     let show_hover_menu = actions.on_menu.is_some();
+
+    let base_card: Element<'a, M> =
+        if show_persistent_play && let Some(play_msg) = actions.on_play.clone() {
+            let persistent_play = container(
+                container(play_disc_button(
+                    is_playing,
+                    play_diameter,
+                    palette,
+                    (!item.unavailable).then_some(play_msg),
+                ))
+                .width(Length::Fixed(art_size))
+                .height(Length::Fixed(art_size))
+                .align_x(Horizontal::Right)
+                .align_y(Vertical::Bottom)
+                .padding(play_inset),
+            )
+            .width(Length::Fixed(card_width))
+            .height(Length::Fixed(CARD_PAD + art_size))
+            .padding(Padding {
+                top: CARD_PAD,
+                right: CARD_PAD,
+                bottom: 0.0,
+                left: CARD_PAD,
+            });
+
+            stack![card_button, persistent_play].into()
+        } else {
+            card_button.into()
+        };
 
     let interactive_card: Element<'a, M> = if show_hover_play || show_hover_menu {
         let mut overlay_layers: Stack<'a, M> = stack![
@@ -224,7 +268,7 @@ pub fn card<'a, M: Clone + 'a>(
                 .height(Length::Fixed(art_size))
                 .align_x(Horizontal::Right)
                 .align_y(Vertical::Bottom)
-                .padding(8.0),
+                .padding(play_inset),
             );
         }
 
@@ -242,9 +286,9 @@ pub fn card<'a, M: Clone + 'a>(
             left: CARD_PAD,
         });
 
-        hover(card_button, overlay)
+        hover(base_card, overlay)
     } else {
-        card_button.into()
+        base_card
     };
 
     if let Some(menu_msg) = actions.on_menu {
@@ -254,10 +298,12 @@ pub fn card<'a, M: Clone + 'a>(
     }
 }
 
-/// Compact horizontal Quick Picks / Jump Back In tile (56px tall, 48px artwork).
+/// Borderless compact horizontal Quick Picks / Jump Back In tile (`60px` tall,
+/// `10px` radius, flush-left square artwork).
 ///
-/// Title and subtitle remain strictly stationary across idle, hovered, and active
-/// playback states with fixed-width left artwork and right action slots.
+/// The `36px` accent play disc is hidden at rest (revealed on hover or while
+/// `is_current`), the overflow menu button is hover-only, and titles remain
+/// strictly stationary across hover states.
 pub fn quick_tile<'a, M: Clone + 'a>(
     item: &'a Item,
     is_current: bool,
@@ -267,11 +313,24 @@ pub fn quick_tile<'a, M: Clone + 'a>(
     on_play: M,
     on_menu: M,
 ) -> Element<'a, M> {
+    const TILE_HEIGHT: f32 = 60.0;
+    const TILE_RADIUS: f32 = 10.0;
+    const PLAY_DIAMETER: f32 = 36.0;
+    const ACTION_RIGHT_PAD: f32 = 10.0;
+    const ACTION_GAP: f32 = 6.0;
+
     let thumb_url = best_thumbnail(&item.thumbs, 120);
-    let artwork = cover(
+    let art_radius = border::Radius {
+        top_left: TILE_RADIUS,
+        top_right: 0.0,
+        bottom_right: 0.0,
+        bottom_left: TILE_RADIUS,
+    };
+    let artwork = borderless_cover(
         thumb_url,
-        48.0,
-        6.0,
+        TILE_HEIGHT,
+        TILE_HEIGHT,
+        art_radius,
         item.kind == ItemKind::Artist,
         images,
         palette,
@@ -287,7 +346,7 @@ pub fn quick_tile<'a, M: Clone + 'a>(
 
     let title_row = container(
         text(item.title.as_str())
-            .size(13.5)
+            .size(14.5)
             .font(FONT_SEMIBOLD)
             .line_height(1.2)
             .color(title_color)
@@ -295,7 +354,7 @@ pub fn quick_tile<'a, M: Clone + 'a>(
             .wrapping(text::Wrapping::None),
     )
     .width(Length::Fill)
-    .height(Length::Fixed(19.0))
+    .height(Length::Fixed(20.0))
     .align_y(Vertical::Center)
     .clip(true);
 
@@ -306,7 +365,7 @@ pub fn quick_tile<'a, M: Clone + 'a>(
         palette.ink2
     };
     let subtitle_text = text(subtitle_raw)
-        .size(12.0)
+        .size(12.5)
         .line_height(1.2)
         .color(subtitle_color)
         .shaping(text::Shaping::Auto)
@@ -323,7 +382,7 @@ pub fn quick_tile<'a, M: Clone + 'a>(
 
     let subtitle_row = container(subtitle_content)
         .width(Length::Fill)
-        .height(Length::Fixed(17.0))
+        .height(Length::Fixed(18.0))
         .align_y(Vertical::Center)
         .clip(true);
 
@@ -331,45 +390,100 @@ pub fn quick_tile<'a, M: Clone + 'a>(
         .spacing(2.0)
         .width(Length::Fill);
 
-    let play_btn = play_disc_button(
-        is_current && is_playing,
-        30.0,
-        palette,
-        (!item.unavailable).then_some(on_play.clone()),
-    );
-
-    let menu_btn = icon_button(
-        icons::more(15.0, palette.ink2).into(),
-        28.0,
-        false,
-        palette,
-        Some(on_menu.clone()),
-    );
-
-    let content = row![artwork, meta_col, play_btn, menu_btn]
-        .spacing(10.0)
+    let content = row![artwork, meta_col]
+        .spacing(12.0)
         .align_y(Vertical::Center)
         .width(Length::Fill)
-        .height(Length::Fixed(48.0));
+        .height(Length::Fixed(TILE_HEIGHT));
+
+    let text_right_pad = if is_current {
+        ACTION_RIGHT_PAD + PLAY_DIAMETER + 10.0
+    } else {
+        14.0
+    };
 
     let tile_btn = button(content)
         .width(Length::Fill)
-        .height(Length::Fixed(56.0))
+        .height(Length::Fixed(TILE_HEIGHT))
         .padding(Padding {
-            top: 4.0,
-            right: 8.0,
-            bottom: 4.0,
-            left: 4.0,
+            top: 0.0,
+            right: text_right_pad,
+            bottom: 0.0,
+            left: 0.0,
         })
+        .clip(true)
         .style(quick_tile_style(palette, is_current))
-        .on_press_maybe((!item.unavailable).then_some(on_play));
+        .on_press_maybe((!item.unavailable).then_some(on_play.clone()));
 
-    mouse_area(tile_btn).on_right_press(on_menu).into()
+    let menu_btn = quick_tile_menu_button(palette, on_menu.clone());
+
+    let interactive_tile: Element<'a, M> = if is_current {
+        let persistent_play = container(play_disc_button(
+            is_playing,
+            PLAY_DIAMETER,
+            palette,
+            (!item.unavailable).then_some(on_play),
+        ))
+        .width(Length::Fill)
+        .height(Length::Fixed(TILE_HEIGHT))
+        .align_x(Horizontal::Right)
+        .align_y(Vertical::Center)
+        .padding(Padding {
+            top: 0.0,
+            right: ACTION_RIGHT_PAD,
+            bottom: 0.0,
+            left: 0.0,
+        });
+
+        let base = stack![tile_btn, persistent_play]
+            .width(Length::Fill)
+            .height(Length::Fixed(TILE_HEIGHT));
+
+        let menu_overlay = container(menu_btn)
+            .width(Length::Fill)
+            .height(Length::Fixed(TILE_HEIGHT))
+            .align_x(Horizontal::Right)
+            .align_y(Vertical::Center)
+            .padding(Padding {
+                top: 0.0,
+                right: ACTION_RIGHT_PAD + PLAY_DIAMETER + ACTION_GAP,
+                bottom: 0.0,
+                left: 0.0,
+            });
+
+        hover(base, menu_overlay)
+    } else {
+        let play_btn = play_disc_button(
+            false,
+            PLAY_DIAMETER,
+            palette,
+            (!item.unavailable).then_some(on_play),
+        );
+        let action_overlay = container(
+            row![menu_btn, play_btn]
+                .spacing(ACTION_GAP)
+                .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(TILE_HEIGHT))
+        .align_x(Horizontal::Right)
+        .align_y(Vertical::Center)
+        .padding(Padding {
+            top: 0.0,
+            right: ACTION_RIGHT_PAD,
+            bottom: 0.0,
+            left: 0.0,
+        });
+
+        hover(tile_btn, action_overlay)
+    };
+
+    mouse_area(interactive_tile).on_right_press(on_menu).into()
 }
 
-/// Search Top Result hero card rendered on a forced-dark artwork-tinted surface
-/// (`Palette::forced_dark`) so crisp white typography and the accent play disc
-/// always maintain strong contrast in both Dark and Light modes.
+/// Editorial hero card rendered on an always-dark `#1b1718` surface with a
+/// deep tinted artwork wash, `18px` corners, zero border, and a permanently
+/// visible crisp white `42px` play disc (`#fff` / `#000`).
 #[allow(clippy::too_many_arguments)]
 pub fn feature_card<'a, M: Clone + 'a>(
     item: &'a Item,
@@ -384,40 +498,54 @@ pub fn feature_card<'a, M: Clone + 'a>(
     let dark = Palette::forced_dark(dark_palette.seed);
     let thumb_url = best_thumbnail(&item.thumbs, 320);
 
-    let artwork: Element<'a, M> = if item.kind == ItemKind::Video {
-        cover_rect(thumb_url, 152.0, 86.0, 10.0, images, dark)
+    let is_artist = item.kind == ItemKind::Artist;
+    let (art_w, art_h, art_radius) = if item.kind == ItemKind::Video {
+        (152.0_f32, 86.0_f32, 10.0_f32)
+    } else if is_artist {
+        (104.0_f32, 104.0_f32, 52.0_f32)
     } else {
-        cover(
-            thumb_url,
-            96.0,
-            12.0,
-            item.kind == ItemKind::Artist,
-            images,
-            dark,
-        )
+        (104.0_f32, 104.0_f32, 12.0_f32)
     };
 
-    let artwork_frame = container(artwork).style(move |_theme| container::Style {
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.36),
-            offset: Vector::new(0.0, 6.0),
-            blur_radius: 18.0,
-        },
-        ..container::Style::default()
-    });
+    let artwork = borderless_cover(
+        thumb_url,
+        art_w,
+        art_h,
+        border::radius(art_radius),
+        is_artist,
+        images,
+        dark,
+    );
+
+    let artwork_frame = container(artwork)
+        .width(Length::Fixed(art_w))
+        .height(Length::Fixed(art_h))
+        .style(move |_theme| container::Style {
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: art_radius.into(),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.42),
+                offset: Vector::new(0.0, 8.0),
+                blur_radius: 22.0,
+            },
+            ..container::Style::default()
+        });
 
     let kind_badge = container(
         text(item_kind_label(item.kind).to_uppercase())
             .size(10.5)
             .font(FONT_BOLD)
-            .color(dark.accent),
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.90)),
     )
     .padding(Padding::from([3.0_f32, 9.0_f32]))
-    .style(move |_theme| container::Style {
-        background: Some(Background::Color(dark.accent.scale_alpha(0.16))),
+    .style(|_theme| container::Style {
+        background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.14))),
         border: Border {
-            color: dark.accent.scale_alpha(0.32),
-            width: 1.0,
+            color: Color::TRANSPARENT,
+            width: 0.0,
             radius: 999.0.into(),
         },
         ..container::Style::default()
@@ -432,11 +560,11 @@ pub fn feature_card<'a, M: Clone + 'a>(
     }
 
     let title_color = if item.unavailable {
-        dark.ink3
+        Color::from_rgba(1.0, 1.0, 1.0, 0.48)
     } else if is_current {
         dark.accent
     } else {
-        dark.ink
+        Color::WHITE
     };
 
     let title_row = container(
@@ -458,8 +586,8 @@ pub fn feature_card<'a, M: Clone + 'a>(
         text(subtitle)
             .size(13.5)
             .font(FONT_MEDIUM)
-            .line_height(1.25)
-            .color(dark.ink2)
+            .line_height(1.28)
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.78))
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::None),
     )
@@ -474,20 +602,13 @@ pub fn feature_card<'a, M: Clone + 'a>(
 
     let mut actions_row = Row::new().spacing(10.0).align_y(Vertical::Center);
     if let Some(play_msg) = on_play {
-        actions_row = actions_row.push(play_disc_button(
+        actions_row = actions_row.push(white_play_disc_button(
             is_current && is_playing,
-            46.0,
-            dark,
+            42.0,
             (!item.unavailable).then_some(play_msg),
         ));
     }
-    actions_row = actions_row.push(icon_button(
-        icons::more(18.0, dark.ink2).into(),
-        36.0,
-        false,
-        dark,
-        Some(on_menu.clone()),
-    ));
+    actions_row = actions_row.push(feature_menu_button(on_menu.clone()));
 
     let body = row![artwork_frame, meta_col, actions_row]
         .spacing(18.0)
@@ -497,20 +618,25 @@ pub fn feature_card<'a, M: Clone + 'a>(
     let card_btn = button(body)
         .width(Length::Fill)
         .padding(Padding::from([18.0_f32, 20.0_f32]))
-        .style(feature_card_style(dark, is_current))
+        .clip(true)
+        .style(feature_card_style(dark))
         .on_press(on_open);
 
     mouse_area(card_btn).on_right_press(on_menu).into()
 }
 
-/// Compact Moods & Genres rounded pill tile with a crisp 4px left OKLCH accent
-/// bar derived deterministically from `accent_index`.
+/// Borderless Moods & Genres tile with a translucent tinted surface
+/// (`palette.ink @ 0.08` -> `0.15` hover), a crisp `4px` left OKLCH accent bar,
+/// and a bold `14px` title.
 pub fn mood_tile<'a, M: Clone + 'a>(
     item: &'a Item,
     accent_index: usize,
     palette: Palette,
     on_open: M,
 ) -> Element<'a, M> {
+    const MOOD_HEIGHT: f32 = 52.0;
+    const MOOD_RADIUS: f32 = 10.0;
+
     let accent_color = mood_accent_color(accent_index, palette.dark);
 
     let accent_bar = container(space().width(Length::Fixed(4.0)).height(Length::Fill))
@@ -522,10 +648,10 @@ pub fn mood_tile<'a, M: Clone + 'a>(
                 color: Color::TRANSPARENT,
                 width: 0.0,
                 radius: border::Radius {
-                    top_left: 9.0,
+                    top_left: MOOD_RADIUS,
                     top_right: 0.0,
                     bottom_right: 0.0,
-                    bottom_left: 9.0,
+                    bottom_left: MOOD_RADIUS,
                 },
             },
             ..container::Style::default()
@@ -534,7 +660,7 @@ pub fn mood_tile<'a, M: Clone + 'a>(
     let label = container(
         text(item.title.as_str())
             .size(14.0)
-            .font(FONT_SEMIBOLD)
+            .font(FONT_BOLD)
             .line_height(1.25)
             .color(palette.ink)
             .shaping(text::Shaping::Auto)
@@ -544,16 +670,16 @@ pub fn mood_tile<'a, M: Clone + 'a>(
     .align_y(Vertical::Center)
     .padding(Padding {
         top: 0.0,
-        right: 6.0,
+        right: 8.0,
         bottom: 0.0,
-        left: 12.0,
+        left: 14.0,
     })
     .clip(true);
 
     let chevron = container(icons::chevron_right(14.0, palette.ink3))
         .padding(Padding {
             top: 0.0,
-            right: 10.0,
+            right: 12.0,
             bottom: 0.0,
             left: 0.0,
         })
@@ -566,16 +692,17 @@ pub fn mood_tile<'a, M: Clone + 'a>(
 
     button(content)
         .width(Length::Fill)
-        .height(Length::Fixed(50.0))
-        .padding(Padding::from(1.0_f32))
+        .height(Length::Fixed(MOOD_HEIGHT))
+        .padding(Padding::ZERO)
         .clip(true)
-        .style(mood_tile_style(palette, accent_color))
+        .style(mood_tile_style(palette))
         .on_press(on_open)
         .into()
 }
 
-/// Consistent section heading with optional 11px uppercase strapline, 22px bold
-/// title, and optional right-aligned `"More"` ghost button with chevron.
+/// Consistent section heading with an optional `11px` uppercase `palette.ink3`
+/// strapline, bold `22px` `palette.ink` title, and optional right-aligned
+/// borderless `"More"` ghost link.
 pub fn section_header<'a, M: Clone + 'a>(
     strapline: Option<&'a str>,
     title: &'a str,
@@ -583,14 +710,14 @@ pub fn section_header<'a, M: Clone + 'a>(
     on_more: Option<M>,
     palette: Palette,
 ) -> Element<'a, M> {
-    let mut heading_col = Column::new().spacing(2.0).width(Length::Fill);
+    let mut heading_col = Column::new().spacing(3.0).width(Length::Fill);
 
     if let Some(strap) = strapline.map(str::trim).filter(|s| !s.is_empty()) {
         heading_col = heading_col.push(
             text(strap.to_uppercase())
                 .size(11.0)
                 .font(FONT_SEMIBOLD)
-                .line_height(1.2)
+                .line_height(1.25)
                 .color(palette.ink3)
                 .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::None),
@@ -601,7 +728,7 @@ pub fn section_header<'a, M: Clone + 'a>(
         text(title)
             .size(22.0)
             .font(FONT_BOLD)
-            .line_height(1.2)
+            .line_height(1.18)
             .color(palette.ink)
             .shaping(text::Shaping::Auto),
     );
@@ -621,7 +748,7 @@ pub fn section_header<'a, M: Clone + 'a>(
         let more_btn = button(
             row![
                 text(label)
-                    .size(13.0)
+                    .size(13.5)
                     .font(FONT_SEMIBOLD)
                     .shaping(text::Shaping::Auto)
                     .wrapping(text::Wrapping::None),
@@ -630,8 +757,8 @@ pub fn section_header<'a, M: Clone + 'a>(
             .spacing(4.0)
             .align_y(Vertical::Center),
         )
-        .padding(Padding::from([6.0_f32, 10.0_f32]))
-        .style(theme::ghost_button_style(palette))
+        .padding(Padding::from([7.0_f32, 14.0_f32]))
+        .style(section_more_button_style(palette))
         .on_press(msg);
 
         header_row = header_row.push(more_btn);
@@ -656,10 +783,10 @@ pub fn card_shelf<'a, M: 'a>(cards: Vec<Element<'a, M>>, spacing: f32) -> Elemen
         .spacing(gap)
         .align_y(Vertical::Top)
         .padding(Padding {
-            top: 2.0,
-            right: 2.0,
-            bottom: 10.0,
-            left: 2.0,
+            top: 4.0,
+            right: 6.0,
+            bottom: 16.0,
+            left: 4.0,
         });
 
     scrollable(strip)
@@ -772,59 +899,79 @@ impl<M> Default for CollectionHeaderActions<M> {
     }
 }
 
-/// Album, playlist, podcast, or artist detail header with 200x200 rounded
-/// artwork, adaptive [`fit_title`] headline, creator/facts metadata, optional
-/// capped description, and full primary/secondary action bar.
+/// Open, borderless album, playlist, podcast, or artist detail header with
+/// `220×220` rounded (`10px`) cover art and deep sleeve shadow, bold adaptive
+/// [`fit_title`] (`36px..24px`), muted metadata, a single loud `58px` accent
+/// [`play_disc_button`], and borderless translucent action pills.
 pub fn collection_header<'a, M: Clone + 'a>(
     props: CollectionHeaderProps<'a>,
     images: &'a ImageCache,
     palette: Palette,
     actions: CollectionHeaderActions<M>,
 ) -> Element<'a, M> {
-    let is_artist = props.kind_label.trim().eq_ignore_ascii_case("artist");
-    let cover_radius = if is_artist { 100.0 } else { 14.0 };
+    const COVER_SIZE: f32 = 220.0;
 
-    let cover_el = container(cover(
+    let is_artist = props.kind_label.trim().eq_ignore_ascii_case("artist");
+    let cover_radius = if is_artist { COVER_SIZE * 0.5 } else { 10.0 };
+
+    let cover_el = container(borderless_cover(
         props.cover_url,
-        200.0,
-        14.0,
+        COVER_SIZE,
+        COVER_SIZE,
+        border::radius(cover_radius),
         is_artist,
         images,
         palette,
     ))
+    .width(Length::Fixed(COVER_SIZE))
+    .height(Length::Fixed(COVER_SIZE))
     .style(move |_theme| container::Style {
         border: Border {
-            color: palette.border,
-            width: 1.0,
+            color: Color::TRANSPARENT,
+            width: 0.0,
             radius: cover_radius.into(),
         },
         shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.44 } else { 0.16 }),
-            offset: Vector::new(0.0, 12.0),
-            blur_radius: 30.0,
+            color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.38 } else { 0.20 }),
+            offset: Vector::new(0.0, 10.0),
+            blur_radius: 28.0,
         },
         ..container::Style::default()
     });
 
-    let mut info_col = Column::new().spacing(7.0).width(Length::Fill);
+    let mut info_col = Column::new().spacing(8.0).width(Length::Fill);
 
     let kind_trimmed = props.kind_label.trim();
     if !kind_trimmed.is_empty() {
         info_col = info_col.push(
-            text(kind_trimmed.to_uppercase())
-                .size(11.0)
-                .font(FONT_BOLD)
+            text(kind_trimmed)
+                .size(13.5)
+                .font(FONT_SEMIBOLD)
                 .line_height(1.2)
-                .color(palette.ink3)
+                .color(palette.ink2)
                 .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::None),
         );
     }
 
-    info_col = info_col.push(fit_title(props.title, 36.0, 22.0, palette.ink));
+    info_col = info_col.push(fit_title(props.title, 36.0, 24.0, palette.ink));
+
+    if let Some(desc) = props.description.map(str::trim).filter(|s| !s.is_empty()) {
+        info_col = info_col.push(
+            text(truncate_description(desc, 220))
+                .size(14.0)
+                .line_height(1.42)
+                .color(palette.ink.scale_alpha(0.74))
+                .shaping(text::Shaping::Auto),
+        );
+    }
+
+    let mut meta_lines = Column::new().spacing(4.0).width(Length::Fill);
+    let mut has_meta = false;
 
     if let Some(sub) = props.subtitle.map(str::trim).filter(|s| !s.is_empty()) {
-        info_col = info_col.push(
+        has_meta = true;
+        meta_lines = meta_lines.push(
             text(sub)
                 .size(14.5)
                 .font(FONT_MEDIUM)
@@ -843,52 +990,66 @@ pub fn collection_header<'a, M: Clone + 'a>(
         .join(" · ");
 
     if !facts_line.is_empty() {
-        info_col = info_col.push(
+        has_meta = true;
+        meta_lines = meta_lines.push(
             text(facts_line)
-                .size(13.0)
+                .size(13.5)
                 .line_height(1.3)
                 .color(palette.ink3)
                 .shaping(text::Shaping::Auto),
         );
     }
 
-    if let Some(desc) = props.description.map(str::trim).filter(|s| !s.is_empty()) {
-        info_col = info_col.push(
-            text(truncate_description(desc, 220))
-                .size(13.0)
-                .line_height(1.4)
-                .color(palette.ink3)
-                .shaping(text::Shaping::Auto),
-        );
+    if has_meta {
+        info_col = info_col.push(container(meta_lines).padding(Padding {
+            top: 4.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        }));
     }
 
-    // Action bar: Play disc, Shuffle pill, Save/Library toggle, Download state pill, Pin, More
+    let hero_row = row![cover_el, info_col]
+        .spacing(28.0)
+        .align_y(Vertical::Bottom)
+        .width(Length::Fill);
+
+    // Action bar: single loud 58px accent play disc + borderless translucent pills & ghost icons
+    let primary_play = container(play_disc_button(
+        props.is_playing,
+        58.0,
+        palette,
+        actions.on_play,
+    ))
+    .padding(Padding {
+        top: 0.0,
+        right: 8.0,
+        bottom: 0.0,
+        left: 0.0,
+    });
+
     let mut action_row = Row::new()
         .spacing(10.0)
         .align_y(Vertical::Center)
-        .push(play_disc_button(
-            props.is_playing,
-            48.0,
-            palette,
-            actions.on_play,
-        ));
+        .push(primary_play);
 
     if let Some(shuffle_msg) = actions.on_shuffle {
-        let shuffle_pill = button(
-            row![
-                icons::shuffle(15.0, palette.ink),
-                text("Shuffle")
-                    .size(13.5)
-                    .font(FONT_SEMIBOLD)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(7.0)
-            .align_y(Vertical::Center),
-        )
-        .padding(Padding::from([9.0_f32, 16.0_f32]))
-        .style(theme::pill_button_style(palette, false))
-        .on_press(shuffle_msg);
+        let shuffle_content = row![
+            icons::shuffle(16.0, palette.ink),
+            text("Shuffle")
+                .size(14.0)
+                .font(FONT_SEMIBOLD)
+                .shaping(text::Shaping::Auto)
+                .wrapping(text::Wrapping::None),
+        ]
+        .spacing(8.0)
+        .align_y(Vertical::Center);
+
+        let shuffle_pill = button(container(shuffle_content).center_y(Length::Fill))
+            .height(Length::Fixed(38.0))
+            .padding(Padding::from([0.0_f32, 18.0_f32]))
+            .style(collection_pill_style(palette))
+            .on_press(shuffle_msg);
 
         action_row = action_row.push(shuffle_pill);
     }
@@ -896,27 +1057,39 @@ pub fn collection_header<'a, M: Clone + 'a>(
     if props.is_saved.is_some() || actions.on_toggle_save.is_some() {
         let saved = props.is_saved.unwrap_or(false);
         let save_icon = if saved {
-            icons::bookmark_check(15.0, palette.on_accent)
+            icons::bookmark_check(16.0, palette.accent)
         } else {
-            icons::bookmark(15.0, palette.ink)
+            icons::bookmark(16.0, palette.ink)
         };
         let save_label = if saved { "Saved" } else { "Save" };
 
-        let save_pill = button(
-            row![
-                save_icon,
-                text(save_label)
-                    .size(13.5)
-                    .font(FONT_SEMIBOLD)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(7.0)
-            .align_y(Vertical::Center),
-        )
-        .padding(Padding::from([9.0_f32, 16.0_f32]))
-        .style(theme::pill_button_style(palette, saved))
-        .on_press_maybe(actions.on_toggle_save);
+        let save_content = row![
+            save_icon,
+            text(save_label)
+                .size(14.0)
+                .font(FONT_SEMIBOLD)
+                .shaping(text::Shaping::Auto)
+                .wrapping(text::Wrapping::None),
+        ]
+        .spacing(8.0)
+        .align_y(Vertical::Center);
+
+        let save_btn = button(container(save_content).center_y(Length::Fill))
+            .height(Length::Fixed(38.0))
+            .padding(Padding::from([0.0_f32, 18.0_f32]))
+            .on_press_maybe(actions.on_toggle_save);
+
+        let save_pill: Element<'a, M> = if saved {
+            save_btn
+                .style(collection_tinted_pill_style(
+                    palette,
+                    palette.accent,
+                    palette.ink,
+                ))
+                .into()
+        } else {
+            save_btn.style(collection_pill_style(palette)).into()
+        };
 
         action_row = action_row.push(save_pill);
     }
@@ -935,67 +1108,135 @@ pub fn collection_header<'a, M: Clone + 'a>(
         } else {
             palette.ink2
         };
-        action_row = action_row.push(icon_button(
-            icons::pin(16.0, pin_color).into(),
-            38.0,
-            props.is_pinned,
+        action_row = action_row.push(borderless_icon_button(
+            icons::pin(18.0, pin_color).into(),
+            40.0,
             palette,
             Some(pin_msg),
         ));
     }
 
     if let Some(menu_msg) = actions.on_menu {
-        action_row = action_row.push(icon_button(
-            icons::more(18.0, palette.ink2).into(),
-            38.0,
-            false,
+        action_row = action_row.push(borderless_icon_button(
+            icons::more(20.0, palette.ink2).into(),
+            40.0,
             palette,
             Some(menu_msg),
         ));
     }
 
-    let action_bar = container(action_row.wrap().vertical_spacing(8.0)).padding(Padding {
-        top: 8.0,
-        right: 0.0,
-        bottom: 0.0,
-        left: 0.0,
-    });
+    let action_bar = action_row.wrap().vertical_spacing(10.0);
 
-    let right_col = column![info_col, action_bar]
-        .spacing(6.0)
-        .width(Length::Fill);
-
-    let header_row = row![cover_el, right_col]
-        .spacing(24.0)
-        .align_y(Vertical::Center)
-        .width(Length::Fill);
-
-    container(header_row)
+    column![hero_row, action_bar]
+        .spacing(22.0)
         .width(Length::Fill)
-        .padding(Padding::from([20.0_f32, 24.0_f32]))
-        .style(collection_header_surface_style(palette))
+        .padding(Padding {
+            top: 12.0,
+            right: 0.0,
+            bottom: 8.0,
+            left: 0.0,
+        })
         .into()
 }
 
 // ---------------------------------------------------------------------------
-// Internal UI Helpers & Styles
+// Internal UI Helpers & Borderless Styles
 // ---------------------------------------------------------------------------
+
+fn sleeve_shadow(dark: bool) -> Shadow {
+    if dark {
+        Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.38),
+            offset: Vector::new(0.0, 10.0),
+            blur_radius: 28.0,
+        }
+    } else {
+        Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.18),
+            offset: Vector::new(0.0, 8.0),
+            blur_radius: 22.0,
+        }
+    }
+}
+
+/// Renders borderless artwork clipped cleanly to `radius`, falling back to a
+/// translucent `ink @ 0.08` placeholder with a music-note or artist silhouette
+/// glyph until cached.
+fn borderless_cover<'a, M: 'a>(
+    url: Option<&str>,
+    width: f32,
+    height: f32,
+    radius: border::Radius,
+    round: bool,
+    images: &'a ImageCache,
+    palette: Palette,
+) -> Element<'a, M> {
+    if let Some(handle) = url
+        .filter(|u| !u.is_empty())
+        .and_then(|u| images.get(u))
+        .cloned()
+    {
+        let img = image(handle)
+            .width(Length::Fixed(width))
+            .height(Length::Fixed(height))
+            .content_fit(ContentFit::Cover)
+            .border_radius(radius);
+
+        container(img)
+            .width(Length::Fixed(width))
+            .height(Length::Fixed(height))
+            .clip(true)
+            .style(move |_theme| container::Style {
+                background: None,
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius,
+                },
+                ..container::Style::default()
+            })
+            .into()
+    } else {
+        let min_side = width.min(height);
+        let icon_size = ((min_side * 0.30).clamp(16.0, 40.0) * 0.5).round() * 2.0;
+        let glyph = if round {
+            icons::user(icon_size, palette.ink3)
+        } else {
+            icons::music(icon_size, palette.ink3)
+        };
+
+        container(glyph)
+            .center_x(Length::Fixed(width))
+            .center_y(Length::Fixed(height))
+            .clip(true)
+            .style(move |_theme| container::Style {
+                background: Some(Background::Color(palette.ink.scale_alpha(0.08))),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius,
+                },
+                ..container::Style::default()
+            })
+            .into()
+    }
+}
 
 fn explicit_badge<'a, M: 'a>(palette: Palette) -> Element<'a, M> {
     container(
         text("E")
-            .size(9.5)
+            .size(10.0)
             .font(FONT_BOLD)
             .line_height(1.0)
-            .color(palette.ink2),
+            .color(palette.ink),
     )
-    .center(Length::Fixed(15.0))
+    .center(Length::Fixed(14.0))
     .style(move |_theme| container::Style {
-        background: Some(Background::Color(palette.raise2)),
+        background: Some(Background::Color(palette.ink.scale_alpha(0.24))),
         border: Border {
-            color: palette.border,
-            width: 1.0,
-            radius: 3.0.into(),
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 2.0.into(),
         },
         ..container::Style::default()
     })
@@ -1007,10 +1248,10 @@ fn download_artwork_badge<'a, M: 'a>() -> Element<'a, M> {
     container(icons::check(12.0, check_color))
         .center(Length::Fixed(22.0))
         .style(|_theme| container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.06, 0.06, 0.09, 0.82))),
+            background: Some(Background::Color(Color::from_rgba(0.06, 0.06, 0.09, 0.80))),
             border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.18),
-                width: 1.0,
+                color: Color::TRANSPARENT,
+                width: 0.0,
                 radius: 999.0.into(),
             },
             shadow: Shadow {
@@ -1034,10 +1275,10 @@ fn artwork_menu_button<'a, M: Clone + 'a>(on_menu: M) -> Element<'a, M> {
     .padding(Padding::ZERO)
     .style(|_theme, status| {
         let bg_alpha = match status {
-            button::Status::Active => 0.72,
-            button::Status::Hovered => 0.88,
-            button::Status::Pressed => 0.96,
-            button::Status::Disabled => 0.40,
+            button::Status::Active => 0.68,
+            button::Status::Hovered => 0.86,
+            button::Status::Pressed => 0.94,
+            button::Status::Disabled => 0.38,
         };
         button::Style {
             background: Some(Background::Color(Color::from_rgba(
@@ -1045,8 +1286,8 @@ fn artwork_menu_button<'a, M: Clone + 'a>(on_menu: M) -> Element<'a, M> {
             ))),
             text_color: Color::WHITE,
             border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.18),
-                width: 1.0,
+                color: Color::TRANSPARENT,
+                width: 0.0,
                 radius: 999.0.into(),
             },
             shadow: Shadow {
@@ -1061,6 +1302,168 @@ fn artwork_menu_button<'a, M: Clone + 'a>(on_menu: M) -> Element<'a, M> {
     .into()
 }
 
+fn quick_tile_menu_button<'a, M: Clone + 'a>(palette: Palette, on_menu: M) -> Element<'a, M> {
+    button(container(icons::more(15.0, palette.ink)).center(Length::Fill))
+        .width(Length::Fixed(30.0))
+        .height(Length::Fixed(30.0))
+        .padding(Padding::ZERO)
+        .style(move |_theme, status| {
+            let bg = match status {
+                button::Status::Active => palette.ground.scale_alpha(0.84),
+                button::Status::Hovered => palette.raise,
+                button::Status::Pressed => palette.raise2,
+                button::Status::Disabled => palette.ground.scale_alpha(0.45),
+            };
+            button::Style {
+                background: Some(Background::Color(bg)),
+                text_color: palette.ink,
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 999.0.into(),
+                },
+                ..button::Style::default()
+            }
+        })
+        .on_press(on_menu)
+        .into()
+}
+
+/// Inverted crisp monochrome white play/pause disc (`#fff` / `#000`) used on
+/// dark editorial feature hero cards.
+fn white_play_disc_button<'a, M: Clone + 'a>(
+    playing: bool,
+    diameter: f32,
+    on_press: Option<M>,
+) -> Element<'a, M> {
+    let icon_size = (diameter * 0.45).round().clamp(14.0, 24.0);
+    let icon_color = if on_press.is_some() {
+        Color::BLACK
+    } else {
+        Color::from_rgba(0.0, 0.0, 0.0, 0.45)
+    };
+
+    let glyph: Element<'a, M> = if playing {
+        icons::pause(icon_size, icon_color).into()
+    } else {
+        icons::play_optical(icon_size, icon_color)
+    };
+
+    button(container(glyph).center(Length::Fill))
+        .width(Length::Fixed(diameter))
+        .height(Length::Fixed(diameter))
+        .padding(Padding::ZERO)
+        .on_press_maybe(on_press)
+        .style(|_theme, status| {
+            let bg = match status {
+                button::Status::Active => Color::WHITE,
+                button::Status::Hovered => Color::from_rgba(1.0, 1.0, 1.0, 0.90),
+                button::Status::Pressed => Color::from_rgba(1.0, 1.0, 1.0, 0.80),
+                button::Status::Disabled => Color::from_rgba(1.0, 1.0, 1.0, 0.36),
+            };
+            button::Style {
+                background: Some(Background::Color(bg)),
+                text_color: Color::BLACK,
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 999.0.into(),
+                },
+                ..button::Style::default()
+            }
+        })
+        .into()
+}
+
+fn feature_menu_button<'a, M: Clone + 'a>(on_menu: M) -> Element<'a, M> {
+    button(container(icons::more(18.0, Color::from_rgba(1.0, 1.0, 1.0, 0.82))).center(Length::Fill))
+        .width(Length::Fixed(36.0))
+        .height(Length::Fixed(36.0))
+        .padding(Padding::ZERO)
+        .on_press(on_menu)
+        .style(|_theme, status| {
+            let border = Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 999.0.into(),
+            };
+            match status {
+                button::Status::Active => button::Style {
+                    background: None,
+                    text_color: Color::from_rgba(1.0, 1.0, 1.0, 0.82),
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Hovered => button::Style {
+                    background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.14))),
+                    text_color: Color::WHITE,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Pressed => button::Style {
+                    background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.22))),
+                    text_color: Color::WHITE,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Disabled => button::Style {
+                    background: None,
+                    text_color: Color::from_rgba(1.0, 1.0, 1.0, 0.34),
+                    border,
+                    ..button::Style::default()
+                },
+            }
+        })
+        .into()
+}
+
+fn borderless_icon_button<'a, M: Clone + 'a>(
+    icon: Element<'a, M>,
+    size: f32,
+    palette: Palette,
+    on_press: Option<M>,
+) -> Element<'a, M> {
+    button(container(icon).center(Length::Fill))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .padding(Padding::ZERO)
+        .on_press_maybe(on_press)
+        .style(move |_theme, status| {
+            let border = Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 999.0.into(),
+            };
+            match status {
+                button::Status::Active => button::Style {
+                    background: None,
+                    text_color: palette.ink2,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Hovered => button::Style {
+                    background: Some(Background::Color(palette.ink.scale_alpha(0.09))),
+                    text_color: palette.ink,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Pressed => button::Style {
+                    background: Some(Background::Color(palette.ink.scale_alpha(0.15))),
+                    text_color: palette.ink,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Disabled => button::Style {
+                    background: None,
+                    text_color: palette.ink3.scale_alpha(0.32),
+                    border,
+                    ..button::Style::default()
+                },
+            }
+        })
+        .into()
+}
+
 fn collection_download_button<'a, M: Clone + 'a>(
     progress: Option<CollectionDownloadProgress>,
     palette: Palette,
@@ -1072,7 +1475,7 @@ fn collection_download_button<'a, M: Clone + 'a>(
 
     let (icon, label): (Element<'a, M>, Cow<'static, str>) = match (state, progress) {
         (CollectionDownloadState::Downloading, Some(p)) => (
-            icons::download(15.0, palette.accent).into(),
+            icons::download(16.0, palette.accent).into(),
             Cow::Owned(format!("Downloading {}%", p.percent.min(100))),
         ),
         (CollectionDownloadState::Partial, Some(p)) => {
@@ -1082,16 +1485,16 @@ fn collection_download_button<'a, M: Clone + 'a>(
                 Cow::Borrowed("Download remaining")
             };
             (
-                icons::circle_arrow_down(15.0, palette.accent).into(),
+                icons::circle_arrow_down(16.0, palette.accent).into(),
                 text_label,
             )
         }
         (CollectionDownloadState::Done, _) => (
-            icons::check_circle(15.0, palette.success).into(),
+            icons::check_circle(16.0, palette.success).into(),
             Cow::Borrowed("Downloaded"),
         ),
         _ => (
-            icons::circle_arrow_down(15.0, palette.ink).into(),
+            icons::circle_arrow_down(16.0, palette.ink).into(),
             Cow::Borrowed("Download"),
         ),
     };
@@ -1099,33 +1502,71 @@ fn collection_download_button<'a, M: Clone + 'a>(
     let content = row![
         icon,
         text(label)
-            .size(13.5)
+            .size(14.0)
             .font(FONT_SEMIBOLD)
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::None),
     ]
-    .spacing(7.0)
+    .spacing(8.0)
     .align_y(Vertical::Center);
 
-    let btn = button(content)
-        .padding(Padding::from([9.0_f32, 16.0_f32]))
+    let btn = button(container(content).center_y(Length::Fill))
+        .height(Length::Fixed(38.0))
+        .padding(Padding::from([0.0_f32, 18.0_f32]))
         .on_press_maybe(on_download);
 
     match state {
         CollectionDownloadState::Downloading => btn
-            .style(tinted_pill_style(palette, palette.accent, palette.accent))
+            .style(collection_tinted_pill_style(
+                palette,
+                palette.accent,
+                palette.accent,
+            ))
             .into(),
-        CollectionDownloadState::Done => btn
-            .style(tinted_pill_style(palette, palette.success, palette.ink))
-            .into(),
-        CollectionDownloadState::Partial => btn
-            .style(tinted_pill_style(palette, palette.accent, palette.ink))
-            .into(),
-        CollectionDownloadState::None => btn.style(theme::pill_button_style(palette, false)).into(),
+        CollectionDownloadState::Done
+        | CollectionDownloadState::Partial
+        | CollectionDownloadState::None => btn.style(collection_pill_style(palette)).into(),
     }
 }
 
-fn tinted_pill_style(
+fn collection_pill_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 19.0.into(),
+        };
+
+        match status {
+            button::Status::Active => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.12))),
+                text_color: p.ink,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Hovered => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.20))),
+                text_color: p.ink,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Pressed => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.26))),
+                text_color: p.ink,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Disabled => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.06))),
+                text_color: p.ink.scale_alpha(0.45),
+                border,
+                ..button::Style::default()
+            },
+        }
+    }
+}
+
+fn collection_tinted_pill_style(
     p: Palette,
     tint: Color,
     label_color: Color,
@@ -1136,9 +1577,9 @@ fn tinted_pill_style(
 
     move |_theme, status| {
         let border = Border {
-            color: tint.scale_alpha(0.42),
-            width: 1.0,
-            radius: 999.0.into(),
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 19.0.into(),
         };
 
         match status {
@@ -1151,98 +1592,93 @@ fn tinted_pill_style(
             button::Status::Hovered => button::Style {
                 background: Some(Background::Color(tint.scale_alpha(hover_alpha))),
                 text_color: label_color,
-                border: Border {
-                    color: tint.scale_alpha(0.68),
-                    ..border
-                },
+                border,
                 ..button::Style::default()
             },
             button::Status::Pressed => button::Style {
                 background: Some(Background::Color(tint.scale_alpha(press_alpha))),
                 text_color: label_color,
-                border: Border {
-                    color: tint.scale_alpha(0.75),
-                    ..border
-                },
+                border,
                 ..button::Style::default()
             },
             button::Status::Disabled => button::Style {
-                background: Some(Background::Color(tint.scale_alpha(base_alpha * 0.6))),
-                text_color: label_color.scale_alpha(0.60),
-                border: Border {
-                    color: tint.scale_alpha(0.24),
-                    ..border
-                },
+                background: Some(Background::Color(tint.scale_alpha(base_alpha * 0.5))),
+                text_color: label_color.scale_alpha(0.45),
+                border,
                 ..button::Style::default()
             },
         }
     }
 }
 
-fn card_surface_style(
-    p: Palette,
-    is_current: bool,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let active_bg = if is_current {
-        Some(Background::Color(p.accent.scale_alpha(if p.dark {
-            0.12
-        } else {
-            0.08
-        })))
-    } else {
-        None
-    };
-    let active_border = if is_current {
-        p.accent.scale_alpha(0.32)
-    } else {
-        Color::TRANSPARENT
-    };
-
+fn section_more_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
-        let base_radius = 12.0.into();
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 19.0.into(),
+        };
+
         match status {
             button::Status::Active => button::Style {
-                background: active_bg,
-                text_color: p.ink,
-                border: Border {
-                    color: active_border,
-                    width: 1.0,
-                    radius: base_radius,
-                },
+                background: None,
+                text_color: p.ink2,
+                border,
                 ..button::Style::default()
             },
             button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.raise)),
+                background: Some(Background::Color(p.ink.scale_alpha(0.09))),
                 text_color: p.ink,
-                border: Border {
-                    color: if is_current {
-                        p.accent.scale_alpha(0.45)
-                    } else {
-                        p.border
-                    },
-                    width: 1.0,
-                    radius: base_radius,
-                },
+                border,
                 ..button::Style::default()
             },
             button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.raise2)),
+                background: Some(Background::Color(p.ink.scale_alpha(0.15))),
                 text_color: p.ink,
-                border: Border {
-                    color: p.border_strong,
-                    width: 1.0,
-                    radius: base_radius,
-                },
+                border,
                 ..button::Style::default()
             },
             button::Status::Disabled => button::Style {
-                background: active_bg,
+                background: None,
+                text_color: p.ink3.scale_alpha(0.45),
+                border,
+                ..button::Style::default()
+            },
+        }
+    }
+}
+
+fn card_surface_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 14.0.into(),
+        };
+
+        match status {
+            button::Status::Active => button::Style {
+                background: None,
+                text_color: p.ink,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Hovered => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.09))),
+                text_color: p.ink,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Pressed => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.15))),
+                text_color: p.ink,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Disabled => button::Style {
+                background: None,
                 text_color: p.ink3,
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 1.0,
-                    radius: base_radius,
-                },
+                border,
                 ..button::Style::default()
             },
         }
@@ -1253,161 +1689,111 @@ fn quick_tile_style(
     p: Palette,
     is_current: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let active_bg = if is_current {
-        p.accent.scale_alpha(if p.dark { 0.14 } else { 0.09 })
-    } else {
-        p.surface
-    };
-    let active_border = if is_current {
-        p.accent.scale_alpha(0.36)
-    } else {
-        p.border
-    };
+    let rest_alpha = if is_current { 0.14 } else { 0.08 };
+    let hover_alpha = if is_current { 0.18 } else { 0.16 };
 
     move |_theme, status| {
-        let radius = 10.0.into();
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 10.0.into(),
+        };
+
         match status {
             button::Status::Active => button::Style {
-                background: Some(Background::Color(active_bg)),
+                background: Some(Background::Color(p.ink.scale_alpha(rest_alpha))),
                 text_color: p.ink,
-                border: Border {
-                    color: active_border,
-                    width: 1.0,
-                    radius,
-                },
+                border,
                 ..button::Style::default()
             },
             button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.raise)),
+                background: Some(Background::Color(p.ink.scale_alpha(hover_alpha))),
                 text_color: p.ink,
-                border: Border {
-                    color: if is_current {
-                        p.accent.scale_alpha(0.52)
-                    } else {
-                        p.border_strong
-                    },
-                    width: 1.0,
-                    radius,
-                },
+                border,
                 ..button::Style::default()
             },
             button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.raise2)),
+                background: Some(Background::Color(p.ink.scale_alpha(0.22))),
                 text_color: p.ink,
-                border: Border {
-                    color: p.border_strong,
-                    width: 1.0,
-                    radius,
-                },
+                border,
                 ..button::Style::default()
             },
             button::Status::Disabled => button::Style {
-                background: Some(Background::Color(p.surface.scale_alpha(0.55))),
+                background: Some(Background::Color(p.ink.scale_alpha(0.05))),
                 text_color: p.ink3,
-                border: Border {
-                    color: p.border.scale_alpha(0.55),
-                    width: 1.0,
-                    radius,
-                },
+                border,
                 ..button::Style::default()
             },
         }
     }
 }
 
-fn feature_card_style(
-    dark: Palette,
-    is_current: bool,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
+fn feature_card_style(dark: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     let tint_chroma = if dark.seed.vivid {
-        dark.seed.chroma.clamp(0.055, 0.095)
+        dark.seed.chroma.clamp(0.06, 0.11)
     } else {
-        (dark.seed.chroma * 0.9).clamp(0.02, 0.045)
+        (dark.seed.chroma * 0.95).clamp(0.024, 0.052)
     };
     let hue = dark.seed.hue;
     let angle = Radians(std::f32::consts::FRAC_PI_4 * 3.0);
 
     let active_grad = gradient::Linear::new(angle)
-        .add_stop(0.0, oklch_to_color(0.24, tint_chroma, hue, 1.0))
-        .add_stop(
-            1.0,
-            oklch_to_color(0.15, (tint_chroma * 0.45).min(0.032), hue, 1.0),
-        );
+        .add_stop(0.0, oklch_to_color(0.27, tint_chroma, hue, 1.0))
+        .add_stop(0.55, FEATURE_BASE)
+        .add_stop(1.0, FEATURE_DEEP);
 
     let hover_grad = gradient::Linear::new(angle)
-        .add_stop(0.0, oklch_to_color(0.28, tint_chroma * 1.08, hue, 1.0))
+        .add_stop(0.0, oklch_to_color(0.31, tint_chroma * 1.08, hue, 1.0))
         .add_stop(
-            1.0,
-            oklch_to_color(0.175, (tint_chroma * 0.50).min(0.036), hue, 1.0),
-        );
+            0.58,
+            oklch_to_color(0.215, (tint_chroma * 0.35).min(0.032), hue, 1.0),
+        )
+        .add_stop(1.0, FEATURE_BASE);
 
     let press_grad = gradient::Linear::new(angle)
-        .add_stop(0.0, oklch_to_color(0.21, tint_chroma * 0.95, hue, 1.0))
-        .add_stop(
-            1.0,
-            oklch_to_color(0.135, (tint_chroma * 0.40).min(0.028), hue, 1.0),
-        );
+        .add_stop(0.0, oklch_to_color(0.23, tint_chroma * 0.92, hue, 1.0))
+        .add_stop(0.55, FEATURE_BASE)
+        .add_stop(1.0, FEATURE_DEEP);
 
-    let shadow = Shadow {
-        color: Color::from_rgba(0.0, 0.0, 0.0, 0.34),
-        offset: Vector::new(0.0, 10.0),
-        blur_radius: 26.0,
-    };
-
-    let active_border = if is_current {
-        dark.accent.scale_alpha(0.55)
-    } else {
-        dark.border_strong
-    };
+    let shadow = sleeve_shadow(true);
 
     move |_theme, status| {
-        let radius = 16.0.into();
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 18.0.into(),
+        };
+
         match status {
             button::Status::Active => button::Style {
                 background: Some(Background::Gradient(Gradient::Linear(active_grad))),
-                text_color: dark.ink,
-                border: Border {
-                    color: active_border,
-                    width: 1.0,
-                    radius,
-                },
+                text_color: Color::WHITE,
+                border,
                 shadow,
                 ..button::Style::default()
             },
             button::Status::Hovered => button::Style {
                 background: Some(Background::Gradient(Gradient::Linear(hover_grad))),
-                text_color: dark.ink,
-                border: Border {
-                    color: dark.accent.scale_alpha(0.65),
-                    width: 1.0,
-                    radius,
-                },
+                text_color: Color::WHITE,
+                border,
                 shadow,
                 ..button::Style::default()
             },
             button::Status::Pressed => button::Style {
                 background: Some(Background::Gradient(Gradient::Linear(press_grad))),
-                text_color: dark.ink,
-                border: Border {
-                    color: dark.accent.scale_alpha(0.75),
-                    width: 1.0,
-                    radius,
-                },
+                text_color: Color::WHITE,
+                border,
                 shadow: Shadow {
-                    offset: Vector::new(0.0, 4.0),
-                    blur_radius: 14.0,
+                    offset: Vector::new(0.0, 5.0),
+                    blur_radius: 16.0,
                     ..shadow
                 },
                 ..button::Style::default()
             },
             button::Status::Disabled => button::Style {
                 background: Some(Background::Gradient(Gradient::Linear(active_grad))),
-                text_color: dark.ink3,
-                border: Border {
-                    color: dark.border,
-                    width: 1.0,
-                    radius,
-                },
+                text_color: Color::from_rgba(1.0, 1.0, 1.0, 0.45),
+                border,
                 shadow: Shadow::default(),
                 ..button::Style::default()
             },
@@ -1415,95 +1801,40 @@ fn feature_card_style(
     }
 }
 
-fn mood_tile_style(p: Palette, accent: Color) -> impl Fn(&Theme, button::Status) -> button::Style {
+fn mood_tile_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
-        let radius = 10.0.into();
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 10.0.into(),
+        };
+
         match status {
             button::Status::Active => button::Style {
-                background: Some(Background::Color(p.surface)),
+                background: Some(Background::Color(p.ink.scale_alpha(0.08))),
                 text_color: p.ink,
-                border: Border {
-                    color: p.border,
-                    width: 1.0,
-                    radius,
-                },
+                border,
                 ..button::Style::default()
             },
             button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.raise)),
+                background: Some(Background::Color(p.ink.scale_alpha(0.15))),
                 text_color: p.ink,
-                border: Border {
-                    color: accent.scale_alpha(0.55),
-                    width: 1.0,
-                    radius,
-                },
+                border,
                 ..button::Style::default()
             },
             button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.raise2)),
+                background: Some(Background::Color(p.ink.scale_alpha(0.20))),
                 text_color: p.ink,
-                border: Border {
-                    color: accent.scale_alpha(0.78),
-                    width: 1.0,
-                    radius,
-                },
+                border,
                 ..button::Style::default()
             },
             button::Status::Disabled => button::Style {
-                background: Some(Background::Color(p.surface.scale_alpha(0.55))),
+                background: Some(Background::Color(p.ink.scale_alpha(0.04))),
                 text_color: p.ink3,
-                border: Border {
-                    color: p.border.scale_alpha(0.55),
-                    width: 1.0,
-                    radius,
-                },
+                border,
                 ..button::Style::default()
             },
         }
-    }
-}
-
-fn collection_header_surface_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
-    let tint_chroma = if p.seed.vivid {
-        (p.seed.chroma * if p.dark { 0.30 } else { 0.16 }).clamp(0.012, 0.048)
-    } else {
-        (p.seed.chroma * 0.20).clamp(0.004, 0.018)
-    };
-    let top_color = if p.dark {
-        oklch_to_color(0.21, tint_chroma, p.seed.hue, 0.72)
-    } else {
-        oklch_to_color(0.955, tint_chroma, p.seed.hue, 0.86)
-    };
-    let bottom_color = p.glass.scale_alpha(if p.dark { 0.56 } else { 0.82 });
-
-    let grad = gradient::Linear::new(Radians(std::f32::consts::PI))
-        .add_stop(0.0, top_color)
-        .add_stop(1.0, bottom_color);
-
-    let shadow = if p.dark {
-        Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.28),
-            offset: Vector::new(0.0, 8.0),
-            blur_radius: 24.0,
-        }
-    } else {
-        Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.08),
-            offset: Vector::new(0.0, 6.0),
-            blur_radius: 20.0,
-        }
-    };
-
-    move |_theme| container::Style {
-        text_color: Some(p.ink),
-        background: Some(Background::Gradient(Gradient::Linear(grad))),
-        border: Border {
-            color: p.border,
-            width: 1.0,
-            radius: 16.0.into(),
-        },
-        shadow,
-        ..container::Style::default()
     }
 }
 
@@ -1533,8 +1864,8 @@ fn shelf_scrollable_style(theme: &Theme, status: scrollable::Status) -> scrollab
     let auto_scroll = scrollable::AutoScroll {
         background: Background::Color(p.background.scale_alpha(0.88)),
         border: Border {
-            color: p.text.scale_alpha(0.22),
-            width: 1.0,
+            color: Color::TRANSPARENT,
+            width: 0.0,
             radius: 999.0.into(),
         },
         shadow: Shadow {
@@ -1921,6 +2252,64 @@ mod tests {
     }
 
     #[test]
+    fn interactive_surface_styles_are_strictly_borderless() {
+        let seed = Seed {
+            hue: 215.0,
+            chroma: 0.16,
+            vivid: true,
+        };
+        let statuses = [
+            button::Status::Active,
+            button::Status::Hovered,
+            button::Status::Pressed,
+            button::Status::Disabled,
+        ];
+
+        for dark in [true, false] {
+            let p = Palette::build(seed, dark);
+            let theme = p.iced_theme();
+
+            let card_fn = card_surface_style(p);
+            assert!(card_fn(&theme, button::Status::Active).background.is_none());
+            for status in statuses {
+                assert_eq!(card_fn(&theme, status).border.width, 0.0);
+            }
+
+            for current in [false, true] {
+                let qt_fn = quick_tile_style(p, current);
+                for status in statuses {
+                    assert_eq!(qt_fn(&theme, status).border.width, 0.0);
+                }
+            }
+
+            let feat_fn = feature_card_style(Palette::forced_dark(seed));
+            for status in statuses {
+                assert_eq!(feat_fn(&theme, status).border.width, 0.0);
+            }
+
+            let mood_fn = mood_tile_style(p);
+            for status in statuses {
+                assert_eq!(mood_fn(&theme, status).border.width, 0.0);
+            }
+
+            let pill_fn = collection_pill_style(p);
+            for status in statuses {
+                assert_eq!(pill_fn(&theme, status).border.width, 0.0);
+            }
+
+            let tinted_fn = collection_tinted_pill_style(p, p.accent, p.ink);
+            for status in statuses {
+                assert_eq!(tinted_fn(&theme, status).border.width, 0.0);
+            }
+
+            let more_fn = section_more_button_style(p);
+            for status in statuses {
+                assert_eq!(more_fn(&theme, status).border.width, 0.0);
+            }
+        }
+    }
+
+    #[test]
     fn all_card_and_header_widgets_construct_in_dark_and_light_modes() {
         let images = ImageCache::new();
         let seed = Seed {
@@ -1971,9 +2360,10 @@ mod tests {
             );
             let _shelf = card_shelf(vec![c1, c2], 14.0);
 
-            let qt = quick_tile(&album, true, false, &images, p, Msg::Play, Msg::Menu);
+            let qt_idle = quick_tile(&album, false, false, &images, p, Msg::Play, Msg::Menu);
+            let qt_curr = quick_tile(&album, true, true, &images, p, Msg::Play, Msg::Menu);
             let mt = mood_tile(&mood, 3, p, Msg::Open);
-            let _grid = card_grid(vec![qt, mt], 3, 12.0);
+            let _grid = card_grid(vec![qt_idle, qt_curr, mt], 3, 12.0);
             let _empty_grid: Element<'_, Msg> = card_grid(Vec::new(), 4, 12.0);
             let _empty_shelf: Element<'_, Msg> = card_shelf(Vec::new(), 12.0);
 

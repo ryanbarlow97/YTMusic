@@ -1,10 +1,11 @@
-//! Unified Home, Explore, New Releases, Charts, Moods & Genres, and History
-//! browsing view plus the shared section renderer reused by Artist and Search views.
+//! Unified Home, Explore, New Releases, Charts, Moods and Genres, and History
+//! browsing view plus the shared section renderer reused by Artist, Library,
+//! and Search views.
 
 use chrono::{Local, Timelike};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{Column, Row, button, column, container, row, scrollable, space, text};
-use iced::{Background, Border, Element, Font, Length, Padding, Theme, font};
+use iced::{Background, Border, Color, Element, Length, Padding, Theme};
 use ytmusic_core::{
     Item, LikeStatus, Page, Route, Section, SectionLayout, WatchEndpoint, normalize_playlist_id,
 };
@@ -15,20 +16,14 @@ use crate::theme::{self, Palette};
 use crate::widgets::cards::{
     CardActions, card, card_grid, card_shelf, feature_card, mood_tile, quick_tile, section_header,
 };
-use crate::widgets::controls::icon_button;
-use crate::widgets::media::{chips_bar, empty_state, fit_title, skeleton_cards, skeleton_rows};
+use crate::widgets::media::{chips_bar, empty_state, skeleton_cards, skeleton_rows};
 use crate::widgets::track_table::{
     SortDir, TrackRowCallbacks, TrackRowState, TrackSort, TrackTableConfig, track_table,
 };
 
-const FONT_SEMIBOLD: Font = Font {
-    weight: font::Weight::Semibold,
-    ..Font::DEFAULT
-};
-
-const PAGE_PAD_X: f32 = 24.0;
-const PAGE_PAD_TOP: f32 = 24.0;
-const PAGE_PAD_BOTTOM: f32 = 48.0;
+const PAGE_PAD_X: f32 = 32.0;
+const PAGE_PAD_TOP: f32 = 28.0;
+const PAGE_PAD_BOTTOM: f32 = 72.0;
 
 const DEFAULT_VIEWPORT_WIDTH: f32 = 1380.0;
 const DEFAULT_SIDEBAR_WIDTH: f32 = 248.0;
@@ -36,19 +31,20 @@ const SLIM_SIDEBAR_WIDTH: f32 = 72.0;
 const DEFAULT_PANEL_WIDTH: f32 = 344.0;
 
 const CARD_WIDTH: f32 = 168.0;
-const SHELF_SPACING: f32 = 14.0;
-const GRID_SPACING: f32 = 14.0;
+const SHELF_SPACING: f32 = 12.0;
+const GRID_SPACING: f32 = 12.0;
 const GRID_COL_STRIDE: f32 = 188.0;
-const TILE_SPACING: f32 = 10.0;
+const TILE_SPACING: f32 = 12.0;
 const MAX_QUICK_PICK_TILES: usize = 12;
 
 /// Unified browse view for `Home`, `Explore`, `NewReleases`, `Charts`, `Moods`,
 /// and `History`.
 ///
-/// Renders a consistent 28px bold page header (`fit_title(heading, 28.0, 24.0, p.ink)`),
-/// friendly offline empty state, non-collapsing skeleton placeholders, error banner
-/// with retry action, horizontal filter chips strip, all catalog section layouts,
-/// and continuation pagination.
+/// Renders a clean, open 34px ExtraBold editorial page header across every
+/// browse route, friendly offline empty states, borderless skeleton
+/// placeholders, error notices with retry actions, horizontal filter chips,
+/// all catalog section layouts with a spacious 28px vertical rhythm, and
+/// borderless continuation pagination.
 pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     let p = state.palette;
     let heading = page_heading(state);
@@ -60,8 +56,8 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             row![
                 icons::download(15.0, p.on_accent),
                 text("Open Downloads")
-                    .size(13.5)
-                    .font(FONT_SEMIBOLD)
+                    .size(14.0)
+                    .font(theme::FONT_SEMIBOLD)
                     .shaping(text::Shaping::Auto)
                     .wrapping(text::Wrapping::None),
             ]
@@ -78,8 +74,8 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             row![
                 icons::wifi(15.0, p.ink),
                 text("Turn off Offline mode")
-                    .size(13.5)
-                    .font(FONT_SEMIBOLD)
+                    .size(14.0)
+                    .font(theme::FONT_SEMIBOLD)
                     .shaping(text::Shaping::Auto)
                     .wrapping(text::Wrapping::None),
             ]
@@ -87,7 +83,7 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             .align_y(Vertical::Center),
         )
         .padding(Padding::from([10.0_f32, 18.0_f32]))
-        .style(theme::pill_button_style(p, false))
+        .style(theme::secondary_button_style(p))
         .on_press(UiMessage::ToggleOfflineMode(false));
 
         let actions: Element<'a, UiMessage> = row![open_downloads_btn, go_online_btn]
@@ -135,7 +131,7 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
                         }))
                         .width(Length::Fill)
                         .padding(Padding {
-                            top: 16.0,
+                            top: 20.0,
                             right: PAGE_PAD_X,
                             bottom: 0.0,
                             left: PAGE_PAD_X,
@@ -158,8 +154,8 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         }
     }
 
-    // 3. Scrollable page body (loading skeletons, error banner, chips, sections, pagination).
-    let mut content = Column::new().width(Length::Fill).spacing(20.0).push(header);
+    // 3. Scrollable page body (editorial header, tiles, chips, sections, pagination).
+    let mut content = Column::new().width(Length::Fill).spacing(28.0).push(header);
 
     if state.config.downloads.offline_mode {
         content = content.push(build_offline_cached_banner(p));
@@ -171,18 +167,48 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
 
     match state.current_page.as_ref() {
         Some(page) => {
-            if !page.chips.is_empty() {
-                content = content.push(chips_bar(&page.chips, p, |_, chip| {
-                    UiMessage::SelectChip(chip.browse.clone())
-                }));
-            }
+            let home_unfiltered =
+                matches!(state.route, Route::Home) && !page.chips.iter().any(|c| c.selected);
+            let leading_quick_picks = if home_unfiltered {
+                page.sections
+                    .iter()
+                    .position(|s| !s.items.is_empty() || s.layout == SectionLayout::Message)
+                    .filter(|&idx| {
+                        page.sections[idx].layout == SectionLayout::Tracks
+                            && !page.sections[idx].items.is_empty()
+                    })
+            } else {
+                None
+            };
 
-            if page.sections.is_empty() && state.page_loading {
-                content = content.push(build_loading_skeleton(p));
-            } else if !page.sections.is_empty() {
-                let compact_first_tracks = matches!(state.route, Route::Home);
+            if let Some(qp_idx) = leading_quick_picks {
                 content =
-                    content.push(render_sections(state, &page.sections, compact_first_tracks));
+                    content.push(render_quick_picks_section(state, &page.sections[qp_idx], p));
+
+                if !page.chips.is_empty() {
+                    content = content.push(chips_bar(&page.chips, p, |_, chip| {
+                        UiMessage::SelectChip(chip.browse.clone())
+                    }));
+                }
+
+                let remaining = &page.sections[qp_idx + 1..];
+                if !remaining.is_empty() {
+                    content = content.push(render_sections(state, remaining, false));
+                }
+            } else {
+                if !page.chips.is_empty() {
+                    content = content.push(chips_bar(&page.chips, p, |_, chip| {
+                        UiMessage::SelectChip(chip.browse.clone())
+                    }));
+                }
+
+                if page.sections.is_empty() && state.page_loading {
+                    content = content.push(build_loading_skeleton(p));
+                } else if !page.sections.is_empty() {
+                    let compact_first_tracks = matches!(state.route, Route::Home);
+                    content =
+                        content.push(render_sections(state, &page.sections, compact_first_tracks));
+                }
             }
 
             if page.continuation.is_some() {
@@ -296,7 +322,7 @@ fn page_heading(state: &UiState) -> &str {
         Route::Explore => "Explore",
         Route::NewReleases => "New releases",
         Route::Charts => "Charts",
-        Route::Moods => "Moods & genres",
+        Route::Moods => "Moods and genres",
         Route::History => "History",
         _ => state
             .current_page
@@ -308,40 +334,51 @@ fn page_heading(state: &UiState) -> &str {
     }
 }
 
+fn editorial_heading_size(heading: &str) -> f32 {
+    const MAX_SIZE: f32 = 34.0;
+    const MIN_SIZE: f32 = 26.0;
+
+    let chars = heading.trim().chars().count();
+    if chars <= 26 {
+        return MAX_SIZE;
+    }
+
+    let t = ((chars - 26) as f32 / 48.0).clamp(0.0, 1.0);
+    let eased = 1.0 - (1.0 - t).powf(1.3);
+    let raw = MAX_SIZE - (MAX_SIZE - MIN_SIZE) * eased;
+    ((raw * 2.0).round() * 0.5).clamp(MIN_SIZE, MAX_SIZE)
+}
+
 fn build_page_header<'a>(
     state: &'a UiState,
     heading: &'a str,
     p: Palette,
 ) -> Element<'a, UiMessage> {
-    let title_el = fit_title(heading, 28.0, 24.0, p.ink);
+    let title_el = text(heading)
+        .size(editorial_heading_size(heading))
+        .font(theme::FONT_EXTRABOLD)
+        .line_height(1.04_f32)
+        .color(p.ink)
+        .shaping(text::Shaping::Auto)
+        .wrapping(text::Wrapping::WordOrGlyph);
 
-    let mut trailing = Row::new().spacing(8.0).align_y(Vertical::Center);
     if state.page_loading && state.current_page.is_some() {
-        trailing = trailing.push(
-            text("Updating…")
-                .size(12.0)
-                .color(p.ink3)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        );
+        return Row::new()
+            .spacing(12.0)
+            .align_y(Vertical::Bottom)
+            .width(Length::Fill)
+            .push(container(title_el).width(Length::Fill))
+            .push(
+                text("Updating…")
+                    .size(12.5)
+                    .color(p.ink3)
+                    .shaping(text::Shaping::Auto)
+                    .wrapping(text::Wrapping::None),
+            )
+            .into();
     }
 
-    let can_refresh = !state.page_loading && !state.config.downloads.offline_mode;
-    trailing = trailing.push(icon_button(
-        icons::refresh(15.0, if can_refresh { p.ink2 } else { p.ink3 }).into(),
-        34.0,
-        false,
-        p,
-        can_refresh.then_some(UiMessage::RefreshPage),
-    ));
-
-    Row::new()
-        .spacing(12.0)
-        .align_y(Vertical::Center)
-        .width(Length::Fill)
-        .push(container(title_el).width(Length::Fill))
-        .push(trailing)
-        .into()
+    container(title_el).width(Length::Fill).into()
 }
 
 fn padded_header<'a>(header: Element<'a, UiMessage>) -> Element<'a, UiMessage> {
@@ -359,7 +396,7 @@ fn padded_header<'a>(header: Element<'a, UiMessage>) -> Element<'a, UiMessage> {
 fn build_loading_skeleton<'a>(p: Palette) -> Element<'a, UiMessage> {
     Column::new()
         .width(Length::Fill)
-        .spacing(24.0)
+        .spacing(28.0)
         .push(skeleton_cards(6, p))
         .push(skeleton_rows(4, p))
         .into()
@@ -371,7 +408,7 @@ fn build_error_banner<'a>(err: &'a str, p: Palette) -> Element<'a, UiMessage> {
             icons::refresh(13.0, p.ink),
             text("Try again")
                 .size(13.0)
-                .font(FONT_SEMIBOLD)
+                .font(theme::FONT_SEMIBOLD)
                 .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::None),
         ]
@@ -379,18 +416,18 @@ fn build_error_banner<'a>(err: &'a str, p: Palette) -> Element<'a, UiMessage> {
         .align_y(Vertical::Center),
     )
     .padding(Padding::from([7.0_f32, 14.0_f32]))
-    .style(theme::pill_button_style(p, false))
+    .style(theme::secondary_button_style(p))
     .on_press(UiMessage::RefreshPage);
 
     let copy = column![
         text("Couldn't load this page")
-            .size(13.5)
-            .font(FONT_SEMIBOLD)
+            .size(14.0)
+            .font(theme::FONT_SEMIBOLD)
             .line_height(1.25)
             .color(p.ink)
             .shaping(text::Shaping::Auto),
         text(err)
-            .size(12.5)
+            .size(13.0)
             .line_height(1.35)
             .color(p.ink2)
             .shaping(text::Shaping::Auto)
@@ -415,9 +452,9 @@ fn build_error_banner<'a>(err: &'a str, p: Palette) -> Element<'a, UiMessage> {
                 0.08
             }))),
             border: Border {
-                color: p.danger.scale_alpha(0.45),
-                width: 1.0,
-                radius: 12.0.into(),
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 14.0.into(),
             },
             ..container::Style::default()
         })
@@ -427,24 +464,24 @@ fn build_error_banner<'a>(err: &'a str, p: Palette) -> Element<'a, UiMessage> {
 fn build_offline_cached_banner<'a>(p: Palette) -> Element<'a, UiMessage> {
     let go_online_btn = button(
         text("Go online")
-            .size(12.5)
-            .font(FONT_SEMIBOLD)
+            .size(13.0)
+            .font(theme::FONT_SEMIBOLD)
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::None),
     )
-    .padding(Padding::from([6.0_f32, 12.0_f32]))
-    .style(theme::pill_button_style(p, false))
+    .padding(Padding::from([7.0_f32, 14.0_f32]))
+    .style(theme::secondary_button_style(p))
     .on_press(UiMessage::ToggleOfflineMode(false));
 
     let downloads_btn = button(
         text("Downloads")
-            .size(12.5)
-            .font(FONT_SEMIBOLD)
+            .size(13.0)
+            .font(theme::FONT_SEMIBOLD)
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::None),
     )
-    .padding(Padding::from([6.0_f32, 12.0_f32]))
-    .style(theme::pill_button_style(p, false))
+    .padding(Padding::from([7.0_f32, 14.0_f32]))
+    .style(theme::secondary_button_style(p))
     .on_press(UiMessage::Navigate(Route::Downloads {
         collection_id: None,
     }));
@@ -452,7 +489,7 @@ fn build_offline_cached_banner<'a>(p: Palette) -> Element<'a, UiMessage> {
     let content = row![
         icons::wifi_off(16.0, p.ink2),
         text("Offline mode — showing cached content.")
-            .size(13.0)
+            .size(13.5)
             .color(p.ink2)
             .width(Length::Fill)
             .shaping(text::Shaping::Auto),
@@ -465,14 +502,14 @@ fn build_offline_cached_banner<'a>(p: Palette) -> Element<'a, UiMessage> {
 
     container(content)
         .width(Length::Fill)
-        .padding(Padding::from([10.0_f32, 14.0_f32]))
+        .padding(Padding::from([12.0_f32, 16.0_f32]))
         .style(move |_theme: &Theme| container::Style {
             text_color: Some(p.ink),
-            background: Some(Background::Color(p.surface)),
+            background: Some(Background::Color(p.ink.scale_alpha(0.07))),
             border: Border {
-                color: p.border,
-                width: 1.0,
-                radius: 12.0.into(),
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 14.0.into(),
             },
             ..container::Style::default()
         })
@@ -486,15 +523,15 @@ fn build_empty_browse_state<'a>(state: &'a UiState, p: Palette) -> Element<'a, U
                 row![
                     icons::log_in(15.0, p.on_accent),
                     text("Sign in")
-                        .size(13.5)
-                        .font(FONT_SEMIBOLD)
+                        .size(14.0)
+                        .font(theme::FONT_SEMIBOLD)
                         .shaping(text::Shaping::Auto)
                         .wrapping(text::Wrapping::None),
                 ]
                 .spacing(8.0)
                 .align_y(Vertical::Center),
             )
-            .padding(Padding::from([10.0_f32, 18.0_f32]))
+            .padding(Padding::from([10.0_f32, 20.0_f32]))
             .style(theme::accent_button_style(p))
             .on_press(UiMessage::OpenSignInModal);
 
@@ -520,16 +557,16 @@ fn build_empty_browse_state<'a>(state: &'a UiState, p: Palette) -> Element<'a, U
         row![
             icons::refresh(14.0, p.ink),
             text("Refresh")
-                .size(13.5)
-                .font(FONT_SEMIBOLD)
+                .size(14.0)
+                .font(theme::FONT_SEMIBOLD)
                 .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::None),
         ]
         .spacing(7.0)
         .align_y(Vertical::Center),
     )
-    .padding(Padding::from([9.0_f32, 18.0_f32]))
-    .style(theme::pill_button_style(p, false))
+    .padding(Padding::from([10.0_f32, 20.0_f32]))
+    .style(theme::secondary_button_style(p))
     .on_press(UiMessage::RefreshPage);
 
     empty_state(
@@ -549,14 +586,19 @@ fn build_load_more_button<'a>(loading_more: bool, p: Palette) -> Element<'a, UiM
     };
 
     let pill = button(
-        text(label)
-            .size(13.5)
-            .font(FONT_SEMIBOLD)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
+        container(
+            text(label)
+                .size(14.0)
+                .font(theme::FONT_SEMIBOLD)
+                .shaping(text::Shaping::Auto)
+                .wrapping(text::Wrapping::None),
+        )
+        .height(Length::Fill)
+        .align_y(Vertical::Center),
     )
-    .padding(Padding::from([10.0_f32, 24.0_f32]))
-    .style(theme::pill_button_style(p, false))
+    .height(Length::Fixed(38.0))
+    .padding(Padding::from([0.0_f32, 24.0_f32]))
+    .style(theme::secondary_button_style(p))
     .on_press_maybe((!loading_more).then_some(UiMessage::LoadMorePage));
 
     container(pill)
@@ -602,7 +644,7 @@ fn wrap_with_section_header<'a>(
     let header = section_header(strapline, title.unwrap_or(""), None, on_more, p);
 
     Column::new()
-        .spacing(12.0)
+        .spacing(14.0)
         .width(Length::Fill)
         .push(header)
         .push(body)
@@ -879,8 +921,8 @@ fn render_message_section<'a>(section: &'a Section, p: Palette) -> Option<Elemen
     if let Some(strap) = strapline {
         copy = copy.push(
             text(strap)
-                .size(11.5)
-                .font(FONT_SEMIBOLD)
+                .size(12.0)
+                .font(theme::FONT_SEMIBOLD)
                 .line_height(1.25)
                 .color(p.ink3)
                 .shaping(text::Shaping::Auto)
@@ -891,8 +933,8 @@ fn render_message_section<'a>(section: &'a Section, p: Palette) -> Option<Elemen
     if let Some(heading) = title {
         copy = copy.push(
             text(heading)
-                .size(14.0)
-                .font(FONT_SEMIBOLD)
+                .size(15.0)
+                .font(theme::FONT_SEMIBOLD)
                 .line_height(1.3)
                 .color(p.ink)
                 .shaping(text::Shaping::Auto)
@@ -903,8 +945,8 @@ fn render_message_section<'a>(section: &'a Section, p: Palette) -> Option<Elemen
     if let Some(msg) = body {
         copy = copy.push(
             text(msg)
-                .size(13.0)
-                .line_height(1.45)
+                .size(14.0)
+                .line_height(1.5)
                 .color(p.ink2)
                 .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::WordOrGlyph),
@@ -924,7 +966,7 @@ fn render_message_section<'a>(section: &'a Section, p: Palette) -> Option<Elemen
         return Some(
             button(banner_row)
                 .width(Length::Fill)
-                .padding(Padding::from([12.0_f32, 16.0_f32]))
+                .padding(Padding::from([14.0_f32, 16.0_f32]))
                 .style(info_banner_button_style(p))
                 .on_press(UiMessage::OpenBrowse(target.clone()))
                 .into(),
@@ -934,14 +976,14 @@ fn render_message_section<'a>(section: &'a Section, p: Palette) -> Option<Elemen
     Some(
         container(banner_row)
             .width(Length::Fill)
-            .padding(Padding::from([12.0_f32, 16.0_f32]))
+            .padding(Padding::from([14.0_f32, 16.0_f32]))
             .style(move |_theme: &Theme| container::Style {
                 text_color: Some(p.ink),
-                background: Some(Background::Color(p.surface)),
+                background: Some(Background::Color(p.ink.scale_alpha(0.06))),
                 border: Border {
-                    color: p.border,
-                    width: 1.0,
-                    radius: 12.0.into(),
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 14.0.into(),
                 },
                 ..container::Style::default()
             })
@@ -951,46 +993,34 @@ fn render_message_section<'a>(section: &'a Section, p: Palette) -> Option<Elemen
 
 fn info_banner_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
-        let radius = 12.0.into();
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 14.0.into(),
+        };
         match status {
             button::Status::Active => button::Style {
-                background: Some(Background::Color(p.surface)),
+                background: Some(Background::Color(p.ink.scale_alpha(0.06))),
                 text_color: p.ink,
-                border: Border {
-                    color: p.border,
-                    width: 1.0,
-                    radius,
-                },
+                border,
                 ..button::Style::default()
             },
             button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.raise)),
+                background: Some(Background::Color(p.ink.scale_alpha(0.11))),
                 text_color: p.ink,
-                border: Border {
-                    color: p.border_strong,
-                    width: 1.0,
-                    radius,
-                },
+                border,
                 ..button::Style::default()
             },
             button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.raise2)),
+                background: Some(Background::Color(p.ink.scale_alpha(0.16))),
                 text_color: p.ink,
-                border: Border {
-                    color: p.border_strong,
-                    width: 1.0,
-                    radius,
-                },
+                border,
                 ..button::Style::default()
             },
             button::Status::Disabled => button::Style {
-                background: Some(Background::Color(p.surface.scale_alpha(0.55))),
+                background: Some(Background::Color(p.ink.scale_alpha(0.04))),
                 text_color: p.ink3,
-                border: Border {
-                    color: p.border.scale_alpha(0.55),
-                    width: 1.0,
-                    radius,
-                },
+                border,
                 ..button::Style::default()
             },
         }
@@ -1517,7 +1547,7 @@ mod tests {
         assert_eq!(page_heading(&state), "Charts");
 
         state.route = Route::Moods;
-        assert_eq!(page_heading(&state), "Moods & genres");
+        assert_eq!(page_heading(&state), "Moods and genres");
 
         state.route = Route::History;
         assert_eq!(page_heading(&state), "History");
@@ -1634,11 +1664,19 @@ mod tests {
                 };
                 let _ = home_browse_view(&loaded);
 
+                // Also verify unfiltered Home layout (Quick picks -> chips -> shelves)
+                if let Some(pg) = loaded.current_page.as_mut() {
+                    for chip in &mut pg.chips {
+                        chip.selected = false;
+                    }
+                }
+                let _ = home_browse_view(&loaded);
+
                 loaded.collection.loading_more = true;
                 let _ = home_browse_view(&loaded);
             }
 
-            // Direct render_sections reuse (ArtistView / SearchView mode)
+            // Direct render_sections reuse (Artist / Search / Library mode)
             let reuse_state = UiState {
                 palette,
                 ..UiState::default()

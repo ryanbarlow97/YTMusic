@@ -13,12 +13,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use url::Url;
 use ytmusic_core::{PlaybackState, PlayerSnapshot, Thumbnail, Track};
 
-/// Default placeholder Discord Application ID.
+/// Default public Discord Application ID for YTMusic.
 ///
-/// Maintainers or users can supply their own Discord Application ID either by
-/// passing `Some(app_id)` to [`DiscordPresence::new`] or by setting the
-/// `YTMUSIC_DISCORD_APP_ID` environment variable.
-pub const DEFAULT_DISCORD_APP_ID: &str = "1369000000000000000";
+/// Users or packagers can override this either by passing `Some(app_id)` to
+/// [`DiscordPresence::new`] or by setting `YTMUSIC_DISCORD_APP_ID`.
+pub const DEFAULT_DISCORD_APP_ID: &str = "1587925702219661374";
 
 /// Environment variable checked when no explicit application ID is provided.
 pub const ENV_DISCORD_APP_ID: &str = "YTMUSIC_DISCORD_APP_ID";
@@ -789,31 +788,70 @@ enum RpcClient {
     UnixFallback(unix_ipc::UnixFallbackIpc),
 }
 
+fn verified_handshake<C: DiscordIpc>(client: &mut C) -> Result<(), String> {
+    client
+        .send(
+            serde_json::json!({
+                "v": 1,
+                "client_id": client.get_client_id(),
+            }),
+            0,
+        )
+        .map_err(|e| e.to_string())?;
+
+    let (op, reply) = client.recv().map_err(|e| e.to_string())?;
+    if op == 2 {
+        let code = reply.get("code").and_then(serde_json::Value::as_i64);
+        let msg = reply
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("connection closed by Discord");
+        if code == Some(4000) || msg.to_ascii_lowercase().contains("invalid client id") {
+            return Err(format!(
+                "Discord rejected Application ID ({msg}). Set a valid Discord Application ID in Settings or YTMUSIC_DISCORD_APP_ID."
+            ));
+        }
+        return Err(format!("Discord closed IPC handshake ({msg})"));
+    }
+    if reply.get("evt").and_then(serde_json::Value::as_str) == Some("ERROR") {
+        let msg = reply
+            .pointer("/data/message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("handshake rejected");
+        return Err(format!("Discord IPC error: {msg}"));
+    }
+    Ok(())
+}
+
 impl RpcClient {
-    fn connect(app_id: &str) -> Result<Self, discord_rich_presence::error::Error> {
+    fn connect(app_id: &str) -> Result<Self, String> {
         #[cfg(unix)]
         let discovered_sockets = {
             let sockets = unix_ipc::discover_ipc_sockets();
             if sockets.is_empty() {
-                return Err(discord_rich_presence::error::Error::IPCNotFound);
+                return Err("Discord is not running (no IPC socket found)".to_owned());
             }
             sockets
         };
 
         let mut standard = DiscordIpcClient::new(app_id);
-        match standard.connect() {
-            Ok(()) => Ok(Self::Standard(standard)),
-            Err(primary_err) => {
+        match standard.connect_ipc() {
+            Ok(()) => match verified_handshake(&mut standard) {
+                Ok(()) => Ok(Self::Standard(standard)),
+                Err(err) => {
+                    let _ = standard.close();
+                    Err(err)
+                }
+            },
+            Err(_primary_err) => {
                 #[cfg(unix)]
                 {
-                    match unix_ipc::UnixFallbackIpc::connect_any(app_id, &discovered_sockets) {
-                        Ok(fallback) => Ok(Self::UnixFallback(fallback)),
-                        Err(_) => Err(primary_err),
-                    }
+                    unix_ipc::UnixFallbackIpc::connect_any(app_id, &discovered_sockets)
+                        .map(Self::UnixFallback)
                 }
                 #[cfg(not(unix))]
                 {
-                    Err(primary_err)
+                    Err(_primary_err.to_string())
                 }
             }
         }
@@ -973,12 +1011,12 @@ mod unix_ipc {
     }
 
     impl UnixFallbackIpc {
-        pub(super) fn connect_any(client_id: &str, sockets: &[PathBuf]) -> Result<Self, Error> {
+        pub(super) fn connect_any(client_id: &str, sockets: &[PathBuf]) -> Result<Self, String> {
             if sockets.is_empty() {
-                return Err(Error::IPCNotFound);
+                return Err("Discord is not running (no IPC socket found)".to_owned());
             }
 
-            let mut last_err = Error::IPCConnectionFailed;
+            let mut last_err = "Failed to connect to Discord IPC socket".to_owned();
             for path in sockets {
                 match UnixStream::connect(path) {
                     Ok(stream) => {
@@ -988,7 +1026,7 @@ mod unix_ipc {
                             client_id: client_id.to_owned(),
                             socket: Some(stream),
                         };
-                        match client.send_handshake() {
+                        match super::verified_handshake(&mut client) {
                             Ok(()) => return Ok(client),
                             Err(err) => {
                                 let _ = client.close();
@@ -996,8 +1034,8 @@ mod unix_ipc {
                             }
                         }
                     }
-                    Err(_) => {
-                        last_err = Error::IPCConnectionFailed;
+                    Err(err) => {
+                        last_err = format!("Failed to connect to Discord IPC: {err}");
                     }
                 }
             }

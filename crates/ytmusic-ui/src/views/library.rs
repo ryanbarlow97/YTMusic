@@ -1,52 +1,38 @@
 //! Library view for `ytmusic-ui`.
 //!
-//! Provides the Library header (with a `"+ New playlist"` action when signed
-//! in), a pill tab bar across [`LibraryTab::ALL`], a strict signed-out gate
-//! that never surfaces API authentication errors, offline fallback links to
-//! Downloads, filter chips, parsed sections via [`render_sections`], and
-//! `"Load more"` pagination.
+//! Renders an open borderless Library canvas with a 34px ExtraBold header,
+//! a crisp white `"+ New playlist"` primary button when signed in, borderless
+//! pill tabs across [`LibraryTab::ALL`] with a quick `"Listening history"`
+//! shortcut, a strict signed-out gate with a borderless invite card, offline
+//! fallbacks to Downloads, filter chips, parsed sections via
+//! [`render_sections`], and `"Load more"` pagination.
 
 use iced::alignment;
-use iced::widget::{Column, Row, button, container, row, scrollable, space, text};
-use iced::{Alignment, Background, Border, Element, Font, Length, Padding, Theme, font};
+use iced::widget::{Column, Row, button, column, container, row, scrollable, space, text};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Theme};
 use ytmusic_core::{LibraryTab, Route};
 
 use crate::icons;
 use crate::state::{UiMessage, UiState};
-use crate::theme::{self, Palette};
+use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::views::home_browse::render_sections;
 use crate::widgets::media::{chips_bar, empty_state, skeleton_cards, skeleton_rows};
 
-const FONT_MEDIUM: Font = Font {
-    weight: font::Weight::Medium,
-    ..Font::DEFAULT
-};
-
-const FONT_SEMIBOLD: Font = Font {
-    weight: font::Weight::Semibold,
-    ..Font::DEFAULT
-};
-
-const FONT_BOLD: Font = Font {
-    weight: font::Weight::Bold,
-    ..Font::DEFAULT
-};
-
 const PAGE_PADDING: Padding = Padding {
-    top: 20.0,
-    right: 24.0,
-    bottom: 36.0,
-    left: 24.0,
+    top: 28.0,
+    right: 32.0,
+    bottom: 72.0,
+    left: 32.0,
 };
 
 /// Renders the Library page for `active_tab`.
 ///
-/// - Header row shows `"Library"` alongside a right-aligned `"+ New playlist"`
+/// - Header row shows `"Your library"` alongside a right-aligned `"+ New playlist"`
 ///   button emitting [`UiMessage::OpenCreatePlaylistModal`] when signed in.
-/// - Tab bar renders [`LibraryTab::ALL`] pills emitting
+/// - Toolbar renders [`LibraryTab::ALL`] borderless pills emitting
 ///   [`UiMessage::Navigate`] with `Route::Library { tab }`.
 /// - When `!state.account.signed_in`, always renders the signed-out invitation
-///   empty state first and never displays API errors.
+///   card first and never displays API errors.
 /// - When signed in and offline with no cached page, renders a friendly
 ///   offline banner linking to Downloads.
 /// - Otherwise renders optional filter chips, parsed sections via
@@ -55,7 +41,7 @@ pub fn library_view<'a>(state: &'a UiState, active_tab: LibraryTab) -> Element<'
     let p = state.palette;
     let offline = state.config.downloads.offline_mode;
 
-    let mut content: Column<'a, UiMessage> = Column::new().spacing(20.0).width(Length::Fill);
+    let mut content: Column<'a, UiMessage> = Column::new().spacing(24.0).width(Length::Fill);
 
     content = content.push(header_row(state.account.signed_in, p));
     content = content.push(library_tab_bar(active_tab, p));
@@ -63,13 +49,7 @@ pub fn library_view<'a>(state: &'a UiState, active_tab: LibraryTab) -> Element<'
     // Signed-out gate takes strict precedence over page errors, loading state,
     // and offline notices so signed-out users never see raw API errors.
     if !state.account.signed_in {
-        content = content.push(empty_state(
-            icons::library(28.0, p.accent),
-            "Sign in to view your Library",
-            "Access your saved playlists, liked songs, albums, artists, and podcasts.",
-            Some(sign_in_button(p)),
-            p,
-        ));
+        content = content.push(signed_out_invite_card(p));
     } else if offline && state.current_page.is_none() {
         content = content.push(offline_full_banner(p));
     } else if let Some(page) = state.current_page.as_ref() {
@@ -144,10 +124,10 @@ pub fn library_view<'a>(state: &'a UiState, active_tab: LibraryTab) -> Element<'
 }
 
 fn header_row<'a>(signed_in: bool, p: Palette) -> Element<'a, UiMessage> {
-    let headline = text("Library")
-        .size(28.0)
-        .font(FONT_BOLD)
-        .line_height(1.18_f32)
+    let headline = text("Your library")
+        .size(34.0)
+        .font(FONT_EXTRABOLD)
+        .line_height(1.04_f32)
         .color(p.ink)
         .shaping(text::Shaping::Auto);
 
@@ -168,7 +148,7 @@ fn header_row<'a>(signed_in: bool, p: Palette) -> Element<'a, UiMessage> {
 fn new_playlist_button<'a>(p: Palette) -> Element<'a, UiMessage> {
     button(
         row![
-            icons::plus(15.0, p.on_accent),
+            icons::plus(15.0, p.well),
             text("New playlist")
                 .size(13.5)
                 .font(FONT_SEMIBOLD)
@@ -178,14 +158,14 @@ fn new_playlist_button<'a>(p: Palette) -> Element<'a, UiMessage> {
         .spacing(6.0)
         .align_y(Alignment::Center),
     )
-    .padding(Padding::from([8.0_f32, 16.0_f32]))
-    .style(theme::accent_button_style(p))
+    .padding(Padding::from([9.0_f32, 18.0_f32]))
+    .style(theme::primary_button_style(p))
     .on_press(UiMessage::OpenCreatePlaylistModal)
     .into()
 }
 
 fn library_tab_bar<'a>(active_tab: LibraryTab, p: Palette) -> Element<'a, UiMessage> {
-    let mut strip: Row<'a, UiMessage> = Row::with_capacity(LibraryTab::ALL.len())
+    let mut strip: Row<'a, UiMessage> = Row::with_capacity(LibraryTab::ALL.len() + 1)
         .spacing(8.0)
         .align_y(Alignment::Center)
         .padding(Padding {
@@ -211,6 +191,19 @@ fn library_tab_bar<'a>(active_tab: LibraryTab, p: Palette) -> Element<'a, UiMess
         strip = strip.push(pill);
     }
 
+    let history_btn = button(
+        text("Listening history")
+            .size(13.5)
+            .font(FONT_SEMIBOLD)
+            .shaping(text::Shaping::Auto)
+            .wrapping(text::Wrapping::None),
+    )
+    .padding(Padding::from([8.0_f32, 14.0_f32]))
+    .style(theme::ghost_button_style(p))
+    .on_press(UiMessage::Navigate(Route::History));
+
+    strip = strip.push(history_btn);
+
     scrollable(strip)
         .direction(scrollable::Direction::Horizontal(
             scrollable::Scrollbar::new()
@@ -223,10 +216,65 @@ fn library_tab_bar<'a>(active_tab: LibraryTab, p: Palette) -> Element<'a, UiMess
         .into()
 }
 
+fn signed_out_invite_card<'a>(p: Palette) -> Element<'a, UiMessage> {
+    let icon_badge = container(icons::library(24.0, p.accent))
+        .width(Length::Fixed(52.0))
+        .height(Length::Fixed(52.0))
+        .center(Length::Fixed(52.0))
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(p.ink.scale_alpha(if p.dark {
+                0.09
+            } else {
+                0.07
+            }))),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 14.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+    let body = column![
+        icon_badge,
+        column![
+            text("Sign in to view your library")
+                .size(22.0)
+                .font(FONT_BOLD)
+                .line_height(1.18_f32)
+                .color(p.ink)
+                .shaping(text::Shaping::Auto),
+            text("Access your saved playlists, liked songs, albums, artists, and podcasts.")
+                .size(14.5)
+                .line_height(1.45_f32)
+                .color(p.ink2)
+                .shaping(text::Shaping::Auto)
+                .wrapping(text::Wrapping::WordOrGlyph),
+        ]
+        .spacing(6.0)
+        .width(Length::Fill),
+        container(sign_in_button(p)).padding(Padding {
+            top: 4.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        }),
+    ]
+    .spacing(16.0)
+    .width(Length::Fill);
+
+    container(body)
+        .width(Length::Fill)
+        .max_width(560.0)
+        .padding(Padding::from([26.0_f32, 28.0_f32]))
+        .style(move |_theme: &Theme| subtle_strip_style(p, 16.0))
+        .into()
+}
+
 fn sign_in_button<'a>(p: Palette) -> Element<'a, UiMessage> {
     button(
         row![
-            icons::log_in(15.0, p.on_accent),
+            icons::log_in(15.0, p.well),
             text("Sign in")
                 .size(14.0)
                 .font(FONT_SEMIBOLD)
@@ -237,7 +285,7 @@ fn sign_in_button<'a>(p: Palette) -> Element<'a, UiMessage> {
         .align_y(Alignment::Center),
     )
     .padding(Padding::from([10.0_f32, 22.0_f32]))
-    .style(theme::accent_button_style(p))
+    .style(theme::primary_button_style(p))
     .on_press(UiMessage::OpenSignInModal)
     .into()
 }
@@ -247,10 +295,14 @@ fn offline_full_banner<'a>(p: Palette) -> Element<'a, UiMessage> {
         .center_x(Length::Fixed(48.0))
         .center_y(Length::Fixed(48.0))
         .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(p.raise)),
+            background: Some(Background::Color(p.ink.scale_alpha(if p.dark {
+                0.09
+            } else {
+                0.07
+            }))),
             border: Border {
-                color: p.border,
-                width: 1.0,
+                color: Color::TRANSPARENT,
+                width: 0.0,
                 radius: 24.0.into(),
             },
             ..container::Style::default()
@@ -278,7 +330,7 @@ fn offline_full_banner<'a>(p: Palette) -> Element<'a, UiMessage> {
 
     let downloads_btn = button(
         row![
-            icons::download(15.0, p.on_accent),
+            icons::download(15.0, p.well),
             text("Open Downloads")
                 .size(13.5)
                 .font(FONT_SEMIBOLD)
@@ -289,20 +341,20 @@ fn offline_full_banner<'a>(p: Palette) -> Element<'a, UiMessage> {
         .align_y(Alignment::Center),
     )
     .padding(Padding::from([9.0_f32, 18.0_f32]))
-    .style(theme::accent_button_style(p))
+    .style(theme::primary_button_style(p))
     .on_press(UiMessage::Navigate(Route::Downloads {
         collection_id: None,
     }));
 
     let go_online_btn = button(
         text("Go online")
-            .size(13.0)
+            .size(13.5)
             .font(FONT_MEDIUM)
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::None),
     )
-    .padding(Padding::from([9.0_f32, 14.0_f32]))
-    .style(theme::pill_button_style(p, false))
+    .padding(Padding::from([9.0_f32, 15.0_f32]))
+    .style(theme::secondary_button_style(p))
     .on_press(UiMessage::ToggleOfflineMode(false));
 
     let actions = row![go_online_btn, downloads_btn]
@@ -317,7 +369,7 @@ fn offline_full_banner<'a>(p: Palette) -> Element<'a, UiMessage> {
     container(banner_row)
         .width(Length::Fill)
         .padding(Padding::from([18.0_f32, 20.0_f32]))
-        .style(move |_theme: &Theme| theme::glass_card_style(p, 16.0))
+        .style(move |_theme: &Theme| subtle_strip_style(p, 14.0))
         .into()
 }
 
@@ -335,7 +387,7 @@ fn offline_compact_banner<'a>(message: &'a str, p: Palette) -> Element<'a, UiMes
         .align_y(Alignment::Center),
     )
     .padding(Padding::from([6.0_f32, 13.0_f32]))
-    .style(theme::pill_button_style(p, false))
+    .style(theme::secondary_button_style(p))
     .on_press(UiMessage::Navigate(Route::Downloads {
         collection_id: None,
     }));
@@ -357,8 +409,8 @@ fn offline_compact_banner<'a>(message: &'a str, p: Palette) -> Element<'a, UiMes
 
     container(strip)
         .width(Length::Fill)
-        .padding(Padding::from([10.0_f32, 14.0_f32]))
-        .style(move |_theme: &Theme| theme::glass_card_style(p, 12.0))
+        .padding(Padding::from([11.0_f32, 15.0_f32]))
+        .style(move |_theme: &Theme| subtle_strip_style(p, 14.0))
         .into()
 }
 
@@ -376,7 +428,7 @@ fn inline_error_banner<'a>(error: &'a str, p: Palette) -> Element<'a, UiMessage>
         .align_y(Alignment::Center),
     )
     .padding(Padding::from([6.0_f32, 12.0_f32]))
-    .style(theme::pill_button_style(p, false))
+    .style(theme::secondary_button_style(p))
     .on_press(UiMessage::RefreshPage);
 
     let strip = row![
@@ -395,19 +447,41 @@ fn inline_error_banner<'a>(error: &'a str, p: Palette) -> Element<'a, UiMessage>
 
     container(strip)
         .width(Length::Fill)
-        .padding(Padding::from([10.0_f32, 14.0_f32]))
-        .style(move |_theme: &Theme| {
-            let mut style = theme::glass_card_style(p, 12.0);
-            style.border.color = p.danger.scale_alpha(0.55);
-            style
+        .padding(Padding::from([11.0_f32, 15.0_f32]))
+        .style(move |_theme: &Theme| container::Style {
+            text_color: Some(p.ink),
+            background: Some(Background::Color(p.raise.scale_alpha(0.72))),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 14.0.into(),
+            },
+            ..container::Style::default()
         })
         .into()
+}
+
+fn subtle_strip_style(p: Palette, radius: f32) -> container::Style {
+    container::Style {
+        text_color: Some(p.ink),
+        background: Some(Background::Color(p.ink.scale_alpha(if p.dark {
+            0.07
+        } else {
+            0.06
+        }))),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: radius.into(),
+        },
+        ..container::Style::default()
+    }
 }
 
 fn retry_button<'a>(p: Palette) -> Element<'a, UiMessage> {
     button(
         row![
-            icons::refresh(14.0, p.on_accent),
+            icons::refresh(14.0, p.well),
             text("Try again")
                 .size(13.5)
                 .font(FONT_SEMIBOLD)
@@ -418,7 +492,7 @@ fn retry_button<'a>(p: Palette) -> Element<'a, UiMessage> {
         .align_y(Alignment::Center),
     )
     .padding(Padding::from([9.0_f32, 20.0_f32]))
-    .style(theme::accent_button_style(p))
+    .style(theme::primary_button_style(p))
     .on_press(UiMessage::RefreshPage)
     .into()
 }
@@ -496,7 +570,7 @@ fn load_more_footer<'a>(loading: bool, offline: bool, p: Palette) -> Element<'a,
 
     let btn = button(label_content)
         .padding(Padding::from([10.0_f32, 24.0_f32]))
-        .style(theme::pill_button_style(p, false))
+        .style(theme::secondary_button_style(p))
         .on_press_maybe((!loading && !offline).then_some(UiMessage::LoadMorePage));
 
     container(btn)

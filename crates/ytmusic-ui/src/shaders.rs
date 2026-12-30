@@ -284,10 +284,11 @@ fn build_fullscreen_pipeline(
 
 /// Fullscreen Stage living-light shader program.
 ///
-/// Renders four slowly drifting, domain-warped organic light lobes that breathe
-/// smoothly with bass and RMS energy, crossfade seamlessly across track
-/// changes, and honor a strict dark-mode luminance ceiling (`<= 0.36`) so crisp
-/// white lyrics remain effortlessly readable.
+/// Renders a true 4-octave domain-warped organic liquid-light field over a deep
+/// `#0a0909` outer room base, breathing warmly in the center with bass/kick and
+/// RMS energy, crossfading smoothly across track changes via `smoothstep`, and
+/// honoring a C1-smooth Rec.709 luminance shoulder (`<= 0.30`) so pure white
+/// Stage titles and lyrics pop with cinema-grade contrast.
 #[derive(Debug, Clone)]
 pub struct FlowShader {
     pub colors_a: [[f32; 4]; 3],
@@ -448,6 +449,28 @@ fn organic_noise(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, u_s.x), mix(c, d, u_s.x), u_s.y);
 }
 
+fn sample_liquid_palette(
+    s: vec2<f32>,
+    c0: vec3<f32>,
+    c1: vec3<f32>,
+    c2: vec3<f32>,
+    shadow: vec3<f32>,
+) -> vec3<f32> {
+    let d0 = s - vec2<f32>(0.34, 0.36);
+    let d1 = s - vec2<f32>(0.74, 0.32);
+    let d2 = s - vec2<f32>(0.62, 0.74);
+    let d3 = s - vec2<f32>(0.22, 0.76);
+
+    let w0 = exp(-dot(d0, d0) * 5.2) * 1.18;
+    let w1 = exp(-dot(d1, d1) * 5.6) * 0.96;
+    let w2 = exp(-dot(d2, d2) * 5.6) * 0.94;
+    let w3 = exp(-dot(d3, d3) * 5.0) * 1.25;
+
+    let w_sum = max(w0 + w1 + w2 + w3, 0.0001);
+    let deep_trough = mix(shadow, c0 * 0.30, 0.32);
+    return (c0 * w0 + c1 * w1 + c2 * w2 + deep_trough * w3) / w_sum;
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let blend = smoothstep(0.0, 1.0, clamp(u.params.x, 0.0, 1.0));
@@ -461,94 +484,82 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let is_dark = u.viewport.z > 0.5;
     let is_srgb = u.viewport.w > 0.5;
 
-    let c0 = mix(u.colors_a[0].rgb, u.colors_b[0].rgb, blend);
-    let c1 = mix(u.colors_a[1].rgb, u.colors_b[1].rgb, blend);
-    let c2 = mix(u.colors_a[2].rgb, u.colors_b[2].rgb, blend);
-    let c3 = clamp(mix(c0, c2, 0.45) * 0.82 + c1 * 0.24, vec3<f32>(0.0), vec3<f32>(1.0));
+    let c0 = clamp(mix(u.colors_a[0].rgb, u.colors_b[0].rgb, blend), vec3<f32>(0.0), vec3<f32>(1.0));
+    let c1 = clamp(mix(u.colors_a[1].rgb, u.colors_b[1].rgb, blend), vec3<f32>(0.0), vec3<f32>(1.0));
+    let c2 = clamp(mix(u.colors_a[2].rgb, u.colors_b[2].rgb, blend), vec3<f32>(0.0), vec3<f32>(1.0));
 
     var p = (in.uv - vec2<f32>(0.5, 0.5)) * vec2<f32>(aspect, 1.0);
     let dist = length(p);
-    let breath = 1.0 - bass * 0.09 * smoothstep(1.15, 0.0, dist);
+    let center_mask = 1.0 - smoothstep(0.04, 1.08, dist);
+    let breath = 1.0 - bass * 0.095 * center_mask;
     p = p * breath;
 
-    let slow_t = t * 0.36;
-    var q = p * 1.06;
+    // Lazy 4-octave iterative domain warp for velvety, slow-shifting fluid clouds.
+    let flow_t = t * 0.24;
+    var q = p * 1.12;
     for (var i: i32 = 1; i <= 4; i = i + 1) {
-        let fi = f32(i);
-        let amp = 0.32 / fi;
+        let n = f32(i);
+        let amp = 0.40 / n;
+        let q_prev = q;
         q = q + amp * vec2<f32>(
-            sin(fi * 1.46 * q.y + slow_t * (0.84 + 0.18 * fi) + fi * 1.73),
-            cos(fi * 1.34 * q.x - slow_t * (0.71 + 0.22 * fi) + fi * 2.41),
+            sin(n * 1.52 * q_prev.y + flow_t * (0.86 + 0.16 * n) + n * 1.87),
+            cos(n * 1.34 * q_prev.x - flow_t * (0.68 + 0.20 * n) + n * 2.63),
         );
     }
 
     let n_shift = vec2<f32>(
-        organic_noise(q * 0.85 + vec2<f32>(slow_t * 0.14, -slow_t * 0.11)),
-        organic_noise(q * 0.85 + vec2<f32>(-slow_t * 0.12 + 4.3, slow_t * 0.15 + 1.9)),
+        organic_noise(q * 0.62 + vec2<f32>(flow_t * 0.12, -flow_t * 0.09)),
+        organic_noise(q * 0.62 + vec2<f32>(-flow_t * 0.10 + 5.7, flow_t * 0.13 + 2.3)),
     );
-    let w = mix(p, q * 0.66, 0.56) + n_shift * 0.14;
+    let q_org = q + n_shift * 0.22;
 
-    let span_x = clamp(aspect, 0.7, 1.85) * 0.52;
-    let pos0 = vec2<f32>(
-        cos(slow_t * 0.43 + 0.4) * span_x - 0.12,
-        sin(slow_t * 0.31 + 1.1) * 0.32 - 0.07,
+    let s = vec2<f32>(0.5, 0.5) + 0.44 * sin(q_org * 1.02);
+
+    let folds = 0.5 + 0.5 * sin(q_org.x * 1.85 + q_org.y * 2.25);
+    let silk = 0.5 + 0.5 * cos(q_org.y * 1.45 - q_org.x * 1.65 + flow_t * 0.20);
+    let fold_sculpt = mix(0.66, 1.12, folds * 0.72 + silk * 0.28);
+
+    let warm_tint = vec3<f32>(
+        1.0 + bass * 0.09 * center_mask,
+        1.0 + bass * 0.03 * center_mask,
+        1.0 - bass * 0.04 * center_mask,
     );
-    let pos1 = vec2<f32>(
-        sin(slow_t * 0.37 + 2.3) * span_x + 0.14,
-        cos(slow_t * 0.41 + 0.5) * 0.34 + 0.04,
-    );
-    let pos2 = vec2<f32>(
-        cos(slow_t * 0.29 + 4.1) * (span_x * 0.88) - 0.05,
-        sin(slow_t * 0.47 + 3.2) * 0.30 + 0.12,
-    );
-    let pos3 = vec2<f32>(
-        sin(slow_t * 0.51 + 1.7) * (span_x * 0.55),
-        cos(slow_t * 0.35 + 2.8) * 0.22 - 0.03,
-    );
-
-    let radius_scale = 1.0 + bass * 0.20 + energy * 0.10;
-    let d0 = length(w - pos0) / (0.78 * radius_scale);
-    let d1 = length(w - pos1) / (0.82 * radius_scale);
-    let d2 = length(w - pos2) / (0.74 * radius_scale);
-    let d3 = length(w - pos3) / (0.68 * (1.0 + bass * 0.26 + energy * 0.08));
-
-    let m0 = exp(-d0 * d0 * 1.42);
-    let m1 = exp(-d1 * d1 * 1.38);
-    let m2 = exp(-d2 * d2 * 1.46);
-    let m3 = exp(-d3 * d3 * 1.50);
-
-    let fold = 0.5 + 0.5 * sin(q.x * 1.85 + q.y * 2.15 + slow_t * 0.35);
-    let fold_alt = 0.5 + 0.5 * cos(q.y * 1.55 - q.x * 1.35 - slow_t * 0.28);
-
-    let w0 = m0 * (0.90 + 0.20 * fold);
-    let w1 = m1 * (0.88 + 0.22 * (1.0 - fold));
-    let w2 = m2 * (0.86 + 0.24 * fold_alt);
-    let w3 = m3 * (0.70 + 0.30 * bass + 0.14 * energy);
-
-    let weight_sum = w0 + w1 + w2 + w3;
-    let field_color = (c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3) / max(weight_sum, 0.0001);
-    let field_density = clamp(weight_sum * 0.68, 0.0, 1.0);
-
-    let warmth = vec3<f32>(
-        1.0 + bass * 0.06,
-        1.0 + bass * 0.02,
-        1.0 - bass * 0.03,
-    );
-    let center_swell = bass * 0.25 * smoothstep(1.10, 0.05, dist);
+    let bass_bloom = bass * 0.46 * center_mask;
 
     var color: vec3<f32>;
     if (is_dark) {
-        let base_dark = vec3<f32>(0.030, 0.029, 0.034);
-        let light_gain = 0.56 + 0.22 * fold + 0.12 * energy + center_swell;
-        color = mix(base_dark, field_color * warmth * light_gain, 0.28 + 0.72 * field_density);
+        // Deep #0a0909 Stage outer room base.
+        let room_base = vec3<f32>(0.0392, 0.0353, 0.0353);
+        let cloud_raw = sample_liquid_palette(s, c0, c1, c2, room_base);
 
-        let vignette = mix(1.0, 0.56, smoothstep(0.32, 1.28, dist));
-        color = max(color * vignette, vec3<f32>(0.0));
+        let raw_lum = dot(cloud_raw, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let white_damp = mix(1.0, 0.56, smoothstep(0.30, 0.85, raw_lum));
 
-        // C1-smooth luminance shoulder keeps peak luminance strictly <= 0.36.
+        let light_gain = 0.68 * white_damp * (fold_sculpt + 0.18 * energy + bass_bloom);
+        let vignette = mix(1.0, 0.22, smoothstep(0.26, 1.16, dist));
+
+        let cloud_excess = max(cloud_raw - room_base, vec3<f32>(0.0));
+        let c0_peak = max(c0.r, max(c0.g, c0.b));
+        let warm_center = mix(c0, vec3<f32>(1.0, 0.92, 0.84), 0.18)
+            * (bass * 0.045 * center_mask * smoothstep(0.0, 0.08, c0_peak));
+        color = room_base + cloud_excess * warm_tint * light_gain * vignette + warm_center;
+
+        // Soft per-channel shoulder tames ultra-saturated blue/violet peaks.
+        let max_ch = max(color.r, max(color.g, color.b));
+        let ch_knee = 0.62;
+        let ch_ceil = 0.82;
+        if (max_ch > ch_knee) {
+            let ch_span = ch_ceil - ch_knee;
+            let ch_excess = max_ch - ch_knee;
+            let target_ch = ch_knee + ch_span * (ch_excess / (ch_excess + ch_span));
+            color = color * (target_ch / max_ch);
+        }
+
+        // C1-smooth Rec.709 luminance shoulder keeps peak luminance strictly <= 0.30
+        // (<= 0.295 pre-dither) so pure white Stage titles and lyrics pop cleanly.
         let lum = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let knee = 0.20;
-        let ceiling = 0.355;
+        let knee = 0.17;
+        let ceiling = 0.295;
         if (lum > knee) {
             let span = ceiling - knee;
             let excess = lum - knee;
@@ -557,16 +568,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         }
         color = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
     } else {
-        let base_light = vec3<f32>(0.955, 0.952, 0.962);
-        let pastel = mix(field_color * warmth, vec3<f32>(1.0), 0.44);
+        let base_light = vec3<f32>(0.955, 0.952, 0.960);
+        let cloud_raw = sample_liquid_palette(s, c0, c1, c2, base_light);
+        let pastel = mix(cloud_raw * warm_tint, vec3<f32>(1.0), 0.46);
         let tint_strength = clamp(
-            (0.18 + 0.14 * field_density + 0.06 * energy + center_swell * 0.30)
-                * mix(0.86, 1.0, fold),
+            0.16 + 0.12 * fold_sculpt + 0.05 * energy + bass_bloom * 0.22,
             0.0,
-            0.40,
+            0.36,
         );
-        let edge_lift = mix(1.0, 0.78, smoothstep(0.35, 1.30, dist));
-        color = mix(base_light, pastel, tint_strength * edge_lift);
+        let edge_fade = mix(1.0, 0.72, smoothstep(0.35, 1.32, dist));
+        color = mix(base_light, pastel, tint_strength * edge_fade);
         color = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
     }
 
@@ -662,9 +673,11 @@ impl<Message> shader::Program<Message> for FlowShader {
 
 /// Main-window and miniplayer ambient backdrop shader program.
 ///
-/// Renders a subtle, ultra-smooth top-left / top-right diffused radial artwork
-/// wash over `well`, fading gracefully toward the bottom with fine 1/255
-/// dithering to eliminate banding in dark gradients.
+/// Keeps `well` deep and rich while washing the upper ~55% of the window with a
+/// wide, ultra-soft, low-contrast diffused bloom anchored by `colors[0]` with
+/// subtle `colors[1]`/`colors[2]` drift, fading organically into `well` toward
+/// the bottom and outer edges with triangular-PDF 1/255 dithering to prevent
+/// banding.
 #[derive(Debug, Clone)]
 pub struct GlowShader {
     pub well: [f32; 4],
@@ -807,50 +820,71 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     if (intensity > 0.0005) {
         let width = max(u.viewport.x, 1.0);
         let height = max(u.viewport.y, 1.0);
-        let aspect = clamp(width / height, 0.6, 2.4);
-        let aspect_scale = sqrt(aspect * 0.75);
+        let aspect = clamp(width / height, 0.65, 2.4);
 
-        let drift = t * 0.14;
         let uv = in.uv;
+        let drift = t * 0.08;
 
-        let p0 = vec2<f32>(0.12 + 0.024 * sin(drift * 0.9), -0.05 + 0.015 * cos(drift * 0.7));
-        let p1 = vec2<f32>(0.88 + 0.024 * cos(drift * 0.8 + 1.4), -0.04 + 0.015 * sin(drift * 0.6 + 0.9));
-        let p2 = vec2<f32>(0.50 + 0.030 * sin(drift * 0.5 + 2.6), -0.10 + 0.015 * cos(drift * 0.75 + 2.1));
+        // Wide overhead bloom anchored by colors[0] with gentle warm/cool drift.
+        let p0 = vec2<f32>(
+            0.50 + 0.055 * sin(drift * 0.65),
+            0.06 + 0.025 * cos(drift * 0.50),
+        );
+        let p1 = vec2<f32>(
+            0.26 + 0.065 * cos(drift * 0.52 + 1.1),
+            0.14 + 0.035 * sin(drift * 0.44 + 0.7),
+        );
+        let p2 = vec2<f32>(
+            0.74 + 0.065 * sin(drift * 0.48 + 2.4),
+            0.16 + 0.035 * cos(drift * 0.56 + 1.9),
+        );
 
-        let r0 = vec2<f32>(0.58 / aspect_scale, 0.56);
-        let r1 = vec2<f32>(0.62 / aspect_scale, 0.58);
-        let r2 = vec2<f32>(0.54 / aspect_scale, 0.46);
+        let d0 = (uv - p0) / vec2<f32>(0.78, 0.52);
+        let d1 = (uv - p1) / vec2<f32>(0.66, 0.46);
+        let d2 = (uv - p2) / vec2<f32>(0.66, 0.46);
 
-        let d0 = (uv - p0) / r0;
-        let d1 = (uv - p1) / r1;
-        let d2 = (uv - p2) / r2;
+        let g0 = exp(-dot(d0, d0) * 1.10);
+        let g1 = exp(-dot(d1, d1) * 1.25);
+        let g2 = exp(-dot(d2, d2) * 1.25);
 
-        let w0 = exp(-dot(d0, d0) * 1.65);
-        let w1 = exp(-dot(d1, d1) * 1.60);
-        let w2 = exp(-dot(d2, d2) * 1.85) * 0.65;
+        let w0 = g0 * 1.25 + 0.25;
+        let w1 = g1 * 0.48;
+        let w2 = g2 * 0.46;
 
-        let w_sum = w0 + w1 + w2;
         let c0 = clamp(u.colors[0].rgb, vec3<f32>(0.0), vec3<f32>(1.0));
         let c1 = clamp(u.colors[1].rgb, vec3<f32>(0.0), vec3<f32>(1.0));
         let c2 = clamp(u.colors[2].rgb, vec3<f32>(0.0), vec3<f32>(1.0));
 
-        let wash_raw = (c0 * w0 + c1 * w1 + c2 * w2) / max(w_sum, 0.0001);
+        let wash_raw = (c0 * w0 + c1 * w1 + c2 * w2) / max(w0 + w1 + w2, 0.0001);
 
-        let vertical_fade = smoothstep(0.94, 0.0, uv.y);
-        let vertical_curve = vertical_fade * sqrt(vertical_fade);
-        let coverage = clamp(w_sum * 0.82, 0.0, 1.0) * vertical_curve * intensity;
+        // Wash upper ~55% and dissolve smoothly into `well` toward bottom and edges.
+        let y_bell = exp(-uv.y * uv.y * 2.85);
+        let y_tail = 1.0 - smoothstep(0.0, 0.90, uv.y);
+        let vertical_env = y_bell * y_tail;
+
+        let dx = (uv.x - 0.5) * 2.0;
+        let wide = smoothstep(0.8, 2.0, aspect);
+        let edge_strength = mix(0.56, 0.70, wide);
+        let edge_env = (1.0 - edge_strength) + edge_strength * exp(-dx * dx * 1.35);
+
+        let g_blend = g0 * 0.60 + g1 * 0.20 + g2 * 0.20;
+        let canopy = mix(0.76, 1.0, g_blend);
+        let bloom = vertical_env * edge_env * canopy * intensity;
 
         let wash_lum = dot(wash_raw, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let max_ch = max(wash_raw.r, max(wash_raw.g, wash_raw.b));
 
         if (is_dark) {
-            let vivid = clamp(mix(vec3<f32>(wash_lum), wash_raw, 1.18), vec3<f32>(0.0), vec3<f32>(1.0));
-            let bright_damp = mix(1.0, 0.42, smoothstep(0.35, 0.88, wash_lum));
-            let mix_amt = coverage * 0.30 * bright_damp;
-            color = mix(well, vivid, mix_amt);
+            let softened = mix(vec3<f32>(wash_lum), wash_raw, 0.88);
+            let energy_ref = max(wash_lum, max_ch * 0.55);
+            let glare_damp = mix(1.0, 0.52, smoothstep(0.26, 0.72, energy_ref));
+            let ambient_wash = softened * (0.58 * glare_damp);
+            let mix_amt = clamp(bloom * 0.48, 0.0, 0.48);
+            color = mix(well, ambient_wash, mix_amt);
         } else {
-            let pastel = mix(wash_raw, vec3<f32>(1.0), 0.36);
-            let dark_damp = mix(0.68, 1.0, smoothstep(0.08, 0.45, wash_lum));
-            let mix_amt = coverage * 0.22 * dark_damp;
+            let pastel = mix(wash_raw, vec3<f32>(1.0), 0.24);
+            let dark_damp = mix(0.72, 1.0, smoothstep(0.10, 0.48, wash_lum));
+            let mix_amt = clamp(bloom * 0.30 * dark_damp, 0.0, 0.30);
             color = mix(well, pastel, mix_amt);
         }
 

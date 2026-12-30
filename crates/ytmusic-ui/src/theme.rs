@@ -11,7 +11,37 @@ use iced::widget::{button, container, scrollable};
 use iced::{Background, Border, Color, Shadow, Theme, Vector};
 use ytmusic_core::AppearanceScheme;
 
-/// Chromatic seed extracted from track artwork (or the default warm neutral).
+/// Primary geometric grotesque UI typeface (`Mona Sans`).
+pub const MONA_SANS: iced::Font = iced::Font::with_name("Mona Sans");
+
+/// Regular weight (`400`) Mona Sans font.
+pub const FONT_REGULAR: iced::Font = MONA_SANS;
+
+/// Medium weight (`500`) Mona Sans font.
+pub const FONT_MEDIUM: iced::Font = iced::Font {
+    weight: iced::font::Weight::Medium,
+    ..MONA_SANS
+};
+
+/// Semibold weight (`600`) Mona Sans font.
+pub const FONT_SEMIBOLD: iced::Font = iced::Font {
+    weight: iced::font::Weight::Semibold,
+    ..MONA_SANS
+};
+
+/// Bold weight (`700`) Mona Sans font.
+pub const FONT_BOLD: iced::Font = iced::Font {
+    weight: iced::font::Weight::Bold,
+    ..MONA_SANS
+};
+
+/// ExtraBold weight (`800`) Mona Sans font.
+pub const FONT_EXTRABOLD: iced::Font = iced::Font {
+    weight: iced::font::Weight::ExtraBold,
+    ..MONA_SANS
+};
+
+/// Chromatic seed extracted from track artwork (or the default neutral obsidian + warm coral seed).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Seed {
     /// OKLCH hue angle in degrees in `[0.0, 360.0)`.
@@ -23,11 +53,11 @@ pub struct Seed {
 }
 
 impl Seed {
-    /// Warm refined neutral seed shown when no artwork is active or dynamic
-    /// artwork tinting is disabled.
+    /// Neutral obsidian ground paired with a warm coral accent (`18°`) shown
+    /// when no artwork has played yet or dynamic artwork tinting is disabled.
     pub const DEFAULT: Self = Self {
-        hue: 28.0,
-        chroma: 0.04,
+        hue: 18.0,
+        chroma: 0.0,
         vivid: false,
     };
 
@@ -90,74 +120,68 @@ impl Palette {
     /// Builds a full WCAG-verified Dark or Light palette from a chromatic `Seed`.
     #[must_use]
     pub fn build(seed: Seed, dark: bool) -> Self {
-        let hue = wrap_hue(seed.hue);
+        let h = wrap_hue(seed.hue);
         let chroma = if seed.chroma.is_finite() {
             seed.chroma.max(0.0)
         } else {
             0.0
         };
         let clean_seed = Seed {
-            hue,
+            hue: h,
             chroma,
             vivid: seed.vivid,
         };
-        let achromatic = chroma < 0.01;
+        let grey = chroma < 0.012;
 
-        let h_warm = wrap_hue(hue + 35.0);
-        let h_cool = wrap_hue(hue - 35.0);
+        // Whisper-subtle surface chroma so the room stays deep obsidian (or crisp
+        // light paper) and album covers remain the brightest objects on screen.
+        let c = if grey {
+            0.0
+        } else {
+            (chroma * 0.12).clamp(0.006, 0.016)
+        };
 
-        // Gentle yellow/lime lightness lift so warm-yellow hues stay luminous rather than muddy.
-        let yellow_lift = 0.08 * (hue - 108.0).to_radians().cos().max(0.0);
+        let ah = h;
+        let h_warm = wrap_hue(h + 32.0);
+        let h_cool = wrap_hue(h - 32.0);
+
+        // Neutral default seeds pair an obsidian/paper ground with warm coral accent chroma.
+        let raw_accent_c = if grey { 0.17 } else { chroma };
+
+        // Yellows need additional lightness lift so they stay luminous instead of muddy.
+        let yellow_lift = 0.10 * (ah - 110.0).to_radians().cos().max(0.0);
 
         if dark {
-            let surf_c = if achromatic {
-                0.0
-            } else {
-                (chroma * 0.10).clamp(0.004, 0.017)
-            };
+            let well = oklch_to_color(0.115, c * 0.8, h, 1.0);
+            let ground = oklch_to_color(0.165, c, h, 1.0);
+            let surface = oklch_to_color(0.20, c * 1.05, h, 1.0);
+            let raise = oklch_to_color(0.235, c * 1.1, h, 1.0);
+            let raise2 = oklch_to_color(0.300, c * 1.2, h, 1.0);
+            let glass = ground.scale_alpha(0.78);
+            let border = Color::from_rgba(1.0, 1.0, 1.0, 0.06);
+            let border_strong = Color::from_rgba(1.0, 1.0, 1.0, 0.12);
 
-            let well = oklch_to_color(0.11, surf_c * 0.85, hue, 1.0);
-            let ground = oklch_to_color(0.14, surf_c, hue, 1.0);
-            let surface = oklch_to_color(0.18, surf_c * 1.05, hue, 1.0);
-            let raise = oklch_to_color(0.22, surf_c * 1.15, hue, 1.0);
-            let raise2 = oklch_to_color(0.27, surf_c * 1.25, hue, 1.0);
-            let glass = oklch_to_color(0.155, surf_c * 1.1, hue, 0.72);
-            let border = oklch_to_color(0.96, surf_c * 0.3, hue, 0.09);
-            let border_strong = oklch_to_color(0.96, surf_c * 0.3, hue, 0.20);
+            let ink = oklch_to_color(0.985, c * 0.2, h, 1.0);
+            let ink2 = oklch_to_color(0.77, c, h, 1.0);
+            let ink3 = oklch_to_color(0.65, c, h, 1.0);
 
-            let ink = oklch_to_color(0.965, surf_c * 0.18, hue, 1.0);
-            let ink2 = oklch_to_color(0.76, surf_c * 0.8, hue, 1.0);
-            let ink3 = oklch_to_color(0.62, surf_c * 0.8, hue, 1.0);
-
-            let accent_c = if achromatic {
-                0.0
-            } else if clean_seed.vivid {
-                chroma.clamp(0.13, 0.21)
-            } else {
-                (chroma * 3.5).clamp(0.12, 0.17)
-            };
-
-            let initial_accent_l = if achromatic {
-                0.90
-            } else {
-                (0.74 + yellow_lift).clamp(0.70, 0.84)
-            };
+            let accent_c = raw_accent_c.clamp(0.13, 0.20);
             let (accent, accent_l, on_accent) =
-                tune_dark_accent(initial_accent_l, accent_c, hue, ground);
-            let accent_hover = oklch_to_color((accent_l + 0.06).min(0.92), accent_c, hue, 1.0);
+                tune_dark_accent(0.76 + yellow_lift, accent_c, ah, ground);
+            let accent_hover = oklch_to_color((accent_l + 0.06).min(0.92), accent_c, ah, 1.0);
 
-            let danger = oklch_to_color(0.68, 0.20, 24.0, 1.0);
+            let danger = Color::from_rgb8(0xff, 0x7a, 0x68);
             let success = oklch_to_color(0.75, 0.16, 152.0, 1.0);
 
-            let glow_c = if achromatic {
-                0.02
+            let glow_c = if grey {
+                0.0
             } else {
-                (chroma * 1.15).clamp(0.09, 0.20)
+                (chroma * 1.25).clamp(0.09, 0.19)
             };
             let glow = [
-                oklch_to_color(0.46, glow_c, hue, 1.0),
-                oklch_to_color(0.40, glow_c * 0.92, h_warm, 1.0),
-                oklch_to_color(0.36, glow_c * 0.88, h_cool, 1.0),
+                oklch_to_color(0.46, glow_c, h, 1.0),
+                oklch_to_color(0.42, glow_c * 0.85, h_warm, 1.0),
+                oklch_to_color(0.38, glow_c * 0.75, h_cool, 1.0),
             ];
 
             Self {
@@ -182,50 +206,33 @@ impl Palette {
                 glow,
             }
         } else {
-            // Light mode: crisp warm-tinted frosted paper with high glass opacity so
-            // ambient artwork shaders never wash out text legibility.
-            let surf_c = if achromatic {
-                0.0
-            } else {
-                (chroma * 0.08).clamp(0.004, 0.013)
-            };
+            // Light mode: crisp frosted paper surfaces with high glass opacity so
+            // ambient artwork washes never compromise text legibility.
+            let well = oklch_to_color(0.915, c * 1.4, h, 1.0);
+            let ground = oklch_to_color(0.982, c * 0.5, h, 1.0);
+            let surface = oklch_to_color(0.96, c * 0.8, h, 1.0);
+            let raise = oklch_to_color(0.94, c, h, 1.0);
+            let raise2 = oklch_to_color(0.895, c * 1.3, h, 1.0);
+            let glass = ground.scale_alpha(0.86);
+            let border = Color::from_rgba(0.0, 0.0, 0.0, 0.06);
+            let border_strong = Color::from_rgba(0.0, 0.0, 0.0, 0.12);
 
-            let well = oklch_to_color(0.955, surf_c * 1.1, hue, 1.0);
-            let ground = oklch_to_color(0.975, surf_c * 0.55, hue, 1.0);
-            let surface = oklch_to_color(0.992, surf_c * 0.3, hue, 1.0);
-            let raise = oklch_to_color(0.935, surf_c * 0.95, hue, 1.0);
-            let raise2 = oklch_to_color(0.895, surf_c * 1.15, hue, 1.0);
-            let glass = oklch_to_color(0.978, surf_c * 0.5, hue, 0.86);
-            let border = oklch_to_color(0.18, surf_c * 0.6, hue, 0.10);
-            let border_strong = oklch_to_color(0.18, surf_c * 0.6, hue, 0.22);
+            let ink = oklch_to_color(0.19, c, h, 1.0);
+            let ink2 = oklch_to_color(0.40, c, h, 1.0);
+            let ink3 = oklch_to_color(0.475, c, h, 1.0);
 
-            let ink = oklch_to_color(0.15, surf_c * 0.8, hue, 1.0);
-            let ink2 = oklch_to_color(0.38, surf_c * 0.9, hue, 1.0);
-            let ink3 = oklch_to_color(0.49, surf_c * 0.8, hue, 1.0);
+            let accent_c = raw_accent_c.clamp(0.12, 0.20);
+            let (accent, accent_l, on_accent) = tune_light_accent(0.50, accent_c, ah, ground);
+            let accent_hover = oklch_to_color((accent_l - 0.06).max(0.28), accent_c, ah, 1.0);
 
-            let accent_c = if achromatic {
-                0.0
-            } else if clean_seed.vivid {
-                chroma.clamp(0.13, 0.20)
-            } else {
-                (chroma * 3.5).clamp(0.12, 0.17)
-            };
-
-            let (accent, accent_l, on_accent) = tune_light_accent(0.48, accent_c, hue, ground);
-            let accent_hover = oklch_to_color((accent_l - 0.06).max(0.28), accent_c, hue, 1.0);
-
-            let danger = oklch_to_color(0.50, 0.20, 26.0, 1.0);
+            let danger = Color::from_rgb8(0xc6, 0x36, 0x26);
             let success = oklch_to_color(0.48, 0.14, 152.0, 1.0);
 
-            let glow_c = if achromatic {
-                0.015
-            } else {
-                (chroma * 0.72).clamp(0.06, 0.13)
-            };
+            let glow_c = if grey { 0.0 } else { chroma.clamp(0.08, 0.15) };
             let glow = [
-                oklch_to_color(0.82, glow_c, hue, 1.0),
-                oklch_to_color(0.85, glow_c * 0.90, h_warm, 1.0),
-                oklch_to_color(0.80, glow_c * 0.92, h_cool, 1.0),
+                oklch_to_color(0.78, glow_c, h, 1.0),
+                oklch_to_color(0.82, glow_c * 0.85, h_warm, 1.0),
+                oklch_to_color(0.75, glow_c * 0.75, h_cool, 1.0),
             ];
 
             Self {
@@ -553,108 +560,122 @@ pub fn contrast_ratio(a: Color, b: Color) -> f32 {
     (hi + 0.05) / (lo + 0.05)
 }
 
-/// Frosted glass container card style with a crisp hairline rim and soft elevation shadow.
+/// Translucent glass pane style with a `16px` radius, `p.ground` scaled by
+/// `opacity`, and a whisper-thin `1px` `p.border` rim.
 #[must_use]
-pub fn glass_card_style(p: Palette, radius: f32) -> container::Style {
-    let shadow = if p.dark {
-        Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.36),
-            offset: Vector::new(0.0, 8.0),
-            blur_radius: 24.0,
-        }
+pub fn pane_style(p: Palette, opacity: f32) -> container::Style {
+    let alpha = if opacity.is_finite() {
+        opacity.clamp(0.0, 1.0)
     } else {
-        Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.10),
-            offset: Vector::new(0.0, 6.0),
-            blur_radius: 20.0,
-        }
+        0.0
     };
 
     container::Style {
         text_color: Some(p.ink),
-        background: Some(Background::Color(p.glass)),
+        background: Some(Background::Color(p.ground.scale_alpha(alpha))),
         border: Border {
             color: p.border,
             width: 1.0,
-            radius: radius.max(0.0).into(),
+            radius: 16.0.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
+/// Frosted glass container card style with a whisper-thin `1px` rim and soft floating shadow.
+#[must_use]
+pub fn glass_card_style(p: Palette, radius: f32) -> container::Style {
+    let bg_alpha = if p.dark { 0.82 } else { 0.88 };
+    let clean_radius = if radius.is_finite() {
+        radius.max(0.0)
+    } else {
+        0.0
+    };
+    let shadow = Shadow {
+        color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.45 } else { 0.16 }),
+        offset: Vector::new(0.0, 12.0),
+        blur_radius: 36.0,
+    };
+
+    container::Style {
+        text_color: Some(p.ink),
+        background: Some(Background::Color(p.ground.scale_alpha(bg_alpha))),
+        border: Border {
+            color: p.border,
+            width: 1.0,
+            radius: clean_radius.into(),
         },
         shadow,
         ..container::Style::default()
     }
 }
 
-/// Pill-shaped filter / toggle chip button style.
+/// Borderless pill-shaped filter / toggle chip button style.
+///
+/// Active pills invert to crisp `p.ink` fill with `p.well` text; inactive pills
+/// use a subtle `p.ink` tint (`10%` rest, `18%` hover) with `p.ink` text.
 pub fn pill_button_style(
     p: Palette,
     active: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
-        let base_border = Border {
-            color: if active { Color::TRANSPARENT } else { p.border },
-            width: if active { 0.0 } else { 1.0 },
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
             radius: 999.0.into(),
         };
 
         if active {
             match status {
                 button::Status::Active => button::Style {
-                    background: Some(Background::Color(p.accent)),
-                    text_color: p.on_accent,
-                    border: base_border,
+                    background: Some(Background::Color(p.ink)),
+                    text_color: p.well,
+                    border,
                     ..button::Style::default()
                 },
                 button::Status::Hovered => button::Style {
-                    background: Some(Background::Color(p.accent_hover)),
-                    text_color: p.on_accent,
-                    border: base_border,
+                    background: Some(Background::Color(p.ink.scale_alpha(0.86))),
+                    text_color: p.well,
+                    border,
                     ..button::Style::default()
                 },
                 button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(p.accent.scale_alpha(0.90))),
-                    text_color: p.on_accent,
-                    border: base_border,
+                    background: Some(Background::Color(p.ink.scale_alpha(0.76))),
+                    text_color: p.well,
+                    border,
                     ..button::Style::default()
                 },
                 button::Status::Disabled => button::Style {
-                    background: Some(Background::Color(p.accent.scale_alpha(0.40))),
-                    text_color: p.on_accent.scale_alpha(0.55),
-                    border: base_border,
+                    background: Some(Background::Color(p.ink.scale_alpha(0.45))),
+                    text_color: p.well.scale_alpha(0.65),
+                    border,
                     ..button::Style::default()
                 },
             }
         } else {
             match status {
                 button::Status::Active => button::Style {
-                    background: Some(Background::Color(p.raise)),
+                    background: Some(Background::Color(p.ink.scale_alpha(0.10))),
                     text_color: p.ink,
-                    border: base_border,
+                    border,
                     ..button::Style::default()
                 },
                 button::Status::Hovered => button::Style {
-                    background: Some(Background::Color(p.raise2)),
+                    background: Some(Background::Color(p.ink.scale_alpha(0.18))),
                     text_color: p.ink,
-                    border: Border {
-                        color: p.border_strong,
-                        ..base_border
-                    },
+                    border,
                     ..button::Style::default()
                 },
                 button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(p.surface)),
+                    background: Some(Background::Color(p.ink.scale_alpha(0.24))),
                     text_color: p.ink,
-                    border: Border {
-                        color: p.border_strong,
-                        ..base_border
-                    },
+                    border,
                     ..button::Style::default()
                 },
                 button::Status::Disabled => button::Style {
-                    background: Some(Background::Color(p.surface.scale_alpha(0.55))),
-                    text_color: p.ink3,
-                    border: Border {
-                        color: p.border.scale_alpha(0.55),
-                        ..base_border
-                    },
+                    background: Some(Background::Color(p.ink.scale_alpha(0.06))),
+                    text_color: p.ink3.scale_alpha(0.60),
+                    border,
                     ..button::Style::default()
                 },
             }
@@ -662,11 +683,84 @@ pub fn pill_button_style(
     }
 }
 
-/// Low-emphasis transparent icon/text button with a soft ink wash on hover and press.
-pub fn ghost_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hover_alpha = if p.dark { 0.09 } else { 0.07 };
-    let press_alpha = if p.dark { 0.15 } else { 0.12 };
+/// Borderless inverted primary pill button (`p.ink` fill with `p.well` text).
+pub fn primary_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 999.0.into(),
+        };
 
+        match status {
+            button::Status::Active => button::Style {
+                background: Some(Background::Color(p.ink)),
+                text_color: p.well,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Hovered => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.86))),
+                text_color: p.well,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Pressed => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.76))),
+                text_color: p.well,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Disabled => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.45))),
+                text_color: p.well.scale_alpha(0.65),
+                border,
+                ..button::Style::default()
+            },
+        }
+    }
+}
+
+/// Borderless translucent secondary pill button (`p.ink @ 12%` fill, `20%` hover, `p.ink` text).
+pub fn secondary_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 999.0.into(),
+        };
+
+        match status {
+            button::Status::Active => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.12))),
+                text_color: p.ink,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Hovered => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.20))),
+                text_color: p.ink,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Pressed => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.26))),
+                text_color: p.ink,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Disabled => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.06))),
+                text_color: p.ink3.scale_alpha(0.60),
+                border,
+                ..button::Style::default()
+            },
+        }
+    }
+}
+
+/// Borderless transparent icon/text button with a soft `p.ink @ 9%` wash on hover.
+pub fn ghost_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let border = Border {
             color: Color::TRANSPARENT,
@@ -682,20 +776,20 @@ pub fn ghost_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> butt
                 ..button::Style::default()
             },
             button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(hover_alpha))),
+                background: Some(Background::Color(p.ink.scale_alpha(0.09))),
                 text_color: p.ink,
                 border,
                 ..button::Style::default()
             },
             button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(press_alpha))),
+                background: Some(Background::Color(p.ink.scale_alpha(0.15))),
                 text_color: p.ink,
                 border,
                 ..button::Style::default()
             },
             button::Status::Disabled => button::Style {
                 background: None,
-                text_color: p.ink3.scale_alpha(0.50),
+                text_color: p.ink3.scale_alpha(0.45),
                 border,
                 ..button::Style::default()
             },
@@ -703,12 +797,12 @@ pub fn ghost_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> butt
     }
 }
 
-/// Primary artwork-tinted call-to-action button with guaranteed `on_accent` contrast.
+/// Borderless artwork-tinted call-to-action button with guaranteed `on_accent` contrast.
 pub fn accent_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     let shadow = Shadow {
-        color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.30 } else { 0.16 }),
-        offset: Vector::new(0.0, 4.0),
-        blur_radius: 14.0,
+        color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.35 } else { 0.16 }),
+        offset: Vector::new(0.0, 6.0),
+        blur_radius: 18.0,
     };
 
     move |_theme, status| {
@@ -738,14 +832,14 @@ pub fn accent_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> but
                 text_color: p.on_accent,
                 border,
                 shadow: Shadow {
-                    blur_radius: 8.0,
-                    offset: Vector::new(0.0, 2.0),
+                    blur_radius: 10.0,
+                    offset: Vector::new(0.0, 3.0),
                     ..shadow
                 },
                 ..button::Style::default()
             },
             button::Status::Disabled => button::Style {
-                background: Some(Background::Color(p.accent.scale_alpha(0.40))),
+                background: Some(Background::Color(p.accent.scale_alpha(0.45))),
                 text_color: p.on_accent.scale_alpha(0.55),
                 border,
                 shadow: Shadow::default(),
@@ -755,13 +849,13 @@ pub fn accent_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> but
     }
 }
 
-/// Destructive action button using the palette's crimson `danger` token and accessible ink.
+/// Borderless destructive action button using the palette's `danger` token and accessible ink.
 pub fn danger_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let on_danger = pick_on_accent(p.danger, 25.0);
+    let on_danger = pick_on_accent(p.danger, 30.0);
     let danger_hover = if p.dark {
-        oklch_to_color(0.74, 0.20, 24.0, 1.0)
+        oklch_to_color(0.79, 0.165, 29.5, 1.0)
     } else {
-        oklch_to_color(0.44, 0.20, 26.0, 1.0)
+        oklch_to_color(0.49, 0.185, 30.2, 1.0)
     };
 
     move |_theme, status| {
@@ -791,7 +885,7 @@ pub fn danger_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> but
                 ..button::Style::default()
             },
             button::Status::Disabled => button::Style {
-                background: Some(Background::Color(p.danger.scale_alpha(0.40))),
+                background: Some(Background::Color(p.danger.scale_alpha(0.45))),
                 text_color: on_danger.scale_alpha(0.55),
                 border,
                 ..button::Style::default()
@@ -800,13 +894,14 @@ pub fn danger_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> but
     }
 }
 
-/// Subtle, floating rounded scrollbar style that stays unobtrusive until hovered or dragged.
+/// Subtle, floating rounded pill scrollbar (`6px` radius) with a transparent rail
+/// and a soft thumb at `p.ink @ 0.22` (`0.38` on hover).
 pub fn subtle_scrollable_style(
     p: Palette,
 ) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
-    let rest_thumb = p.ink.scale_alpha(if p.dark { 0.16 } else { 0.18 });
-    let hover_thumb = p.ink.scale_alpha(if p.dark { 0.34 } else { 0.36 });
-    let drag_thumb = p.accent.scale_alpha(0.85);
+    let rest_thumb = p.ink.scale_alpha(0.22);
+    let hover_thumb = p.ink.scale_alpha(0.38);
+    let drag_thumb = p.ink.scale_alpha(0.52);
 
     let make_rail = |thumb_color: Color, disabled: bool| scrollable::Rail {
         background: None,
@@ -820,7 +915,7 @@ pub fn subtle_scrollable_style(
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
-                radius: 999.0.into(),
+                radius: 6.0.into(),
             },
         },
     };
@@ -833,9 +928,9 @@ pub fn subtle_scrollable_style(
             radius: 999.0.into(),
         },
         shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.40 } else { 0.14 }),
+            color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.45 } else { 0.16 }),
             offset: Vector::ZERO,
-            blur_radius: 10.0,
+            blur_radius: 12.0,
         },
         icon: p.ink2,
     };
@@ -986,8 +1081,8 @@ fn relative_luminance(c: Color) -> f32 {
 /// Chooses the highest-contrast foreground ink (tinted near-black or crisp near-white,
 /// stepping to pure black/white if needed) for a given fill color.
 fn pick_on_accent(fill: Color, hue: f32) -> Color {
-    let dark_tint = oklch_to_color(0.13, 0.018, hue, 1.0);
-    let light_tint = oklch_to_color(0.99, 0.004, hue, 1.0);
+    let dark_tint = oklch_to_color(0.14, 0.03, hue, 1.0);
+    let light_tint = oklch_to_color(0.99, 0.0, hue, 1.0);
 
     let dark_best = if contrast_ratio(fill, dark_tint) >= MIN_WCAG_AA_TARGET {
         dark_tint
@@ -1008,12 +1103,18 @@ fn pick_on_accent(fill: Color, hue: f32) -> Color {
 }
 
 /// Tunes a dark-mode accent lightness upward if necessary so both `(accent, ground)`
-/// and `(on_accent, accent)` comfortably exceed WCAG AA (4.5:1).
+/// and `(on_accent, accent)` comfortably exceed WCAG AA (4.5:1), preferring
+/// `oklch(0.14, 0.03, hue)` for `on_accent`.
 fn tune_dark_accent(initial_l: f32, chroma: f32, hue: f32, ground: Color) -> (Color, f32, Color) {
+    let preferred_on_accent = oklch_to_color(0.14, 0.03, hue, 1.0);
     let mut l = initial_l.clamp(0.65, 0.92);
     for _ in 0..16 {
         let candidate = oklch_to_color(l, chroma, hue, 1.0);
-        let on_accent = pick_on_accent(candidate, hue);
+        let on_accent = if contrast_ratio(preferred_on_accent, candidate) >= MIN_WCAG_AA_TARGET {
+            preferred_on_accent
+        } else {
+            pick_on_accent(candidate, hue)
+        };
         if contrast_ratio(candidate, ground) >= MIN_WCAG_AA_TARGET
             && contrast_ratio(on_accent, candidate) >= MIN_WCAG_AA_TARGET
         {
@@ -1022,17 +1123,27 @@ fn tune_dark_accent(initial_l: f32, chroma: f32, hue: f32, ground: Color) -> (Co
         l = (l + 0.02).min(0.94);
     }
     let final_color = oklch_to_color(l, chroma, hue, 1.0);
-    let on_accent = pick_on_accent(final_color, hue);
+    let on_accent = if contrast_ratio(preferred_on_accent, final_color) >= MIN_WCAG_AA_TARGET {
+        preferred_on_accent
+    } else {
+        pick_on_accent(final_color, hue)
+    };
     (final_color, l, on_accent)
 }
 
 /// Tunes a light-mode accent lightness downward if necessary so both `(accent, ground)`
-/// and `(on_accent, accent)` comfortably exceed WCAG AA (4.5:1).
+/// and `(on_accent, accent)` comfortably exceed WCAG AA (4.5:1), preferring
+/// `oklch(0.99, 0.0, hue)` for `on_accent`.
 fn tune_light_accent(initial_l: f32, chroma: f32, hue: f32, ground: Color) -> (Color, f32, Color) {
+    let preferred_on_accent = oklch_to_color(0.99, 0.0, hue, 1.0);
     let mut l = initial_l.clamp(0.32, 0.56);
     for _ in 0..16 {
         let candidate = oklch_to_color(l, chroma, hue, 1.0);
-        let on_accent = pick_on_accent(candidate, hue);
+        let on_accent = if contrast_ratio(preferred_on_accent, candidate) >= MIN_WCAG_AA_TARGET {
+            preferred_on_accent
+        } else {
+            pick_on_accent(candidate, hue)
+        };
         if contrast_ratio(candidate, ground) >= MIN_WCAG_AA_TARGET
             && contrast_ratio(on_accent, candidate) >= MIN_WCAG_AA_TARGET
         {
@@ -1041,7 +1152,11 @@ fn tune_light_accent(initial_l: f32, chroma: f32, hue: f32, ground: Color) -> (C
         l = (l - 0.02).max(0.24);
     }
     let final_color = oklch_to_color(l, chroma, hue, 1.0);
-    let on_accent = pick_on_accent(final_color, hue);
+    let on_accent = if contrast_ratio(preferred_on_accent, final_color) >= MIN_WCAG_AA_TARGET {
+        preferred_on_accent
+    } else {
+        pick_on_accent(final_color, hue)
+    };
     (final_color, l, on_accent)
 }
 
@@ -1067,7 +1182,7 @@ mod tests {
     fn wcag_contrast_passes_around_full_hue_wheel_dark_and_light() {
         for step in 0..12 {
             let hue = (step as f32) * 30.0;
-            for &chroma in &[0.04_f32, 0.14_f32, 0.22_f32] {
+            for &chroma in &[0.0_f32, 0.04_f32, 0.14_f32, 0.22_f32] {
                 let seed = Seed {
                     hue,
                     chroma,
@@ -1079,6 +1194,7 @@ mod tests {
 
                     let ink_ground = contrast_ratio(p.ink, p.ground);
                     let ink_surface = contrast_ratio(p.ink, p.surface);
+                    let well_ink = contrast_ratio(p.well, p.ink);
                     let on_accent_accent = contrast_ratio(p.on_accent, p.accent);
                     let accent_ground = contrast_ratio(p.accent, p.ground);
                     let danger_ground = contrast_ratio(p.danger, p.ground);
@@ -1090,6 +1206,10 @@ mod tests {
                     assert!(
                         ink_surface >= 4.5,
                         "ink/surface contrast {ink_surface:.2} < 4.5 (dark={dark}, hue={hue}, chroma={chroma})"
+                    );
+                    assert!(
+                        well_ink >= 4.5,
+                        "well/ink contrast {well_ink:.2} < 4.5 (dark={dark}, hue={hue}, chroma={chroma})"
                     );
                     assert!(
                         on_accent_accent >= 4.5,
@@ -1307,6 +1427,46 @@ mod tests {
     }
 
     #[test]
+    fn default_seed_tokens_and_mona_sans_fonts_match_spec() {
+        assert_eq!(
+            Seed::DEFAULT,
+            Seed {
+                hue: 18.0,
+                chroma: 0.0,
+                vivid: false,
+            }
+        );
+
+        let dark = Palette::build(Seed::DEFAULT, true);
+        assert!((dark.well.r - dark.well.g).abs() < 1e-5);
+        assert!((dark.ground.r - dark.ground.b).abs() < 1e-5);
+        assert_eq!(dark.glass, dark.ground.scale_alpha(0.78));
+        assert_eq!(dark.border, Color::from_rgba(1.0, 1.0, 1.0, 0.06));
+        assert_eq!(dark.border_strong, Color::from_rgba(1.0, 1.0, 1.0, 0.12));
+        assert_eq!(dark.danger, Color::from_rgb8(0xff, 0x7a, 0x68));
+        let (_, acc_c, acc_h) = srgb_to_oklch(dark.accent.r, dark.accent.g, dark.accent.b);
+        assert!(acc_c >= 0.13, "default dark accent should be warm coral");
+        assert!(angular_distance(acc_h, 18.0) < 2.0);
+        assert!(contrast_ratio(dark.on_accent, dark.accent) >= 4.5);
+
+        let light = Palette::build(Seed::DEFAULT, false);
+        assert!((light.ground.r - light.ground.b).abs() < 1e-5);
+        assert_eq!(light.glass, light.ground.scale_alpha(0.86));
+        assert_eq!(light.border, Color::from_rgba(0.0, 0.0, 0.0, 0.06));
+        assert_eq!(light.border_strong, Color::from_rgba(0.0, 0.0, 0.0, 0.12));
+        assert_eq!(light.danger, Color::from_rgb8(0xc6, 0x36, 0x26));
+        assert!(contrast_ratio(light.accent, light.ground) >= 4.5);
+        assert!(contrast_ratio(light.on_accent, light.accent) >= 4.5);
+
+        assert_eq!(MONA_SANS.family, iced::font::Family::Name("Mona Sans"));
+        assert_eq!(FONT_REGULAR, MONA_SANS);
+        assert_eq!(FONT_MEDIUM.weight, iced::font::Weight::Medium);
+        assert_eq!(FONT_SEMIBOLD.weight, iced::font::Weight::Semibold);
+        assert_eq!(FONT_BOLD.weight, iced::font::Weight::Bold);
+        assert_eq!(FONT_EXTRABOLD.weight, iced::font::Weight::ExtraBold);
+    }
+
+    #[test]
     fn glow_triad_and_style_builders_work_in_dark_and_light_modes() {
         let seed = Seed {
             hue: 210.0,
@@ -1318,22 +1478,46 @@ mod tests {
             let p = Palette::build(seed, dark);
             let theme = p.iced_theme();
 
-            // Verify 3-color harmonious glow triad (h, h+35°, h-35°)
+            // Verify 3-color harmonious glow triad (h, h+32°, h-32°)
             let (_, _, h0) = srgb_to_oklch(p.glow[0].r, p.glow[0].g, p.glow[0].b);
             let (_, _, h1) = srgb_to_oklch(p.glow[1].r, p.glow[1].g, p.glow[1].b);
             let (_, _, h2) = srgb_to_oklch(p.glow[2].r, p.glow[2].g, p.glow[2].b);
             assert!(angular_distance(h0, 210.0) < 2.0);
-            assert!(angular_distance(h1, 245.0) < 2.0);
-            assert!(angular_distance(h2, 175.0) < 2.0);
+            assert!(angular_distance(h1, 242.0) < 2.0);
+            assert!(angular_distance(h2, 178.0) < 2.0);
+
+            // Pane style
+            let pane = pane_style(p, 0.78);
+            assert_eq!(pane.text_color, Some(p.ink));
+            assert_eq!(
+                pane.background,
+                Some(Background::Color(p.ground.scale_alpha(0.78)))
+            );
+            assert_eq!(pane.border.color, p.border);
+            assert_eq!(pane.border.width, 1.0);
+            assert_eq!(pane.border.radius.top_left, 16.0);
 
             // Glass card style
             let card = glass_card_style(p, 16.0);
             assert_eq!(card.text_color, Some(p.ink));
-            assert_eq!(card.background, Some(Background::Color(p.glass)));
+            assert_eq!(
+                card.background,
+                Some(Background::Color(p.ground.scale_alpha(if dark {
+                    0.82
+                } else {
+                    0.88
+                })))
+            );
+            assert_eq!(card.border.color, p.border);
+            assert_eq!(card.border.width, 1.0);
+            assert_eq!(card.shadow.offset, Vector::new(0.0, 12.0));
+            assert_eq!(card.shadow.blur_radius, 36.0);
 
             // Button style builders across all statuses
             let pill_on = pill_button_style(p, true);
             let pill_off = pill_button_style(p, false);
+            let primary_btn = primary_button_style(p);
+            let secondary_btn = secondary_button_style(p);
             let ghost = ghost_button_style(p);
             let accent_btn = accent_button_style(p);
             let danger_btn = danger_button_style(p);
@@ -1345,28 +1529,84 @@ mod tests {
                 button::Status::Disabled,
             ] {
                 let s_on = pill_on(&theme, status);
-                let _s_off = pill_off(&theme, status);
-                let _s_ghost = ghost(&theme, status);
+                let s_off = pill_off(&theme, status);
+                let s_pri = primary_btn(&theme, status);
+                let s_sec = secondary_btn(&theme, status);
+                let s_ghost = ghost(&theme, status);
                 let s_acc = accent_btn(&theme, status);
                 let s_dng = danger_btn(&theme, status);
 
+                assert_eq!(s_on.border.width, 0.0);
+                assert_eq!(s_off.border.width, 0.0);
+                assert_eq!(s_pri.border.width, 0.0);
+                assert_eq!(s_sec.border.width, 0.0);
+                assert_eq!(s_ghost.border.width, 0.0);
+                assert_eq!(s_acc.border.width, 0.0);
+                assert_eq!(s_dng.border.width, 0.0);
+
                 if status == button::Status::Active {
-                    assert!(contrast_ratio(s_on.text_color, p.accent) >= 4.5);
+                    assert_eq!(s_on.background, Some(Background::Color(p.ink)));
+                    assert_eq!(s_on.text_color, p.well);
+                    assert!(contrast_ratio(s_on.text_color, p.ink) >= 4.5);
+
+                    assert_eq!(
+                        s_off.background,
+                        Some(Background::Color(p.ink.scale_alpha(0.10)))
+                    );
+                    assert_eq!(s_off.text_color, p.ink);
+
+                    assert_eq!(s_pri.background, Some(Background::Color(p.ink)));
+                    assert_eq!(s_pri.text_color, p.well);
+
+                    assert_eq!(
+                        s_sec.background,
+                        Some(Background::Color(p.ink.scale_alpha(0.12)))
+                    );
+                    assert_eq!(s_sec.text_color, p.ink);
+
+                    assert_eq!(s_ghost.background, None);
+                    assert_eq!(s_ghost.text_color, p.ink2);
+
                     assert!(contrast_ratio(s_acc.text_color, p.accent) >= 4.5);
                     assert!(contrast_ratio(s_dng.text_color, p.danger) >= 4.5);
+                }
+
+                if status == button::Status::Hovered {
+                    assert_eq!(
+                        s_off.background,
+                        Some(Background::Color(p.ink.scale_alpha(0.18)))
+                    );
+                    assert_eq!(
+                        s_pri.background,
+                        Some(Background::Color(p.ink.scale_alpha(0.86)))
+                    );
+                    assert_eq!(
+                        s_sec.background,
+                        Some(Background::Color(p.ink.scale_alpha(0.20)))
+                    );
+                    assert_eq!(
+                        s_ghost.background,
+                        Some(Background::Color(p.ink.scale_alpha(0.09)))
+                    );
+                    assert_eq!(s_ghost.text_color, p.ink);
                 }
             }
 
             // Scrollable style builder across statuses
             let scroll = subtle_scrollable_style(p);
-            let _active = scroll(
+            let active = scroll(
                 &theme,
                 scrollable::Status::Active {
                     is_horizontal_scrollbar_disabled: true,
                     is_vertical_scrollbar_disabled: false,
                 },
             );
-            let _hovered = scroll(
+            assert!(active.vertical_rail.background.is_none());
+            assert_eq!(
+                active.vertical_rail.scroller.background,
+                Background::Color(p.ink.scale_alpha(0.22))
+            );
+            let hovered = scroll(
                 &theme,
                 scrollable::Status::Hovered {
                     is_horizontal_scrollbar_hovered: false,
@@ -1374,6 +1614,10 @@ mod tests {
                     is_horizontal_scrollbar_disabled: true,
                     is_vertical_scrollbar_disabled: false,
                 },
+            );
+            assert_eq!(
+                hovered.vertical_rail.scroller.background,
+                Background::Color(p.ink.scale_alpha(0.38))
             );
             let _dragged = scroll(
                 &theme,

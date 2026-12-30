@@ -1,19 +1,22 @@
 //! Floating Miniplayer second-window view for `ytmusic-ui`.
 //!
-//! Renders an always-dark, artwork-tinted miniplayer window that adapts
-//! seamlessly across three responsive layouts based on `state.miniplayer_size`:
+//! Renders an always-dark, artwork-tinted borderless miniplayer window that
+//! prioritizes local downloaded cover art and adapts smoothly across three
+//! responsive layouts based on `state.miniplayer_size`:
 //!
-//! - [`MiniplayerMode::Strip`] (`height <= 140.0`): sleek horizontal transport bar
-//!   with `GlowShader` ambient backdrop, 64×64 rounded artwork, truncated metadata,
-//!   compact transport controls, thin bottom seek bar, and window controls.
+//! - [`MiniplayerMode::Strip`] (`height <= 140.0`): sleek `GlowShader` ambient
+//!   bar with `56px` rounded artwork, crisp white `34px` `dock_play_button`,
+//!   borderless icons, and an ultra-thin bottom seek bar.
 //! - [`MiniplayerMode::CompactSquare`] (`width <= 270.0 && height <= 270.0`):
-//!   full-bleed square cover art layered via `stack!` beneath a dark translucent
-//!   scrim, floating top-right pin & expand buttons, and bottom transport + seek bar.
-//! - [`MiniplayerMode::StandardCard`] (default, e.g. `320×360`): `GlowShader`
-//!   living ambient backdrop, top status bar (always-on-top pin badge,
-//!   `"Miniplayer"` / offline badge, expand/close button), centered `160×160`
-//!   rounded cover art, bold centered title & artist, seek bar with elapsed/total
-//!   timestamps, and full 5-button transport row (Like, Prev, Play/Pause, Next, Repeat).
+//!   full-bleed edge-to-edge cover art layered beneath a smooth dark bottom
+//!   vignette scrim, floating borderless corner controls, hover-feel white
+//!   transport with crisp white `40px` `dock_play_button`, and an ultra-thin
+//!   bottom seek bar.
+//! - [`MiniplayerMode::StandardCard`] (default, e.g. `320×360` / `340×380`):
+//!   `GlowShader` ambient backdrop, borderless top pin & expand icons, elevated
+//!   `168×168` `12px`-radius cover art, bold title + muted artist, sleek seek
+//!   bar with tabular timestamps, and borderless Like / Prev / white `42px`
+//!   `dock_play_button` / Next / Repeat transport.
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -29,9 +32,8 @@ use ytmusic_core::{LikeStatus, RepeatMode, Track, best_thumbnail, clock};
 use crate::icons;
 use crate::shaders::{GlowShader, color_to_f32, glow_widget};
 use crate::state::{UiMessage, UiState};
-use crate::theme::{self, Palette, Seed};
-use crate::widgets::controls::{SeekBarProps, icon_button, play_disc_button, seek_bar};
-use crate::widgets::media::playing_bars;
+use crate::theme::{Palette, Seed};
+use crate::widgets::controls::{SeekBarProps, dock_play_button, seek_bar};
 
 const STRIP_MAX_HEIGHT: f32 = 140.0;
 const COMPACT_MAX_WIDTH: f32 = 270.0;
@@ -41,16 +43,19 @@ const DEFAULT_MINI_WIDTH: f32 = 320.0;
 const DEFAULT_MINI_HEIGHT: f32 = 360.0;
 
 const FONT_MEDIUM: Font = Font {
+    family: font::Family::Name("Mona Sans"),
     weight: font::Weight::Medium,
     ..Font::DEFAULT
 };
 
 const FONT_SEMIBOLD: Font = Font {
+    family: font::Family::Name("Mona Sans"),
     weight: font::Weight::Semibold,
     ..Font::DEFAULT
 };
 
 const FONT_BOLD: Font = Font {
+    family: font::Family::Name("Mona Sans"),
     weight: font::Weight::Bold,
     ..Font::DEFAULT
 };
@@ -97,7 +102,7 @@ pub fn resolve_track_cover_source(track: &Track) -> Option<&str> {
 /// Renders the complete Floating Miniplayer second-window view.
 ///
 /// Always uses a forced dark OKLCH palette (`Palette::forced_dark`) so dark
-/// glass controls, artwork scrims, and ambient glow stay crisp and legible
+/// ambient lighting, artwork scrims, and white controls stay crisp and legible
 /// even while the main application window is in Light Mode.
 #[allow(clippy::needless_lifetimes)]
 pub fn miniplayer_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
@@ -297,7 +302,7 @@ fn miniplayer_glow_backdrop(
     let intensity = if !has_track {
         0.28
     } else if state.config.appearance.colour_from_artwork {
-        0.85
+        0.82
     } else {
         0.35
     };
@@ -315,6 +320,17 @@ fn miniplayer_glow_backdrop(
     })
 }
 
+fn soft_backdrop_tint<'a>(alpha: f32) -> Element<'a, UiMessage> {
+    container(space())
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, alpha))),
+            ..container::Style::default()
+        })
+        .into()
+}
+
 fn root_dark_shell<'a>(content: Element<'a, UiMessage>, dark: Palette) -> Element<'a, UiMessage> {
     container(content)
         .width(Length::Fill)
@@ -322,7 +338,11 @@ fn root_dark_shell<'a>(content: Element<'a, UiMessage>, dark: Palette) -> Elemen
         .clip(true)
         .style(move |_theme: &Theme| container::Style {
             text_color: Some(dark.ink),
-            background: Some(Background::Color(dark.well)),
+            background: Some(Background::Color(Color::from_rgb(
+                17.0 / 255.0,
+                15.0 / 255.0,
+                16.0 / 255.0,
+            ))),
             ..container::Style::default()
         })
         .into()
@@ -339,15 +359,15 @@ fn rounded_cover_box<'a>(
     let corner = radius.clamp(0.0, side * 0.5);
     let shadow = if elevated {
         Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.46),
-            offset: Vector::new(0.0, 10.0),
-            blur_radius: 26.0,
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.52),
+            offset: Vector::new(0.0, 16.0),
+            blur_radius: 42.0,
         }
     } else {
         Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.30),
-            offset: Vector::new(0.0, 4.0),
-            blur_radius: 12.0,
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.34),
+            offset: Vector::new(0.0, 6.0),
+            blur_radius: 16.0,
         }
     };
 
@@ -363,10 +383,10 @@ fn rounded_cover_box<'a>(
             .height(Length::Fixed(side))
             .clip(true)
             .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(dark.raise)),
+                background: Some(Background::Color(Color::TRANSPARENT)),
                 border: Border {
-                    color: dark.border_strong.scale_alpha(0.55),
-                    width: 1.0,
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
                     radius: border::radius(corner),
                 },
                 shadow,
@@ -374,16 +394,16 @@ fn rounded_cover_box<'a>(
             })
             .into()
     } else {
-        let glyph_size = (side * 0.36).clamp(16.0, 56.0);
+        let glyph_size = (side * 0.34).clamp(16.0, 52.0);
         container(icons::music(glyph_size, dark.ink3))
             .center_x(Length::Fixed(side))
             .center_y(Length::Fixed(side))
             .clip(true)
             .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(dark.raise)),
+                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.08))),
                 border: Border {
-                    color: dark.border,
-                    width: 1.0,
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
                     radius: border::radius(corner),
                 },
                 shadow,
@@ -393,60 +413,10 @@ fn rounded_cover_box<'a>(
     }
 }
 
-fn pin_window_button<'a>(
-    pinned: bool,
-    size: f32,
-    icon_size: f32,
-    dark: Palette,
-    over_scrim: bool,
-) -> Element<'a, UiMessage> {
-    let glyph: Element<'a, UiMessage> = if pinned {
-        icons::pin(icon_size, dark.accent).into()
-    } else {
-        let muted = if over_scrim {
-            dark.ink.scale_alpha(0.84)
-        } else {
-            dark.ink2
-        };
-        icons::pin_off(icon_size, muted).into()
-    };
-
-    if over_scrim {
-        scrim_icon_button(
-            glyph,
-            size,
-            pinned,
-            dark,
-            Some(UiMessage::ToggleMiniplayerAlwaysOnTop),
-        )
-    } else {
-        icon_button(
-            glyph,
-            size,
-            pinned,
-            dark,
-            Some(UiMessage::ToggleMiniplayerAlwaysOnTop),
-        )
-    }
-}
-
-fn expand_window_button<'a>(
-    size: f32,
-    icon_size: f32,
-    dark: Palette,
-    over_scrim: bool,
-) -> Element<'a, UiMessage> {
-    let color = if over_scrim { dark.ink } else { dark.ink2 };
-    let glyph: Element<'a, UiMessage> = icons::maximize(icon_size, color).into();
-
-    if over_scrim {
-        scrim_icon_button(glyph, size, false, dark, Some(UiMessage::ToggleMiniplayer))
-    } else {
-        icon_button(glyph, size, false, dark, Some(UiMessage::ToggleMiniplayer))
-    }
-}
-
-fn scrim_icon_button<'a>(
+/// Borderless circular icon button tuned for the always-dark miniplayer:
+/// transparent at rest, subtle `white @ 0.14` hover wash, `white @ 0.22` press,
+/// pure `dark.accent` glyph tint when active (zero circles or pink borders).
+fn mini_icon_button<'a>(
     icon: Element<'a, UiMessage>,
     size: f32,
     active: bool,
@@ -459,72 +429,78 @@ fn scrim_icon_button<'a>(
         .padding(0.0)
         .on_press_maybe(on_press)
         .style(move |_theme: &Theme, status| {
-            let radius = border::radius(999.0);
-            if active {
-                let (bg, border_c) = match status {
-                    button::Status::Active => (
-                        Color::from_rgba(0.05, 0.05, 0.08, 0.74),
-                        dark.accent.scale_alpha(0.68),
-                    ),
-                    button::Status::Hovered => (
-                        Color::from_rgba(0.10, 0.10, 0.15, 0.86),
-                        dark.accent_hover.scale_alpha(0.88),
-                    ),
-                    button::Status::Pressed => (
-                        Color::from_rgba(0.04, 0.04, 0.06, 0.92),
-                        dark.accent.scale_alpha(0.88),
-                    ),
-                    button::Status::Disabled => (
-                        Color::from_rgba(0.05, 0.05, 0.08, 0.42),
-                        dark.accent.scale_alpha(0.28),
-                    ),
-                };
-                button::Style {
-                    background: Some(Background::Color(bg)),
-                    text_color: dark.accent,
-                    border: Border {
-                        color: border_c,
-                        width: 1.0,
-                        radius,
-                    },
-                    ..button::Style::default()
-                }
+            let border = Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: border::radius(999.0),
+            };
+            let rest_fg = if active {
+                dark.accent
             } else {
-                let (bg, border_c, text_c) = match status {
-                    button::Status::Active => (
-                        Color::from_rgba(0.05, 0.05, 0.08, 0.58),
-                        Color::from_rgba(1.0, 1.0, 1.0, 0.16),
-                        dark.ink,
-                    ),
-                    button::Status::Hovered => (
-                        Color::from_rgba(0.11, 0.11, 0.15, 0.80),
-                        Color::from_rgba(1.0, 1.0, 1.0, 0.28),
-                        dark.ink,
-                    ),
-                    button::Status::Pressed => (
-                        Color::from_rgba(0.04, 0.04, 0.06, 0.90),
-                        Color::from_rgba(1.0, 1.0, 1.0, 0.22),
-                        dark.ink,
-                    ),
-                    button::Status::Disabled => (
-                        Color::from_rgba(0.05, 0.05, 0.08, 0.30),
-                        Color::from_rgba(1.0, 1.0, 1.0, 0.06),
-                        dark.ink3.scale_alpha(0.45),
-                    ),
-                };
-                button::Style {
-                    background: Some(Background::Color(bg)),
-                    text_color: text_c,
-                    border: Border {
-                        color: border_c,
-                        width: 1.0,
-                        radius,
-                    },
+                Color::from_rgba(1.0, 1.0, 1.0, 0.86)
+            };
+            let hover_fg = if active {
+                dark.accent_hover
+            } else {
+                Color::WHITE
+            };
+
+            match status {
+                button::Status::Active => button::Style {
+                    background: None,
+                    text_color: rest_fg,
+                    border,
                     ..button::Style::default()
-                }
+                },
+                button::Status::Hovered => button::Style {
+                    background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.14))),
+                    text_color: hover_fg,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Pressed => button::Style {
+                    background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.22))),
+                    text_color: hover_fg,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Disabled => button::Style {
+                    background: None,
+                    text_color: rest_fg.scale_alpha(0.32),
+                    border,
+                    ..button::Style::default()
+                },
             }
         })
         .into()
+}
+
+fn pin_window_button<'a>(
+    pinned: bool,
+    size: f32,
+    icon_size: f32,
+    dark: Palette,
+) -> Element<'a, UiMessage> {
+    let glyph: Element<'a, UiMessage> = if pinned {
+        icons::pin(icon_size, dark.accent).into()
+    } else {
+        icons::pin_off(icon_size, Color::from_rgba(1.0, 1.0, 1.0, 0.82)).into()
+    };
+
+    mini_icon_button(
+        glyph,
+        size,
+        pinned,
+        dark,
+        Some(UiMessage::ToggleMiniplayerAlwaysOnTop),
+    )
+}
+
+fn expand_window_button<'a>(size: f32, icon_size: f32, dark: Palette) -> Element<'a, UiMessage> {
+    let glyph: Element<'a, UiMessage> =
+        icons::maximize(icon_size, Color::from_rgba(1.0, 1.0, 1.0, 0.86)).into();
+
+    mini_icon_button(glyph, size, false, dark, Some(UiMessage::ToggleMiniplayer))
 }
 
 fn mini_seek_bar<'a>(ctx: &MiniContext<'a>, height: f32) -> Element<'a, UiMessage> {
@@ -545,7 +521,7 @@ fn mini_seek_bar<'a>(ctx: &MiniContext<'a>, height: f32) -> Element<'a, UiMessag
 }
 
 fn standard_cover_size(width: f32, height: f32) -> f32 {
-    let max_cap = if height > 390.0 { 200.0 } else { 160.0 };
+    let max_cap = if height > 420.0 { 200.0 } else { 168.0 };
     (height - 168.0).min(width - 48.0).clamp(48.0, max_cap)
 }
 
@@ -556,19 +532,20 @@ fn standard_cover_size(width: f32, height: f32) -> f32 {
 fn strip_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
     let dark = ctx.dark;
     let backdrop = miniplayer_glow_backdrop(ctx.state, dark, true);
+    let scrim = soft_backdrop_tint(0.28);
 
-    let cover_size = (ctx.height - 24.0).clamp(44.0, 64.0);
-    let cover_el = rounded_cover_box(ctx.cover_handle.clone(), cover_size, 8.0, dark, false);
+    let cover_size = (ctx.height - 26.0).clamp(44.0, 56.0);
+    let cover_el = rounded_cover_box(ctx.cover_handle.clone(), cover_size, 10.0, dark, false);
 
-    let text_budget = (ctx.width - cover_size - 208.0).max(48.0);
-    let title_str = ellipsize_for_width(&ctx.track.title, text_budget, 13.5).into_owned();
-    let artist_str = ellipsize_for_width(&ctx.artist, text_budget, 11.5).into_owned();
+    let text_budget = (ctx.width - cover_size - 204.0).max(48.0);
+    let title_str = ellipsize_for_width(&ctx.track.title, text_budget, 14.0).into_owned();
+    let artist_str = ellipsize_for_width(&ctx.artist, text_budget, 12.0).into_owned();
 
     let title_el = text(title_str)
-        .size(13.5)
+        .size(14.0)
         .font(FONT_SEMIBOLD)
         .line_height(1.2_f32)
-        .color(dark.ink)
+        .color(Color::WHITE)
         .shaping(text::Shaping::Auto)
         .wrapping(text::Wrapping::None);
 
@@ -591,10 +568,10 @@ fn strip_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
 
         artist_row = artist_row.push(
             text(artist_str)
-                .size(11.5)
+                .size(12.0)
                 .font(FONT_MEDIUM)
                 .line_height(1.2_f32)
-                .color(dark.ink2)
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72))
                 .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::None),
         );
@@ -604,43 +581,36 @@ fn strip_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
 
     let meta_box = container(meta_col).width(Length::Fill).clip(true);
 
+    let icon_white = Color::from_rgba(1.0, 1.0, 1.0, 0.88);
     let transport: Row<'a, UiMessage> = Row::new()
-        .spacing(4.0)
+        .spacing(3.0)
         .align_y(Alignment::Center)
-        .push(icon_button(
-            icons::skip_back(15.0, dark.ink).into(),
-            28.0,
+        .push(mini_icon_button(
+            icons::skip_back(15.5, icon_white).into(),
+            30.0,
             false,
             dark,
             Some(UiMessage::PreviousTrack),
         ))
-        .push(play_disc_button(
+        .push(dock_play_button(
             ctx.playing,
             34.0,
             dark,
             Some(UiMessage::TogglePlayPause),
         ))
-        .push(icon_button(
-            icons::skip_forward(15.0, dark.ink).into(),
-            28.0,
+        .push(mini_icon_button(
+            icons::skip_forward(15.5, icon_white).into(),
+            30.0,
             false,
             dark,
             Some(UiMessage::NextTrack),
         ));
 
-    let divider = container(space())
-        .width(Length::Fixed(1.0))
-        .height(Length::Fixed(20.0))
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(dark.border_strong)),
-            ..container::Style::default()
-        });
-
     let utility: Row<'a, UiMessage> = Row::new()
         .spacing(2.0)
         .align_y(Alignment::Center)
-        .push(pin_window_button(ctx.pinned, 26.0, 13.0, dark, false))
-        .push(expand_window_button(26.0, 13.0, dark, false));
+        .push(pin_window_button(ctx.pinned, 28.0, 14.0, dark))
+        .push(expand_window_button(28.0, 14.0, dark));
 
     let main_row: Row<'a, UiMessage> = Row::new()
         .spacing(10.0)
@@ -649,23 +619,22 @@ fn strip_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
         .height(Length::Fill)
         .padding(Padding {
             top: 6.0,
-            right: 10.0,
+            right: 8.0,
             bottom: 2.0,
             left: 10.0,
         })
         .push(cover_el)
         .push(meta_box)
         .push(transport)
-        .push(divider)
         .push(utility);
 
     let seek_strip = container(mini_seek_bar(&ctx, 12.0))
         .width(Length::Fill)
         .padding(Padding {
             top: 0.0,
-            right: 6.0,
+            right: 8.0,
             bottom: 4.0,
-            left: 6.0,
+            left: 8.0,
         });
 
     let foreground: Element<'a, UiMessage> = Column::new()
@@ -675,7 +644,7 @@ fn strip_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
         .push(seek_strip)
         .into();
 
-    let layered: Element<'a, UiMessage> = stack![backdrop, foreground]
+    let layered: Element<'a, UiMessage> = stack![backdrop, scrim, foreground]
         .width(Length::Fill)
         .height(Length::Fill)
         .into();
@@ -690,6 +659,7 @@ fn strip_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
 fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
     let dark = ctx.dark;
 
+    // Edge-to-edge full-bleed cover art.
     let cover_layer: Element<'a, UiMessage> = if let Some(handle) = ctx.cover_handle.clone() {
         image(handle)
             .width(Length::Fill)
@@ -708,12 +678,12 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
             .into()
     };
 
+    // Smooth dark bottom vignette scrim leaving top artwork bright and unobstructed.
     let scrim_grad = gradient::Linear::new(Radians(std::f32::consts::PI))
-        .add_stop(0.0, Color::from_rgba(0.03, 0.03, 0.05, 0.56))
-        .add_stop(0.24, Color::from_rgba(0.03, 0.03, 0.05, 0.08))
-        .add_stop(0.44, Color::from_rgba(0.03, 0.03, 0.05, 0.0))
-        .add_stop(0.68, Color::from_rgba(0.03, 0.03, 0.05, 0.68))
-        .add_stop(1.0, Color::from_rgba(0.03, 0.03, 0.05, 0.94));
+        .add_stop(0.0, Color::TRANSPARENT)
+        .add_stop(0.36, Color::TRANSPARENT)
+        .add_stop(0.66, Color::from_rgba(0.0, 0.0, 0.0, 0.58))
+        .add_stop(1.0, Color::from_rgba(0.0, 0.0, 0.0, 0.88));
 
     let scrim_layer: Element<'a, UiMessage> = container(space())
         .width(Length::Fill)
@@ -723,6 +693,25 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
             ..container::Style::default()
         })
         .into();
+
+    // Floating borderless corner pill (rgb(0 0 0 / 0.42)) for Pin + Expand.
+    let corner_pill = container(
+        Row::new()
+            .spacing(2.0)
+            .align_y(Alignment::Center)
+            .push(pin_window_button(ctx.pinned, 28.0, 14.0, dark))
+            .push(expand_window_button(28.0, 14.0, dark)),
+    )
+    .padding(2.0)
+    .style(move |_theme: &Theme| container::Style {
+        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.42))),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: border::radius(12.0),
+        },
+        ..container::Style::default()
+    });
 
     let mut top_row: Row<'a, UiMessage> = Row::new()
         .width(Length::Fill)
@@ -739,10 +728,10 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
             .center_x(Length::Fixed(24.0))
             .center_y(Length::Fixed(24.0))
             .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(Color::from_rgba(0.05, 0.05, 0.08, 0.62))),
+                background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.42))),
                 border: Border {
-                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.16),
-                    width: 1.0,
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
                     radius: border::radius(999.0),
                 },
                 ..container::Style::default()
@@ -750,19 +739,16 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
         top_row = top_row.push(offline_dot);
     }
 
-    top_row = top_row
-        .push(space().width(Length::Fill))
-        .push(pin_window_button(ctx.pinned, 28.0, 13.0, dark, true))
-        .push(expand_window_button(28.0, 13.0, dark, true));
+    top_row = top_row.push(space().width(Length::Fill)).push(corner_pill);
 
-    let text_budget = (ctx.width - 24.0).max(76.0);
-    let title_str = ellipsize_for_width(&ctx.track.title, text_budget, 13.5).into_owned();
+    let text_budget = (ctx.width - 28.0).max(76.0);
+    let title_str = ellipsize_for_width(&ctx.track.title, text_budget, 14.5).into_owned();
     let title_el = container(
         text(title_str)
-            .size(13.5)
+            .size(14.5)
             .font(FONT_BOLD)
             .line_height(1.2_f32)
-            .color(dark.ink)
+            .color(Color::WHITE)
             .align_x(Horizontal::Center)
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::None),
@@ -774,17 +760,17 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
     let mut bottom_col: Column<'a, UiMessage> = Column::new()
         .width(Length::Fill)
         .align_x(Alignment::Center)
-        .spacing(4.0)
+        .spacing(3.0)
         .push(title_el);
 
-    if !ctx.artist.is_empty() && ctx.height >= 200.0 {
-        let artist_str = ellipsize_for_width(&ctx.artist, text_budget, 11.5).into_owned();
+    if !ctx.artist.is_empty() && ctx.height >= 190.0 {
+        let artist_str = ellipsize_for_width(&ctx.artist, text_budget, 12.0).into_owned();
         let artist_el = container(
             text(artist_str)
-                .size(11.5)
+                .size(12.0)
                 .font(FONT_MEDIUM)
                 .line_height(1.2_f32)
-                .color(dark.ink2)
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.74))
                 .align_x(Horizontal::Center)
                 .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::None),
@@ -795,25 +781,26 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
         bottom_col = bottom_col.push(artist_el);
     }
 
+    let control_white = Color::from_rgba(1.0, 1.0, 1.0, 0.90);
     let transport: Row<'a, UiMessage> = Row::new()
         .spacing(12.0)
         .align_y(Alignment::Center)
-        .push(icon_button(
-            icons::skip_back(16.0, dark.ink).into(),
-            32.0,
+        .push(mini_icon_button(
+            icons::skip_back(17.0, control_white).into(),
+            34.0,
             false,
             dark,
             Some(UiMessage::PreviousTrack),
         ))
-        .push(play_disc_button(
+        .push(dock_play_button(
             ctx.playing,
             40.0,
             dark,
             Some(UiMessage::TogglePlayPause),
         ))
-        .push(icon_button(
-            icons::skip_forward(16.0, dark.ink).into(),
-            32.0,
+        .push(mini_icon_button(
+            icons::skip_forward(17.0, control_white).into(),
+            34.0,
             false,
             dark,
             Some(UiMessage::NextTrack),
@@ -821,20 +808,20 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
 
     bottom_col = bottom_col
         .push(container(transport).padding(Padding {
-            top: 2.0,
+            top: 4.0,
             right: 0.0,
-            bottom: 0.0,
+            bottom: 2.0,
             left: 0.0,
         }))
-        .push(mini_seek_bar(&ctx, 14.0));
+        .push(mini_seek_bar(&ctx, 12.0));
 
     let overlay_controls: Element<'a, UiMessage> = Column::new()
         .width(Length::Fill)
         .height(Length::Fill)
         .padding(Padding {
-            top: 10.0,
+            top: 8.0,
             right: 10.0,
-            bottom: 8.0,
+            bottom: 6.0,
             left: 10.0,
         })
         .push(top_row)
@@ -851,27 +838,51 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
 }
 
 // ---------------------------------------------------------------------------
-// Mode 3: Standard card mode (default, e.g. 320x360)
+// Mode 3: Standard card mode (default, e.g. 320x360 / 340x380)
 // ---------------------------------------------------------------------------
 
 fn standard_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
     let dark = ctx.dark;
     let backdrop = miniplayer_glow_backdrop(ctx.state, dark, true);
+    let scrim = soft_backdrop_tint(0.22);
 
     let pad_y = if ctx.height >= 344.0 { 12.0 } else { 8.0 };
     let pad_x = if ctx.width >= 300.0 { 16.0 } else { 12.0 };
     let cover_size = standard_cover_size(ctx.width, ctx.height);
-    let cover_radius = if cover_size >= 120.0 { 14.0 } else { 10.0 };
+    let cover_radius = if cover_size >= 110.0 { 12.0 } else { 10.0 };
 
-    let top_row: Row<'a, UiMessage> = Row::new()
+    // Borderless top bar: pin & expand icons with zero pink circles or boxed pills.
+    let mut top_row: Row<'a, UiMessage> = Row::new()
         .width(Length::Fill)
         .align_y(Alignment::Center)
         .spacing(8.0)
-        .push(pin_window_button(ctx.pinned, 28.0, 13.5, dark, false))
-        .push(space().width(Length::Fill))
-        .push(standard_status_badge(&ctx))
-        .push(space().width(Length::Fill))
-        .push(expand_window_button(28.0, 13.5, dark, false));
+        .push(pin_window_button(ctx.pinned, 30.0, 14.5, dark))
+        .push(space().width(Length::Fill));
+
+    if ctx.offline_mode || ctx.is_local {
+        let (lead, color) = if ctx.offline_mode {
+            (icons::wifi_off(11.0, dark.accent), dark.accent)
+        } else {
+            (icons::check_circle(11.0, dark.success), dark.success)
+        };
+        top_row = top_row
+            .push(
+                Row::new()
+                    .spacing(5.0)
+                    .align_y(Alignment::Center)
+                    .push(lead)
+                    .push(
+                        text("Offline")
+                            .size(11.0)
+                            .font(FONT_MEDIUM)
+                            .color(color)
+                            .wrapping(text::Wrapping::None),
+                    ),
+            )
+            .push(space().width(Length::Fill));
+    }
+
+    top_row = top_row.push(expand_window_button(30.0, 14.5, dark));
 
     let cover_el = rounded_cover_box(
         ctx.cover_handle.clone(),
@@ -882,15 +893,15 @@ fn standard_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
     );
 
     let text_budget = (ctx.width - pad_x * 2.0 - 8.0).max(110.0);
-    let title_str = ellipsize_for_width(&ctx.track.title, text_budget, 15.0).into_owned();
-    let artist_str = ellipsize_for_width(&ctx.artist, text_budget, 12.5).into_owned();
+    let title_str = ellipsize_for_width(&ctx.track.title, text_budget, 16.0).into_owned();
+    let artist_str = ellipsize_for_width(&ctx.artist, text_budget, 13.0).into_owned();
 
     let title_el = container(
         text(title_str)
-            .size(15.0)
+            .size(16.0)
             .font(FONT_BOLD)
             .line_height(1.2_f32)
-            .color(dark.ink)
+            .color(Color::WHITE)
             .align_x(Horizontal::Center)
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::None),
@@ -908,10 +919,10 @@ fn standard_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
     if !artist_str.is_empty() {
         let artist_el = container(
             text(artist_str)
-                .size(12.5)
+                .size(13.0)
                 .font(FONT_MEDIUM)
                 .line_height(1.2_f32)
-                .color(dark.ink2)
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72))
                 .align_x(Horizontal::Center)
                 .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::None),
@@ -922,18 +933,19 @@ fn standard_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
         meta_col = meta_col.push(artist_el);
     }
 
+    let time_muted = Color::from_rgba(1.0, 1.0, 1.0, 0.52);
     let elapsed_el = text(clock(ctx.position_secs))
-        .size(10.5)
+        .size(11.0)
         .font(Font::MONOSPACE)
-        .color(dark.ink3);
+        .color(time_muted);
 
     let total_el = if ctx.track.is_live {
-        text("LIVE").size(10.5).font(FONT_BOLD).color(dark.danger)
+        text("LIVE").size(11.0).font(FONT_BOLD).color(dark.danger)
     } else {
         text(clock(ctx.duration_secs))
-            .size(10.5)
+            .size(11.0)
             .font(Font::MONOSPACE)
-            .color(dark.ink3)
+            .color(time_muted)
     };
 
     let timestamps: Row<'a, UiMessage> = Row::new()
@@ -952,34 +964,37 @@ fn standard_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
     let seek_section: Column<'a, UiMessage> = Column::new()
         .width(Length::Fill)
         .spacing(1.0)
-        .push(mini_seek_bar(&ctx, 18.0))
+        .push(mini_seek_bar(&ctx, 16.0))
         .push(timestamps);
+
+    let icon_muted = Color::from_rgba(1.0, 1.0, 1.0, 0.80);
+    let icon_bright = Color::from_rgba(1.0, 1.0, 1.0, 0.92);
 
     let liked = ctx
         .state
         .effective_like(&ctx.track.id, ctx.track.like_status)
         == LikeStatus::Like;
-    let like_btn = icon_button(
-        icons::heart(15.0, if liked { dark.accent } else { dark.ink2 }).into(),
-        32.0,
+    let like_btn = mini_icon_button(
+        icons::heart(16.0, if liked { dark.accent } else { icon_muted }).into(),
+        34.0,
         liked,
         dark,
         Some(UiMessage::ToggleLikeCurrent),
     );
 
-    let prev_btn = icon_button(
-        icons::skip_back(17.0, dark.ink).into(),
-        34.0,
+    let prev_btn = mini_icon_button(
+        icons::skip_back(18.0, icon_bright).into(),
+        36.0,
         false,
         dark,
         Some(UiMessage::PreviousTrack),
     );
 
-    let play_btn = play_disc_button(ctx.playing, 42.0, dark, Some(UiMessage::TogglePlayPause));
+    let play_btn = dock_play_button(ctx.playing, 42.0, dark, Some(UiMessage::TogglePlayPause));
 
-    let next_btn = icon_button(
-        icons::skip_forward(17.0, dark.ink).into(),
-        34.0,
+    let next_btn = mini_icon_button(
+        icons::skip_forward(18.0, icon_bright).into(),
+        36.0,
         false,
         dark,
         Some(UiMessage::NextTrack),
@@ -990,15 +1005,15 @@ fn standard_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
     let repeat_color = if repeat_active {
         dark.accent
     } else {
-        dark.ink2
+        icon_muted
     };
     let repeat_glyph: Element<'a, UiMessage> = match repeat {
-        RepeatMode::One => icons::repeat_one(15.0, repeat_color).into(),
-        RepeatMode::None | RepeatMode::All => icons::repeat(15.0, repeat_color).into(),
+        RepeatMode::One => icons::repeat_one(16.0, repeat_color).into(),
+        RepeatMode::None | RepeatMode::All => icons::repeat(16.0, repeat_color).into(),
     };
-    let repeat_btn = icon_button(
+    let repeat_btn = mini_icon_button(
         repeat_glyph,
-        32.0,
+        34.0,
         repeat_active,
         dark,
         Some(UiMessage::CycleRepeat),
@@ -1030,70 +1045,12 @@ fn standard_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
         .push(transport_row)
         .into();
 
-    let layered: Element<'a, UiMessage> = stack![backdrop, foreground]
+    let layered: Element<'a, UiMessage> = stack![backdrop, scrim, foreground]
         .width(Length::Fill)
         .height(Length::Fill)
         .into();
 
     root_dark_shell(layered, dark)
-}
-
-fn standard_status_badge<'a>(ctx: &MiniContext<'a>) -> Element<'a, UiMessage> {
-    let dark = ctx.dark;
-
-    let (lead, label_text, label_color, border_color): (
-        Element<'a, UiMessage>,
-        &'static str,
-        Color,
-        Color,
-    ) = if ctx.offline_mode {
-        (
-            icons::wifi_off(11.0, dark.accent).into(),
-            "Offline",
-            dark.accent,
-            dark.accent.scale_alpha(0.32),
-        )
-    } else if ctx.is_local {
-        (
-            icons::check_circle(11.0, dark.success).into(),
-            "Offline",
-            dark.success,
-            dark.success.scale_alpha(0.32),
-        )
-    } else {
-        let lead_el: Element<'a, UiMessage> = if ctx.playing {
-            playing_bars(ctx.state.anim_time, true, dark.accent, 11.0)
-        } else {
-            icons::pip(11.0, dark.ink2).into()
-        };
-        (lead_el, "Miniplayer", dark.ink2, dark.border)
-    };
-
-    let pill_content: Row<'a, UiMessage> = Row::new()
-        .spacing(6.0)
-        .align_y(Alignment::Center)
-        .push(lead)
-        .push(
-            text(label_text)
-                .size(11.0)
-                .font(FONT_SEMIBOLD)
-                .color(label_color)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        );
-
-    container(pill_content)
-        .padding([4.0_f32, 10.0_f32])
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(dark.surface.scale_alpha(0.72))),
-            border: Border {
-                color: border_color,
-                width: 1.0,
-                radius: border::radius(999.0),
-            },
-            ..container::Style::default()
-        })
-        .into()
 }
 
 // ---------------------------------------------------------------------------
@@ -1118,17 +1075,17 @@ fn empty_view(
     )
     .padding([7.0_f32, 16.0_f32])
     .on_press(UiMessage::ToggleMiniplayer)
-    .style(theme::accent_button_style(dark));
+    .style(inverted_cta_button_style(dark));
 
     let foreground: Element<'_, UiMessage> = if mode == MiniplayerMode::Strip {
         let icon_badge = container(icons::music(20.0, dark.ink3))
             .center_x(Length::Fixed(44.0))
             .center_y(Length::Fixed(44.0))
             .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(dark.raise)),
+                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.08))),
                 border: Border {
-                    color: dark.border,
-                    width: 1.0,
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
                     radius: border::radius(10.0),
                 },
                 ..container::Style::default()
@@ -1141,13 +1098,13 @@ fn empty_view(
                 text("Nothing playing")
                     .size(13.5)
                     .font(FONT_SEMIBOLD)
-                    .color(dark.ink)
+                    .color(Color::WHITE)
                     .wrapping(text::Wrapping::None),
             )
             .push(
                 text("Pick a track in YTMusic")
                     .size(11.5)
-                    .color(dark.ink2)
+                    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72))
                     .wrapping(text::Wrapping::None),
             );
 
@@ -1160,7 +1117,7 @@ fn empty_view(
             .push(icon_badge)
             .push(container(labels).width(Length::Fill).clip(true))
             .push(open_btn)
-            .push(pin_window_button(pinned, 28.0, 13.0, dark, false))
+            .push(pin_window_button(pinned, 28.0, 14.0, dark))
             .into()
     } else {
         let badge_side = if mode == MiniplayerMode::CompactSquare {
@@ -1172,10 +1129,10 @@ fn empty_view(
             .center_x(Length::Fixed(badge_side))
             .center_y(Length::Fixed(badge_side))
             .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(dark.raise)),
+                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.08))),
                 border: Border {
-                    color: dark.border,
-                    width: 1.0,
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
                     radius: border::radius(badge_side * 0.5),
                 },
                 ..container::Style::default()
@@ -1185,9 +1142,9 @@ fn empty_view(
             .width(Length::Fill)
             .align_y(Alignment::Center)
             .spacing(6.0)
-            .push(pin_window_button(pinned, 28.0, 13.0, dark, false))
+            .push(pin_window_button(pinned, 30.0, 14.0, dark))
             .push(space().width(Length::Fill))
-            .push(expand_window_button(28.0, 13.0, dark, false));
+            .push(expand_window_button(30.0, 14.0, dark));
 
         let mut center_col: Column<'_, UiMessage> = Column::new()
             .align_x(Alignment::Center)
@@ -1201,7 +1158,7 @@ fn empty_view(
                         16.5
                     })
                     .font(FONT_BOLD)
-                    .color(dark.ink)
+                    .color(Color::WHITE)
                     .align_x(Horizontal::Center)
                     .shaping(text::Shaping::Auto)
                     .wrapping(text::Wrapping::WordOrGlyph),
@@ -1212,7 +1169,7 @@ fn empty_view(
                 text("Play a song in the main window to control it here.")
                     .size(12.0)
                     .line_height(1.35_f32)
-                    .color(dark.ink2)
+                    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72))
                     .align_x(Horizontal::Center)
                     .shaping(text::Shaping::Auto)
                     .wrapping(text::Wrapping::WordOrGlyph),
@@ -1246,6 +1203,28 @@ fn empty_view(
         .into();
 
     root_dark_shell(layered, dark)
+}
+
+fn inverted_cta_button_style(dark: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: border::radius(999.0),
+        };
+        let bg = match status {
+            button::Status::Active => dark.ink,
+            button::Status::Hovered => Color::from_rgba(dark.ink.r, dark.ink.g, dark.ink.b, 0.88),
+            button::Status::Pressed => Color::from_rgba(dark.ink.r, dark.ink.g, dark.ink.b, 0.78),
+            button::Status::Disabled => dark.ink.scale_alpha(0.35),
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: dark.well,
+            border,
+            ..button::Style::default()
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1510,10 +1489,11 @@ mod tests {
     }
 
     #[test]
-    fn standard_cover_size_hits_160_at_default_card_and_avoids_clipping() {
-        assert_eq!(standard_cover_size(320.0, 360.0), 160.0);
+    fn standard_cover_size_hits_168_at_default_card_and_avoids_clipping() {
+        assert_eq!(standard_cover_size(320.0, 360.0), 168.0);
+        assert_eq!(standard_cover_size(340.0, 380.0), 168.0);
         let compact_card_cover = standard_cover_size(320.0, 320.0);
-        assert!((48.0..=160.0).contains(&compact_card_cover));
+        assert!((48.0..=168.0).contains(&compact_card_cover));
         assert!(compact_card_cover <= 320.0 - 160.0);
     }
 
@@ -1563,6 +1543,7 @@ mod tests {
             (440.0, 96.0),
             (240.0, 240.0),
             (320.0, 360.0),
+            (340.0, 380.0),
             (320.0, 320.0),
         ] {
             state.miniplayer_size = size;

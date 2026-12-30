@@ -188,6 +188,7 @@ impl YtMusicApp {
             min_size: Some(Size::new(760.0, 540.0)),
             maximized,
             icon: create_app_icon(),
+            platform_specific: platform_window_settings(),
             exit_on_close_request: false,
             ..window::Settings::default()
         };
@@ -4190,6 +4191,7 @@ impl YtMusicApp {
                     ),
                     min_size: Some(Size::new(760.0, 540.0)),
                     icon: create_app_icon(),
+                    platform_specific: platform_window_settings(),
                     exit_on_close_request: false,
                     ..window::Settings::default()
                 };
@@ -4278,6 +4280,7 @@ impl YtMusicApp {
             min_size: Some(Size::new(200.0, 96.0)),
             level,
             icon: create_app_icon(),
+            platform_specific: platform_window_settings(),
             exit_on_close_request: false,
             ..window::Settings::default()
         };
@@ -5125,50 +5128,50 @@ impl YtMusicApp {
     // -----------------------------------------------------------------------
 
     fn setup_verify_mode_fixtures(&mut self) {
-        // 1. Synthesize 6 vivid procedural 160x160 RGBA album covers into ImageCache
+        // 1. Synthesize 6 studio-inspired procedural 160x160 RGBA album covers into ImageCache
         type CoverSpec<'a> = (&'a str, [f32; 3], [f32; 3], [f32; 3]);
         let cover_specs: [CoverSpec<'_>; 6] = [
-            // Electric violet / magenta aurora (active playing track)
+            // Moody warm ember & amber-coral studio sleeve (active playing track)
             (
                 "verify://cover_1",
-                [0.24, 0.08, 0.52],
-                [0.92, 0.24, 0.52],
-                [0.18, 0.72, 0.94],
+                [0.13, 0.08, 0.09],
+                [0.66, 0.24, 0.18],
+                [0.90, 0.55, 0.28],
             ),
-            // Warm coral & golden amber sunset
+            // Deep forest emerald & moss highlight
             (
                 "verify://cover_2",
-                [0.88, 0.28, 0.24],
-                [0.98, 0.68, 0.20],
-                [0.36, 0.12, 0.28],
+                [0.05, 0.16, 0.13],
+                [0.12, 0.38, 0.29],
+                [0.46, 0.68, 0.52],
             ),
-            // Emerald teal & synth cyan
+            // Warm sun-baked terracotta & sandstone
             (
                 "verify://cover_3",
-                [0.06, 0.42, 0.48],
-                [0.18, 0.86, 0.68],
-                [0.08, 0.18, 0.34],
+                [0.38, 0.20, 0.13],
+                [0.76, 0.42, 0.25],
+                [0.90, 0.72, 0.50],
             ),
-            // Crimson velvet & rose prism
+            // Atmospheric cobalt dusk & twilight blue
             (
                 "verify://cover_4",
-                [0.58, 0.08, 0.22],
-                [0.96, 0.34, 0.42],
-                [0.16, 0.06, 0.18],
+                [0.07, 0.11, 0.24],
+                [0.18, 0.32, 0.58],
+                [0.54, 0.66, 0.86],
             ),
-            // Cobalt ocean & silver moonlight
+            // Deep crimson velvet & rosewood
             (
                 "verify://cover_5",
-                [0.08, 0.24, 0.62],
-                [0.34, 0.62, 0.98],
-                [0.10, 0.14, 0.30],
+                [0.18, 0.05, 0.09],
+                [0.56, 0.12, 0.20],
+                [0.80, 0.36, 0.42],
             ),
-            // Tangerine & ultraviolet studio glow
+            // Burnished golden ochre & smoked bronze
             (
                 "verify://cover_6",
-                [0.92, 0.44, 0.14],
-                [0.52, 0.16, 0.78],
-                [0.98, 0.76, 0.30],
+                [0.20, 0.14, 0.06],
+                [0.66, 0.46, 0.15],
+                [0.90, 0.74, 0.36],
             ),
         ];
 
@@ -5682,6 +5685,22 @@ fn extract_selectable_lyric_lines(lyrics: &Lyrics) -> Vec<(usize, String)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Returns platform-specific window settings, setting the Linux Wayland
+/// `application_id` to `"ytmusic"` so desktop shells pair windows with `ytmusic.desktop`.
+fn platform_window_settings() -> window::settings::PlatformSpecific {
+    #[cfg(target_os = "linux")]
+    {
+        window::settings::PlatformSpecific {
+            application_id: "ytmusic".to_string(),
+            ..Default::default()
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        window::settings::PlatformSpecific::default()
+    }
 }
 
 /// Programmatically generates a crisp 64×64 RGBA coral-red vinyl/play app icon.

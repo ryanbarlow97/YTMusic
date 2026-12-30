@@ -1,16 +1,15 @@
 //! Album, playlist, and podcast collection detail view for `ytmusic-ui`.
 //!
-//! Renders the collection hero header, live offline download progress, editable
-//! playlist controls, local filter and track count bar, unified sortable track
-//! table, continuation loader, and trailing related card shelves.
+//! Renders an open borderless layout with the collection hero header,
+//! understated editable playlist controls, a borderless translucent track
+//! filter field with muted track count, the unified borderless sortable track
+//! table, continuation pagination, and trailing related card shelves.
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     Column, Row, Space, button, column, container, row, scrollable, space, text, text_input,
 };
-use iced::{
-    Alignment, Background, Border, Color, Element, Font, Length, Padding, Theme, border, font,
-};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Theme, border};
 use ytmusic_core::{
     BrowseTarget, CollectionDownloadProgress, CollectionDownloadState, Header, Item, ItemKind,
     LikeStatus, Link, Page, PlaybackState, Route, Section, SectionLayout, best_thumbnail,
@@ -33,28 +32,14 @@ use crate::widgets::track_table::{
 /// Stable widget ID for focusing the collection's local track filter input.
 pub const COLLECTION_FILTER_INPUT_ID: &str = "ytmusic-collection-filter-input";
 
-const CARD_SHELF_WIDTH: f32 = 176.0;
-const CARD_SHELF_SPACING: f32 = 14.0;
+const CARD_SHELF_WIDTH: f32 = 168.0;
+const CARD_SHELF_SPACING: f32 = 12.0;
+const FILTER_FIELD_HEIGHT: f32 = 38.0;
 const PAGE_PADDING: Padding = Padding {
-    top: 20.0,
-    right: 24.0,
-    bottom: 36.0,
-    left: 24.0,
-};
-
-const FONT_MEDIUM: Font = Font {
-    weight: font::Weight::Medium,
-    ..Font::DEFAULT
-};
-
-const FONT_SEMIBOLD: Font = Font {
-    weight: font::Weight::Semibold,
-    ..Font::DEFAULT
-};
-
-const FONT_BOLD: Font = Font {
-    weight: font::Weight::Bold,
-    ..Font::DEFAULT
+    top: 28.0,
+    right: 32.0,
+    bottom: 72.0,
+    left: 32.0,
 };
 
 /// Renders the Album, Playlist, or Podcast collection detail view for `browse_id`.
@@ -77,7 +62,7 @@ pub fn collection_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a
                 icons::refresh(14.0, palette.on_accent),
                 text("Reload")
                     .size(13.5)
-                    .font(FONT_SEMIBOLD)
+                    .font(theme::FONT_SEMIBOLD)
                     .wrapping(text::Wrapping::None),
             ]
             .spacing(7.0)
@@ -126,7 +111,7 @@ fn loaded_collection_view<'a>(
                 icons::refresh(14.0, palette.on_accent),
                 text("Retry")
                     .size(13.5)
-                    .font(FONT_SEMIBOLD)
+                    .font(theme::FONT_SEMIBOLD)
                     .wrapping(text::Wrapping::None),
             ]
             .spacing(7.0)
@@ -166,7 +151,7 @@ fn loaded_collection_view<'a>(
         is_collection_current(state, browse_id, header_playlist_id, &all_track_refs);
     let header_is_playing = state.is_playing() && is_current_collection;
 
-    let mut content = Column::new().spacing(20.0).width(Length::Fill);
+    let mut content = Column::new().spacing(24.0).width(Length::Fill);
 
     if let Some(error) = state.page_error.as_deref() {
         content = content.push(inline_retry_banner(error, palette));
@@ -193,7 +178,7 @@ fn loaded_collection_view<'a>(
         }));
     }
 
-    // 3. Track Filter Bar + Unified Sortable Track Table + Load More Continuation
+    // 3. Borderless Filter Field + Muted Track Count + Unified Sortable Track Table
     let has_continuation = page.continuation.is_some()
         || track_sections
             .iter()
@@ -227,7 +212,7 @@ fn loaded_collection_view<'a>(
             kind,
         );
 
-        let mut tracks_col = Column::new().spacing(12.0).width(Length::Fill);
+        let mut tracks_col = Column::new().spacing(14.0).width(Length::Fill);
         tracks_col = tracks_col.push(build_filter_bar(
             &state.collection.filter,
             count_label,
@@ -304,8 +289,17 @@ fn loaded_collection_view<'a>(
     }
 
     // 4. Trailing Related / More-by-Artist / Other Versions Card Sections
-    for section in extra_sections {
-        content = content.push(build_extra_section(state, section, palette));
+    if !extra_sections.is_empty() {
+        let mut related_col = Column::new().spacing(28.0).width(Length::Fill);
+        for section in extra_sections {
+            related_col = related_col.push(build_extra_section(state, section, palette));
+        }
+        content = content.push(container(related_col).width(Length::Fill).padding(Padding {
+            top: 16.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        }));
     }
 
     wrap_in_page_scroll(content.into(), palette)
@@ -467,7 +461,7 @@ fn build_header_utility_strip<'a>(
                 let link_btn = button(
                     text(creator.text.as_str())
                         .size(13.0)
-                        .font(FONT_MEDIUM)
+                        .font(theme::FONT_MEDIUM)
                         .wrapping(text::Wrapping::None),
                 )
                 .padding([3.0_f32, 6.0_f32])
@@ -478,7 +472,7 @@ fn build_header_utility_strip<'a>(
                 links_row = links_row.push(
                     text(creator.text.as_str())
                         .size(13.0)
-                        .font(FONT_MEDIUM)
+                        .font(theme::FONT_MEDIUM)
                         .color(palette.ink2)
                         .wrapping(text::Wrapping::None),
                 );
@@ -504,11 +498,11 @@ fn build_header_utility_strip<'a>(
             row![
                 icons::pencil(14.0, palette.ink2),
                 text("Rename")
-                    .size(13.0)
-                    .font(FONT_MEDIUM)
+                    .size(13.5)
+                    .font(theme::FONT_MEDIUM)
                     .wrapping(text::Wrapping::None),
             ]
-            .spacing(6.0)
+            .spacing(7.0)
             .align_y(Vertical::Center),
         )
         .padding([7.0_f32, 12.0_f32])
@@ -521,17 +515,17 @@ fn build_header_utility_strip<'a>(
 
         let delete_btn = button(
             row![
-                icons::trash(14.0, palette.danger),
+                icons::trash(14.0, palette.ink2),
                 text("Delete playlist")
-                    .size(13.0)
-                    .font(FONT_MEDIUM)
+                    .size(13.5)
+                    .font(theme::FONT_MEDIUM)
                     .wrapping(text::Wrapping::None),
             ]
-            .spacing(6.0)
+            .spacing(7.0)
             .align_y(Vertical::Center),
         )
         .padding([7.0_f32, 12.0_f32])
-        .style(danger_ghost_button_style(palette))
+        .style(theme::ghost_button_style(palette))
         .on_press(UiMessage::RequestDeletePlaylist {
             playlist_id,
             title: header.title.clone(),
@@ -544,21 +538,11 @@ fn build_header_utility_strip<'a>(
         );
     }
 
-    Some(
-        container(strip)
-            .padding(Padding {
-                top: 0.0,
-                right: 4.0,
-                bottom: 0.0,
-                left: 4.0,
-            })
-            .width(Length::Fill)
-            .into(),
-    )
+    Some(container(strip).width(Length::Fill).into())
 }
 
 // ---------------------------------------------------------------------------
-// Local Filter & Track Count Bar
+// Local Borderless Filter Field & Muted Track Count Bar
 // ---------------------------------------------------------------------------
 
 fn build_filter_bar(filter: &str, count_label: String, palette: Palette) -> Element<'_, UiMessage> {
@@ -569,9 +553,9 @@ fn build_filter_bar(filter: &str, count_label: String, palette: Palette) -> Elem
         .align_y(Vertical::Center)
         .width(Length::Fill)
         .push(icons::search(
-            14.0,
+            15.0,
             if has_filter {
-                palette.accent
+                palette.ink
             } else {
                 palette.ink3
             },
@@ -579,8 +563,8 @@ fn build_filter_bar(filter: &str, count_label: String, palette: Palette) -> Elem
         .push(
             text_input("Filter tracks…", filter)
                 .id(COLLECTION_FILTER_INPUT_ID)
-                .padding([7.0_f32, 2.0_f32])
-                .size(13.5)
+                .padding([8.0_f32, 2.0_f32])
+                .size(14.0)
                 .width(Length::Fill)
                 .style(filter_input_style(palette))
                 .on_input(UiMessage::CollectionFilterChanged),
@@ -589,11 +573,11 @@ fn build_filter_bar(filter: &str, count_label: String, palette: Palette) -> Elem
     if has_filter {
         let clear_btn = button(
             container(icons::close(13.0, palette.ink2))
-                .center_x(Length::Fixed(22.0))
-                .center_y(Length::Fixed(22.0)),
+                .center_x(Length::Fixed(24.0))
+                .center_y(Length::Fixed(24.0)),
         )
-        .width(Length::Fixed(22.0))
-        .height(Length::Fixed(22.0))
+        .width(Length::Fixed(24.0))
+        .height(Length::Fixed(24.0))
         .padding(Padding::ZERO)
         .style(theme::ghost_button_style(palette))
         .on_press(UiMessage::CollectionFilterChanged(String::new()));
@@ -601,32 +585,33 @@ fn build_filter_bar(filter: &str, count_label: String, palette: Palette) -> Elem
         search_row = search_row.push(clear_btn);
     }
 
+    let field_fill = palette
+        .ink
+        .scale_alpha(if has_filter { 0.13 } else { 0.09 });
     let search_box = container(search_row)
         .width(Length::Fill)
-        .max_width(320.0)
+        .max_width(260.0)
+        .height(Length::Fixed(FILTER_FIELD_HEIGHT))
+        .align_y(Vertical::Center)
         .padding(Padding {
-            top: 2.0,
-            right: 8.0,
-            bottom: 2.0,
-            left: 11.0,
+            top: 0.0,
+            right: 10.0,
+            bottom: 0.0,
+            left: 12.0,
         })
         .style(move |_theme| container::Style {
-            background: Some(Background::Color(palette.surface)),
+            background: Some(Background::Color(field_fill)),
             border: Border {
-                color: if has_filter {
-                    palette.accent.scale_alpha(0.55)
-                } else {
-                    palette.border
-                },
-                width: 1.0,
+                color: Color::TRANSPARENT,
+                width: 0.0,
                 radius: 10.0.into(),
             },
             ..container::Style::default()
         });
 
     let count_el = text(count_label)
-        .size(12.5)
-        .font(FONT_MEDIUM)
+        .size(13.0)
+        .font(theme::FONT_MEDIUM)
         .color(palette.ink3)
         .wrapping(text::Wrapping::None);
 
@@ -702,20 +687,24 @@ fn load_more_button<'a>(loading_more: bool, palette: Palette) -> Element<'a, UiM
         "Load more"
     };
 
-    let mut inner = Row::new().spacing(7.0).align_y(Vertical::Center);
+    let mut inner = Row::new()
+        .spacing(7.0)
+        .height(Length::Fill)
+        .align_y(Vertical::Center);
     if !loading_more {
         inner = inner.push(icons::chevron_down(14.0, palette.ink));
     }
     inner = inner.push(
         text(label)
-            .size(13.0)
-            .font(FONT_SEMIBOLD)
+            .size(14.0)
+            .font(theme::FONT_SEMIBOLD)
             .wrapping(text::Wrapping::None),
     );
 
     let btn = button(inner)
-        .padding([9.0_f32, 18.0_f32])
-        .style(theme::pill_button_style(palette, false))
+        .height(Length::Fixed(38.0))
+        .padding([0.0_f32, 20.0_f32])
+        .style(theme::secondary_button_style(palette))
         .on_press_maybe((!loading_more).then_some(UiMessage::LoadMorePage));
 
     container(btn)
@@ -734,43 +723,39 @@ fn empty_filter_results<'a>(filter: &str, palette: Palette) -> Element<'a, UiMes
     let subtitle = format!("No tracks match \"{}\".", filter.trim());
 
     let clear_btn = button(
-        text("Clear filter")
-            .size(13.0)
-            .font(FONT_SEMIBOLD)
-            .wrapping(text::Wrapping::None),
+        container(
+            text("Clear filter")
+                .size(13.5)
+                .font(theme::FONT_SEMIBOLD)
+                .wrapping(text::Wrapping::None),
+        )
+        .height(Length::Fill)
+        .align_y(Vertical::Center),
     )
-    .padding([7.0_f32, 16.0_f32])
-    .style(theme::pill_button_style(palette, false))
+    .height(Length::Fixed(36.0))
+    .padding([0.0_f32, 18.0_f32])
+    .style(theme::secondary_button_style(palette))
     .on_press(UiMessage::CollectionFilterChanged(String::new()));
 
     let body = column![
         icons::search(22.0, palette.ink3),
         text("No matching tracks")
             .size(15.0)
-            .font(FONT_SEMIBOLD)
+            .font(theme::FONT_SEMIBOLD)
             .color(palette.ink),
         text(subtitle)
-            .size(13.0)
-            .color(palette.ink3)
+            .size(13.5)
+            .color(palette.ink2)
             .wrapping(text::Wrapping::WordOrGlyph),
         clear_btn,
     ]
-    .spacing(8.0)
+    .spacing(10.0)
     .align_x(Alignment::Center);
 
     container(body)
         .width(Length::Fill)
         .padding([32.0_f32, 16.0_f32])
         .align_x(Horizontal::Center)
-        .style(move |_theme| container::Style {
-            background: Some(Background::Color(palette.surface)),
-            border: Border {
-                color: palette.border,
-                width: 1.0,
-                radius: 12.0.into(),
-            },
-            ..container::Style::default()
-        })
         .into()
 }
 
@@ -794,11 +779,11 @@ fn empty_tracks_placeholder<'a>(kind: ItemKind, palette: Palette) -> Element<'a,
         icons::list_music(24.0, palette.ink3),
         text(heading)
             .size(15.0)
-            .font(FONT_SEMIBOLD)
+            .font(theme::FONT_SEMIBOLD)
             .color(palette.ink),
         text(body)
-            .size(13.0)
-            .color(palette.ink3)
+            .size(13.5)
+            .color(palette.ink2)
             .align_x(Horizontal::Center)
             .wrapping(text::Wrapping::WordOrGlyph),
     ]
@@ -810,15 +795,6 @@ fn empty_tracks_placeholder<'a>(kind: ItemKind, palette: Palette) -> Element<'a,
         .width(Length::Fill)
         .padding([36.0_f32, 20.0_f32])
         .align_x(Horizontal::Center)
-        .style(move |_theme| container::Style {
-            background: Some(Background::Color(palette.surface)),
-            border: Border {
-                color: palette.border,
-                width: 1.0,
-                radius: 14.0.into(),
-            },
-            ..container::Style::default()
-        })
         .into()
 }
 
@@ -831,7 +807,7 @@ fn build_extra_section<'a>(
     section: &'a Section,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
-    let mut col = Column::new().spacing(12.0).width(Length::Fill);
+    let mut col = Column::new().spacing(14.0).width(Length::Fill);
 
     let has_header = section
         .title
@@ -852,7 +828,7 @@ fn build_extra_section<'a>(
         col = col.push(section_header(
             section.strapline.as_deref(),
             heading,
-            Some("See all"),
+            Some("Show all"),
             section
                 .more
                 .as_ref()
@@ -865,29 +841,15 @@ fn build_extra_section<'a>(
         && let Some(msg) = section.text.as_deref().filter(|t| !t.trim().is_empty())
     {
         let note = container(
-            row![
-                icons::info(16.0, palette.ink3),
-                text(msg)
-                    .size(13.5)
-                    .line_height(1.45)
-                    .color(palette.ink2)
-                    .wrapping(text::Wrapping::WordOrGlyph)
-                    .width(Length::Fill),
-            ]
-            .spacing(10.0)
-            .align_y(Vertical::Center),
+            text(msg)
+                .size(14.0)
+                .line_height(1.55)
+                .color(palette.ink2)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .width(Length::Fill),
         )
         .width(Length::Fill)
-        .padding([12.0_f32, 16.0_f32])
-        .style(move |_theme| container::Style {
-            background: Some(Background::Color(palette.surface)),
-            border: Border {
-                color: palette.border,
-                width: 1.0,
-                radius: 12.0.into(),
-            },
-            ..container::Style::default()
-        });
+        .max_width(720.0);
         col = col.push(note);
     }
 
@@ -969,22 +931,37 @@ fn build_shelf_card<'a>(
 // ---------------------------------------------------------------------------
 
 fn loading_view<'a>(palette: Palette) -> Element<'a, UiMessage> {
-    let cover_ph = skeleton_block(Length::Fixed(200.0), 200.0, 14.0, palette.raise);
+    let cover_ph = skeleton_block(
+        Length::Fixed(220.0),
+        220.0,
+        10.0,
+        palette.ink.scale_alpha(0.09),
+    );
 
     let actions_ph = row![
-        skeleton_block(Length::Fixed(48.0), 48.0, 24.0, palette.raise),
-        skeleton_block(Length::Fixed(104.0), 38.0, 19.0, palette.raise),
         skeleton_block(
-            Length::Fixed(92.0),
-            38.0,
-            19.0,
-            palette.raise.scale_alpha(0.75)
+            Length::Fixed(58.0),
+            58.0,
+            29.0,
+            palette.ink.scale_alpha(0.12)
         ),
         skeleton_block(
-            Length::Fixed(116.0),
-            38.0,
-            19.0,
-            palette.raise.scale_alpha(0.75)
+            Length::Fixed(46.0),
+            46.0,
+            23.0,
+            palette.ink.scale_alpha(0.08)
+        ),
+        skeleton_block(
+            Length::Fixed(46.0),
+            46.0,
+            23.0,
+            palette.ink.scale_alpha(0.08)
+        ),
+        skeleton_block(
+            Length::Fixed(46.0),
+            46.0,
+            23.0,
+            palette.ink.scale_alpha(0.08)
         ),
     ]
     .spacing(10.0)
@@ -993,63 +970,53 @@ fn loading_view<'a>(palette: Palette) -> Element<'a, UiMessage> {
     let info_ph = column![
         skeleton_block(
             Length::Fixed(72.0),
-            11.0,
+            12.0,
             5.0,
-            palette.raise.scale_alpha(0.7)
+            palette.ink.scale_alpha(0.08)
         ),
-        skeleton_block(Length::Fixed(280.0), 30.0, 8.0, palette.raise),
+        skeleton_block(
+            Length::Fixed(280.0),
+            34.0,
+            8.0,
+            palette.ink.scale_alpha(0.12)
+        ),
         skeleton_block(
             Length::Fixed(190.0),
             14.0,
             6.0,
-            palette.raise.scale_alpha(0.75)
+            palette.ink.scale_alpha(0.08)
         ),
         skeleton_block(
             Length::Fixed(150.0),
-            12.0,
+            13.0,
             5.0,
-            palette.raise.scale_alpha(0.55)
+            palette.ink.scale_alpha(0.06)
         ),
-        Space::new().height(Length::Fixed(6.0)),
+        Space::new().height(Length::Fixed(8.0)),
         actions_ph,
     ]
     .spacing(10.0)
     .width(Length::Fill);
 
-    let header_ph = container(
-        row![cover_ph, info_ph]
-            .spacing(24.0)
-            .align_y(Vertical::Center)
-            .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding([20.0_f32, 24.0_f32])
-    .style(move |_theme| container::Style {
-        background: Some(Background::Color(palette.surface)),
-        border: Border {
-            color: palette.border,
-            width: 1.0,
-            radius: 16.0.into(),
-        },
-        ..container::Style::default()
-    });
+    let header_ph = row![cover_ph, info_ph]
+        .spacing(28.0)
+        .align_y(Vertical::Bottom)
+        .width(Length::Fill);
 
     let body = column![header_ph, skeleton_rows(10, palette)]
-        .spacing(20.0)
+        .spacing(24.0)
         .width(Length::Fill);
 
     wrap_in_page_scroll(body.into(), palette)
 }
 
 fn full_error_view(error: &str, palette: Palette) -> Element<'_, UiMessage> {
-    let bg_alpha = if palette.dark { 0.12 } else { 0.08 };
-
     let retry_btn = button(
         row![
             icons::refresh(14.0, palette.on_accent),
             text("Retry")
                 .size(13.5)
-                .font(FONT_SEMIBOLD)
+                .font(theme::FONT_SEMIBOLD)
                 .wrapping(text::Wrapping::None),
         ]
         .spacing(7.0)
@@ -1057,64 +1024,16 @@ fn full_error_view(error: &str, palette: Palette) -> Element<'_, UiMessage> {
     )
     .padding([9.0_f32, 20.0_f32])
     .style(theme::accent_button_style(palette))
-    .on_press(UiMessage::RefreshPage);
+    .on_press(UiMessage::RefreshPage)
+    .into();
 
-    let badge = container(icons::alert(24.0, palette.danger))
-        .center_x(Length::Fixed(56.0))
-        .center_y(Length::Fixed(56.0))
-        .style(move |_theme| container::Style {
-            background: Some(Background::Color(palette.danger.scale_alpha(bg_alpha))),
-            border: Border {
-                color: palette.danger.scale_alpha(0.35),
-                width: 1.0,
-                radius: 28.0.into(),
-            },
-            ..container::Style::default()
-        });
-
-    let card_body = column![
-        badge,
-        text("Couldn't load this collection")
-            .size(18.0)
-            .font(FONT_BOLD)
-            .color(palette.ink)
-            .align_x(Horizontal::Center),
-        text(error)
-            .size(13.5)
-            .line_height(1.45)
-            .color(palette.ink2)
-            .align_x(Horizontal::Center)
-            .wrapping(text::Wrapping::WordOrGlyph),
-        container(retry_btn).padding(Padding {
-            top: 6.0,
-            right: 0.0,
-            bottom: 0.0,
-            left: 0.0,
-        }),
-    ]
-    .spacing(10.0)
-    .max_width(440.0)
-    .align_x(Alignment::Center);
-
-    let banner = container(card_body)
-        .padding([28.0_f32, 32.0_f32])
-        .style(move |_theme| container::Style {
-            background: Some(Background::Color(palette.surface)),
-            border: Border {
-                color: palette.danger.scale_alpha(0.32),
-                width: 1.0,
-                radius: 16.0.into(),
-            },
-            ..container::Style::default()
-        });
-
-    container(banner)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding([40.0_f32, 24.0_f32])
-        .align_x(Horizontal::Center)
-        .align_y(Vertical::Center)
-        .into()
+    empty_state(
+        icons::alert(26.0, palette.danger),
+        "Couldn't load this collection",
+        error,
+        Some(retry_btn),
+        palette,
+    )
 }
 
 fn inline_retry_banner(error: &str, palette: Palette) -> Element<'_, UiMessage> {
@@ -1124,39 +1043,39 @@ fn inline_retry_banner(error: &str, palette: Palette) -> Element<'_, UiMessage> 
         row![
             icons::refresh(13.0, palette.ink),
             text("Retry")
-                .size(12.5)
-                .font(FONT_SEMIBOLD)
+                .size(13.0)
+                .font(theme::FONT_SEMIBOLD)
                 .wrapping(text::Wrapping::None),
         ]
         .spacing(6.0)
         .align_y(Vertical::Center),
     )
-    .padding([6.0_f32, 12.0_f32])
-    .style(theme::pill_button_style(palette, false))
+    .padding([7.0_f32, 14.0_f32])
+    .style(theme::secondary_button_style(palette))
     .on_press(UiMessage::RefreshPage);
 
     let banner_row = row![
         icons::alert(16.0, palette.danger),
         text(error)
-            .size(13.0)
+            .size(13.5)
             .color(palette.ink)
             .wrapping(text::Wrapping::WordOrGlyph)
             .width(Length::Fill),
         retry_btn,
     ]
-    .spacing(10.0)
+    .spacing(12.0)
     .align_y(Vertical::Center)
     .width(Length::Fill);
 
     container(banner_row)
         .width(Length::Fill)
-        .padding([10.0_f32, 14.0_f32])
+        .padding([12.0_f32, 16.0_f32])
         .style(move |_theme| container::Style {
             background: Some(Background::Color(palette.danger.scale_alpha(bg_alpha))),
             border: Border {
-                color: palette.danger.scale_alpha(0.38),
-                width: 1.0,
-                radius: 12.0.into(),
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 14.0.into(),
             },
             ..container::Style::default()
         })
@@ -1169,7 +1088,7 @@ fn refreshing_strip<'a>(palette: Palette) -> Element<'a, UiMessage> {
             icons::refresh(13.0, palette.accent),
             text("Updating collection…")
                 .size(12.5)
-                .font(FONT_MEDIUM)
+                .font(theme::FONT_MEDIUM)
                 .color(palette.ink2),
         ]
         .spacing(8.0)
@@ -1177,10 +1096,10 @@ fn refreshing_strip<'a>(palette: Palette) -> Element<'a, UiMessage> {
     )
     .padding([6.0_f32, 12.0_f32])
     .style(move |_theme| container::Style {
-        background: Some(Background::Color(palette.surface)),
+        background: Some(Background::Color(palette.ink.scale_alpha(0.07))),
         border: Border {
-            color: palette.border,
-            width: 1.0,
+            color: Color::TRANSPARENT,
+            width: 0.0,
             radius: 999.0.into(),
         },
         ..container::Style::default()
@@ -1246,46 +1165,6 @@ fn filter_input_style(p: Palette) -> impl Fn(&Theme, text_input::Status) -> text
             _ => p.ink,
         },
         selection,
-    }
-}
-
-fn danger_ghost_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hover_alpha = if p.dark { 0.16 } else { 0.11 };
-    let press_alpha = if p.dark { 0.24 } else { 0.18 };
-
-    move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 10.0.into(),
-        };
-
-        match status {
-            button::Status::Active => button::Style {
-                background: None,
-                text_color: p.danger,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.danger.scale_alpha(hover_alpha))),
-                text_color: p.danger,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.danger.scale_alpha(press_alpha))),
-                text_color: p.danger,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: None,
-                text_color: p.danger.scale_alpha(0.45),
-                border,
-                ..button::Style::default()
-            },
-        }
     }
 }
 

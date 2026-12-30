@@ -1,26 +1,29 @@
-//! Fullscreen immersive Stage view for `ytmusic-ui`.
+//! Fullscreen immersive Stage showcase for `ytmusic-ui`.
 //!
-//! Renders a forced-dark experience layered over the living `FlowShader`
-//! backdrop with:
-//! - Auto-dimming top bar & bottom transport chrome when `state.stage.resting`
-//!   (without ever hiding or collapsing the main Stage visual showcase or lyrics).
-//! - Responsive center showcase supporting Live 16:9 Video, Spinning Vinyl
-//!   (`RecordPlayer` + circular center cover), or Elevated Album Sleeve, paired
-//!   side-by-side with full-height synced lyrics when wide enough.
-//! - Optional frosted dark right-hand Queue drawer (`width(340.0)`) with
-//!   click-to-play upcoming tracks.
+//! Renders a forced-dark experience layered over the full-bleed `FlowShader`
+//! living liquid-light backdrop with:
+//! - Whisper-subtle, borderless `56px` top chrome (Vinyl/Sleeve, Video, Lyrics,
+//!   Queue, Minimize) that fades cleanly to near-invisible when `state.stage.resting`
+//!   (without ever hiding or collapsing the main Stage showcase or lyrics).
+//! - Responsive `46fr / 54fr` split pairing a left-hand visual showcase
+//!   (spinning dark vinyl `RecordPlayer` + circular `47%` label cover with dark
+//!   `4px` collar, sleek `16px`-radius elevated sleeve, or 16:9 live video) and
+//!   clean borderless metadata with generous right-hand synced lyrics.
+//! - Open, borderless bottom transport floating directly over the living light
+//!   with a full-width seek bar and crisp white `52px` `dock_play_button`.
+//! - Optional frosted dark right-hand Queue drawer (`#141112 @ 0.86`, `18px`
+//!   radius, whisper rim, borderless rows).
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::border;
 use iced::font;
-use iced::gradient;
 use iced::widget::{
-    Column, Row, Stack, button, column, container, image, mouse_area, opaque, row, rule,
-    scrollable, space, stack, text,
+    Column, Row, Stack, button, column, container, image, mouse_area, opaque, row, scrollable,
+    space, stack, text,
 };
 use iced::{
-    Alignment, Background, Border, Color, ContentFit, Element, Font, Gradient, Length, Padding,
-    Radians, Shadow, Theme, Vector,
+    Alignment, Background, Border, Color, ContentFit, Element, Font, Length, Padding, Shadow,
+    Theme, Vector,
 };
 use ytmusic_audio::VideoFrame;
 use ytmusic_core::{LikeStatus, QueueItem, RepeatMode, Track, VideoType, best_thumbnail, clock};
@@ -32,29 +35,39 @@ use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette};
 use crate::widgets::canvas::{RecordPlayerProps, record_player};
 use crate::widgets::controls::{
-    SeekBarProps, icon_button, play_disc_button, seek_bar, styled_slider,
+    SeekBarProps, dock_play_button, icon_button, seek_bar, styled_slider,
 };
 use crate::widgets::media::{cover, fit_title, playing_bars};
 
 /// Stable scrollable widget ID for Stage synced lyrics auto-scrolling.
 pub const STAGE_LYRICS_SCROLL_ID: &str = "ytmusic-stage-lyrics-scroll";
 
-const QUEUE_DRAWER_WIDTH: f32 = 340.0;
+const TOP_BAR_HEIGHT: f32 = 56.0;
+const QUEUE_DRAWER_WIDTH: f32 = 352.0;
 const SIDE_BY_SIDE_MIN_WIDTH: f32 = 900.0;
-const TOP_BAR_PILL_LABEL_MIN_WIDTH: f32 = 1040.0;
-const RESTING_CHROME_ALPHA: f32 = 0.28;
+const TOP_BAR_LABEL_MIN_WIDTH: f32 = 1040.0;
+const RESTING_CHROME_ALPHA: f32 = 0.08;
+
+/// Vinyl platter occupies `80.8%` of `RecordPlayer`; center label is `47%` of
+/// the platter (`0.808 * 0.47 ≈ 0.38` of the outer widget diameter).
+const VINYL_PLATTER_RATIO: f32 = 0.808;
+const VINYL_LABEL_PLATTER_RATIO: f32 = 0.47;
+const VINYL_COLLAR_PX: f32 = 4.0;
 
 const FONT_MEDIUM: Font = Font {
+    family: font::Family::Name("Mona Sans"),
     weight: font::Weight::Medium,
     ..Font::DEFAULT
 };
 
 const FONT_SEMIBOLD: Font = Font {
+    family: font::Family::Name("Mona Sans"),
     weight: font::Weight::Semibold,
     ..Font::DEFAULT
 };
 
 const FONT_BOLD: Font = Font {
+    family: font::Family::Name("Mona Sans"),
     weight: font::Weight::Bold,
     ..Font::DEFAULT
 };
@@ -63,9 +76,8 @@ const FONT_BOLD: Font = Font {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct StageMetrics {
     viewport_w: f32,
-    viewport_h: f32,
     side_by_side: bool,
-    show_pill_labels: bool,
+    show_top_labels: bool,
     art_size: f32,
     video_w: f32,
     video_h: f32,
@@ -78,20 +90,20 @@ impl StageMetrics {
         let vw = sanitize_dim(viewport_w, 1280.0);
         let vh = sanitize_dim(viewport_h, 800.0);
         let side_by_side = show_lyrics && vw >= SIDE_BY_SIDE_MIN_WIDTH;
-        let show_pill_labels = vw >= TOP_BAR_PILL_LABEL_MIN_WIDTH;
+        let show_top_labels = vw >= TOP_BAR_LABEL_MIN_WIDTH;
 
-        // Reserve fixed height for top bar (~68px), bottom transport (~136px), and padding (~32px).
-        let avail_h = (vh - 236.0).max(220.0);
+        // Reserve height for 56px top bar, open bottom transport (~114px), and vertical breathing room.
+        let avail_h = (vh - 196.0).max(220.0);
         let horiz_pad = if vw >= 1100.0 { 96.0 } else { 48.0 };
         let inner_w = (vw - horiz_pad).max(280.0);
 
         let (art_size, video_w, video_h, meta_max_w) = if side_by_side {
-            let left_col_w = ((inner_w - 48.0) * 0.44).max(240.0);
-            let max_art_h = (avail_h - 118.0).max(180.0);
+            let left_col_w = ((inner_w - 44.0) * 0.46).max(240.0);
+            let max_art_h = (avail_h - 122.0).max(180.0);
             let art = max_art_h.min(left_col_w).clamp(180.0, 440.0).round();
 
             let raw_vw = (left_col_w * 0.96).clamp(280.0, 580.0);
-            let max_vh = (avail_h - 118.0).max(158.0);
+            let max_vh = (avail_h - 122.0).max(158.0);
             let vh_fit = (raw_vw * 9.0 / 16.0).min(max_vh);
             let vw_fit = (vh_fit * 16.0 / 9.0).min(left_col_w);
             let vh_final = (vw_fit * 9.0 / 16.0).round();
@@ -103,7 +115,7 @@ impl StageMetrics {
                 left_col_w.clamp(260.0, 540.0),
             )
         } else if show_lyrics {
-            // Narrow window with lyrics stacked beneath compact artwork so lyrics NEVER collapses.
+            // Narrow window with lyrics stacked beneath compact artwork so lyrics never collapses.
             let max_art_h = (avail_h * 0.34 - 44.0).max(116.0);
             let art = max_art_h.min(inner_w * 0.56).clamp(116.0, 210.0).round();
 
@@ -114,11 +126,11 @@ impl StageMetrics {
             (art, vw_fit.round(), vh_final, inner_w.clamp(240.0, 560.0))
         } else {
             // Centered single-column showcase with lyrics hidden.
-            let max_art_h = (avail_h - 120.0).max(200.0);
-            let art = max_art_h.min(inner_w).clamp(200.0, 470.0).round();
+            let max_art_h = (avail_h - 124.0).max(200.0);
+            let art = max_art_h.min(inner_w).clamp(200.0, 440.0).round();
 
-            let max_vh = (avail_h - 120.0).max(180.0);
-            let raw_vw = inner_w.clamp(300.0, 800.0);
+            let max_vh = (avail_h - 124.0).max(180.0);
+            let raw_vw = inner_w.clamp(300.0, 820.0);
             let vh_fit = (raw_vw * 9.0 / 16.0).min(max_vh);
             let vw_fit = (vh_fit * 16.0 / 9.0).min(inner_w);
             let vh_final = (vw_fit * 9.0 / 16.0).round();
@@ -127,18 +139,17 @@ impl StageMetrics {
         };
 
         let volume_slider_w = if vw >= 920.0 {
-            112.0
+            108.0
         } else if vw >= 720.0 {
-            84.0
+            82.0
         } else {
             64.0
         };
 
         Self {
             viewport_w: vw,
-            viewport_h: vh,
             side_by_side,
-            show_pill_labels,
+            show_top_labels,
             art_size,
             video_w,
             video_h,
@@ -151,13 +162,13 @@ impl StageMetrics {
 /// Renders the fullscreen immersive Stage experience.
 ///
 /// Always uses a forced-dark palette derived from `state.track_seed` so Light
-/// Mode settings can never reduce contrast over the dark ambient shader.
+/// Mode settings can never reduce contrast over the living liquid-light shader.
 pub fn stage_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     let dark = Palette::forced_dark(state.track_seed);
     let metrics =
         StageMetrics::compute(state.viewport_w, state.viewport_h, state.stage.show_lyrics);
 
-    // Layer 0: Full-bleed living light WGSL backdrop.
+    // Layer 0: Full-bleed living liquid-light WGSL backdrop.
     let backdrop = flow_widget(FlowShader {
         colors_a: state.stage.prev_glow,
         colors_b: state.stage.target_glow,
@@ -168,7 +179,7 @@ pub fn stage_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         dark: true,
     });
 
-    // Layer 1: Foreground Stage chrome + center visual/lyrics showcase.
+    // Layer 1: Borderless top chrome + center 46fr/54fr showcase + open bottom transport.
     let foreground_layout = column![
         top_bar(state, dark, metrics),
         center_stage(state, dark, metrics),
@@ -195,7 +206,7 @@ pub fn stage_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
 }
 
 // ---------------------------------------------------------------------------
-// Top Bar (subtly dimmed ONLY when `state.stage.resting`)
+// Top Bar (56px, borderless whisper controls fading cleanly on `resting`)
 // ---------------------------------------------------------------------------
 
 fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Element<'a, UiMessage> {
@@ -211,7 +222,7 @@ fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Elem
     let queue_active = state.stage.show_queue_drawer;
 
     let vinyl_label = if vinyl_active { "Vinyl" } else { "Sleeve" };
-    let vinyl_btn = stage_toggle_button(
+    let vinyl_btn = stage_top_toggle(
         icons::disc(
             16.0,
             if vinyl_active {
@@ -222,14 +233,14 @@ fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Elem
         )
         .into(),
         vinyl_label,
-        metrics.show_pill_labels,
+        metrics.show_top_labels,
         vinyl_active,
         chrome,
         alpha_scale,
         UiMessage::StageToggleVinyl,
     );
 
-    let video_btn = stage_toggle_button(
+    let video_btn = stage_top_toggle(
         icons::video(
             16.0,
             if video_active {
@@ -240,14 +251,14 @@ fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Elem
         )
         .into(),
         "Video",
-        metrics.show_pill_labels,
+        metrics.show_top_labels,
         video_active,
         chrome,
         alpha_scale,
         UiMessage::StageToggleVideo,
     );
 
-    let lyrics_btn = stage_toggle_button(
+    let lyrics_btn = stage_top_toggle(
         icons::lyrics(
             16.0,
             if lyrics_active {
@@ -258,14 +269,14 @@ fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Elem
         )
         .into(),
         "Lyrics",
-        metrics.show_pill_labels,
+        metrics.show_top_labels,
         lyrics_active,
         chrome,
         alpha_scale,
         UiMessage::StageToggleLyrics,
     );
 
-    let queue_btn = stage_toggle_button(
+    let queue_btn = stage_top_toggle(
         icons::list_music(
             16.0,
             if queue_active {
@@ -276,22 +287,24 @@ fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Elem
         )
         .into(),
         "Queue",
-        metrics.show_pill_labels,
+        metrics.show_top_labels,
         queue_active,
         chrome,
         alpha_scale,
         UiMessage::StageToggleQueueDrawer,
     );
 
-    let exit_btn = button(container(icons::minimize(17.0, chrome.ink)).center(Length::Fill))
-        .width(Length::Fixed(36.0))
-        .height(Length::Fixed(36.0))
-        .padding(0.0)
-        .on_press(UiMessage::OpenStage(false))
-        .style(stage_glass_circle_style(chrome, alpha_scale));
+    let exit_btn = stage_borderless_icon_button(
+        icons::minimize(17.0, chrome.ink2).into(),
+        38.0,
+        false,
+        chrome,
+        alpha_scale,
+        Some(UiMessage::OpenStage(false)),
+    );
 
     let right_controls = row![vinyl_btn, video_btn, lyrics_btn, queue_btn, exit_btn]
-        .spacing(8.0)
+        .spacing(4.0)
         .align_y(Alignment::Center);
 
     let bar_row = row![
@@ -304,7 +317,6 @@ fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Elem
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    let scrim_alpha = if resting { 0.14 } else { 0.34 };
     let pad_x = if metrics.viewport_w >= 1100.0 {
         28.0
     } else {
@@ -313,22 +325,13 @@ fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Elem
 
     container(bar_row)
         .width(Length::Fill)
-        .height(Length::Fixed(68.0))
+        .height(Length::Fixed(TOP_BAR_HEIGHT))
         .align_y(Vertical::Center)
         .padding(Padding {
-            top: 12.0,
+            top: 8.0,
             right: pad_x,
-            bottom: 8.0,
+            bottom: 4.0,
             left: pad_x,
-        })
-        .style(move |_theme: &Theme| {
-            let grad = gradient::Linear::new(Radians(std::f32::consts::PI))
-                .add_stop(0.0, Color::from_rgba(0.0, 0.0, 0.0, scrim_alpha))
-                .add_stop(1.0, Color::TRANSPARENT);
-            container::Style {
-                background: Some(Background::Gradient(Gradient::Linear(grad))),
-                ..container::Style::default()
-            }
         })
         .into()
 }
@@ -337,15 +340,15 @@ fn build_source_caption<'a>(state: &'a UiState, chrome: Palette) -> Element<'a, 
     let Some(track) = state.player.track.as_ref() else {
         return column![
             text("STAGE")
-                .size(10.5)
+                .size(10.0)
                 .font(FONT_SEMIBOLD)
                 .color(chrome.ink3),
             text("Nothing playing")
-                .size(13.5)
+                .size(13.0)
                 .font(FONT_MEDIUM)
                 .color(chrome.ink2),
         ]
-        .spacing(2.0)
+        .spacing(1.0)
         .into();
     };
 
@@ -369,7 +372,7 @@ fn build_source_caption<'a>(state: &'a UiState, chrome: Palette) -> Element<'a, 
     let caption_label: Element<'a, UiMessage> =
         if let Some(album) = track.album.as_ref().filter(|a| !a.text.trim().is_empty()) {
             let album_text = text(album.text.as_str())
-                .size(13.5)
+                .size(13.0)
                 .font(FONT_SEMIBOLD)
                 .color(chrome.ink)
                 .shaping(text::Shaping::Auto)
@@ -386,7 +389,7 @@ fn build_source_caption<'a>(state: &'a UiState, chrome: Palette) -> Element<'a, 
             }
         } else if !track.author.trim().is_empty() {
             text(track.author.as_str())
-                .size(13.5)
+                .size(13.0)
                 .font(FONT_MEDIUM)
                 .color(chrome.ink2)
                 .shaping(text::Shaping::Auto)
@@ -394,7 +397,7 @@ fn build_source_caption<'a>(state: &'a UiState, chrome: Palette) -> Element<'a, 
                 .into()
         } else {
             text("Stage")
-                .size(13.5)
+                .size(13.0)
                 .font(FONT_MEDIUM)
                 .color(chrome.ink2)
                 .into()
@@ -402,17 +405,17 @@ fn build_source_caption<'a>(state: &'a UiState, chrome: Palette) -> Element<'a, 
 
     column![
         text(eyebrow)
-            .size(10.5)
+            .size(10.0)
             .font(FONT_SEMIBOLD)
             .color(chrome.ink3),
         caption_label,
     ]
-    .spacing(2.0)
+    .spacing(1.0)
     .into()
 }
 
 #[allow(clippy::too_many_arguments)]
-fn stage_toggle_button<'a>(
+fn stage_top_toggle<'a>(
     icon: Element<'a, UiMessage>,
     label: &'static str,
     show_label: bool,
@@ -422,11 +425,11 @@ fn stage_toggle_button<'a>(
     on_press: UiMessage,
 ) -> Element<'a, UiMessage> {
     if show_label {
-        let label_color = if active { chrome.accent } else { chrome.ink };
+        let label_color = if active { chrome.accent } else { chrome.ink2 };
         let content = row![
             icon,
             text(label)
-                .size(12.5)
+                .size(13.0)
                 .font(if active { FONT_SEMIBOLD } else { FONT_MEDIUM })
                 .color(label_color)
                 .wrapping(text::Wrapping::None),
@@ -436,23 +439,34 @@ fn stage_toggle_button<'a>(
 
         button(content)
             .height(Length::Fixed(36.0))
-            .padding([0.0, 14.0])
+            .padding([0.0, 12.0])
             .on_press(on_press)
-            .style(stage_glass_pill_style(chrome, active, alpha_scale))
+            .style(stage_whisper_button_style(chrome, active, alpha_scale))
             .into()
     } else {
-        button(container(icon).center(Length::Fill))
-            .width(Length::Fixed(36.0))
-            .height(Length::Fixed(36.0))
-            .padding(0.0)
-            .on_press(on_press)
-            .style(stage_glass_pill_style(chrome, active, alpha_scale))
-            .into()
+        stage_borderless_icon_button(icon, 38.0, active, chrome, alpha_scale, Some(on_press))
     }
 }
 
+fn stage_borderless_icon_button<'a>(
+    icon: Element<'a, UiMessage>,
+    size: f32,
+    active: bool,
+    chrome: Palette,
+    alpha_scale: f32,
+    on_press: Option<UiMessage>,
+) -> Element<'a, UiMessage> {
+    button(container(icon).center(Length::Fill))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .padding(0.0)
+        .on_press_maybe(on_press)
+        .style(stage_whisper_button_style(chrome, active, alpha_scale))
+        .into()
+}
+
 // ---------------------------------------------------------------------------
-// Center Stage Showcase (NEVER hidden or dimmed by `resting`)
+// Center Stage Showcase (46fr / 54fr split; NEVER hidden or dimmed on resting)
 // ---------------------------------------------------------------------------
 
 fn center_stage<'a>(
@@ -471,20 +485,25 @@ fn center_stage<'a>(
             } else {
                 28.0
             };
+            let split_gap = if metrics.viewport_w >= 1240.0 {
+                44.0
+            } else {
+                32.0
+            };
 
             let left_col = container(showcase)
-                .width(Length::FillPortion(5))
+                .width(Length::FillPortion(46))
                 .height(Length::Fill)
                 .align_x(Horizontal::Center)
                 .align_y(Vertical::Center);
 
             let right_col = container(lyrics_panel)
-                .width(Length::FillPortion(6))
+                .width(Length::FillPortion(54))
                 .height(Length::Fill);
 
             container(
                 row![left_col, right_col]
-                    .spacing(36.0)
+                    .spacing(split_gap)
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .align_y(Alignment::Center),
@@ -492,9 +511,9 @@ fn center_stage<'a>(
             .width(Length::Fill)
             .height(Length::Fill)
             .padding(Padding {
-                top: 8.0,
+                top: 6.0,
                 right: pad_x,
-                bottom: 8.0,
+                bottom: 6.0,
                 left: pad_x,
             })
             .into()
@@ -561,7 +580,7 @@ fn visual_showcase<'a>(
             .as_ref()
             .filter(|f| is_valid_video_frame(f))
     {
-        live_video_canvas(frame, metrics.video_w, metrics.video_h, dark)
+        live_video_canvas(frame, metrics.video_w, metrics.video_h)
     } else if state.stage.vinyl_mode {
         vinyl_showcase(state, thumb_url, metrics.art_size, dark)
     } else {
@@ -578,12 +597,7 @@ fn visual_showcase<'a>(
         .into()
 }
 
-fn live_video_canvas<'a>(
-    frame: &'a VideoFrame,
-    width: f32,
-    height: f32,
-    dark: Palette,
-) -> Element<'a, UiMessage> {
+fn live_video_canvas<'a>(frame: &'a VideoFrame, width: f32, height: f32) -> Element<'a, UiMessage> {
     let handle = image::Handle::from_rgba(frame.width, frame.height, frame.rgba.as_ref().to_vec());
     let video_img = image(handle)
         .width(Length::Fixed(width))
@@ -598,14 +612,14 @@ fn live_video_canvas<'a>(
         .style(move |_theme: &Theme| container::Style {
             background: Some(Background::Color(Color::BLACK)),
             border: Border {
-                color: dark.border_strong,
-                width: 1.0,
+                color: Color::TRANSPARENT,
+                width: 0.0,
                 radius: border::radius(16.0),
             },
             shadow: Shadow {
                 color: Color::from_rgba(0.0, 0.0, 0.0, 0.56),
-                offset: Vector::new(0.0, 18.0),
-                blur_radius: 44.0,
+                offset: Vector::new(0.0, 22.0),
+                blur_radius: 52.0,
             },
             ..container::Style::default()
         })
@@ -626,7 +640,13 @@ fn vinyl_showcase<'a>(
         size: art_size,
     });
 
-    let center_art_size = (art_size * 0.48).round().max(48.0);
+    // 47%-diameter circular label relative to the 80.8% vinyl platter, framed by a 4px dark collar.
+    let center_art_size = (art_size * VINYL_PLATTER_RATIO * VINYL_LABEL_PLATTER_RATIO)
+        .round()
+        .max(48.0);
+    let ring_outer_size = center_art_size + VINYL_COLLAR_PX * 2.0;
+    let collar_color = Color::from_rgb(12.0 / 255.0, 10.0 / 255.0, 10.0 / 255.0);
+
     let center_cover = cover(
         thumb_url,
         center_art_size,
@@ -637,17 +657,21 @@ fn vinyl_showcase<'a>(
     );
 
     let framed_label = container(center_cover)
-        .width(Length::Fixed(center_art_size))
-        .height(Length::Fixed(center_art_size))
+        .width(Length::Fixed(ring_outer_size))
+        .height(Length::Fixed(ring_outer_size))
+        .padding(VINYL_COLLAR_PX)
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center)
         .clip(true)
         .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(collar_color)),
             border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.16),
-                width: 1.5,
-                radius: border::radius(center_art_size * 0.5),
+                color: collar_color,
+                width: VINYL_COLLAR_PX,
+                radius: border::radius(ring_outer_size * 0.5),
             },
             shadow: Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.52),
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.48),
                 offset: Vector::new(0.0, 6.0),
                 blur_radius: 18.0,
             },
@@ -660,7 +684,34 @@ fn vinyl_showcase<'a>(
         .align_x(Horizontal::Center)
         .align_y(Vertical::Center);
 
-    stack![disc, centered_cover]
+    // Tactile center spindle pin resting above the circular label.
+    let pin_size = (art_size * VINYL_PLATTER_RATIO * 0.024)
+        .clamp(7.0, 10.0)
+        .round();
+    let spindle_pin = container(
+        container(space())
+            .width(Length::Fixed(pin_size))
+            .height(Length::Fixed(pin_size))
+            .style(move |_theme: &Theme| container::Style {
+                background: Some(Background::Color(Color::from_rgb(
+                    10.0 / 255.0,
+                    9.0 / 255.0,
+                    9.0 / 255.0,
+                ))),
+                border: Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.22),
+                    width: 1.5,
+                    radius: border::radius(pin_size * 0.5),
+                },
+                ..container::Style::default()
+            }),
+    )
+    .width(Length::Fixed(art_size))
+    .height(Length::Fixed(art_size))
+    .align_x(Horizontal::Center)
+    .align_y(Vertical::Center);
+
+    stack![disc, centered_cover, spindle_pin]
         .width(Length::Fixed(art_size))
         .height(Length::Fixed(art_size))
         .into()
@@ -672,23 +723,23 @@ fn sleeve_showcase<'a>(
     images: &'a ImageCache,
     dark: Palette,
 ) -> Element<'a, UiMessage> {
-    let sleeve_size = (art_size * 0.84).round().max(96.0);
+    let sleeve_size = (art_size * 0.86).round().max(96.0);
     let art = cover(thumb_url, sleeve_size, 16.0, false, images, dark);
 
     container(art)
         .width(Length::Fixed(sleeve_size))
         .height(Length::Fixed(sleeve_size))
         .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(dark.surface)),
+            background: Some(Background::Color(Color::TRANSPARENT)),
             border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.14),
-                width: 1.0,
+                color: Color::TRANSPARENT,
+                width: 0.0,
                 radius: border::radius(16.0),
             },
             shadow: Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.58),
-                offset: Vector::new(0.0, 22.0),
-                blur_radius: 48.0,
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.56),
+                offset: Vector::new(0.0, 28.0),
+                blur_radius: 64.0,
             },
             ..container::Style::default()
         })
@@ -703,12 +754,12 @@ fn track_metadata_block<'a>(
     let Some(track) = state.player.track.as_ref() else {
         return column![
             text("Ready to listen")
-                .size(22.0)
+                .size(24.0)
                 .font(FONT_BOLD)
                 .color(dark.ink),
             text("Pick a track to launch Stage visuals and live lyrics.")
-                .size(13.5)
-                .color(dark.ink2)
+                .size(14.0)
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72))
                 .align_x(Horizontal::Center),
         ]
         .spacing(6.0)
@@ -717,21 +768,21 @@ fn track_metadata_block<'a>(
         .into();
     };
 
-    let title_el = container(fit_title(track.title.as_str(), 28.0, 20.0, dark.ink))
+    let title_el = container(fit_title(track.title.as_str(), 32.0, 22.0, dark.ink))
         .max_width(max_width)
         .align_x(Horizontal::Center);
 
-    let artists_el = build_artist_links(track, dark, max_width);
-    let badges_el = build_quality_badges(state, track, dark);
+    let artists_el = build_artist_links(track, max_width);
+    let metadata_el = build_quality_metadata(state, track, dark);
 
     let mut meta_col = column![title_el, artists_el]
         .spacing(6.0)
         .align_x(Alignment::Center)
         .max_width(max_width);
 
-    if let Some(badges) = badges_el {
-        meta_col = meta_col.push(container(badges).padding(Padding {
-            top: 4.0,
+    if let Some(meta_line) = metadata_el {
+        meta_col = meta_col.push(container(meta_line).padding(Padding {
+            top: 2.0,
             right: 0.0,
             bottom: 0.0,
             left: 0.0,
@@ -741,11 +792,10 @@ fn track_metadata_block<'a>(
     meta_col.into()
 }
 
-fn build_artist_links<'a>(
-    track: &'a Track,
-    dark: Palette,
-    max_width: f32,
-) -> Element<'a, UiMessage> {
+fn build_artist_links<'a>(track: &'a Track, max_width: f32) -> Element<'a, UiMessage> {
+    let artist_muted = Color::from_rgba(1.0, 1.0, 1.0, 0.72);
+    let sep_muted = Color::from_rgba(1.0, 1.0, 1.0, 0.44);
+
     if !track.artists.is_empty() {
         let mut artist_row: Row<'a, UiMessage> = Row::new().spacing(2.0).align_y(Alignment::Center);
 
@@ -756,28 +806,28 @@ fn build_artist_links<'a>(
                 continue;
             }
             if shown > 0 {
-                artist_row = artist_row.push(text("·").size(15.0).color(dark.ink3));
+                artist_row = artist_row.push(text("·").size(15.5).color(sep_muted));
             }
 
             if let Some(browse) = artist.browse.clone() {
                 let link_btn = button(
                     text(name)
-                        .size(15.0)
+                        .size(16.0)
                         .font(FONT_MEDIUM)
                         .shaping(text::Shaping::Auto)
                         .wrapping(text::Wrapping::None),
                 )
                 .padding([2.0, 5.0])
-                .style(inline_link_button_style(dark.ink2, dark.ink))
+                .style(inline_link_button_style(artist_muted, Color::WHITE))
                 .on_press(UiMessage::OpenBrowse(browse));
                 artist_row = artist_row.push(link_btn);
             } else {
                 artist_row = artist_row.push(
                     container(
                         text(name)
-                            .size(15.0)
+                            .size(16.0)
                             .font(FONT_MEDIUM)
-                            .color(dark.ink2)
+                            .color(artist_muted)
                             .shaping(text::Shaping::Auto)
                             .wrapping(text::Wrapping::None),
                     )
@@ -808,9 +858,9 @@ fn build_artist_links<'a>(
 
     container(
         text(fallback)
-            .size(15.0)
+            .size(16.0)
             .font(FONT_MEDIUM)
-            .color(dark.ink2)
+            .color(artist_muted)
             .align_x(Horizontal::Center)
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::WordOrGlyph),
@@ -820,52 +870,29 @@ fn build_artist_links<'a>(
     .into()
 }
 
-fn build_quality_badges<'a>(
+fn build_quality_metadata<'a>(
     state: &'a UiState,
     track: &'a Track,
     dark: Palette,
 ) -> Option<Element<'a, UiMessage>> {
-    let mut pills: Vec<Element<'a, UiMessage>> = Vec::new();
+    let mut parts: Vec<(String, Color)> = Vec::new();
+    let muted = Color::from_rgba(1.0, 1.0, 1.0, 0.48);
 
     if track.is_live {
-        pills.push(badge_pill(
-            Some(icons::radio(11.5, dark.danger).into()),
-            "LIVE".to_owned(),
-            dark.danger,
-            dark.danger.scale_alpha(0.16),
-            dark.danger.scale_alpha(0.36),
-        ));
+        parts.push(("LIVE".to_owned(), dark.danger));
     }
 
     if state.player.is_local {
-        pills.push(badge_pill(
-            Some(icons::check_circle(11.5, dark.success).into()),
-            "Offline".to_owned(),
-            dark.success,
-            dark.success.scale_alpha(0.14),
-            dark.success.scale_alpha(0.32),
-        ));
+        parts.push(("Offline".to_owned(), muted));
     } else if state.is_track_downloaded(&track.id) {
-        pills.push(badge_pill(
-            Some(icons::check_circle(11.5, dark.success).into()),
-            "Downloaded".to_owned(),
-            dark.ink2,
-            dark.ink.scale_alpha(0.08),
-            dark.border,
-        ));
+        parts.push(("Downloaded".to_owned(), muted));
     }
 
     if let Some(quality_label) = format_quality_badge(
         state.player.stream_codec.as_deref(),
         state.player.stream_bitrate_kbps,
     ) {
-        pills.push(badge_pill(
-            None,
-            quality_label,
-            dark.ink2,
-            dark.ink.scale_alpha(0.08),
-            dark.border,
-        ));
+        parts.push((quality_label, muted));
     }
 
     if state.stage.show_video
@@ -876,86 +903,49 @@ fn build_quality_badges<'a>(
             .map(str::trim)
             .filter(|s| !s.is_empty())
     {
-        pills.push(badge_pill(
-            Some(icons::video(11.5, dark.accent).into()),
-            vq.to_owned(),
-            dark.ink,
-            dark.accent.scale_alpha(0.14),
-            dark.accent.scale_alpha(0.32),
-        ));
+        parts.push((vq.to_owned(), muted));
     }
 
     if state.sound.loop_a.is_some() || state.sound.loop_b.is_some() {
-        pills.push(badge_pill(
-            None,
-            "A–B Loop".to_owned(),
-            dark.accent,
-            dark.accent.scale_alpha(0.16),
-            dark.accent.scale_alpha(0.34),
-        ));
+        parts.push(("A–B Loop".to_owned(), dark.accent.scale_alpha(0.85)));
     }
 
     if (state.config.sound.speed - 1.0).abs() > 0.01 {
-        pills.push(badge_pill(
-            None,
+        parts.push((
             format!("{:.2}×", state.config.sound.speed),
-            dark.accent,
-            dark.accent.scale_alpha(0.14),
-            dark.accent.scale_alpha(0.32),
+            dark.accent.scale_alpha(0.85),
         ));
     }
 
-    if pills.is_empty() {
+    if parts.is_empty() {
         return None;
     }
 
-    let mut badge_row: Row<'a, UiMessage> = Row::with_capacity(pills.len())
-        .spacing(8.0)
+    let sep_color = Color::from_rgba(1.0, 1.0, 1.0, 0.30);
+    let mut meta_row: Row<'a, UiMessage> = Row::with_capacity(parts.len() * 2)
+        .spacing(6.0)
         .align_y(Alignment::Center);
-    for pill in pills {
-        badge_row = badge_row.push(pill);
+
+    for (idx, (label, color)) in parts.into_iter().enumerate() {
+        if idx > 0 {
+            meta_row = meta_row.push(text("·").size(12.5).color(sep_color));
+        }
+        meta_row = meta_row.push(
+            text(label)
+                .size(12.5)
+                .font(FONT_MEDIUM)
+                .color(color)
+                .wrapping(text::Wrapping::None),
+        );
     }
 
     Some(
-        badge_row
+        meta_row
             .wrap()
-            .vertical_spacing(6.0)
+            .vertical_spacing(4.0)
             .align_x(Horizontal::Center)
             .into(),
     )
-}
-
-fn badge_pill<'a>(
-    leading_icon: Option<Element<'a, UiMessage>>,
-    label: String,
-    fg: Color,
-    bg: Color,
-    rim: Color,
-) -> Element<'a, UiMessage> {
-    let mut content: Row<'a, UiMessage> = Row::new().spacing(5.0).align_y(Alignment::Center);
-    if let Some(icon) = leading_icon {
-        content = content.push(icon);
-    }
-    content = content.push(
-        text(label)
-            .size(11.5)
-            .font(FONT_SEMIBOLD)
-            .color(fg)
-            .wrapping(text::Wrapping::None),
-    );
-
-    container(content)
-        .padding([4.0, 10.0])
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(bg)),
-            border: Border {
-                color: rim,
-                width: 1.0,
-                radius: border::radius(999.0),
-            },
-            ..container::Style::default()
-        })
-        .into()
 }
 
 fn lyrics_showcase<'a>(
@@ -965,10 +955,10 @@ fn lyrics_showcase<'a>(
 ) -> Element<'a, UiMessage> {
     let inner_pad = if side_by_side {
         Padding {
-            top: 12.0,
-            right: 12.0,
-            bottom: 12.0,
-            left: 16.0,
+            top: 16.0,
+            right: 16.0,
+            bottom: 16.0,
+            left: 24.0,
         }
     } else {
         Padding {
@@ -993,7 +983,7 @@ fn lyrics_showcase<'a>(
 }
 
 // ---------------------------------------------------------------------------
-// Bottom Transport Controls (gently fades opacity ONLY on `state.stage.resting`)
+// Open, Borderless Bottom Transport (floating directly over living liquid light)
 // ---------------------------------------------------------------------------
 
 fn bottom_transport<'a>(
@@ -1011,16 +1001,7 @@ fn bottom_transport<'a>(
     let elapsed_secs = state.effective_position();
     let duration_secs = state.player.duration_secs;
 
-    let elapsed_label = container(
-        text(clock(elapsed_secs))
-            .size(12.0)
-            .font(Font::MONOSPACE)
-            .color(chrome.ink2)
-            .wrapping(text::Wrapping::None),
-    )
-    .width(Length::Fixed(50.0))
-    .align_x(Horizontal::Right);
-
+    // Full-width seek bar floating cleanly directly over the liquid light.
     let scrub = seek_bar(
         SeekBarProps {
             position_secs: elapsed_secs,
@@ -1036,28 +1017,7 @@ fn bottom_transport<'a>(
         UiMessage::SeekCommit,
     );
 
-    let total_label = container(if is_live {
-        text("LIVE")
-            .size(11.5)
-            .font(FONT_BOLD)
-            .color(chrome.danger)
-            .wrapping(text::Wrapping::None)
-    } else {
-        text(clock(duration_secs))
-            .size(12.0)
-            .font(Font::MONOSPACE)
-            .color(chrome.ink2)
-            .wrapping(text::Wrapping::None)
-    })
-    .width(Length::Fixed(50.0))
-    .align_x(Horizontal::Left);
-
-    let seek_row = row![elapsed_label, scrub, total_label]
-        .spacing(12.0)
-        .align_y(Alignment::Center)
-        .width(Length::Fill);
-
-    // Left feedback controls: Like & Dislike.
+    // Left cluster: Borderless Like + subtle tabular timestamp.
     let current_like = state
         .player
         .track
@@ -1066,34 +1026,57 @@ fn bottom_transport<'a>(
             state.effective_like(&t.id, t.like_status)
         });
     let liked = current_like == LikeStatus::Like;
-    let disliked = current_like == LikeStatus::Dislike;
 
-    let like_btn = icon_button(
-        icons::thumbs_up(18.0, if liked { chrome.accent } else { chrome.ink2 }).into(),
+    let like_btn = stage_borderless_icon_button(
+        icons::heart(19.0, if liked { chrome.accent } else { chrome.ink2 }).into(),
         38.0,
         liked,
         chrome,
+        alpha_scale,
         has_track.then_some(UiMessage::ToggleLikeCurrent),
     );
-    let dislike_btn = icon_button(
-        icons::thumbs_down(18.0, if disliked { chrome.danger } else { chrome.ink2 }).into(),
-        38.0,
-        disliked,
-        chrome,
-        has_track.then_some(UiMessage::ToggleDislikeCurrent),
-    );
+
+    let time_readout: Element<'a, UiMessage> = if is_live {
+        row![
+            text(clock(elapsed_secs))
+                .size(12.5)
+                .font(Font::MONOSPACE)
+                .color(chrome.ink2)
+                .wrapping(text::Wrapping::None),
+            text("·").size(12.5).color(chrome.ink3),
+            text("LIVE")
+                .size(11.5)
+                .font(FONT_BOLD)
+                .color(chrome.danger)
+                .wrapping(text::Wrapping::None),
+        ]
+        .spacing(6.0)
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        text(format!(
+            "{} / {}",
+            clock(elapsed_secs),
+            clock(duration_secs)
+        ))
+        .size(12.5)
+        .font(Font::MONOSPACE)
+        .color(chrome.ink2)
+        .wrapping(text::Wrapping::None)
+        .into()
+    };
 
     let left_group = container(
-        row![like_btn, dislike_btn]
-            .spacing(6.0)
+        row![like_btn, time_readout]
+            .spacing(10.0)
             .align_y(Alignment::Center),
     )
     .width(Length::FillPortion(1))
     .align_x(Horizontal::Left);
 
-    // Center transport cluster: Shuffle, Prev, large 52px Play/Pause disc, Next, Repeat.
+    // Center transport cluster: Shuffle, Prev, crisp white 52px dock_play_button, Next, Repeat.
     let shuffle_active = state.player.shuffle;
-    let shuffle_btn = icon_button(
+    let shuffle_btn = stage_borderless_icon_button(
         icons::shuffle(
             18.0,
             if shuffle_active {
@@ -1106,29 +1089,32 @@ fn bottom_transport<'a>(
         38.0,
         shuffle_active,
         chrome,
+        alpha_scale,
         Some(UiMessage::ToggleShuffle),
     );
 
-    let prev_btn = icon_button(
+    let prev_btn = stage_borderless_icon_button(
         icons::skip_back(22.0, chrome.ink).into(),
         42.0,
         false,
         chrome,
+        alpha_scale,
         has_track.then_some(UiMessage::PreviousTrack),
     );
 
-    let play_btn = play_disc_button(
+    let play_btn = dock_play_button(
         state.is_playing(),
         52.0,
         chrome,
         Some(UiMessage::TogglePlayPause),
     );
 
-    let next_btn = icon_button(
+    let next_btn = stage_borderless_icon_button(
         icons::skip_forward(22.0, chrome.ink).into(),
         42.0,
         false,
         chrome,
+        alpha_scale,
         has_track.then_some(UiMessage::NextTrack),
     );
 
@@ -1138,11 +1124,12 @@ fn bottom_transport<'a>(
         RepeatMode::All => icons::repeat(18.0, chrome.accent).into(),
         RepeatMode::None => icons::repeat(18.0, chrome.ink2).into(),
     };
-    let repeat_btn = icon_button(
+    let repeat_btn = stage_borderless_icon_button(
         repeat_icon,
         38.0,
         repeat_active,
         chrome,
+        alpha_scale,
         Some(UiMessage::CycleRepeat),
     );
 
@@ -1158,7 +1145,7 @@ fn bottom_transport<'a>(
     // Right group: Sound Panel + Volume mute + Volume slider.
     let sound_active =
         state.sound.open || state.config.sound.equaliser || state.sound.loop_a.is_some();
-    let sound_btn = icon_button(
+    let sound_btn = stage_borderless_icon_button(
         icons::sliders(
             18.0,
             if sound_active {
@@ -1171,6 +1158,7 @@ fn bottom_transport<'a>(
         38.0,
         sound_active,
         chrome,
+        alpha_scale,
         Some(UiMessage::ToggleSoundPanel),
     );
 
@@ -1186,11 +1174,12 @@ fn bottom_transport<'a>(
     } else {
         icons::volume_high(18.0, chrome.ink2).into()
     };
-    let mute_btn = icon_button(
+    let mute_btn = stage_borderless_icon_button(
         vol_icon,
         36.0,
         state.player.muted,
         chrome,
+        alpha_scale,
         Some(UiMessage::ToggleMute),
     );
 
@@ -1218,58 +1207,29 @@ fn bottom_transport<'a>(
         .align_y(Alignment::Center)
         .width(Length::Fill);
 
-    let glass_bg = Color::from_rgba(dark.well.r, dark.well.g, dark.well.b, 0.58 * alpha_scale);
-    let glass_border = dark.border.scale_alpha(alpha_scale);
-    let glass_shadow = Shadow {
-        color: Color::from_rgba(0.0, 0.0, 0.0, 0.34 * alpha_scale),
-        offset: Vector::new(0.0, 10.0),
-        blur_radius: 28.0,
+    let pad_x = if metrics.viewport_w >= 900.0 {
+        48.0
+    } else {
+        20.0
     };
 
-    let dock_card = container(
-        column![seek_row, transport_row]
+    container(
+        column![scrub, transport_row]
             .spacing(10.0)
             .width(Length::Fill),
     )
     .width(Length::Fill)
-    .max_width(1060.0)
     .padding(Padding {
-        top: 12.0,
-        right: 22.0,
-        bottom: 14.0,
-        left: 22.0,
+        top: 16.0,
+        right: pad_x,
+        bottom: 28.0,
+        left: pad_x,
     })
-    .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(glass_bg)),
-        border: Border {
-            color: glass_border,
-            width: 1.0,
-            radius: border::radius(20.0),
-        },
-        shadow: glass_shadow,
-        ..container::Style::default()
-    });
-
-    let pad_x = if metrics.viewport_w >= 1100.0 {
-        32.0
-    } else {
-        18.0
-    };
-
-    container(dock_card)
-        .width(Length::Fill)
-        .align_x(Horizontal::Center)
-        .padding(Padding {
-            top: 8.0,
-            right: pad_x,
-            bottom: 20.0,
-            left: pad_x,
-        })
-        .into()
+    .into()
 }
 
 // ---------------------------------------------------------------------------
-// Layer 2: Frosted Dark Right-Hand Queue Drawer (`width(340.0)`)
+// Layer 2: Frosted Dark Right-Hand Queue Drawer (#141112 @ 0.86, 18px radius)
 // ---------------------------------------------------------------------------
 
 fn queue_drawer<'a>(state: &'a UiState, dark: Palette) -> Element<'a, UiMessage> {
@@ -1285,19 +1245,15 @@ fn queue_drawer<'a>(state: &'a UiState, dark: Palette) -> Element<'a, UiMessage>
     };
 
     let header = row![
-        icons::list_music(16.0, dark.accent),
         column![
-            text("Up next")
-                .size(15.0)
-                .font(FONT_SEMIBOLD)
-                .color(dark.ink),
-            text(count_caption).size(11.5).color(dark.ink3),
+            text("Up next").size(16.0).font(FONT_BOLD).color(dark.ink),
+            text(count_caption).size(12.0).color(dark.ink3),
         ]
-        .spacing(1.0)
+        .spacing(2.0)
         .width(Length::Fill),
         icon_button(
-            icons::close(16.0, dark.ink2).into(),
-            32.0,
+            icons::close(17.0, dark.ink2).into(),
+            36.0,
             false,
             dark,
             Some(UiMessage::StageToggleQueueDrawer),
@@ -1349,7 +1305,7 @@ fn queue_drawer<'a>(state: &'a UiState, dark: Palette) -> Element<'a, UiMessage>
             if upcoming_start < queue.len() {
                 list = list.push(container(drawer_section_label("UP NEXT", dark)).padding(
                     Padding {
-                        top: 10.0,
+                        top: 12.0,
                         right: 0.0,
                         bottom: 0.0,
                         left: 0.0,
@@ -1389,10 +1345,10 @@ fn queue_drawer<'a>(state: &'a UiState, dark: Palette) -> Element<'a, UiMessage>
         }
 
         scrollable(container(list).padding(Padding {
-            top: 4.0,
+            top: 2.0,
             right: 10.0,
-            bottom: 12.0,
-            left: 8.0,
+            bottom: 14.0,
+            left: 10.0,
         }))
         .width(Length::Fill)
         .height(Length::Fill)
@@ -1406,22 +1362,14 @@ fn queue_drawer<'a>(state: &'a UiState, dark: Palette) -> Element<'a, UiMessage>
         .into()
     };
 
-    let drawer_divider = rule::horizontal(1.0).style(move |_theme: &Theme| rule::Style {
-        color: dark.border,
-        radius: 0.0.into(),
-        fill_mode: rule::FillMode::Full,
-        snap: true,
-    });
-
     let drawer_panel = container(
         column![
             container(header).padding(Padding {
                 top: 14.0,
-                right: 14.0,
-                bottom: 12.0,
-                left: 16.0,
+                right: 12.0,
+                bottom: 8.0,
+                left: 18.0,
             }),
-            drawer_divider,
             body,
         ]
         .width(Length::Fill)
@@ -1432,20 +1380,20 @@ fn queue_drawer<'a>(state: &'a UiState, dark: Palette) -> Element<'a, UiMessage>
     .style(move |_theme: &Theme| container::Style {
         text_color: Some(dark.ink),
         background: Some(Background::Color(Color::from_rgba(
-            dark.ground.r,
-            dark.ground.g,
-            dark.ground.b,
-            0.88,
+            20.0 / 255.0,
+            17.0 / 255.0,
+            18.0 / 255.0,
+            0.86,
         ))),
         border: Border {
-            color: dark.border_strong,
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
             width: 1.0,
-            radius: border::radius(16.0),
+            radius: border::radius(18.0),
         },
         shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.54),
-            offset: Vector::new(-8.0, 12.0),
-            blur_radius: 36.0,
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.52),
+            offset: Vector::new(0.0, 18.0),
+            blur_radius: 50.0,
         },
         ..container::Style::default()
     });
@@ -1458,9 +1406,9 @@ fn queue_drawer<'a>(state: &'a UiState, dark: Palette) -> Element<'a, UiMessage>
     .align_x(Horizontal::Right)
     .align_y(Vertical::Top)
     .padding(Padding {
-        top: 16.0,
-        right: 16.0,
-        bottom: 16.0,
+        top: 64.0,
+        right: 20.0,
+        bottom: 132.0,
         left: 0.0,
     })
     .into()
@@ -1488,7 +1436,7 @@ fn queue_drawer_row<'a>(
 ) -> Element<'a, UiMessage> {
     let track = &item.track;
     let thumb_url = track_cover_url(track, images);
-    let art = cover(thumb_url, 40.0, 6.0, false, images, dark);
+    let art = cover(thumb_url, 42.0, 8.0, false, images, dark);
 
     let title_str = truncate_chars(&track.title, 34);
     let artist_str = truncate_chars(&track_artist_line(track), 36);
@@ -1496,7 +1444,7 @@ fn queue_drawer_row<'a>(
     let title_color = if is_current { dark.accent } else { dark.ink };
     let text_col = column![
         text(title_str)
-            .size(13.0)
+            .size(13.5)
             .font(if is_current {
                 FONT_SEMIBOLD
             } else {
@@ -1506,7 +1454,7 @@ fn queue_drawer_row<'a>(
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::None),
         text(artist_str)
-            .size(11.5)
+            .size(12.0)
             .color(dark.ink2)
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::None),
@@ -1518,7 +1466,7 @@ fn queue_drawer_row<'a>(
         playing_bars(anim_time * 3.2, is_playing, dark.accent, 14.0)
     } else if track.duration_seconds > 0 {
         text(clock(f64::from(track.duration_seconds)))
-            .size(11.5)
+            .size(12.0)
             .font(Font::MONOSPACE)
             .color(dark.ink3)
             .wrapping(text::Wrapping::None)
@@ -1528,20 +1476,20 @@ fn queue_drawer_row<'a>(
     };
 
     let content = row![art, text_col, trailing]
-        .spacing(10.0)
+        .spacing(12.0)
         .align_y(Alignment::Center)
         .width(Length::Fill);
 
     button(content)
         .width(Length::Fill)
-        .padding([7.0, 8.0])
+        .padding([8.0, 8.0])
         .on_press(UiMessage::PlayQueueIndex(index))
         .style(queue_row_button_style(dark, is_current))
         .into()
 }
 
 // ---------------------------------------------------------------------------
-// Palette & Styling Helpers
+// Palette & Borderless Styling Helpers
 // ---------------------------------------------------------------------------
 
 fn chrome_palette(dark: Palette, resting: bool) -> Palette {
@@ -1555,6 +1503,8 @@ fn chrome_palette(dark: Palette, resting: bool) -> Palette {
 fn dim_palette(p: Palette, factor: f32) -> Palette {
     let f = sanitize_unit(factor);
     Palette {
+        well: p.well.scale_alpha(f),
+        ground: p.ground.scale_alpha(f),
         surface: p.surface.scale_alpha(f),
         raise: p.raise.scale_alpha(f),
         raise2: p.raise2.scale_alpha(f),
@@ -1573,73 +1523,47 @@ fn dim_palette(p: Palette, factor: f32) -> Palette {
     }
 }
 
-fn stage_glass_pill_style(
+fn stage_whisper_button_style(
     p: Palette,
     active: bool,
     alpha_scale: f32,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     let s = sanitize_unit(alpha_scale);
     move |_theme, status| {
-        let radius = border::radius(999.0);
-        if active {
-            let (bg_a, rim_a) = match status {
-                button::Status::Active => (0.20, 0.42),
-                button::Status::Hovered => (0.28, 0.56),
-                button::Status::Pressed => (0.34, 0.62),
-                button::Status::Disabled => (0.08, 0.18),
-            };
-            button::Style {
-                background: Some(Background::Color(p.accent.scale_alpha(bg_a))),
-                text_color: p.accent,
-                border: Border {
-                    color: p.accent.scale_alpha(rim_a),
-                    width: 1.0,
-                    radius,
-                },
-                ..button::Style::default()
-            }
-        } else {
-            let (bg_a, rim_a, fg) = match status {
-                button::Status::Active => (0.10, 0.16, p.ink),
-                button::Status::Hovered => (0.18, 0.28, p.ink),
-                button::Status::Pressed => (0.24, 0.34, p.ink),
-                button::Status::Disabled => (0.04, 0.08, p.ink3),
-            };
-            button::Style {
-                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, bg_a * s))),
-                text_color: fg,
-                border: Border {
-                    color: Color::from_rgba(1.0, 1.0, 1.0, rim_a * s),
-                    width: 1.0,
-                    radius,
-                },
-                ..button::Style::default()
-            }
-        }
-    }
-}
-
-fn stage_glass_circle_style(
-    p: Palette,
-    alpha_scale: f32,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let s = sanitize_unit(alpha_scale);
-    move |_theme, status| {
-        let (bg_a, rim_a) = match status {
-            button::Status::Active => (0.12, 0.20),
-            button::Status::Hovered => (0.22, 0.34),
-            button::Status::Pressed => (0.28, 0.40),
-            button::Status::Disabled => (0.05, 0.10),
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: border::radius(999.0),
         };
-        button::Style {
-            background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, bg_a * s))),
-            text_color: p.ink,
-            border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, rim_a * s),
-                width: 1.0,
-                radius: border::radius(999.0),
+
+        let rest_fg = if active { p.accent } else { p.ink2 };
+        let hover_fg = if active { p.accent } else { p.ink };
+
+        match status {
+            button::Status::Active => button::Style {
+                background: None,
+                text_color: rest_fg,
+                border,
+                ..button::Style::default()
             },
-            ..button::Style::default()
+            button::Status::Hovered => button::Style {
+                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.08 * s))),
+                text_color: hover_fg,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Pressed => button::Style {
+                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.14 * s))),
+                text_color: hover_fg,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Disabled => button::Style {
+                background: None,
+                text_color: rest_fg.scale_alpha(0.32),
+                border,
+                ..button::Style::default()
+            },
         }
     }
 }
@@ -1659,7 +1583,7 @@ fn inline_link_button_style(
                 Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.14))),
                 hover,
             ),
-            button::Status::Disabled => (None, rest.scale_alpha(0.5)),
+            button::Status::Disabled => (None, rest.scale_alpha(0.45)),
         };
         button::Style {
             background: bg,
@@ -1679,38 +1603,38 @@ fn queue_row_button_style(
     is_current: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
-        let radius = border::radius(10.0);
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: border::radius(11.0),
+        };
         if is_current {
             let bg = match status {
-                button::Status::Hovered => p.accent.scale_alpha(0.20),
-                button::Status::Pressed => p.accent.scale_alpha(0.26),
-                _ => p.accent.scale_alpha(0.14),
+                button::Status::Hovered => Color::from_rgba(1.0, 1.0, 1.0, 0.16),
+                button::Status::Pressed => Color::from_rgba(1.0, 1.0, 1.0, 0.20),
+                _ => Color::from_rgba(1.0, 1.0, 1.0, 0.12),
             };
             button::Style {
                 background: Some(Background::Color(bg)),
                 text_color: p.accent,
-                border: Border {
-                    color: p.accent.scale_alpha(0.32),
-                    width: 1.0,
-                    radius,
-                },
+                border,
                 ..button::Style::default()
             }
         } else {
             let bg = match status {
                 button::Status::Active => None,
-                button::Status::Hovered => Some(Background::Color(p.ink.scale_alpha(0.08))),
-                button::Status::Pressed => Some(Background::Color(p.ink.scale_alpha(0.14))),
+                button::Status::Hovered => {
+                    Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.08)))
+                }
+                button::Status::Pressed => {
+                    Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.14)))
+                }
                 button::Status::Disabled => None,
             };
             button::Style {
                 background: bg,
                 text_color: p.ink,
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius,
-                },
+                border,
                 ..button::Style::default()
             }
         }
@@ -1791,11 +1715,29 @@ fn track_artist_line(track: &Track) -> String {
     }
 }
 
+fn format_codec_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("opus") {
+        "Opus".to_owned()
+    } else if lower.contains("mp4a") || lower.contains("aac") {
+        "AAC".to_owned()
+    } else if lower.contains("flac") {
+        "FLAC".to_owned()
+    } else if lower.contains("vorbis") {
+        "Vorbis".to_owned()
+    } else if lower.contains("mp3") {
+        "MP3".to_owned()
+    } else {
+        trimmed.to_ascii_uppercase()
+    }
+}
+
 fn format_quality_badge(codec: Option<&str>, bitrate_kbps: Option<u32>) -> Option<String> {
-    let clean_codec = codec
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_ascii_uppercase());
+    let clean_codec = codec.map(format_codec_display).filter(|s| !s.is_empty());
     let clean_bitrate = bitrate_kbps.filter(|&b| b > 0);
 
     match (clean_codec, clean_bitrate) {
@@ -1859,14 +1801,15 @@ mod tests {
         let dimmed = dim_palette(dark, RESTING_CHROME_ALPHA);
         assert!(dimmed.dark);
         assert!(dimmed.ink.a < dark.ink.a);
+        assert!(dimmed.well.a < dark.well.a);
         assert!(dimmed.accent.a < dark.accent.a);
     }
 
     #[test]
     fn quality_badge_and_video_frame_validation() {
         assert_eq!(
-            format_quality_badge(Some("opus"), Some(160)),
-            Some("OPUS · 160 kbps".to_owned())
+            format_quality_badge(Some("opus"), Some(256)),
+            Some("Opus · 256 kbps".to_owned())
         );
         assert_eq!(
             format_quality_badge(Some("aac"), None),
@@ -1935,5 +1878,29 @@ mod tests {
             track_cover_url(&track, &cache),
             Some("https://example.invalid/small.jpg")
         );
+    }
+
+    #[test]
+    fn stage_view_builds_cleanly_across_modes_and_resting_states() {
+        let mut state = UiState::default();
+        state.stage.open = true;
+        state.player.stream_codec = Some("opus".to_owned());
+        state.player.stream_bitrate_kbps = Some(256);
+        state.player.duration_secs = 214.0;
+        state.player.position_secs = 42.0;
+
+        for resting in [false, true] {
+            for vinyl_mode in [true, false] {
+                for show_lyrics in [true, false] {
+                    for show_queue in [false, true] {
+                        state.stage.resting = resting;
+                        state.stage.vinyl_mode = vinyl_mode;
+                        state.stage.show_lyrics = show_lyrics;
+                        state.stage.show_queue_drawer = show_queue;
+                        let _el = stage_view(&state);
+                    }
+                }
+            }
+        }
     }
 }

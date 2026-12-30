@@ -1,42 +1,26 @@
 //! Search view for `ytmusic-ui`.
 //!
-//! Displays recent search history chips and an inviting empty state before a
-//! query is submitted, handles offline fallbacks gracefully, renders search
-//! filter chips and all parsed sections (Top Result feature hero, spell-check
-//! notices, unified track tables, and browsing cards/grids), and provides
-//! `"Load more"` pagination.
+//! Renders an open borderless search canvas with a 34px ExtraBold header,
+//! recent search history pills, graceful offline banners, borderless filter
+//! chips, all parsed catalog sections via [`render_sections`], and `"Load more"`
+//! pagination.
 
 use iced::alignment;
 use iced::widget::{Column, Row, button, container, row, scrollable, space, text};
-use iced::{Alignment, Background, Border, Color, Element, Font, Length, Padding, Theme, font};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Theme};
 use ytmusic_core::Route;
 
 use crate::icons;
 use crate::state::{UiMessage, UiState};
-use crate::theme::{self, Palette};
+use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::views::home_browse::render_sections;
 use crate::widgets::media::{chips_bar, empty_state, skeleton_cards, skeleton_rows};
 
-const FONT_MEDIUM: Font = Font {
-    weight: font::Weight::Medium,
-    ..Font::DEFAULT
-};
-
-const FONT_SEMIBOLD: Font = Font {
-    weight: font::Weight::Semibold,
-    ..Font::DEFAULT
-};
-
-const FONT_BOLD: Font = Font {
-    weight: font::Weight::Bold,
-    ..Font::DEFAULT
-};
-
 const PAGE_PADDING: Padding = Padding {
-    top: 20.0,
-    right: 24.0,
-    bottom: 36.0,
-    left: 24.0,
+    top: 28.0,
+    right: 32.0,
+    bottom: 72.0,
+    left: 32.0,
 };
 
 const MAX_HISTORY_CHIP_CHARS: usize = 42;
@@ -56,7 +40,7 @@ pub fn search_view<'a>(state: &'a UiState, query: &'a str) -> Element<'a, UiMess
     let trimmed = query.trim();
     let offline = state.config.downloads.offline_mode;
 
-    let mut content: Column<'a, UiMessage> = Column::new().spacing(20.0).width(Length::Fill);
+    let mut content: Column<'a, UiMessage> = Column::new().spacing(24.0).width(Length::Fill);
 
     content = content.push(header_row(
         trimmed,
@@ -179,17 +163,17 @@ pub fn search_view<'a>(state: &'a UiState, query: &'a str) -> Element<'a, UiMess
 fn header_row<'a>(trimmed_query: &'a str, updating: bool, p: Palette) -> Element<'a, UiMessage> {
     let headline: Element<'a, UiMessage> = if trimmed_query.is_empty() {
         text("Search")
-            .size(28.0)
-            .font(FONT_BOLD)
-            .line_height(1.18_f32)
+            .size(34.0)
+            .font(FONT_EXTRABOLD)
+            .line_height(1.04_f32)
             .color(p.ink)
             .shaping(text::Shaping::Auto)
             .into()
     } else {
         text(format!("Results for \"{trimmed_query}\""))
-            .size(28.0)
-            .font(FONT_BOLD)
-            .line_height(1.18_f32)
+            .size(34.0)
+            .font(FONT_EXTRABOLD)
+            .line_height(1.08_f32)
             .color(p.ink)
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::WordOrGlyph)
@@ -205,7 +189,7 @@ fn header_row<'a>(trimmed_query: &'a str, updating: bool, p: Palette) -> Element
     if updating {
         row_el = row_el.push(
             text("Updating…")
-                .size(12.5)
+                .size(13.0)
                 .font(FONT_MEDIUM)
                 .color(p.ink3)
                 .shaping(text::Shaping::Auto)
@@ -220,7 +204,7 @@ fn recent_history_section<'a>(history: &[&'a str], p: Palette) -> Element<'a, Ui
     let title_row = row![
         icons::clock(14.0, p.ink3),
         text("Recent searches")
-            .size(13.0)
+            .size(13.5)
             .font(FONT_SEMIBOLD)
             .color(p.ink2)
             .shaping(text::Shaping::Auto)
@@ -230,7 +214,7 @@ fn recent_history_section<'a>(history: &[&'a str], p: Palette) -> Element<'a, Ui
             row![
                 icons::trash(13.0, p.ink3),
                 text("Clear")
-                    .size(12.5)
+                    .size(13.0)
                     .font(FONT_MEDIUM)
                     .shaping(text::Shaping::Auto)
                     .wrapping(text::Wrapping::None),
@@ -271,7 +255,7 @@ fn history_chip<'a>(term: &'a str, p: Palette) -> Element<'a, UiMessage> {
         row![
             icons::clock(12.5, p.ink3),
             text(display_label)
-                .size(13.0)
+                .size(13.5)
                 .font(FONT_MEDIUM)
                 .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::None),
@@ -280,18 +264,20 @@ fn history_chip<'a>(term: &'a str, p: Palette) -> Element<'a, UiMessage> {
         .align_y(Alignment::Center),
     )
     .padding(Padding {
-        top: 6.0,
+        top: 7.0,
         right: 6.0,
-        bottom: 6.0,
-        left: 12.0,
+        bottom: 7.0,
+        left: 13.0,
     })
     .style(history_pick_button_style(p))
     .on_press(UiMessage::SearchPickSuggestion(term.to_owned()));
 
     let remove_btn = button(icons::close(12.0, p.ink3))
-        .padding(Padding::from([5.0_f32, 7.0_f32]))
+        .padding(Padding::from([6.0_f32, 8.0_f32]))
         .style(history_remove_button_style(p))
         .on_press(UiMessage::SearchRemoveHistory(term.to_owned()));
+
+    let chip_bg = p.ink.scale_alpha(if p.dark { 0.09 } else { 0.07 });
 
     container(
         row![pick_btn, remove_btn]
@@ -305,10 +291,10 @@ fn history_chip<'a>(term: &'a str, p: Palette) -> Element<'a, UiMessage> {
         left: 0.0,
     })
     .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(p.raise)),
+        background: Some(Background::Color(chip_bg)),
         border: Border {
-            color: p.border,
-            width: 1.0,
+            color: Color::TRANSPARENT,
+            width: 0.0,
             radius: 999.0.into(),
         },
         ..container::Style::default()
@@ -317,6 +303,9 @@ fn history_chip<'a>(term: &'a str, p: Palette) -> Element<'a, UiMessage> {
 }
 
 fn history_pick_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let hover_bg = p.ink.scale_alpha(if p.dark { 0.12 } else { 0.09 });
+    let press_bg = p.ink.scale_alpha(if p.dark { 0.18 } else { 0.14 });
+
     move |_theme, status| {
         let border = Border {
             color: Color::TRANSPARENT,
@@ -332,13 +321,13 @@ fn history_pick_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> b
                 ..button::Style::default()
             },
             button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.raise2)),
+                background: Some(Background::Color(hover_bg)),
                 text_color: p.ink,
                 border,
                 ..button::Style::default()
             },
             button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.surface)),
+                background: Some(Background::Color(press_bg)),
                 text_color: p.ink,
                 border,
                 ..button::Style::default()
@@ -398,10 +387,14 @@ fn offline_full_banner<'a>(p: Palette) -> Element<'a, UiMessage> {
         .center_x(Length::Fixed(48.0))
         .center_y(Length::Fixed(48.0))
         .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(p.raise)),
+            background: Some(Background::Color(p.ink.scale_alpha(if p.dark {
+                0.09
+            } else {
+                0.07
+            }))),
             border: Border {
-                color: p.border,
-                width: 1.0,
+                color: Color::TRANSPARENT,
+                width: 0.0,
                 radius: 24.0.into(),
             },
             ..container::Style::default()
@@ -429,7 +422,7 @@ fn offline_full_banner<'a>(p: Palette) -> Element<'a, UiMessage> {
 
     let downloads_btn = button(
         row![
-            icons::download(15.0, p.on_accent),
+            icons::download(15.0, p.well),
             text("Open Downloads")
                 .size(13.5)
                 .font(FONT_SEMIBOLD)
@@ -440,20 +433,20 @@ fn offline_full_banner<'a>(p: Palette) -> Element<'a, UiMessage> {
         .align_y(Alignment::Center),
     )
     .padding(Padding::from([9.0_f32, 18.0_f32]))
-    .style(theme::accent_button_style(p))
+    .style(theme::primary_button_style(p))
     .on_press(UiMessage::Navigate(Route::Downloads {
         collection_id: None,
     }));
 
     let go_online_btn = button(
         text("Go online")
-            .size(13.0)
+            .size(13.5)
             .font(FONT_MEDIUM)
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::None),
     )
-    .padding(Padding::from([9.0_f32, 14.0_f32]))
-    .style(theme::pill_button_style(p, false))
+    .padding(Padding::from([9.0_f32, 15.0_f32]))
+    .style(theme::secondary_button_style(p))
     .on_press(UiMessage::ToggleOfflineMode(false));
 
     let actions = row![go_online_btn, downloads_btn]
@@ -468,7 +461,7 @@ fn offline_full_banner<'a>(p: Palette) -> Element<'a, UiMessage> {
     container(banner_row)
         .width(Length::Fill)
         .padding(Padding::from([18.0_f32, 20.0_f32]))
-        .style(move |_theme: &Theme| theme::glass_card_style(p, 16.0))
+        .style(move |_theme: &Theme| subtle_strip_style(p, 14.0))
         .into()
 }
 
@@ -486,7 +479,7 @@ fn offline_compact_banner<'a>(message: &'a str, p: Palette) -> Element<'a, UiMes
         .align_y(Alignment::Center),
     )
     .padding(Padding::from([6.0_f32, 13.0_f32]))
-    .style(theme::pill_button_style(p, false))
+    .style(theme::secondary_button_style(p))
     .on_press(UiMessage::Navigate(Route::Downloads {
         collection_id: None,
     }));
@@ -508,8 +501,8 @@ fn offline_compact_banner<'a>(message: &'a str, p: Palette) -> Element<'a, UiMes
 
     container(strip)
         .width(Length::Fill)
-        .padding(Padding::from([10.0_f32, 14.0_f32]))
-        .style(move |_theme: &Theme| theme::glass_card_style(p, 12.0))
+        .padding(Padding::from([11.0_f32, 15.0_f32]))
+        .style(move |_theme: &Theme| subtle_strip_style(p, 14.0))
         .into()
 }
 
@@ -527,7 +520,7 @@ fn inline_error_banner<'a>(error: &'a str, p: Palette) -> Element<'a, UiMessage>
         .align_y(Alignment::Center),
     )
     .padding(Padding::from([6.0_f32, 12.0_f32]))
-    .style(theme::pill_button_style(p, false))
+    .style(theme::secondary_button_style(p))
     .on_press(UiMessage::RefreshPage);
 
     let strip = row![
@@ -546,19 +539,41 @@ fn inline_error_banner<'a>(error: &'a str, p: Palette) -> Element<'a, UiMessage>
 
     container(strip)
         .width(Length::Fill)
-        .padding(Padding::from([10.0_f32, 14.0_f32]))
-        .style(move |_theme: &Theme| {
-            let mut style = theme::glass_card_style(p, 12.0);
-            style.border.color = p.danger.scale_alpha(0.55);
-            style
+        .padding(Padding::from([11.0_f32, 15.0_f32]))
+        .style(move |_theme: &Theme| container::Style {
+            text_color: Some(p.ink),
+            background: Some(Background::Color(p.raise.scale_alpha(0.72))),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 14.0.into(),
+            },
+            ..container::Style::default()
         })
         .into()
+}
+
+fn subtle_strip_style(p: Palette, radius: f32) -> container::Style {
+    container::Style {
+        text_color: Some(p.ink),
+        background: Some(Background::Color(p.ink.scale_alpha(if p.dark {
+            0.07
+        } else {
+            0.06
+        }))),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: radius.into(),
+        },
+        ..container::Style::default()
+    }
 }
 
 fn retry_button<'a>(p: Palette) -> Element<'a, UiMessage> {
     button(
         row![
-            icons::refresh(14.0, p.on_accent),
+            icons::refresh(14.0, p.well),
             text("Try again")
                 .size(13.5)
                 .font(FONT_SEMIBOLD)
@@ -569,7 +584,7 @@ fn retry_button<'a>(p: Palette) -> Element<'a, UiMessage> {
         .align_y(Alignment::Center),
     )
     .padding(Padding::from([9.0_f32, 20.0_f32]))
-    .style(theme::accent_button_style(p))
+    .style(theme::primary_button_style(p))
     .on_press(UiMessage::RefreshPage)
     .into()
 }
@@ -607,7 +622,7 @@ fn load_more_footer<'a>(loading: bool, offline: bool, p: Palette) -> Element<'a,
 
     let btn = button(label_content)
         .padding(Padding::from([10.0_f32, 24.0_f32]))
-        .style(theme::pill_button_style(p, false))
+        .style(theme::secondary_button_style(p))
         .on_press_maybe((!loading && !offline).then_some(UiMessage::LoadMorePage));
 
     container(btn)

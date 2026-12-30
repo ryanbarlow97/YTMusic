@@ -6,9 +6,10 @@ use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::process::Command;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex as AsyncMutex, RwLock};
 use tokio::time::timeout;
 
 /// Fallback `yt-dlp` format selector when audio-only adaptive streams are unavailable.
@@ -21,6 +22,10 @@ const NORMAL_AUDIO_TARGET_KBPS: u32 = 128;
 const MIN_USABLE_AUDIO_KBPS: u32 = 32;
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const YTDLP_RESOLVE_TIMEOUT: Duration = Duration::from_secs(30);
+const YTDLP_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+const STREAM_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+const MAX_AVAILABLE_AT_WAIT_SECS: f64 = 15.0;
+const AVAILABLE_AT_SAFETY_MARGIN_SECS: f64 = 0.45;
 const CACHE_PRUNE_THRESHOLD: usize = 64;
 
 #[cfg(windows)]
@@ -49,6 +54,7 @@ struct FormatCandidate {
     is_direct_http: bool,
     is_default_audio_track: bool,
     is_drc: bool,
+    available_at: Option<f64>,
 }
 
 impl FormatCandidate {
@@ -233,6 +239,7 @@ fn parse_innertube_format(fmt: &Value, is_muxed_list: bool) -> Option<FormatCand
         is_direct_http: true,
         is_default_audio_track,
         is_drc,
+        available_at: None,
     })
 }
 
@@ -246,6 +253,16 @@ fn select_best_stream(
     video_quality: VideoQuality,
     want_video: bool,
 ) -> Option<ResolvedStream> {
+    select_best_stream_with_availability(candidates, audio_quality, video_quality, want_video)
+        .map(|(stream, _)| stream)
+}
+
+fn select_best_stream_with_availability(
+    candidates: &[FormatCandidate],
+    audio_quality: AudioQuality,
+    video_quality: VideoQuality,
+    want_video: bool,
+) -> Option<(ResolvedStream, Option<f64>)> {
     let audio_only: Vec<&FormatCandidate> =
         candidates.iter().filter(|c| c.is_audio_only()).collect();
     let muxed: Vec<&FormatCandidate> = candidates
@@ -259,6 +276,8 @@ fn select_best_stream(
         muxed
     };
     let chosen_audio = select_best_audio(&audio_pool, audio_quality)?;
+
+    let mut available_at = chosen_audio.available_at;
 
     let (video_url, video_quality_label) = if want_video {
         let video_only: Vec<&FormatCandidate> =
@@ -274,25 +293,33 @@ fn select_best_stream(
         };
 
         match chosen_video {
-            Some(v) => (Some(v.url.clone()), v.resolved_video_label()),
+            Some(v) => {
+                if let Some(v_at) = v.available_at {
+                    available_at = Some(available_at.map_or(v_at, |a| a.max(v_at)));
+                }
+                (Some(v.url.clone()), v.resolved_video_label())
+            }
             None => (None, None),
         }
     } else {
         (None, None)
     };
 
-    Some(ResolvedStream {
-        audio_url: chosen_audio.url.clone(),
-        video_url,
-        mime_type: chosen_audio.mime_type.clone(),
-        codec: chosen_audio.resolved_audio_codec(),
-        ext: chosen_audio.ext.clone(),
-        bitrate_kbps: chosen_audio.bitrate_kbps,
-        content_length: chosen_audio.content_length,
-        video_quality_label,
-        headers: chosen_audio.headers.clone(),
-        is_local: false,
-    })
+    Some((
+        ResolvedStream {
+            audio_url: chosen_audio.url.clone(),
+            video_url,
+            mime_type: chosen_audio.mime_type.clone(),
+            codec: chosen_audio.resolved_audio_codec(),
+            ext: chosen_audio.ext.clone(),
+            bitrate_kbps: chosen_audio.bitrate_kbps,
+            content_length: chosen_audio.content_length,
+            video_quality_label,
+            headers: chosen_audio.headers.clone(),
+            is_local: false,
+        },
+        available_at,
+    ))
 }
 
 fn select_best_audio<'a>(
@@ -709,6 +736,16 @@ pub fn extract_from_ytdlp_json(
     video_quality: VideoQuality,
     want_video: bool,
 ) -> Option<ResolvedStream> {
+    extract_from_ytdlp_json_with_availability(info_json, audio_quality, video_quality, want_video)
+        .map(|(stream, _)| stream)
+}
+
+fn extract_from_ytdlp_json_with_availability(
+    info_json: &Value,
+    audio_quality: AudioQuality,
+    video_quality: VideoQuality,
+    want_video: bool,
+) -> Option<(ResolvedStream, Option<f64>)> {
     let root_headers = extract_http_headers(info_json.get("http_headers"));
     let raw_formats: Vec<&Value> = match info_json.get("formats").and_then(Value::as_array) {
         Some(arr) if !arr.is_empty() => arr.iter().collect(),
@@ -726,7 +763,7 @@ pub fn extract_from_ytdlp_json(
         .filter_map(|fmt| parse_ytdlp_format(fmt, &root_headers, has_preferred_language))
         .collect();
 
-    select_best_stream(&candidates, audio_quality, video_quality, want_video)
+    select_best_stream_with_availability(&candidates, audio_quality, video_quality, want_video)
 }
 
 fn parse_ytdlp_format(
@@ -884,6 +921,8 @@ fn parse_ytdlp_format(
         root_headers.to_vec()
     };
 
+    let available_at = json_f64(fmt.get("available_at")).filter(|&v| v > 0.0);
+
     Some(FormatCandidate {
         url: url.to_string(),
         itag,
@@ -902,7 +941,193 @@ fn parse_ytdlp_format(
         is_direct_http,
         is_default_audio_track,
         is_drc,
+        available_at,
     })
+}
+
+/// Detects installed JavaScript runtimes supported by `yt-dlp --js-runtimes`
+/// (`deno`, `node`, `bun`, `quickjs`) so YouTube signature/n-challenge solving
+/// works out-of-the-box even when `deno` is not installed.
+fn detect_js_runtimes() -> Vec<&'static str> {
+    let candidates: [(&str, &[&str]); 4] = [
+        ("deno", &["deno"]),
+        ("node", &["node", "nodejs"]),
+        ("bun", &["bun"]),
+        ("quickjs", &["qjs", "quickjs"]),
+    ];
+
+    let mut found = Vec::new();
+    for (runtime_name, binaries) in candidates {
+        if binaries.iter().any(|bin| command_in_path(bin)) {
+            found.push(runtime_name);
+        }
+    }
+    found
+}
+
+fn command_in_path(bin_name: &str) -> bool {
+    let exec_name = if cfg!(windows) {
+        format!("{bin_name}.exe")
+    } else {
+        bin_name.to_string()
+    };
+
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            if !dir.as_os_str().is_empty() && is_executable_file(&dir.join(&exec_name)) {
+                return true;
+            }
+        }
+    }
+
+    for dir in common_ytdlp_dirs() {
+        if is_executable_file(&dir.join(&exec_name)) {
+            return true;
+        }
+    }
+
+    false
+}
+
+/// Computes how long to wait before a format's `available_at` epoch timestamp becomes active.
+fn available_at_wait_duration(available_at: Option<f64>, now_unix_secs: f64) -> Option<Duration> {
+    let target = available_at?;
+    if !target.is_finite() || target <= now_unix_secs {
+        return None;
+    }
+    let delta = (target - now_unix_secs + AVAILABLE_AT_SAFETY_MARGIN_SECS)
+        .clamp(0.0, MAX_AVAILABLE_AT_WAIT_SECS);
+    if delta > 0.05 {
+        Some(Duration::from_secs_f64(delta))
+    } else {
+        None
+    }
+}
+
+/// Performs a lightweight 2-byte `Range: bytes=0-1` probe on a resolved audio stream URL
+/// so stale/403/SABR-blocked URLs are rejected immediately instead of poisoning [`StreamCache`].
+pub async fn probe_stream_url(http: &reqwest::Client, stream: &ResolvedStream) -> Result<(), u16> {
+    let mut req = http
+        .get(&stream.audio_url)
+        .header(reqwest::header::RANGE, "bytes=0-1")
+        .header(reqwest::header::ACCEPT_ENCODING, "identity");
+    for (k, v) in &stream.headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+
+    match timeout(STREAM_PROBE_TIMEOUT, req.send()).await {
+        Ok(Ok(resp)) => {
+            let status = resp.status();
+            if status.is_success() {
+                Ok(())
+            } else {
+                Err(status.as_u16())
+            }
+        }
+        Ok(Err(_)) | Err(_) => Err(0),
+    }
+}
+
+/// Returns the official standalone `yt-dlp` GitHub Releases URL for the current OS & architecture.
+fn managed_ytdlp_download_url() -> Option<&'static str> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        Some("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux")
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        Some("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux_aarch64")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Some("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos")
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        Some("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe")
+    }
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    {
+        Some("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_arm64.exe")
+    }
+    #[cfg(not(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "aarch64"),
+        target_os = "macos",
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "windows", target_arch = "aarch64"),
+    )))]
+    {
+        None
+    }
+}
+
+/// Returns the managed `yt-dlp` path inside `bin_dir`.
+pub fn managed_ytdlp_path(bin_dir: &Path) -> PathBuf {
+    bin_dir.join(ytdlp_binary_name())
+}
+
+/// Downloads the latest official standalone `yt-dlp` binary atomically into `bin_dir`.
+/// Serialized process-wide so concurrent playback requests share a single download.
+pub async fn download_managed_ytdlp(http: &reqwest::Client, bin_dir: &Path) -> CoreResult<PathBuf> {
+    static DOWNLOAD_LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
+    let _guard = DOWNLOAD_LOCK
+        .get_or_init(|| AsyncMutex::new(()))
+        .lock()
+        .await;
+
+    let url = managed_ytdlp_download_url().ok_or_else(|| {
+        CoreError::Stream("automatic yt-dlp download is not supported on this platform".into())
+    })?;
+
+    std::fs::create_dir_all(bin_dir)?;
+    let target = managed_ytdlp_path(bin_dir);
+    let tmp = bin_dir.join(format!(
+        "{}.tmp.{}",
+        ytdlp_binary_name(),
+        uuid::Uuid::new_v4()
+    ));
+
+    tracing::info!(url, target = %target.display(), "downloading latest managed yt-dlp binary");
+
+    let resp = timeout(YTDLP_DOWNLOAD_TIMEOUT, http.get(url).send())
+        .await
+        .map_err(|_| CoreError::Stream("timed out downloading yt-dlp".into()))??;
+    if !resp.status().is_success() {
+        return Err(CoreError::Stream(format!(
+            "failed to download yt-dlp (HTTP {})",
+            resp.status().as_u16()
+        )));
+    }
+    let bytes = timeout(YTDLP_DOWNLOAD_TIMEOUT, resp.bytes())
+        .await
+        .map_err(|_| CoreError::Stream("timed out reading yt-dlp download".into()))??;
+    if bytes.len() < 1_000_000 {
+        return Err(CoreError::Stream(
+            "downloaded yt-dlp binary appeared truncated".into(),
+        ));
+    }
+
+    std::fs::write(&tmp, &bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+    }
+
+    if probe_ytdlp_version(&tmp).await.is_none() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(CoreError::Stream(
+            "downloaded yt-dlp binary failed self-check".into(),
+        ));
+    }
+
+    if let Err(err) = std::fs::rename(&tmp, &target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(CoreError::Io(err));
+    }
+
+    Ok(target)
 }
 
 /// Resolves a playable [`ResolvedStream`] via `yt-dlp -J --no-playlist --no-warnings`.
@@ -993,25 +1218,46 @@ async fn run_ytdlp_json_attempt(
     video_quality: VideoQuality,
     want_video: bool,
 ) -> Result<ResolvedStream, AttemptFailure> {
-    let mut cmd = build_ytdlp_command(ytdlp);
-    cmd.args(["-J", "--no-playlist", "--no-warnings"]);
-    if let Some(path) = cookies_path {
-        cmd.arg("--cookies").arg(path);
-    }
-    cmd.arg("--")
-        .arg(watch_url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let runtimes = detect_js_runtimes();
+    let mut use_js_runtimes = !runtimes.is_empty();
 
-    let output = match timeout(YTDLP_RESOLVE_TIMEOUT, cmd.output()).await {
-        Ok(Ok(out)) => out,
-        Ok(Err(io_err)) => return Err(AttemptFailure::Fatal(CoreError::Io(io_err))),
-        Err(_) => {
-            return Err(AttemptFailure::Fatal(CoreError::Stream(
-                "yt-dlp stream resolution timed out".into(),
-            )));
+    let output = loop {
+        let mut cmd = build_ytdlp_command(ytdlp);
+        cmd.args(["-J", "--no-playlist", "--no-warnings"]);
+        if use_js_runtimes {
+            for rt in &runtimes {
+                cmd.arg("--js-runtimes").arg(rt);
+            }
         }
+        if let Some(path) = cookies_path {
+            cmd.arg("--cookies").arg(path);
+        }
+        cmd.arg("--")
+            .arg(watch_url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let out = match timeout(YTDLP_RESOLVE_TIMEOUT, cmd.output()).await {
+            Ok(Ok(out)) => out,
+            Ok(Err(io_err)) => return Err(AttemptFailure::Fatal(CoreError::Io(io_err))),
+            Err(_) => {
+                return Err(AttemptFailure::Fatal(CoreError::Stream(
+                    "yt-dlp stream resolution timed out".into(),
+                )));
+            }
+        };
+
+        if !out.status.success() && use_js_runtimes {
+            let stderr_low = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
+            if stderr_low.contains("no such option: --js-runtimes")
+                || stderr_low.contains("unrecognized arguments: --js-runtimes")
+            {
+                use_js_runtimes = false;
+                continue;
+            }
+        }
+        break out;
     };
 
     if !output.status.success() {
@@ -1032,11 +1278,32 @@ async fn run_ytdlp_json_attempt(
     let info_json: Value = serde_json::from_slice(&output.stdout)
         .map_err(|e| AttemptFailure::Retryable(CoreError::Json(e)))?;
 
-    extract_from_ytdlp_json(&info_json, audio_quality, video_quality, want_video).ok_or_else(|| {
+    let (stream, available_at) = extract_from_ytdlp_json_with_availability(
+        &info_json,
+        audio_quality,
+        video_quality,
+        want_video,
+    )
+    .ok_or_else(|| {
         AttemptFailure::Retryable(CoreError::Stream(
             "yt-dlp returned no usable playable formats".into(),
         ))
-    })
+    })?;
+
+    // YouTube's sefc=1 streams return HTTP 403 until `available_at` (typically ~5s after extraction).
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    if let Some(wait) = available_at_wait_duration(available_at, now_unix) {
+        tracing::debug!(
+            wait_ms = wait.as_millis(),
+            "waiting for YouTube stream available_at window before playback"
+        );
+        tokio::time::sleep(wait).await;
+    }
+
+    Ok(stream)
 }
 
 fn build_ytdlp_command(ytdlp: &Path) -> Command {
@@ -1959,5 +2226,46 @@ mod tests {
         assert_eq!(net_calls.lines().count(), 1, "network error must not retry");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn available_at_extraction_and_wait_bounds() {
+        let payload = json!({
+            "formats": [
+                {
+                    "format_id": "251",
+                    "url": "https://cdn.example/delayed.webm",
+                    "ext": "webm",
+                    "protocol": "https",
+                    "acodec": "opus",
+                    "vcodec": "none",
+                    "abr": 146.0,
+                    "available_at": 1_800_000_010
+                }
+            ]
+        });
+
+        let (stream, available_at) = extract_from_ytdlp_json_with_availability(
+            &payload,
+            AudioQuality::High,
+            VideoQuality::Auto,
+            false,
+        )
+        .expect("should parse format with available_at");
+        assert_eq!(stream.audio_url, "https://cdn.example/delayed.webm");
+        assert_eq!(available_at, Some(1_800_000_010.0));
+
+        // Past or absent timestamps require no wait
+        assert_eq!(available_at_wait_duration(None, 1_800_000_005.0), None);
+        assert_eq!(
+            available_at_wait_duration(Some(1_800_000_000.0), 1_800_000_005.0),
+            None
+        );
+
+        // Future timestamp adds safety margin and caps at MAX_AVAILABLE_AT_WAIT_SECS
+        let wait = available_at_wait_duration(available_at, 1_800_000_005.0).unwrap();
+        assert!(wait.as_secs_f64() > 5.0 && wait.as_secs_f64() < 6.0);
+        let capped = available_at_wait_duration(Some(1_800_000_500.0), 1_800_000_000.0).unwrap();
+        assert!((capped.as_secs_f64() - MAX_AVAILABLE_AT_WAIT_SECS).abs() < 0.01);
     }
 }

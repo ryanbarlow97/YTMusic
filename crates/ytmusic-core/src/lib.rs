@@ -33,9 +33,10 @@ pub use player_state::{
 };
 pub use storage::{MAX_CACHED_PAGES, Storage, builtin_eq_presets};
 pub use streams::{
-    CacheKey, MUXED_FALLBACK_SELECTOR, StreamCache, TempCookieFile, extract_from_player_json,
-    extract_from_ytdlp_json, find_ytdlp, format_selector_for, probe_ytdlp_version,
-    resolve_via_ytdlp, write_netscape_cookies_file, ytdlp_binary_name,
+    CacheKey, MUXED_FALLBACK_SELECTOR, StreamCache, TempCookieFile, download_managed_ytdlp,
+    extract_from_player_json, extract_from_ytdlp_json, find_ytdlp, format_selector_for,
+    managed_ytdlp_path, probe_stream_url, probe_ytdlp_version, resolve_via_ytdlp,
+    write_netscape_cookies_file, ytdlp_binary_name,
 };
 pub use types::*;
 
@@ -99,38 +100,126 @@ pub async fn resolve_stream_multi_tier(
         return Ok(hit);
     }
 
-    // Tier 1: Direct Innertube /player via ANDROID_VR then WEB_REMIX
+    // Tier 1: Direct Innertube /player via ANDROID_VR then WEB_REMIX.
+    // Always verify the returned URL with a 2-byte Range probe before accepting or caching so
+    // un-deciphered / SABR-blocked / 403 URLs fall through cleanly to Tier 2 (`yt-dlp`).
     for (kind, anonymous) in [(ClientKind::AndroidVr, true), (ClientKind::WebRemix, false)] {
         if let Ok(json) = client.player(kind, video_id, None, anonymous).await
-            && let Some(stream) = extract_from_player_json(
+            && let Some(mut stream) = extract_from_player_json(
                 &json,
                 opts.audio_quality,
                 opts.video_quality,
                 opts.want_video,
             )
         {
-            cache.insert(key, stream.clone()).await;
-            return Ok(stream);
+            if !stream
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
+            {
+                stream
+                    .headers
+                    .push(("User-Agent".to_string(), kind.user_agent().to_string()));
+            }
+            if probe_stream_url(client.http_client(), &stream)
+                .await
+                .is_ok()
+            {
+                cache.insert(key, stream.clone()).await;
+                return Ok(stream);
+            }
+            tracing::debug!(
+                client = kind.client_name(),
+                video_id,
+                "Tier 1 stream URL failed HTTP range probe; falling back"
+            );
         }
     }
 
-    // Tier 2: yt-dlp fallback (system or managed binary)
-    let ytdlp = find_ytdlp(opts.bin_dir).ok_or_else(|| {
-        CoreError::Stream(
-            "Direct playback stream unavailable and yt-dlp was not found on this system.".into(),
-        )
-    })?;
+    // Tier 2: yt-dlp fallback (managed binary in bin_dir first, then system PATH;
+    // auto-downloads/updates the managed binary if missing or stale and returning 403).
     let cookie = client.cookie_header();
-    let stream = resolve_via_ytdlp(
-        &ytdlp,
-        video_id,
-        opts.audio_quality,
-        opts.video_quality,
-        opts.want_video,
-        cookie.as_deref(),
-        opts.temp_dir,
-    )
-    .await?;
-    cache.insert(key, stream.clone()).await;
-    Ok(stream)
+    let managed_path = managed_ytdlp_path(opts.bin_dir);
+    let mut ytdlp = match find_ytdlp(opts.bin_dir) {
+        Some(path) => path,
+        None => download_managed_ytdlp(client.http_client(), opts.bin_dir).await?,
+    };
+    let mut tried_managed_refresh = false;
+
+    loop {
+        let resolved = resolve_via_ytdlp(
+            &ytdlp,
+            video_id,
+            opts.audio_quality,
+            opts.video_quality,
+            opts.want_video,
+            cookie.as_deref(),
+            opts.temp_dir,
+        )
+        .await;
+
+        let failure_reason: Option<CoreError> = match resolved {
+            Ok(stream) => match verify_resolved_stream(client.http_client(), &stream).await {
+                Ok(()) => {
+                    cache.insert(key, stream.clone()).await;
+                    return Ok(stream);
+                }
+                Err(status) => Some(CoreError::Stream(format!(
+                    "resolved audio stream returned HTTP {status}"
+                ))),
+            },
+            Err(err) => Some(err),
+        };
+
+        let err =
+            failure_reason.unwrap_or_else(|| CoreError::Stream("stream resolution failed".into()));
+
+        // If we hit 403 or extraction failure on a non-managed (or stale managed) yt-dlp binary,
+        // fetch the latest official standalone yt-dlp into `opts.bin_dir` once and retry cleanly.
+        let can_refresh = !tried_managed_refresh
+            && (ytdlp != managed_path || managed_binary_is_older_than_day(&managed_path));
+        if can_refresh {
+            tried_managed_refresh = true;
+            tracing::warn!(
+                video_id,
+                error = %err,
+                ytdlp = %ytdlp.display(),
+                "yt-dlp stream resolution/probe failed; downloading latest managed yt-dlp and retrying"
+            );
+            if let Ok(fresh) = download_managed_ytdlp(client.http_client(), opts.bin_dir).await {
+                ytdlp = fresh;
+                continue;
+            }
+        }
+
+        return Err(err);
+    }
+}
+
+async fn verify_resolved_stream(
+    http: &reqwest::Client,
+    stream: &ResolvedStream,
+) -> Result<(), u16> {
+    match probe_stream_url(http, stream).await {
+        Ok(()) => Ok(()),
+        Err(403) => {
+            // Handle small clock skew around YouTube's `available_at` activation window.
+            tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+            probe_stream_url(http, stream).await
+        }
+        Err(status) => Err(status),
+    }
+}
+
+fn managed_binary_is_older_than_day(path: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return true;
+    };
+    let Ok(modified) = meta.modified() else {
+        return true;
+    };
+    modified
+        .elapsed()
+        .map(|age| age > std::time::Duration::from_secs(24 * 3600))
+        .unwrap_or(true)
 }

@@ -1,26 +1,26 @@
 //! Clean-room overlay and modal widgets for `ytmusic-ui`:
 //!
-//! - [`context_menu_overlay`]: Viewport-clamped floating frosted-glass context menu
-//!   with danger styling, optional subtitles, and checkmarks.
-//! - [`modal_dialog_overlay`]: Centered frosted-glass modal dialogs over a dimmed
-//!   scrim (`Confirm`, `CreatePlaylist`, `RenamePlaylist`, `AddToPlaylist`,
-//!   `SignIn`, and `CompanionPairing`).
-//! - [`command_palette_overlay`]: Keyboard-driven command palette with stable ID
-//!   selection preservation across live updates, shortcut keycaps, and result-cap
-//!   summary footer.
-//! - [`shortcut_sheet_overlay`]: Two-column keyboard shortcut cheat-sheet modal
-//!   using unified [`key_cap`] badges.
+//! - [`context_menu_overlay`]: Viewport-clamped floating frosted context menu
+//!   with borderless hover rows, subtle dividers, danger styling, optional
+//!   subtitles, and checkmarks.
+//! - [`modal_dialog_overlay`]: Centered opaque elevated modal dialogs over a
+//!   dimmed scrim (`Confirm`, `CreatePlaylist`, `RenamePlaylist`,
+//!   `AddToPlaylist`, `SignIn`, and `CompanionPairing`).
+//! - [`command_palette_overlay`]: Keyboard-driven frosted command palette with
+//!   accent focus hairline, stable ID selection preservation across live
+//!   updates, borderless keycaps, and result-cap summary footer.
+//! - [`shortcut_sheet_overlay`]: Two-column opaque keyboard shortcut
+//!   cheat-sheet modal using unified borderless [`key_cap`] badges.
 
 use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::theme::{
-    Palette, accent_button_style, danger_button_style, ghost_button_style, glass_card_style,
+    FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette, contrast_ratio, oklch_to_color,
     subtle_scrollable_style,
 };
-use iced::font;
 use iced::widget::{
-    button, center, center_x, column, container, image, mouse_area, opaque, pin, row, rule,
-    scrollable, space, stack, text, text_input,
+    button, center, column, container, image, mouse_area, opaque, pin, row, rule, scrollable,
+    space, stack, text, text_input,
 };
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Font, Length, Padding, Shadow,
@@ -37,28 +37,14 @@ pub const MODAL_PLAYLIST_FILTER_INPUT_ID: &str = "ytmusic-modal-playlist-filter-
 /// Stable widget ID for focusing the cookie/cURL paste field in the Sign-In modal.
 pub const MODAL_SIGN_IN_COOKIE_INPUT_ID: &str = "ytmusic-modal-sign-in-cookie-input";
 
-const MODAL_SCRIM: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.55);
+const MODAL_SCRIM: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.50);
+const COMMAND_PALETTE_SCRIM: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.48);
 const MENU_WIDTH: f32 = 256.0;
 const MENU_VIEWPORT_MARGIN: f32 = 12.0;
 const ADD_TO_PLAYLIST_MAX_HEIGHT: f32 = 340.0;
 const COMMAND_PALETTE_MAX_HEIGHT: f32 = 380.0;
 
-const FONT_MEDIUM: Font = Font {
-    weight: font::Weight::Medium,
-    ..Font::DEFAULT
-};
-const FONT_SEMIBOLD: Font = Font {
-    weight: font::Weight::Semibold,
-    ..Font::DEFAULT
-};
-const FONT_MONO_MEDIUM: Font = Font {
-    weight: font::Weight::Medium,
-    ..Font::DEFAULT
-};
-const FONT_MONO_BOLD: Font = Font {
-    weight: font::Weight::Bold,
-    ..Font::DEFAULT
-};
+const FONT_MONO_BOLD: Font = FONT_BOLD;
 
 // ---------------------------------------------------------------------------
 // 1. Context Menu
@@ -143,12 +129,12 @@ pub fn context_menu_overlay<'a, M: Clone + 'a>(
             .into(),
         );
         header_items.push(
-            container(divider(palette))
+            container(divider_alpha(palette, 0.08))
                 .padding(Padding {
                     top: 0.0,
-                    right: 6.0,
+                    right: 4.0,
                     bottom: 4.0,
-                    left: 6.0,
+                    left: 4.0,
                 })
                 .into(),
         );
@@ -174,12 +160,12 @@ pub fn context_menu_overlay<'a, M: Clone + 'a>(
             } => {
                 if pending_separator {
                     rows.push(
-                        container(divider(palette))
+                        container(divider_alpha(palette, 0.08))
                             .padding(Padding {
-                                top: 4.0,
-                                right: 8.0,
-                                bottom: 4.0,
-                                left: 8.0,
+                                top: 5.0,
+                                right: 4.0,
+                                bottom: 5.0,
+                                left: 4.0,
                             })
                             .into(),
                     );
@@ -193,15 +179,14 @@ pub fn context_menu_overlay<'a, M: Clone + 'a>(
                 } else {
                     palette.ink3
                 };
-                let check_color = if danger {
-                    palette.danger
-                } else {
-                    palette.accent
-                };
+                let check_color = if danger { palette.danger } else { palette.ink2 };
+
+                let clean_subtitle = subtitle.filter(|s| !s.trim().is_empty());
+                let has_subtitle = clean_subtitle.is_some();
 
                 let mut text_col = column![
                     text(label)
-                        .size(13.5)
+                        .size(14.0)
                         .font(FONT_MEDIUM)
                         .color(label_color)
                         .wrapping(text::Wrapping::WordOrGlyph),
@@ -209,19 +194,19 @@ pub fn context_menu_overlay<'a, M: Clone + 'a>(
                 .spacing(2.0)
                 .width(Length::Fill);
 
-                if let Some(sub) = subtitle.filter(|s| !s.trim().is_empty()) {
+                if let Some(sub) = clean_subtitle {
                     text_col = text_col.push(
                         text(sub)
-                            .size(11.5)
+                            .size(12.0)
                             .color(subtitle_color)
                             .wrapping(text::Wrapping::WordOrGlyph),
                     );
                 }
 
-                let mut item_row = row![].spacing(8.0).align_y(Alignment::Center);
+                let mut item_row = row![].spacing(10.0).align_y(Alignment::Center);
                 if any_checked {
                     let check_slot: Element<'a, M> = if checked {
-                        container(icons::check(14.0, check_color))
+                        container(icons::check(15.0, check_color))
                             .width(Length::Fixed(16.0))
                             .align_x(Alignment::Center)
                             .into()
@@ -232,11 +217,25 @@ pub fn context_menu_overlay<'a, M: Clone + 'a>(
                 }
                 item_row = item_row.push(text_col);
 
-                let row_btn = button(item_row)
+                let row_btn = if has_subtitle {
+                    button(item_row)
+                        .width(Length::Fill)
+                        .padding([7.0, 10.0])
+                        .style(menu_item_button_style(palette, danger))
+                        .on_press(on_press)
+                } else {
+                    button(
+                        container(item_row)
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .align_y(Alignment::Center),
+                    )
                     .width(Length::Fill)
-                    .padding([7.0, 10.0])
+                    .height(Length::Fixed(36.0))
+                    .padding([0.0, 10.0])
                     .style(menu_item_button_style(palette, danger))
-                    .on_press(on_press);
+                    .on_press(on_press)
+                };
 
                 rows.push(row_btn.into());
             }
@@ -245,7 +244,7 @@ pub fn context_menu_overlay<'a, M: Clone + 'a>(
 
     if !has_action {
         rows.push(
-            container(text("No actions available").size(12.5).color(palette.ink3))
+            container(text("No actions available").size(13.0).color(palette.ink3))
                 .padding([8.0, 10.0])
                 .width(Length::Fill)
                 .into(),
@@ -276,7 +275,7 @@ pub fn context_menu_overlay<'a, M: Clone + 'a>(
     let menu_card = container(card_col)
         .width(Length::Fixed(effective_width))
         .padding(6.0)
-        .style(move |_| overlay_card_style(palette, 12.0));
+        .style(move |_| context_menu_card_style(palette));
 
     let backdrop = transparent_backdrop(on_close);
     let positioned = pin(opaque(menu_card)).x(origin_x).y(origin_y);
@@ -527,28 +526,30 @@ fn confirm_modal<'a, M: Clone + 'a>(
         .color(palette.ink2)
         .wrapping(text::Wrapping::WordOrGlyph);
 
-    let cancel_btn = button(text("Cancel").size(13.5).font(FONT_MEDIUM))
-        .padding([9.0, 18.0])
+    let cancel_btn = button(pill_label("Cancel"))
+        .height(Length::Fixed(38.0))
+        .padding([0.0, 18.0])
         .style(secondary_button_style(palette))
         .on_press(on_close);
 
-    let confirm_text = text(confirm_label).size(13.5).font(FONT_SEMIBOLD);
     let confirm_btn: Element<'a, M> = if danger {
-        button(confirm_text)
-            .padding([9.0, 18.0])
-            .style(danger_button_style(palette))
+        button(pill_label(confirm_label))
+            .height(Length::Fixed(38.0))
+            .padding([0.0, 20.0])
+            .style(danger_pill_button_style(palette))
             .on_press(on_confirm)
             .into()
     } else {
-        button(confirm_text)
-            .padding([9.0, 20.0])
-            .style(accent_button_style(palette))
+        button(pill_label(confirm_label))
+            .height(Length::Fixed(38.0))
+            .padding([0.0, 20.0])
+            .style(primary_button_style(palette))
             .on_press(on_confirm)
             .into()
     };
 
     let footer = row![space::horizontal(), cancel_btn, confirm_btn]
-        .spacing(10.0)
+        .spacing(8.0)
         .align_y(Alignment::Center);
 
     let content = column![header, body_text, footer]
@@ -557,8 +558,8 @@ fn confirm_modal<'a, M: Clone + 'a>(
 
     container(content)
         .width(Length::Fixed(440.0))
-        .padding(22.0)
-        .style(move |_| overlay_card_style(palette, 16.0))
+        .padding(24.0)
+        .style(move |_| opaque_modal_card_style(palette))
         .into()
 }
 
@@ -579,22 +580,16 @@ fn playlist_form_modal<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let can_submit = !busy && !title.trim().is_empty();
 
-    let header = modal_header(
-        heading,
-        None,
-        Some(icons::list_plus(18.0, palette.accent).into()),
-        palette,
-        on_close.clone(),
-    );
+    let header = modal_header(heading, None, None, palette, on_close.clone());
 
     let title_field = column![
         text("Title")
-            .size(12.5)
+            .size(13.0)
             .font(FONT_SEMIBOLD)
             .color(palette.ink2),
         text_input("Playlist title", title)
             .id(MODAL_PLAYLIST_TITLE_INPUT_ID)
-            .padding([10.0, 12.0])
+            .padding([10.0, 14.0])
             .size(14.0)
             .style(modal_text_input_style(palette))
             .on_input_maybe((!busy).then_some(on_title_change))
@@ -605,11 +600,11 @@ fn playlist_form_modal<'a, M: Clone + 'a>(
 
     let desc_field = column![
         text("Description (optional)")
-            .size(12.5)
+            .size(13.0)
             .font(FONT_SEMIBOLD)
             .color(palette.ink2),
         text_input("Add a short note about this playlist…", description)
-            .padding([10.0, 12.0])
+            .padding([10.0, 14.0])
             .size(14.0)
             .style(modal_text_input_style(palette))
             .on_input_maybe((!busy).then_some(on_description_change))
@@ -619,34 +614,36 @@ fn playlist_form_modal<'a, M: Clone + 'a>(
     .width(Length::Fill);
 
     let mut form = column![header, title_field, desc_field]
-        .spacing(14.0)
+        .spacing(16.0)
         .width(Length::Fill);
 
     if let Some(err) = error.filter(|s| !s.trim().is_empty()) {
         form = form.push(error_banner(err, palette));
     }
 
-    let cancel_btn = button(text("Cancel").size(13.5).font(FONT_MEDIUM))
-        .padding([9.0, 18.0])
+    let cancel_btn = button(pill_label("Cancel"))
+        .height(Length::Fixed(38.0))
+        .padding([0.0, 18.0])
         .style(secondary_button_style(palette))
         .on_press(on_close);
 
     let primary_label = if busy { busy_label } else { submit_label };
-    let submit_btn = button(text(primary_label).size(13.5).font(FONT_SEMIBOLD))
-        .padding([9.0, 22.0])
-        .style(accent_button_style(palette))
+    let submit_btn = button(pill_label(primary_label))
+        .height(Length::Fixed(38.0))
+        .padding([0.0, 22.0])
+        .style(primary_button_style(palette))
         .on_press_maybe(can_submit.then_some(on_submit));
 
     let footer = row![space::horizontal(), cancel_btn, submit_btn]
-        .spacing(10.0)
+        .spacing(8.0)
         .align_y(Alignment::Center);
 
     form = form.push(footer);
 
     container(form)
-        .width(Length::Fixed(460.0))
-        .padding(22.0)
-        .style(move |_| overlay_card_style(palette, 16.0))
+        .width(Length::Fixed(448.0))
+        .padding(24.0)
+        .style(move |_| opaque_modal_card_style(palette))
         .into()
 }
 
@@ -666,13 +663,7 @@ fn add_to_playlist_modal<'a, M: Clone + 'a>(
     on_new_playlist: Option<M>,
 ) -> Element<'a, M> {
     let subtitle = (!track_title.trim().is_empty()).then_some(track_title);
-    let header = modal_header(
-        "Add to playlist",
-        subtitle,
-        Some(icons::list_plus(18.0, palette.accent).into()),
-        palette,
-        on_close.clone(),
-    );
+    let header = modal_header("Add to playlist", subtitle, None, palette, on_close.clone());
 
     let filter_box = container(
         row![
@@ -680,25 +671,27 @@ fn add_to_playlist_modal<'a, M: Clone + 'a>(
             text_input("Filter playlists…", filter)
                 .id(MODAL_PLAYLIST_FILTER_INPUT_ID)
                 .padding([8.0, 4.0])
-                .size(13.5)
+                .size(14.0)
                 .style(palette_search_input_style(palette))
                 .on_input(on_filter_change),
         ]
         .spacing(8.0)
         .align_y(Alignment::Center),
     )
+    .height(Length::Fixed(38.0))
+    .align_y(Alignment::Center)
     .padding(Padding {
-        top: 2.0,
+        top: 0.0,
         right: 12.0,
-        bottom: 2.0,
-        left: 12.0,
+        bottom: 0.0,
+        left: 14.0,
     })
     .width(Length::Fill)
     .style(move |_| container::Style {
-        background: Some(Background::Color(palette.surface)),
+        background: Some(Background::Color(palette.ink.scale_alpha(0.09))),
         border: Border {
-            color: palette.border,
-            width: 1.0,
+            color: Color::TRANSPARENT,
+            width: 0.0,
             radius: 10.0.into(),
         },
         ..container::Style::default()
@@ -757,38 +750,16 @@ fn add_to_playlist_modal<'a, M: Clone + 'a>(
             .width(Length::Fill);
 
             if opt.contains {
-                meta = meta.push(text("In playlist").size(11.5).color(palette.accent));
+                meta = meta.push(text("In playlist").size(12.0).color(palette.ink2));
             }
 
             let indicator: Element<'a, M> = if opt.contains {
-                container(icons::check(13.0, palette.on_accent))
-                    .width(Length::Fixed(22.0))
-                    .height(Length::Fixed(22.0))
-                    .center(Length::Fixed(22.0))
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(palette.accent)),
-                        border: Border {
-                            color: Color::TRANSPARENT,
-                            width: 0.0,
-                            radius: 6.0.into(),
-                        },
-                        ..container::Style::default()
-                    })
+                container(icons::check(16.0, palette.accent))
+                    .width(Length::Fixed(24.0))
+                    .align_x(Alignment::Center)
                     .into()
             } else {
-                container(space())
-                    .width(Length::Fixed(22.0))
-                    .height(Length::Fixed(22.0))
-                    .style(move |_| container::Style {
-                        background: None,
-                        border: Border {
-                            color: palette.border_strong,
-                            width: 1.5,
-                            radius: 6.0.into(),
-                        },
-                        ..container::Style::default()
-                    })
-                    .into()
+                space().width(Length::Fixed(24.0)).into()
             };
 
             let toggle_msg = on_toggle_playlist(video_id.to_owned(), opt.id.clone(), !opt.contains);
@@ -799,7 +770,7 @@ fn add_to_playlist_modal<'a, M: Clone + 'a>(
                     .align_y(Alignment::Center),
             )
             .width(Length::Fill)
-            .padding([8.0, 10.0])
+            .padding([6.0, 8.0])
             .style(playlist_row_button_style(palette, opt.contains))
             .on_press(toggle_msg);
 
@@ -807,7 +778,7 @@ fn add_to_playlist_modal<'a, M: Clone + 'a>(
         }
 
         container(
-            scrollable(column(rows).spacing(4.0).width(Length::Fill))
+            scrollable(column(rows).spacing(2.0).width(Length::Fill))
                 .width(Length::Fill)
                 .height(Length::Shrink)
                 .direction(thin_scrollbar())
@@ -819,7 +790,7 @@ fn add_to_playlist_modal<'a, M: Clone + 'a>(
     };
 
     let mut content = column![header, filter_box]
-        .spacing(12.0)
+        .spacing(14.0)
         .width(Length::Fill);
 
     if let Some(err) = error.filter(|s| !s.trim().is_empty()) {
@@ -827,39 +798,45 @@ fn add_to_playlist_modal<'a, M: Clone + 'a>(
     }
 
     content = content.push(list_body);
-    content = content.push(divider(palette));
+    content = content.push(divider_alpha(palette, 0.08));
 
-    let mut footer = row![].spacing(10.0).align_y(Alignment::Center);
+    let mut footer = row![].spacing(8.0).align_y(Alignment::Center);
     if let Some(new_msg) = on_new_playlist {
         let new_btn = button(
-            row![
-                icons::plus(14.0, palette.ink),
-                text("New playlist")
-                    .size(13.0)
-                    .font(FONT_MEDIUM)
-                    .color(palette.ink),
-            ]
-            .spacing(6.0)
+            container(
+                row![
+                    icons::plus(15.0, palette.ink),
+                    text("New playlist")
+                        .size(13.5)
+                        .font(FONT_SEMIBOLD)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(6.0)
+                .align_y(Alignment::Center),
+            )
+            .height(Length::Fill)
             .align_y(Alignment::Center),
         )
-        .padding([8.0, 14.0])
+        .height(Length::Fixed(38.0))
+        .padding([0.0, 16.0])
         .style(secondary_button_style(palette))
         .on_press(new_msg);
         footer = footer.push(new_btn);
     }
 
-    let done_btn = button(text("Done").size(13.5).font(FONT_SEMIBOLD))
-        .padding([8.0, 20.0])
-        .style(accent_button_style(palette))
+    let done_btn = button(pill_label("Done"))
+        .height(Length::Fixed(38.0))
+        .padding([0.0, 22.0])
+        .style(primary_button_style(palette))
         .on_press(on_close);
 
     footer = footer.push(space::horizontal()).push(done_btn);
     content = content.push(footer);
 
     container(content)
-        .width(Length::Fixed(468.0))
-        .padding(22.0)
-        .style(move |_| overlay_card_style(palette, 16.0))
+        .width(Length::Fixed(460.0))
+        .padding(24.0)
+        .style(move |_| opaque_modal_card_style(palette))
         .into()
 }
 
@@ -880,12 +857,12 @@ fn sign_in_modal<'a, M: Clone + 'a>(
     let header = modal_header(
         "Sign in to YouTube Music",
         Some("Sync your library, playlists, likes, and personalized recommendations."),
-        Some(icons::log_in(18.0, palette.accent).into()),
+        None,
         palette,
         on_close.clone(),
     );
 
-    let mut content = column![header].spacing(14.0).width(Length::Fill);
+    let mut content = column![header].spacing(16.0).width(Length::Fill);
 
     let has_quick_options = !detected_browsers.is_empty() || webview_supported;
 
@@ -893,17 +870,22 @@ fn sign_in_modal<'a, M: Clone + 'a>(
         let mut browser_btns: Vec<Element<'a, M>> = Vec::with_capacity(detected_browsers.len());
         for (idx, name) in detected_browsers {
             let btn = button(
-                row![
-                    icons::key(14.0, palette.accent),
-                    text(name.as_str())
-                        .size(13.0)
-                        .font(FONT_MEDIUM)
-                        .color(palette.ink),
-                ]
-                .spacing(7.0)
+                container(
+                    row![
+                        icons::key(14.0, palette.ink2),
+                        text(name.as_str())
+                            .size(13.5)
+                            .font(FONT_SEMIBOLD)
+                            .wrapping(text::Wrapping::None),
+                    ]
+                    .spacing(7.0)
+                    .align_y(Alignment::Center),
+                )
+                .height(Length::Fill)
                 .align_y(Alignment::Center),
             )
-            .padding([8.0, 14.0])
+            .height(Length::Fixed(34.0))
+            .padding([0.0, 14.0])
             .style(browser_chip_button_style(palette))
             .on_press_maybe((!busy).then(|| on_import_browser(*idx)));
 
@@ -912,11 +894,11 @@ fn sign_in_modal<'a, M: Clone + 'a>(
 
         let browser_section = column![
             text("One-click browser import")
-                .size(12.5)
+                .size(13.0)
                 .font(FONT_SEMIBOLD)
                 .color(palette.ink2),
             text("Import your active music.youtube.com session from an installed browser.")
-                .size(12.0)
+                .size(12.5)
                 .color(palette.ink3)
                 .wrapping(text::Wrapping::WordOrGlyph),
             row(browser_btns)
@@ -937,17 +919,21 @@ fn sign_in_modal<'a, M: Clone + 'a>(
         } else {
             "Sign in with Google"
         };
-        let webview_btn = button(center_x(
+        let webview_btn = button(center(
             row![
-                icons::external(15.0, palette.on_accent),
-                text(webview_label).size(13.5).font(FONT_SEMIBOLD),
+                icons::external(15.0, palette.well),
+                text(webview_label)
+                    .size(14.0)
+                    .font(FONT_SEMIBOLD)
+                    .wrapping(text::Wrapping::None),
             ]
             .spacing(8.0)
             .align_y(Alignment::Center),
         ))
         .width(Length::Fill)
-        .padding([10.0, 16.0])
-        .style(accent_button_style(palette))
+        .height(Length::Fixed(38.0))
+        .padding([0.0, 18.0])
+        .style(primary_button_style(palette))
         .on_press_maybe((!busy).then_some(on_webview_sign_in));
 
         content = content.push(webview_btn);
@@ -955,12 +941,12 @@ fn sign_in_modal<'a, M: Clone + 'a>(
 
     if has_quick_options {
         let separator_label = row![
-            divider(palette),
+            divider_alpha(palette, 0.08),
             text("or paste Cookie / cURL")
-                .size(11.5)
+                .size(12.0)
                 .color(palette.ink3)
                 .wrapping(text::Wrapping::None),
-            divider(palette),
+            divider_alpha(palette, 0.08),
         ]
         .spacing(10.0)
         .align_y(Alignment::Center);
@@ -971,11 +957,11 @@ fn sign_in_modal<'a, M: Clone + 'a>(
 
     let cookie_section = column![
         text("Cookie header or cURL command")
-            .size(12.5)
+            .size(13.0)
             .font(FONT_SEMIBOLD)
             .color(palette.ink2),
         text("Paste a Cookie header or 'Copy as cURL' from music.youtube.com developer tools.")
-            .size(12.0)
+            .size(12.5)
             .color(palette.ink3)
             .wrapping(text::Wrapping::WordOrGlyph),
         text_input(
@@ -983,7 +969,7 @@ fn sign_in_modal<'a, M: Clone + 'a>(
             cookie_input,
         )
         .id(MODAL_SIGN_IN_COOKIE_INPUT_ID)
-        .padding([10.0, 12.0])
+        .padding([10.0, 14.0])
         .size(13.0)
         .font(Font::MONOSPACE)
         .style(modal_text_input_style(palette))
@@ -999,27 +985,29 @@ fn sign_in_modal<'a, M: Clone + 'a>(
         content = content.push(error_banner(err, palette));
     }
 
-    let cancel_btn = button(text("Cancel").size(13.5).font(FONT_MEDIUM))
-        .padding([9.0, 18.0])
+    let cancel_btn = button(pill_label("Cancel"))
+        .height(Length::Fixed(38.0))
+        .padding([0.0, 18.0])
         .style(secondary_button_style(palette))
         .on_press(on_close);
 
     let submit_label = if busy { "Signing in…" } else { "Sign in" };
-    let submit_btn = button(text(submit_label).size(13.5).font(FONT_SEMIBOLD))
-        .padding([9.0, 22.0])
-        .style(accent_button_style(palette))
+    let submit_btn = button(pill_label(submit_label))
+        .height(Length::Fixed(38.0))
+        .padding([0.0, 22.0])
+        .style(primary_button_style(palette))
         .on_press_maybe(can_submit_cookie.then_some(on_cookie_submit));
 
     let footer = row![space::horizontal(), cancel_btn, submit_btn]
-        .spacing(10.0)
+        .spacing(8.0)
         .align_y(Alignment::Center);
 
     content = content.push(footer);
 
     container(content)
         .width(Length::Fixed(504.0))
-        .padding(22.0)
-        .style(move |_| overlay_card_style(palette, 16.0))
+        .padding(24.0)
+        .style(move |_| opaque_modal_card_style(palette))
         .into()
 }
 
@@ -1035,7 +1023,7 @@ fn companion_pairing_modal<'a, M: Clone + 'a>(
     let header = modal_header(
         "Pair remote device",
         Some("A companion client is requesting remote control access."),
-        Some(icons::wifi(18.0, palette.accent).into()),
+        None,
         palette,
         on_deny.clone(),
     );
@@ -1061,15 +1049,15 @@ fn companion_pairing_modal<'a, M: Clone + 'a>(
             container(
                 text(ver_text)
                     .size(11.5)
-                    .font(FONT_MONO_MEDIUM)
+                    .font(FONT_MEDIUM)
                     .color(palette.ink2),
             )
-            .padding([2.0, 7.0])
+            .padding([2.0, 8.0])
             .style(move |_| container::Style {
-                background: Some(Background::Color(palette.surface)),
+                background: Some(Background::Color(palette.ink.scale_alpha(0.10))),
                 border: Border {
-                    color: palette.border,
-                    width: 1.0,
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
                     radius: 999.0.into(),
                 },
                 ..container::Style::default()
@@ -1092,10 +1080,10 @@ fn companion_pairing_modal<'a, M: Clone + 'a>(
     .width(Length::Fill)
     .padding([12.0, 14.0])
     .style(move |_| container::Style {
-        background: Some(Background::Color(palette.raise)),
+        background: Some(Background::Color(palette.ink.scale_alpha(0.06))),
         border: Border {
-            color: palette.border,
-            width: 1.0,
+            color: Color::TRANSPARENT,
+            width: 0.0,
             radius: 12.0.into(),
         },
         ..container::Style::default()
@@ -1104,7 +1092,7 @@ fn companion_pairing_modal<'a, M: Clone + 'a>(
     let instruction = text(
         "Confirm that this 4-digit pairing code matches the code displayed on the remote device:",
     )
-    .size(13.0)
+    .size(13.5)
     .line_height(1.4)
     .color(palette.ink2)
     .wrapping(text::Wrapping::WordOrGlyph);
@@ -1123,13 +1111,13 @@ fn companion_pairing_modal<'a, M: Clone + 'a>(
                 .font(FONT_MONO_BOLD)
                 .color(palette.ink),
         )
-        .center_x(Length::Fixed(50.0))
+        .center_x(Length::Fixed(52.0))
         .center_y(Length::Fixed(58.0))
         .style(move |_| container::Style {
-            background: Some(Background::Color(palette.surface)),
+            background: Some(Background::Color(palette.ink.scale_alpha(0.09))),
             border: Border {
-                color: palette.accent.scale_alpha(0.45),
-                width: 1.5,
+                color: Color::TRANSPARENT,
+                width: 0.0,
                 radius: 12.0.into(),
             },
             ..container::Style::default()
@@ -1142,18 +1130,20 @@ fn companion_pairing_modal<'a, M: Clone + 'a>(
         .align_x(Alignment::Center)
         .padding([6.0, 0.0]);
 
-    let deny_btn = button(text("Deny").size(13.5).font(FONT_SEMIBOLD))
-        .padding([9.0, 20.0])
-        .style(danger_button_style(palette))
+    let deny_btn = button(pill_label("Deny"))
+        .height(Length::Fixed(38.0))
+        .padding([0.0, 20.0])
+        .style(secondary_button_style(palette))
         .on_press(on_deny);
 
-    let allow_btn = button(text("Allow").size(13.5).font(FONT_SEMIBOLD))
-        .padding([9.0, 24.0])
-        .style(accent_button_style(palette))
+    let allow_btn = button(pill_label("Allow"))
+        .height(Length::Fixed(38.0))
+        .padding([0.0, 24.0])
+        .style(primary_button_style(palette))
         .on_press(on_allow);
 
     let footer = row![space::horizontal(), deny_btn, allow_btn]
-        .spacing(10.0)
+        .spacing(8.0)
         .align_y(Alignment::Center);
 
     let content = column![header, app_card, instruction, code_row, footer]
@@ -1162,8 +1152,8 @@ fn companion_pairing_modal<'a, M: Clone + 'a>(
 
     container(content)
         .width(Length::Fixed(444.0))
-        .padding(22.0)
-        .style(move |_| overlay_card_style(palette, 16.0))
+        .padding(24.0)
+        .style(move |_| opaque_modal_card_style(palette))
         .into()
 }
 
@@ -1203,31 +1193,36 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
         .and_then(|id| commands.iter().find(|cmd| cmd.id == id))
         .map(|cmd| cmd.action.clone());
 
-    let esc_btn = button(key_cap("Esc", palette))
+    let close_btn = button(center(icons::close(16.0, palette.ink2)))
+        .width(Length::Fixed(36.0))
+        .height(Length::Fixed(36.0))
         .padding(0.0)
-        .style(ghost_button_style(palette))
+        .style(circular_icon_button_style(palette))
         .on_press(on_close.clone());
 
     let search_bar = container(
         row![
-            icons::search(17.0, palette.ink3),
+            icons::search(18.0, palette.ink2),
             text_input("Type a command or search…", query)
                 .id(COMMAND_PALETTE_INPUT_ID)
-                .padding([10.0, 4.0])
-                .size(15.0)
+                .padding([12.0, 4.0])
+                .size(16.0)
+                .font(FONT_MEDIUM)
                 .style(palette_search_input_style(palette))
                 .on_input(on_query_change)
                 .on_submit_maybe(active_action),
-            esc_btn,
+            close_btn,
         ]
-        .spacing(10.0)
+        .spacing(12.0)
         .align_y(Alignment::Center),
     )
+    .height(Length::Fixed(56.0))
+    .align_y(Alignment::Center)
     .padding(Padding {
-        top: 6.0,
-        right: 14.0,
-        bottom: 6.0,
-        left: 16.0,
+        top: 0.0,
+        right: 10.0,
+        bottom: 0.0,
+        left: 18.0,
     })
     .width(Length::Fill);
 
@@ -1261,8 +1256,8 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
                 items.push(
                     container(
                         text(group_clean.to_owned())
-                            .size(11.0)
-                            .font(FONT_SEMIBOLD)
+                            .size(12.0)
+                            .font(FONT_MEDIUM)
                             .color(palette.ink3),
                     )
                     .padding(Padding {
@@ -1280,8 +1275,8 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
             let is_selected = resolved_selected.as_deref() == Some(cmd.id.as_str());
 
             let indicator = container(space())
-                .width(Length::Fixed(3.0))
-                .height(Length::Fixed(20.0))
+                .width(Length::Fixed(6.0))
+                .height(Length::Fixed(6.0))
                 .style(move |_| container::Style {
                     background: Some(Background::Color(if is_selected {
                         palette.accent
@@ -1291,19 +1286,15 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
                     border: Border {
                         color: Color::TRANSPARENT,
                         width: 0.0,
-                        radius: 999.0.into(),
+                        radius: 3.0.into(),
                     },
                     ..container::Style::default()
                 });
 
             let mut text_col = column![
                 text(cmd.label)
-                    .size(14.0)
-                    .font(if is_selected {
-                        FONT_SEMIBOLD
-                    } else {
-                        FONT_MEDIUM
-                    })
+                    .size(14.5)
+                    .font(FONT_SEMIBOLD)
                     .color(palette.ink)
                     .wrapping(text::Wrapping::WordOrGlyph),
             ]
@@ -1313,8 +1304,8 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
             if let Some(detail) = cmd.detail.filter(|d| !d.trim().is_empty()) {
                 text_col = text_col.push(
                     text(detail)
-                        .size(12.0)
-                        .color(palette.ink3)
+                        .size(12.5)
+                        .color(palette.ink2)
                         .wrapping(text::Wrapping::WordOrGlyph),
                 );
             }
@@ -1329,7 +1320,7 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
 
             let row_btn = button(row_content)
                 .width(Length::Fill)
-                .padding([8.0, 10.0])
+                .padding([8.0, 12.0])
                 .style(palette_row_button_style(palette, is_selected))
                 .on_press(cmd.action);
 
@@ -1348,7 +1339,7 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
                 column(items)
                     .spacing(2.0)
                     .padding(Padding {
-                        top: 6.0,
+                        top: 8.0,
                         right: 8.0,
                         bottom: 8.0,
                         left: 8.0,
@@ -1380,11 +1371,11 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
             space::horizontal(),
             row![
                 key_cap("↑↓", palette),
-                text("Navigate").size(11.5).color(palette.ink3),
+                text("Navigate").size(12.0).color(palette.ink3),
                 key_cap("↵", palette),
-                text("Run").size(11.5).color(palette.ink3),
+                text("Run").size(12.0).color(palette.ink3),
                 key_cap("Esc", palette),
-                text("Close").size(11.5).color(palette.ink3),
+                text("Close").size(12.0).color(palette.ink3),
             ]
             .spacing(6.0)
             .align_y(Alignment::Center),
@@ -1392,31 +1383,31 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
         .spacing(12.0)
         .align_y(Alignment::Center),
     )
-    .padding([9.0, 14.0])
+    .padding([9.0, 16.0])
     .width(Length::Fill);
 
     let card = container(
         column![
             search_bar,
-            divider(palette),
+            accent_hairline(palette),
             results_body,
-            divider(palette),
+            divider_alpha(palette, 0.10),
             footer,
         ]
         .spacing(0.0)
         .width(Length::Fill),
     )
-    .width(Length::Fixed(600.0))
-    .style(move |_| overlay_card_style(palette, 16.0));
+    .width(Length::Fixed(620.0))
+    .style(move |_| command_palette_card_style(palette));
 
-    let backdrop = dimmed_backdrop(on_close);
+    let backdrop = dimmed_backdrop_color(COMMAND_PALETTE_SCRIM, on_close);
     let positioned = container(opaque(card))
         .width(Length::Fill)
         .height(Length::Fill)
         .align_x(Alignment::Center)
         .align_y(Alignment::Start)
         .padding(Padding {
-            top: 72.0,
+            top: 96.0,
             right: 24.0,
             bottom: 24.0,
             left: 24.0,
@@ -1561,33 +1552,48 @@ const VOLUME_AND_SOUND_SHORTCUTS: &[ShortcutItem] = &[
     },
 ];
 
-/// Renders a two-column frosted-glass keyboard shortcut cheat-sheet modal with
-/// unified [`key_cap`] styling across `Playback`, `Navigation`, `Queue & Stage`,
-/// and `Volume & Sound`.
+/// Renders a two-column opaque elevated keyboard shortcut cheat-sheet modal with
+/// unified borderless [`key_cap`] styling across `Playback`, `Navigation`,
+/// `Queue & Stage`, and `Volume & Sound`.
 pub fn shortcut_sheet_overlay<'a, M: Clone + 'a>(palette: Palette, on_close: M) -> Element<'a, M> {
-    let header = modal_header(
+    let header = container(modal_header_sized(
         "Keyboard shortcuts",
         Some("Quick controls available throughout the player."),
-        Some(icons::keyboard(18.0, palette.accent).into()),
+        None,
+        24.0,
         palette,
         on_close.clone(),
-    );
+    ))
+    .padding(Padding {
+        top: 24.0,
+        right: 28.0,
+        bottom: 16.0,
+        left: 28.0,
+    })
+    .width(Length::Fill);
 
     let left_col = column![
         shortcut_section("Playback", PLAYBACK_SHORTCUTS, palette),
         shortcut_section("Queue & Stage", QUEUE_AND_STAGE_SHORTCUTS, palette),
     ]
-    .spacing(20.0)
+    .spacing(24.0)
     .width(Length::FillPortion(1));
 
     let right_col = column![
         shortcut_section("Navigation", NAVIGATION_SHORTCUTS, palette),
         shortcut_section("Volume & Sound", VOLUME_AND_SOUND_SHORTCUTS, palette),
     ]
-    .spacing(20.0)
+    .spacing(24.0)
     .width(Length::FillPortion(1));
 
-    let grid = row![left_col, right_col].spacing(26.0).width(Length::Fill);
+    let grid = container(row![left_col, right_col].spacing(34.0).width(Length::Fill))
+        .padding(Padding {
+            top: 20.0,
+            right: 28.0,
+            bottom: 24.0,
+            left: 28.0,
+        })
+        .width(Length::Fill);
 
     let scrollable_grid = container(
         scrollable(grid)
@@ -1596,42 +1602,51 @@ pub fn shortcut_sheet_overlay<'a, M: Clone + 'a>(palette: Palette, on_close: M) 
             .direction(thin_scrollbar())
             .style(subtle_scrollable_style(palette)),
     )
-    .max_height(500.0)
+    .max_height(520.0)
     .width(Length::Fill);
 
-    let footer = row![
+    let footer = container(
         row![
-            text("Press").size(12.0).color(palette.ink3),
-            key_cap("?", palette),
-            text("anytime to toggle this sheet")
-                .size(12.0)
-                .color(palette.ink3),
+            row![
+                text("Press").size(12.5).color(palette.ink3),
+                key_cap("?", palette),
+                text("anytime to toggle this sheet")
+                    .size(12.5)
+                    .color(palette.ink3),
+            ]
+            .spacing(6.0)
+            .align_y(Alignment::Center),
+            space::horizontal(),
+            button(pill_label("Close"))
+                .height(Length::Fixed(38.0))
+                .padding([0.0, 20.0])
+                .style(secondary_button_style(palette))
+                .on_press(on_close.clone()),
         ]
-        .spacing(6.0)
+        .spacing(12.0)
         .align_y(Alignment::Center),
-        space::horizontal(),
-        button(text("Close").size(13.5).font(FONT_MEDIUM))
-            .padding([8.0, 18.0])
-            .style(secondary_button_style(palette))
-            .on_press(on_close.clone()),
-    ]
-    .spacing(12.0)
-    .align_y(Alignment::Center);
+    )
+    .padding(Padding {
+        top: 14.0,
+        right: 28.0,
+        bottom: 20.0,
+        left: 28.0,
+    })
+    .width(Length::Fill);
 
     let card = container(
         column![
             header,
-            divider(palette),
+            divider_alpha(palette, 0.08),
             scrollable_grid,
-            divider(palette),
+            divider_alpha(palette, 0.08),
             footer,
         ]
-        .spacing(16.0)
+        .spacing(0.0)
         .width(Length::Fill),
     )
-    .width(Length::Fixed(720.0))
-    .padding(24.0)
-    .style(move |_| overlay_card_style(palette, 16.0));
+    .width(Length::Fixed(760.0))
+    .style(move |_| opaque_modal_card_style(palette));
 
     let backdrop = dimmed_backdrop(on_close);
     let centered = center(opaque(card)).padding(24.0);
@@ -1650,9 +1665,9 @@ fn shortcut_section<'a, M: 'a>(
     let mut rows: Vec<Element<'a, M>> = Vec::with_capacity(items.len() + 1);
     rows.push(
         text(title)
-            .size(12.0)
+            .size(15.0)
             .font(FONT_SEMIBOLD)
-            .color(palette.accent)
+            .color(palette.ink)
             .into(),
     );
 
@@ -1664,7 +1679,7 @@ fn shortcut_section<'a, M: 'a>(
 
         let line = row![
             text(item.description)
-                .size(13.0)
+                .size(13.5)
                 .color(palette.ink2)
                 .width(Length::Fill)
                 .wrapping(text::Wrapping::WordOrGlyph),
@@ -1677,23 +1692,23 @@ fn shortcut_section<'a, M: 'a>(
         rows.push(line.into());
     }
 
-    column(rows).spacing(9.0).width(Length::Fill).into()
+    column(rows).spacing(10.0).width(Length::Fill).into()
 }
 
 // ---------------------------------------------------------------------------
 // 5. Shared Keycap & Overlay Helpers
 // ---------------------------------------------------------------------------
 
-/// Renders a unified tactile keyboard keycap badge.
+/// Renders a unified borderless keyboard keycap badge (`palette.ink @ 0.10`).
 pub fn key_cap<'a, M: 'a>(label: impl text::IntoFragment<'a>, palette: Palette) -> Element<'a, M> {
     container(
         text(label)
             .size(11.5)
-            .font(FONT_MONO_MEDIUM)
+            .font(FONT_SEMIBOLD)
             .color(palette.ink2)
             .wrapping(text::Wrapping::None),
     )
-    .padding([3.0, 7.0])
+    .padding([2.5, 7.0])
     .style(move |_| key_cap_style(palette))
     .into()
 }
@@ -1718,10 +1733,33 @@ fn shortcut_badges_owned<'a, M: 'a>(shortcut: &str, palette: Palette) -> Element
     row(caps).spacing(4.0).align_y(Alignment::Center).into()
 }
 
+fn pill_label<'a, M: 'a>(label: impl text::IntoFragment<'a>) -> Element<'a, M> {
+    container(
+        text(label)
+            .size(14.0)
+            .font(FONT_SEMIBOLD)
+            .wrapping(text::Wrapping::None),
+    )
+    .height(Length::Fill)
+    .align_y(Alignment::Center)
+    .into()
+}
+
 fn modal_header<'a, M: Clone + 'a>(
     title: &'a str,
     subtitle: Option<&'a str>,
     leading_icon: Option<Element<'a, M>>,
+    palette: Palette,
+    on_close: M,
+) -> Element<'a, M> {
+    modal_header_sized(title, subtitle, leading_icon, 22.0, palette, on_close)
+}
+
+fn modal_header_sized<'a, M: Clone + 'a>(
+    title: &'a str,
+    subtitle: Option<&'a str>,
+    leading_icon: Option<Element<'a, M>>,
+    title_size: f32,
     palette: Palette,
     on_close: M,
 ) -> Element<'a, M> {
@@ -1731,8 +1769,8 @@ fn modal_header<'a, M: Clone + 'a>(
     }
     title_row = title_row.push(
         text(title)
-            .size(18.0)
-            .font(FONT_SEMIBOLD)
+            .size(title_size)
+            .font(FONT_BOLD)
             .color(palette.ink)
             .wrapping(text::Wrapping::WordOrGlyph),
     );
@@ -1741,17 +1779,17 @@ fn modal_header<'a, M: Clone + 'a>(
     if let Some(sub) = subtitle.filter(|s| !s.trim().is_empty()) {
         left_col = left_col.push(
             text(sub)
-                .size(13.0)
-                .color(palette.ink3)
+                .size(13.5)
+                .color(palette.ink2)
                 .wrapping(text::Wrapping::WordOrGlyph),
         );
     }
 
-    let close_btn = button(center(icons::close(16.0, palette.ink2)))
-        .width(Length::Fixed(32.0))
-        .height(Length::Fixed(32.0))
+    let close_btn = button(center(icons::close(18.0, palette.ink2)))
+        .width(Length::Fixed(36.0))
+        .height(Length::Fixed(36.0))
         .padding(0.0)
-        .style(ghost_button_style(palette))
+        .style(circular_icon_button_style(palette))
         .on_press(on_close);
 
     row![left_col, close_btn]
@@ -1767,7 +1805,7 @@ fn error_banner<'a, M: 'a>(message: &'a str, palette: Palette) -> Element<'a, M>
         row![
             icons::alert(15.0, palette.danger),
             text(message)
-                .size(12.5)
+                .size(13.0)
                 .color(palette.danger)
                 .wrapping(text::Wrapping::WordOrGlyph)
                 .width(Length::Fill),
@@ -1780,8 +1818,8 @@ fn error_banner<'a, M: 'a>(message: &'a str, palette: Palette) -> Element<'a, M>
     .style(move |_| container::Style {
         background: Some(Background::Color(palette.danger.scale_alpha(bg_alpha))),
         border: Border {
-            color: palette.danger.scale_alpha(0.38),
-            width: 1.0,
+            color: Color::TRANSPARENT,
+            width: 0.0,
             radius: 10.0.into(),
         },
         ..container::Style::default()
@@ -1794,28 +1832,28 @@ fn playlist_thumbnail<'a, M: 'a>(
     images: &'a ImageCache,
     palette: Palette,
 ) -> Element<'a, M> {
-    let cached_handle = best_thumbnail(&option.thumbs, 72)
+    let cached_handle = best_thumbnail(&option.thumbs, 80)
         .and_then(|url| images.get(url))
         .or_else(|| option.thumbs.iter().find_map(|t| images.get(&t.url)));
 
     if let Some(handle) = cached_handle {
         image::Image::new(handle.clone())
-            .width(Length::Fixed(36.0))
-            .height(Length::Fixed(36.0))
+            .width(Length::Fixed(40.0))
+            .height(Length::Fixed(40.0))
             .content_fit(ContentFit::Cover)
-            .border_radius(6.0)
+            .border_radius(8.0)
             .into()
     } else {
-        container(icons::list_music(16.0, palette.ink3))
-            .width(Length::Fixed(36.0))
-            .height(Length::Fixed(36.0))
-            .center(Length::Fixed(36.0))
+        container(icons::list_music(18.0, palette.ink3))
+            .width(Length::Fixed(40.0))
+            .height(Length::Fixed(40.0))
+            .center(Length::Fixed(40.0))
             .style(move |_| container::Style {
-                background: Some(Background::Color(palette.raise)),
+                background: Some(Background::Color(palette.raise2)),
                 border: Border {
-                    color: palette.border,
-                    width: 1.0,
-                    radius: 6.0.into(),
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 8.0.into(),
                 },
                 ..container::Style::default()
             })
@@ -1823,10 +1861,21 @@ fn playlist_thumbnail<'a, M: 'a>(
     }
 }
 
-fn divider<'a, M: 'a>(palette: Palette) -> Element<'a, M> {
+fn divider_alpha<'a, M: 'a>(palette: Palette, alpha: f32) -> Element<'a, M> {
     rule::horizontal(1.0)
         .style(move |_| rule::Style {
-            color: palette.border,
+            color: palette.ink.scale_alpha(alpha),
+            radius: 0.0.into(),
+            fill_mode: rule::FillMode::Full,
+            snap: true,
+        })
+        .into()
+}
+
+fn accent_hairline<'a, M: 'a>(palette: Palette) -> Element<'a, M> {
+    rule::horizontal(2.0)
+        .style(move |_| rule::Style {
+            color: palette.accent,
             radius: 0.0.into(),
             fill_mode: rule::FillMode::Full,
             snap: true,
@@ -1835,11 +1884,15 @@ fn divider<'a, M: 'a>(palette: Palette) -> Element<'a, M> {
 }
 
 fn dimmed_backdrop<'a, M: Clone + 'a>(on_close: M) -> Element<'a, M> {
+    dimmed_backdrop_color(MODAL_SCRIM, on_close)
+}
+
+fn dimmed_backdrop_color<'a, M: Clone + 'a>(color: Color, on_close: M) -> Element<'a, M> {
     let scrim = container(space())
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(|_| container::Style {
-            background: Some(Background::Color(MODAL_SCRIM)),
+        .style(move |_| container::Style {
+            background: Some(Background::Color(color)),
             ..container::Style::default()
         });
 
@@ -2036,30 +2089,108 @@ fn split_shortcut_keys(raw: &str) -> Vec<&str> {
 // 7. Widget Styling Helpers
 // ---------------------------------------------------------------------------
 
-fn overlay_card_style(p: Palette, radius: f32) -> container::Style {
-    let base = glass_card_style(p, radius);
-    let shadow = if p.dark {
+fn floating_shadow(p: Palette) -> Shadow {
+    if p.dark {
         Shadow {
             color: Color::from_rgba(0.0, 0.0, 0.0, 0.52),
-            offset: Vector::new(0.0, 14.0),
-            blur_radius: 36.0,
+            offset: Vector::new(0.0, 18.0),
+            blur_radius: 46.0,
         }
     } else {
         Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.18),
-            offset: Vector::new(0.0, 12.0),
-            blur_radius: 30.0,
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.20),
+            offset: Vector::new(0.0, 16.0),
+            blur_radius: 40.0,
         }
-    };
+    }
+}
 
+fn mix_color(a: Color, b: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    Color::from_rgba(
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+        a.a + (b.a - a.a) * t,
+    )
+}
+
+fn context_menu_card_style(p: Palette) -> container::Style {
     container::Style {
+        text_color: Some(p.ink),
+        background: Some(Background::Color(p.raise.scale_alpha(0.97))),
         border: Border {
-            color: p.border_strong,
+            color: p.border,
             width: 1.0,
-            radius: radius.max(0.0).into(),
+            radius: 14.0.into(),
         },
-        shadow,
-        ..base
+        shadow: floating_shadow(p),
+        ..container::Style::default()
+    }
+}
+
+fn command_palette_card_style(p: Palette) -> container::Style {
+    container::Style {
+        text_color: Some(p.ink),
+        background: Some(Background::Color(p.raise.scale_alpha(0.97))),
+        border: Border {
+            color: p.border,
+            width: 1.0,
+            radius: 20.0.into(),
+        },
+        shadow: floating_shadow(p),
+        ..container::Style::default()
+    }
+}
+
+fn opaque_modal_card_style(p: Palette) -> container::Style {
+    container::Style {
+        text_color: Some(p.ink),
+        background: Some(Background::Color(p.raise)),
+        border: Border {
+            color: p.border,
+            width: 1.0,
+            radius: 20.0.into(),
+        },
+        shadow: floating_shadow(p),
+        ..container::Style::default()
+    }
+}
+
+fn circular_icon_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 18.0.into(),
+        };
+
+        match status {
+            button::Status::Active => button::Style {
+                background: None,
+                text_color: p.ink2,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Hovered => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.09))),
+                text_color: p.ink,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Pressed => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.15))),
+                text_color: p.ink,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Disabled => button::Style {
+                background: None,
+                text_color: p.ink3.scale_alpha(0.45),
+                border,
+                ..button::Style::default()
+            },
+        }
     }
 }
 
@@ -2068,14 +2199,14 @@ fn menu_item_button_style(
     danger: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     let hover_bg = if danger {
-        p.danger.scale_alpha(if p.dark { 0.16 } else { 0.11 })
+        p.danger.scale_alpha(0.12)
     } else {
-        p.ink.scale_alpha(if p.dark { 0.10 } else { 0.07 })
+        p.ink.scale_alpha(0.09)
     };
     let press_bg = if danger {
-        p.danger.scale_alpha(if p.dark { 0.24 } else { 0.18 })
+        p.danger.scale_alpha(0.20)
     } else {
-        p.ink.scale_alpha(if p.dark { 0.16 } else { 0.12 })
+        p.ink.scale_alpha(0.15)
     };
     let fg = if danger { p.danger } else { p.ink };
 
@@ -2119,20 +2250,15 @@ fn palette_row_button_style(
     p: Palette,
     selected: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let selected_bg = p.accent.scale_alpha(if p.dark { 0.18 } else { 0.13 });
-    let selected_press = p.accent.scale_alpha(if p.dark { 0.25 } else { 0.19 });
-    let selected_border = p.accent.scale_alpha(0.36);
-    let hover_bg = p.ink.scale_alpha(if p.dark { 0.08 } else { 0.06 });
+    let selected_bg = p.ink.scale_alpha(0.13);
+    let selected_press = p.ink.scale_alpha(0.19);
+    let hover_bg = p.ink.scale_alpha(0.08);
 
     move |_theme, status| {
         let border = Border {
-            color: if selected {
-                selected_border
-            } else {
-                Color::TRANSPARENT
-            },
-            width: if selected { 1.0 } else { 0.0 },
-            radius: 10.0.into(),
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 11.0.into(),
         };
 
         if selected {
@@ -2186,26 +2312,17 @@ fn playlist_row_button_style(
     contains: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     let active_bg = if contains {
-        Some(Background::Color(p.accent.scale_alpha(if p.dark {
-            0.12
-        } else {
-            0.09
-        })))
+        Some(Background::Color(p.ink.scale_alpha(0.06)))
     } else {
         None
     };
-    let active_border = if contains {
-        p.accent.scale_alpha(0.30)
-    } else {
-        Color::TRANSPARENT
-    };
-    let hover_bg = p.ink.scale_alpha(if p.dark { 0.09 } else { 0.06 });
-    let press_bg = p.ink.scale_alpha(if p.dark { 0.14 } else { 0.10 });
+    let hover_bg = p.ink.scale_alpha(0.09);
+    let press_bg = p.ink.scale_alpha(0.15);
 
     move |_theme, status| {
         let border = Border {
-            color: active_border,
-            width: if contains { 1.0 } else { 0.0 },
+            color: Color::TRANSPARENT,
+            width: 0.0,
             radius: 10.0.into(),
         };
 
@@ -2219,15 +2336,7 @@ fn playlist_row_button_style(
             button::Status::Hovered => button::Style {
                 background: Some(Background::Color(hover_bg)),
                 text_color: p.ink,
-                border: Border {
-                    color: if contains {
-                        p.accent.scale_alpha(0.42)
-                    } else {
-                        p.border
-                    },
-                    width: 1.0,
-                    radius: 10.0.into(),
-                },
+                border,
                 ..button::Style::default()
             },
             button::Status::Pressed => button::Style {
@@ -2246,46 +2355,125 @@ fn playlist_row_button_style(
     }
 }
 
-fn secondary_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+fn primary_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let hover_bg = mix_color(p.ink, p.well, 0.14);
+    let press_bg = mix_color(p.ink, p.well, 0.24);
+
     move |_theme, status| {
-        let base_border = Border {
-            color: p.border,
-            width: 1.0,
-            radius: 10.0.into(),
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 19.0.into(),
         };
 
         match status {
             button::Status::Active => button::Style {
-                background: Some(Background::Color(p.raise)),
-                text_color: p.ink,
-                border: base_border,
+                background: Some(Background::Color(p.ink)),
+                text_color: p.well,
+                border,
                 ..button::Style::default()
             },
             button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.raise2)),
-                text_color: p.ink,
-                border: Border {
-                    color: p.border_strong,
-                    ..base_border
-                },
+                background: Some(Background::Color(hover_bg)),
+                text_color: p.well,
+                border,
                 ..button::Style::default()
             },
             button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.surface)),
-                text_color: p.ink,
-                border: Border {
-                    color: p.border_strong,
-                    ..base_border
-                },
+                background: Some(Background::Color(press_bg)),
+                text_color: p.well,
+                border,
                 ..button::Style::default()
             },
             button::Status::Disabled => button::Style {
-                background: Some(Background::Color(p.surface.scale_alpha(0.55))),
+                background: Some(Background::Color(p.ink.scale_alpha(0.45))),
+                text_color: p.well.scale_alpha(0.65),
+                border,
+                ..button::Style::default()
+            },
+        }
+    }
+}
+
+fn secondary_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 19.0.into(),
+        };
+
+        match status {
+            button::Status::Active => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.12))),
+                text_color: p.ink,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Hovered => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.20))),
+                text_color: p.ink,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Pressed => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.26))),
+                text_color: p.ink,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Disabled => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.06))),
                 text_color: p.ink3,
-                border: Border {
-                    color: p.border.scale_alpha(0.55),
-                    ..base_border
-                },
+                border,
+                ..button::Style::default()
+            },
+        }
+    }
+}
+
+fn danger_pill_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let on_danger = if contrast_ratio(p.danger, Color::WHITE) >= contrast_ratio(p.danger, p.well) {
+        Color::WHITE
+    } else {
+        p.well
+    };
+    let danger_hover = if p.dark {
+        oklch_to_color(0.74, 0.20, 24.0, 1.0)
+    } else {
+        oklch_to_color(0.44, 0.20, 26.0, 1.0)
+    };
+
+    move |_theme, status| {
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 19.0.into(),
+        };
+
+        match status {
+            button::Status::Active => button::Style {
+                background: Some(Background::Color(p.danger)),
+                text_color: on_danger,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Hovered => button::Style {
+                background: Some(Background::Color(danger_hover)),
+                text_color: on_danger,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Pressed => button::Style {
+                background: Some(Background::Color(p.danger.scale_alpha(0.86))),
+                text_color: on_danger,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Disabled => button::Style {
+                background: Some(Background::Color(p.danger.scale_alpha(0.40))),
+                text_color: on_danger.scale_alpha(0.55),
+                border,
                 ..button::Style::default()
             },
         }
@@ -2294,44 +2482,35 @@ fn secondary_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> butt
 
 fn browser_chip_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
-        let base_border = Border {
-            color: p.border,
-            width: 1.0,
-            radius: 10.0.into(),
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 17.0.into(),
         };
 
         match status {
             button::Status::Active => button::Style {
-                background: Some(Background::Color(p.surface)),
+                background: Some(Background::Color(p.ink.scale_alpha(0.10))),
                 text_color: p.ink,
-                border: base_border,
+                border,
                 ..button::Style::default()
             },
             button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.raise2)),
+                background: Some(Background::Color(p.ink.scale_alpha(0.18))),
                 text_color: p.ink,
-                border: Border {
-                    color: p.accent.scale_alpha(0.50),
-                    ..base_border
-                },
+                border,
                 ..button::Style::default()
             },
             button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.raise)),
+                background: Some(Background::Color(p.ink.scale_alpha(0.24))),
                 text_color: p.ink,
-                border: Border {
-                    color: p.accent,
-                    ..base_border
-                },
+                border,
                 ..button::Style::default()
             },
             button::Status::Disabled => button::Style {
-                background: Some(Background::Color(p.surface.scale_alpha(0.55))),
+                background: Some(Background::Color(p.ink.scale_alpha(0.05))),
                 text_color: p.ink3,
-                border: Border {
-                    color: p.border.scale_alpha(0.55),
-                    ..base_border
-                },
+                border,
                 ..button::Style::default()
             },
         }
@@ -2342,13 +2521,14 @@ fn modal_text_input_style(p: Palette) -> impl Fn(&Theme, text_input::Status) -> 
     let selection = p.accent.scale_alpha(0.32);
 
     move |_theme, status| {
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 10.0.into(),
+        };
         let active = text_input::Style {
-            background: Background::Color(p.surface),
-            border: Border {
-                color: p.border,
-                width: 1.0,
-                radius: 10.0.into(),
-            },
+            background: Background::Color(p.ink.scale_alpha(0.09)),
+            border,
             icon: p.ink3,
             placeholder: p.ink3,
             value: p.ink,
@@ -2358,26 +2538,15 @@ fn modal_text_input_style(p: Palette) -> impl Fn(&Theme, text_input::Status) -> 
         match status {
             text_input::Status::Active => active,
             text_input::Status::Hovered => text_input::Style {
-                border: Border {
-                    color: p.border_strong,
-                    ..active.border
-                },
+                background: Background::Color(p.ink.scale_alpha(0.13)),
                 ..active
             },
             text_input::Status::Focused { .. } => text_input::Style {
-                border: Border {
-                    color: p.accent,
-                    width: 1.5,
-                    ..active.border
-                },
+                background: Background::Color(p.ink.scale_alpha(0.15)),
                 ..active
             },
             text_input::Status::Disabled => text_input::Style {
-                background: Background::Color(p.raise.scale_alpha(0.55)),
-                border: Border {
-                    color: p.border.scale_alpha(0.55),
-                    ..active.border
-                },
+                background: Background::Color(p.ink.scale_alpha(0.05)),
                 value: p.ink3,
                 placeholder: p.ink3.scale_alpha(0.70),
                 ..active
@@ -2411,17 +2580,13 @@ fn palette_search_input_style(
 fn key_cap_style(p: Palette) -> container::Style {
     container::Style {
         text_color: Some(p.ink2),
-        background: Some(Background::Color(p.raise)),
+        background: Some(Background::Color(p.ink.scale_alpha(0.10))),
         border: Border {
-            color: p.border_strong,
-            width: 1.0,
-            radius: 6.0.into(),
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 5.0.into(),
         },
-        shadow: Shadow {
-            color: p.border_strong,
-            offset: Vector::new(0.0, 1.0),
-            blur_radius: 0.0,
-        },
+        shadow: Shadow::default(),
         ..container::Style::default()
     }
 }
@@ -2723,6 +2888,70 @@ mod tests {
             );
 
             let _sheet = shortcut_sheet_overlay(palette, TestMsg::Close);
+        }
+    }
+
+    #[test]
+    fn overlay_surfaces_and_controls_match_design_tokens() {
+        for dark in [true, false] {
+            let p = Palette::build(Seed::DEFAULT, dark);
+            let iced_theme = p.iced_theme();
+
+            let menu_card = context_menu_card_style(p);
+            assert_eq!(
+                menu_card.background,
+                Some(Background::Color(p.raise.scale_alpha(0.97)))
+            );
+            assert_eq!(menu_card.border.width, 1.0);
+            assert_eq!(menu_card.border.color, p.border);
+            assert_eq!(menu_card.border.radius.top_left, 14.0);
+
+            let menu_row = menu_item_button_style(p, false);
+            let hovered_row = menu_row(&iced_theme, button::Status::Hovered);
+            assert_eq!(hovered_row.border.width, 0.0);
+            assert_eq!(hovered_row.border.radius.top_left, 8.0);
+            assert_eq!(
+                hovered_row.background,
+                Some(Background::Color(p.ink.scale_alpha(0.09)))
+            );
+
+            let palette_card = command_palette_card_style(p);
+            assert_eq!(
+                palette_card.background,
+                Some(Background::Color(p.raise.scale_alpha(0.97)))
+            );
+            assert_eq!(palette_card.border.radius.top_left, 20.0);
+
+            let modal_card = opaque_modal_card_style(p);
+            assert_eq!(modal_card.background, Some(Background::Color(p.raise)));
+            assert_eq!(modal_card.border.width, 1.0);
+            assert_eq!(modal_card.border.color, p.border);
+            assert_eq!(modal_card.border.radius.top_left, 20.0);
+
+            let field = modal_text_input_style(p)(&iced_theme, text_input::Status::Active);
+            assert_eq!(field.border.width, 0.0);
+            assert_eq!(field.border.radius.top_left, 10.0);
+            assert_eq!(field.background, Background::Color(p.ink.scale_alpha(0.09)));
+
+            let primary = primary_button_style(p)(&iced_theme, button::Status::Active);
+            assert_eq!(primary.border.width, 0.0);
+            assert_eq!(primary.background, Some(Background::Color(p.ink)));
+            assert_eq!(primary.text_color, p.well);
+
+            let secondary = secondary_button_style(p)(&iced_theme, button::Status::Active);
+            assert_eq!(secondary.border.width, 0.0);
+            assert_eq!(
+                secondary.background,
+                Some(Background::Color(p.ink.scale_alpha(0.12)))
+            );
+            assert_eq!(secondary.text_color, p.ink);
+
+            let kbd = key_cap_style(p);
+            assert_eq!(kbd.border.width, 0.0);
+            assert_eq!(
+                kbd.background,
+                Some(Background::Color(p.ink.scale_alpha(0.10)))
+            );
         }
     }
 }

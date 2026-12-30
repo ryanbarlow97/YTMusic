@@ -15,14 +15,15 @@ use iced::advanced::{Clipboard, Shell};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{Column, Row, Space, Stack, button, container, rule, text};
 use iced::{
-    Background, Border, Color, Element, Event, Font, Length, Padding, Rectangle, Shadow, Size,
-    Theme, Vector, font, mouse, touch, window,
+    Background, Border, Color, Element, Event, Length, Padding, Rectangle, Shadow, Size, Theme,
+    Vector, mouse, touch, window,
 };
+use lucide_icons::iced as lc;
 use ytmusic_core::{BrowseTarget, Item, best_thumbnail, fold_search, parse_duration_str};
 
 use crate::icons;
 use crate::image_cache::ImageCache;
-use crate::theme::Palette;
+use crate::theme::{FONT_BOLD, FONT_MEDIUM, Palette};
 use crate::widgets::media::{cover, playing_bars};
 
 // ---------------------------------------------------------------------------
@@ -30,46 +31,30 @@ use crate::widgets::media::{cover, playing_bars};
 // ---------------------------------------------------------------------------
 
 /// Fixed track row height in logical pixels (invariant across hover states).
-pub const TRACK_ROW_HEIGHT: f32 = 54.0;
+pub const TRACK_ROW_HEIGHT: f32 = 56.0;
 
 /// Fixed table header bar height in logical pixels.
-pub const TRACK_HEADER_HEIGHT: f32 = 34.0;
+pub const TRACK_HEADER_HEIGHT: f32 = 36.0;
 
-const ROW_PAD_X: f32 = 12.0;
-const ROW_RADIUS: f32 = 8.0;
-const COL_GAP: f32 = 12.0;
+const ROW_PADDING: Padding = Padding {
+    top: 0.0,
+    right: 6.0,
+    bottom: 0.0,
+    left: 14.0,
+};
+const ROW_RADIUS: f32 = 11.0;
+const COL_GAP: f32 = 14.0;
+const END_COL_GAP: f32 = 2.0;
 
-const COL_INDEX_W: f32 = 32.0;
+const COL_INDEX_W: f32 = 36.0;
 const COL_TITLE_PORTION: u16 = 5;
 const COL_ALBUM_PORTION: u16 = 3;
-const COL_PLAYS_W: f32 = 88.0;
-const COL_LIKE_W: f32 = 34.0;
-const COL_DURATION_W: f32 = 68.0;
-const COL_MENU_W: f32 = 32.0;
+const COL_PLAYS_W: f32 = 96.0;
+const COL_DURATION_W: f32 = 56.0;
+const ACTION_BTN_SIZE: f32 = 36.0;
 
-const COVER_SIZE: f32 = 40.0;
+const COVER_SIZE: f32 = 44.0;
 const COVER_RADIUS: f32 = 6.0;
-const ACTION_BTN_SIZE: f32 = 30.0;
-
-const TITLE_FONT: Font = Font {
-    weight: font::Weight::Medium,
-    ..Font::DEFAULT
-};
-
-const TITLE_CURRENT_FONT: Font = Font {
-    weight: font::Weight::Semibold,
-    ..Font::DEFAULT
-};
-
-const BADGE_FONT: Font = Font {
-    weight: font::Weight::Bold,
-    ..Font::DEFAULT
-};
-
-const HEADER_FONT: Font = Font {
-    weight: font::Weight::Semibold,
-    ..Font::DEFAULT
-};
 
 // ---------------------------------------------------------------------------
 // Sorting & Filtering Model
@@ -453,9 +438,10 @@ impl<'a, M> TrackRowCallbacks<'a, M> {
 // Public Widget Constructors
 // ---------------------------------------------------------------------------
 
-/// Renders a single fixed-height (`54px`) interactive track row with zero-jitter
-/// hover play/pause swap, download indicators, inline artist/album navigation,
-/// like toggle, tabular duration, and context menu trigger (button + right-click).
+/// Renders a single fixed-height (`56px`) borderless interactive track row with
+/// zero-jitter hover play/pause swap, download indicators, inline artist/album
+/// navigation, like toggle, clean duration, and context menu trigger (button +
+/// right-click).
 #[allow(clippy::too_many_arguments)]
 pub fn track_row<'a, M: Clone + 'a>(
     item: &'a Item,
@@ -515,10 +501,10 @@ pub fn track_table<'a, M: Clone + 'a>(
 
     let mut rows = Column::with_capacity(visible.len() + 2)
         .width(Length::Fill)
-        .spacing(2.0);
+        .spacing(0.0);
 
     rows = rows.push(build_table_header(config, palette, &*callbacks.on_sort));
-    rows = rows.push(Space::new().height(Length::Fixed(2.0)));
+    rows = rows.push(Space::new().height(Length::Fixed(4.0)));
 
     for &orig_idx in visible {
         let Some(item) = items.get(orig_idx) else {
@@ -559,7 +545,7 @@ fn build_table_header<'a, M: Clone + 'a>(
     on_sort: &dyn Fn(TrackSort) -> M,
 ) -> Element<'a, M> {
     let mut header_row = Row::new()
-        .padding(Padding::from([0.0, ROW_PAD_X]))
+        .padding(ROW_PADDING)
         .spacing(COL_GAP)
         .align_y(Vertical::Center)
         .width(Length::Fill)
@@ -567,31 +553,34 @@ fn build_table_header<'a, M: Clone + 'a>(
 
     // 1. Optional '#' index column
     if config.numbered {
-        let show_chevron =
+        let is_default_desc =
             config.sortable && config.sort == TrackSort::Default && config.dir == SortDir::Desc;
         let index_cell: Element<'a, M> = if config.sortable {
-            let mut inner = Row::new().spacing(2.0).align_y(Vertical::Center);
-            inner = inner.push(
-                text("#")
-                    .size(11.5)
-                    .font(HEADER_FONT)
-                    .wrapping(text::Wrapping::None),
-            );
-            if show_chevron {
-                inner = inner.push(icons::chevron_down(11.0, palette.accent));
+            let mut inner = Row::new().spacing(3.0).align_y(Vertical::Center);
+            inner = inner.push(text("#").size(12.0).wrapping(text::Wrapping::None));
+            if is_default_desc {
+                inner = inner.push(lc::icon_chevron_down().size(11.0));
             }
-            let btn = button(inner)
-                .padding(Padding::from([2.0, 4.0]))
-                .style(header_sort_button_style(palette, show_chevron))
-                .on_press(on_sort(TrackSort::Default));
+            let btn = button(
+                container(inner)
+                    .height(Length::Fill)
+                    .align_x(Horizontal::Center)
+                    .align_y(Vertical::Center),
+            )
+            .height(Length::Fill)
+            .padding(Padding::ZERO)
+            .style(header_sort_button_style(palette, is_default_desc))
+            .on_press(on_sort(TrackSort::Default));
             container(btn)
                 .width(Length::Fixed(COL_INDEX_W))
+                .height(Length::Fill)
                 .align_x(Horizontal::Center)
                 .align_y(Vertical::Center)
                 .into()
         } else {
             container(header_label("#", palette.ink3))
                 .width(Length::Fixed(COL_INDEX_W))
+                .height(Length::Fill)
                 .align_x(Horizontal::Center)
                 .align_y(Vertical::Center)
                 .into()
@@ -599,9 +588,9 @@ fn build_table_header<'a, M: Clone + 'a>(
         header_row = header_row.push(index_cell);
     }
 
-    // 2. Title (and Artist sort trigger when sortable)
+    // 2. Title column
     let title_cell: Element<'a, M> = if config.sortable {
-        let title_btn = sort_header_button(
+        let btn = sort_header_button(
             "Title",
             TrackSort::Title,
             config.sort,
@@ -609,28 +598,9 @@ fn build_table_header<'a, M: Clone + 'a>(
             palette,
             on_sort,
         );
-        let artist_btn = sort_header_button(
-            "Artist",
-            TrackSort::Artist,
-            config.sort,
-            config.dir,
-            palette,
-            on_sort,
-        );
-        let sep = text("·")
-            .size(11.5)
-            .color(palette.ink3.scale_alpha(0.55))
-            .wrapping(text::Wrapping::None);
-
-        let group = Row::new()
-            .spacing(4.0)
-            .align_y(Vertical::Center)
-            .push(title_btn)
-            .push(sep)
-            .push(artist_btn);
-
-        container(group)
+        container(btn)
             .width(Length::FillPortion(COL_TITLE_PORTION))
+            .height(Length::Fill)
             .align_x(Horizontal::Left)
             .align_y(Vertical::Center)
             .clip(true)
@@ -638,6 +608,7 @@ fn build_table_header<'a, M: Clone + 'a>(
     } else {
         container(header_label("Title", palette.ink3))
             .width(Length::FillPortion(COL_TITLE_PORTION))
+            .height(Length::Fill)
             .align_x(Horizontal::Left)
             .align_y(Vertical::Center)
             .clip(true)
@@ -658,6 +629,7 @@ fn build_table_header<'a, M: Clone + 'a>(
             );
             container(btn)
                 .width(Length::FillPortion(COL_ALBUM_PORTION))
+                .height(Length::Fill)
                 .align_x(Horizontal::Left)
                 .align_y(Vertical::Center)
                 .clip(true)
@@ -665,6 +637,7 @@ fn build_table_header<'a, M: Clone + 'a>(
         } else {
             container(header_label("Album", palette.ink3))
                 .width(Length::FillPortion(COL_ALBUM_PORTION))
+                .height(Length::Fill)
                 .align_x(Horizontal::Left)
                 .align_y(Vertical::Center)
                 .clip(true)
@@ -677,20 +650,15 @@ fn build_table_header<'a, M: Clone + 'a>(
     if config.show_plays {
         let plays_cell = container(header_label("Plays", palette.ink3))
             .width(Length::Fixed(COL_PLAYS_W))
+            .height(Length::Fill)
             .align_x(Horizontal::Right)
             .align_y(Vertical::Center)
             .clip(true);
         header_row = header_row.push(plays_cell);
     }
 
-    // 5. Reserved Like action column
-    header_row = header_row.push(
-        Space::new()
-            .width(Length::Fixed(COL_LIKE_W))
-            .height(Length::Fixed(1.0)),
-    );
-
-    // 6. Length / Duration column
+    // 5. End cluster: Length right-aligned over duration + trailing menu spacer
+    let length_header_w = ACTION_BTN_SIZE + END_COL_GAP + COL_DURATION_W;
     let duration_cell: Element<'a, M> = if config.sortable {
         let btn = sort_header_button(
             "Length",
@@ -701,30 +669,36 @@ fn build_table_header<'a, M: Clone + 'a>(
             on_sort,
         );
         container(btn)
-            .width(Length::Fixed(COL_DURATION_W))
+            .width(Length::Fixed(length_header_w))
+            .height(Length::Fill)
             .align_x(Horizontal::Right)
             .align_y(Vertical::Center)
             .clip(true)
             .into()
     } else {
         container(header_label("Length", palette.ink3))
-            .width(Length::Fixed(COL_DURATION_W))
+            .width(Length::Fixed(length_header_w))
+            .height(Length::Fill)
             .align_x(Horizontal::Right)
             .align_y(Vertical::Center)
             .clip(true)
             .into()
     };
-    header_row = header_row.push(duration_cell);
 
-    // 7. Reserved context menu column
-    header_row = header_row.push(
-        Space::new()
-            .width(Length::Fixed(COL_MENU_W))
-            .height(Length::Fixed(1.0)),
-    );
+    let end_cluster = Row::new()
+        .spacing(END_COL_GAP)
+        .align_y(Vertical::Center)
+        .height(Length::Fill)
+        .push(duration_cell)
+        .push(
+            Space::new()
+                .width(Length::Fixed(ACTION_BTN_SIZE))
+                .height(Length::Fixed(1.0)),
+        );
+    header_row = header_row.push(end_cluster);
 
-    let divider = rule::horizontal(1.0).style(move |_theme: &Theme| rule::Style {
-        color: palette.border,
+    let hairline = rule::horizontal(1.0).style(move |_theme: &Theme| rule::Style {
+        color: palette.ink.scale_alpha(0.12),
         radius: 0.0.into(),
         fill_mode: rule::FillMode::Full,
         snap: true,
@@ -733,14 +707,13 @@ fn build_table_header<'a, M: Clone + 'a>(
     Column::new()
         .width(Length::Fill)
         .push(header_row)
-        .push(divider)
+        .push(hairline)
         .into()
 }
 
 fn header_label<'a>(label: &'a str, color: Color) -> text::Text<'a, Theme, iced::Renderer> {
     text(label)
-        .size(11.5)
-        .font(HEADER_FONT)
+        .size(12.0)
         .color(color)
         .wrapping(text::Wrapping::None)
 }
@@ -755,27 +728,27 @@ fn sort_header_button<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let is_active = active_sort == column;
 
-    let mut content = Row::new().spacing(3.0).align_y(Vertical::Center);
-    content = content.push(
-        text(label)
-            .size(11.5)
-            .font(HEADER_FONT)
-            .wrapping(text::Wrapping::None),
-    );
+    let mut content = Row::new().spacing(5.0).align_y(Vertical::Center);
+    content = content.push(text(label).size(12.0).wrapping(text::Wrapping::None));
 
     if is_active {
         let chevron = match active_dir {
-            SortDir::Asc => icons::chevron_up(12.0, palette.accent),
-            SortDir::Desc => icons::chevron_down(12.0, palette.accent),
+            SortDir::Asc => lc::icon_chevron_up().size(12.0),
+            SortDir::Desc => lc::icon_chevron_down().size(12.0),
         };
         content = content.push(chevron);
     }
 
-    button(content)
-        .padding(Padding::from([2.0, 4.0]))
-        .style(header_sort_button_style(palette, is_active))
-        .on_press(on_sort(column))
-        .into()
+    button(
+        container(content)
+            .height(Length::Fill)
+            .align_y(Vertical::Center),
+    )
+    .height(Length::Fill)
+    .padding(Padding::ZERO)
+    .style(header_sort_button_style(palette, is_active))
+    .on_press(on_sort(column))
+    .into()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -799,7 +772,7 @@ fn build_track_row<'a, M: Clone + 'a>(
         on_artist,
         on_album,
         on_menu.clone(),
-        false,
+        opts.is_selected,
     );
     let hovered = build_row_content(
         item,
@@ -836,10 +809,10 @@ fn build_row_content<'a, M: Clone + 'a>(
     on_artist: &dyn Fn(&BrowseTarget) -> M,
     on_album: &dyn Fn(&BrowseTarget) -> M,
     on_menu: M,
-    is_hovered: bool,
+    show_hover: bool,
 ) -> Element<'a, M> {
     let mut row = Row::new()
-        .padding(Padding::from([0.0, ROW_PAD_X]))
+        .padding(ROW_PADDING)
         .spacing(COL_GAP)
         .align_y(Vertical::Center)
         .width(Length::Fill)
@@ -847,21 +820,14 @@ fn build_row_content<'a, M: Clone + 'a>(
 
     // 1. Optional '#' index / playing_bars / hover play-pause slot
     if let Some(track_num) = opts.index {
-        let leading: Element<'a, M> = if is_hovered && !item.unavailable {
+        let leading: Element<'a, M> = if show_hover && !item.unavailable {
             if opts.is_current && opts.is_playing {
-                icons::pause(14.0, palette.accent).into()
+                icons::pause(16.0, palette.ink).into()
             } else {
-                let color = if opts.is_current {
-                    palette.accent
-                } else {
-                    palette.ink
-                };
-                icons::play_optical(14.0, color)
+                icons::play_optical(16.0, palette.ink)
             }
         } else if opts.is_current {
-            let bars: Element<'a, M> =
-                playing_bars(opts.phase, opts.is_playing, palette.accent, 14.0);
-            bars
+            playing_bars(opts.phase, opts.is_playing, palette.accent, 14.0)
         } else {
             let num_color = if item.unavailable {
                 palette.ink3.scale_alpha(0.45)
@@ -869,8 +835,7 @@ fn build_row_content<'a, M: Clone + 'a>(
                 palette.ink3
             };
             text(track_num.to_string())
-                .size(12.5)
-                .font(Font::MONOSPACE)
+                .size(14.0)
                 .color(num_color)
                 .wrapping(text::Wrapping::None)
                 .into()
@@ -885,7 +850,7 @@ fn build_row_content<'a, M: Clone + 'a>(
         );
     }
 
-    // 2. Title column (optional 40x40 rounded cover + title/badges + clickable artist links)
+    // 2. Title column (optional 44x44 6px-radius cover + title/badges + clickable artist links)
     let mut title_col = Row::new()
         .spacing(12.0)
         .align_y(Vertical::Center)
@@ -894,7 +859,7 @@ fn build_row_content<'a, M: Clone + 'a>(
         .clip(true);
 
     if opts.show_cover {
-        title_col = title_col.push(build_cover_slot(item, opts, images, palette, is_hovered));
+        title_col = title_col.push(build_cover_slot(item, opts, images, palette, show_hover));
     }
 
     title_col = title_col.push(build_title_and_artists(item, opts, palette, on_artist));
@@ -913,72 +878,52 @@ fn build_row_content<'a, M: Clone + 'a>(
             palette.ink3
         };
         let plays_text = text(item.plays.as_deref().unwrap_or(""))
-            .size(12.5)
+            .size(13.0)
             .color(plays_color)
+            .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::None);
         row = row.push(
             container(plays_text)
                 .width(Length::Fixed(COL_PLAYS_W))
+                .height(Length::Fill)
                 .align_x(Horizontal::Right)
                 .align_y(Vertical::Center)
                 .clip(true),
         );
     }
 
-    // 5. Like toggle column (fixed width reserved even when hidden at rest)
-    row = row.push(build_like_cell(
-        item,
-        opts,
-        palette,
-        on_toggle_like,
-        is_hovered,
-    ));
-
-    // 6. Tabular Duration column
+    // 5. End cluster: Like (hidden at rest unless liked) + Duration + More (hidden at rest)
     let dur_color = if item.unavailable {
         palette.ink3.scale_alpha(0.45)
     } else {
         palette.ink3
     };
     let dur_text = text(item.duration.as_deref().unwrap_or(""))
-        .size(12.0)
-        .font(Font::MONOSPACE)
+        .size(13.0)
         .color(dur_color)
         .wrapping(text::Wrapping::None);
-    row = row.push(
-        container(dur_text)
-            .width(Length::Fixed(COL_DURATION_W))
-            .align_x(Horizontal::Right)
-            .align_y(Vertical::Center)
-            .clip(true),
-    );
+    let duration_cell = container(dur_text)
+        .width(Length::Fixed(COL_DURATION_W))
+        .height(Length::Fill)
+        .align_x(Horizontal::Right)
+        .align_y(Vertical::Center)
+        .clip(true);
 
-    // 7. Context menu ('...') button
-    let menu_icon_color = if is_hovered {
-        palette.ink2
-    } else {
-        palette.ink3.scale_alpha(0.42)
-    };
-    let menu_btn = button(
-        container(icons::more(15.0, menu_icon_color))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Horizontal::Center)
-            .align_y(Vertical::Center),
-    )
-    .width(Length::Fixed(ACTION_BTN_SIZE))
-    .height(Length::Fixed(ACTION_BTN_SIZE))
-    .padding(Padding::ZERO)
-    .style(row_icon_button_style(palette, false))
-    .on_press(on_menu);
+    let end_cluster = Row::new()
+        .spacing(END_COL_GAP)
+        .align_y(Vertical::Center)
+        .height(Length::Fill)
+        .push(build_like_cell(
+            item,
+            opts,
+            palette,
+            on_toggle_like,
+            show_hover,
+        ))
+        .push(duration_cell)
+        .push(build_menu_cell(palette, on_menu, show_hover));
 
-    row = row.push(
-        container(menu_btn)
-            .width(Length::Fixed(COL_MENU_W))
-            .height(Length::Fill)
-            .align_x(Horizontal::Center)
-            .align_y(Vertical::Center),
-    );
+    row = row.push(end_cluster);
 
     row.into()
 }
@@ -988,7 +933,7 @@ fn build_cover_slot<'a, M: 'a>(
     opts: TrackRowOptions,
     images: &'a ImageCache,
     palette: Palette,
-    is_hovered: bool,
+    show_hover: bool,
 ) -> Element<'a, M> {
     let thumb_url = best_thumbnail(&item.thumbs, 120);
     let base_cover: Element<'a, M> =
@@ -999,7 +944,7 @@ fn build_cover_slot<'a, M: 'a>(
             .width(Length::Fixed(COVER_SIZE))
             .height(Length::Fixed(COVER_SIZE))
             .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(palette.ground.scale_alpha(0.50))),
+                background: Some(Background::Color(palette.ground.scale_alpha(0.55))),
                 border: Border {
                     color: Color::TRANSPARENT,
                     width: 0.0,
@@ -1016,15 +961,15 @@ fn build_cover_slot<'a, M: 'a>(
     }
 
     // When the row is unnumbered, the cover hosts the hover play/pause overlay
-    // and resting playing_bars indicator so there is still immediate feedback.
+    // and resting playing_bars indicator so there is immediate playback feedback.
     if opts.index.is_none() {
-        if is_hovered {
+        if show_hover {
             let overlay_icon: Element<'a, M> = if opts.is_current && opts.is_playing {
                 icons::pause(16.0, Color::WHITE).into()
             } else {
                 icons::play_optical(16.0, Color::WHITE)
             };
-            let scrim = cover_scrim(overlay_icon, 0.56);
+            let scrim = cover_scrim(overlay_icon, 0.55);
             return Stack::new()
                 .width(Length::Fixed(COVER_SIZE))
                 .height(Length::Fixed(COVER_SIZE))
@@ -1035,7 +980,7 @@ fn build_cover_slot<'a, M: 'a>(
         if opts.is_current {
             let bars: Element<'a, M> =
                 playing_bars(opts.phase, opts.is_playing, palette.accent, 14.0);
-            let scrim = cover_scrim(bars, 0.50);
+            let scrim = cover_scrim(bars, 0.55);
             return Stack::new()
                 .width(Length::Fixed(COVER_SIZE))
                 .height(Length::Fixed(COVER_SIZE))
@@ -1079,16 +1024,11 @@ fn build_title_and_artists<'a, M: Clone + 'a>(
     } else {
         palette.ink
     };
-    let title_font = if opts.is_current {
-        TITLE_CURRENT_FONT
-    } else {
-        TITLE_FONT
-    };
 
     let has_artists = !item.artists.is_empty();
 
-    // Line 1: Track title (+ trailing download progress pill, and inline E/downloaded
-    // badges when no artist subtitle line is rendered so single-line titles stay centered).
+    // Line 1: 15px Medium track title (+ trailing downloading indicator, and inline
+    // downloaded/E badges when no artist subtitle line is rendered).
     let mut title_line = Row::new()
         .spacing(6.0)
         .align_y(Vertical::Center)
@@ -1096,9 +1036,10 @@ fn build_title_and_artists<'a, M: Clone + 'a>(
         .clip(true);
 
     let title_text = text(&item.title)
-        .size(14.0)
-        .font(title_font)
+        .size(15.0)
+        .font(FONT_MEDIUM)
         .color(title_color)
+        .shaping(text::Shaping::Auto)
         .wrapping(text::Wrapping::None);
 
     title_line = title_line.push(
@@ -1109,11 +1050,11 @@ fn build_title_and_artists<'a, M: Clone + 'a>(
     );
 
     if !has_artists {
-        if item.explicit {
-            title_line = title_line.push(explicit_badge(palette, item.unavailable));
-        }
         if opts.is_downloaded && !opts.is_downloading {
             title_line = title_line.push(downloaded_badge(palette, item.unavailable));
+        }
+        if item.explicit {
+            title_line = title_line.push(explicit_badge(palette, item.unavailable));
         }
     }
 
@@ -1127,7 +1068,7 @@ fn build_title_and_artists<'a, M: Clone + 'a>(
         .clip(true)
         .push(title_line);
 
-    // Line 2: Explicit badge + downloaded badge + clickable artist links
+    // Line 2: Optional download badge + explicit badge + 13px ink2 clickable artist links
     if has_artists {
         let mut sub_line = Row::new()
             .spacing(5.0)
@@ -1135,12 +1076,12 @@ fn build_title_and_artists<'a, M: Clone + 'a>(
             .width(Length::Fill)
             .clip(true);
 
-        if item.explicit {
-            sub_line = sub_line.push(explicit_badge(palette, item.unavailable));
-        }
-
         if opts.is_downloaded && !opts.is_downloading {
             sub_line = sub_line.push(downloaded_badge(palette, item.unavailable));
+        }
+
+        if item.explicit {
+            sub_line = sub_line.push(explicit_badge(palette, item.unavailable));
         }
 
         let artist_base_color = if item.unavailable {
@@ -1154,7 +1095,7 @@ fn build_title_and_artists<'a, M: Clone + 'a>(
             if idx > 0 {
                 artists_row = artists_row.push(
                     text(", ")
-                        .size(12.5)
+                        .size(13.0)
                         .color(artist_base_color)
                         .wrapping(text::Wrapping::None),
                 );
@@ -1163,16 +1104,22 @@ fn build_title_and_artists<'a, M: Clone + 'a>(
             if !item.unavailable
                 && let Some(target) = artist.browse.as_ref()
             {
-                let link_btn = button(text(&artist.text).size(12.5).wrapping(text::Wrapping::None))
-                    .padding(Padding::ZERO)
-                    .style(inline_link_button_style(palette))
-                    .on_press(on_artist(target));
+                let link_btn = button(
+                    text(&artist.text)
+                        .size(13.0)
+                        .shaping(text::Shaping::Auto)
+                        .wrapping(text::Wrapping::None),
+                )
+                .padding(Padding::ZERO)
+                .style(inline_link_button_style(palette))
+                .on_press(on_artist(target));
                 artists_row = artists_row.push(link_btn);
             } else {
                 artists_row = artists_row.push(
                     text(&artist.text)
-                        .size(12.5)
+                        .size(13.0)
                         .color(artist_base_color)
+                        .shaping(text::Shaping::Auto)
                         .wrapping(text::Wrapping::None),
                 );
             }
@@ -1197,32 +1144,33 @@ fn build_title_and_artists<'a, M: Clone + 'a>(
 }
 
 fn explicit_badge<'a, M: 'a>(palette: Palette, unavailable: bool) -> Element<'a, M> {
-    let bg_alpha = if palette.dark { 0.13 } else { 0.10 };
     let text_color = if unavailable {
         palette.ink3.scale_alpha(0.45)
     } else {
-        palette.ink2
+        palette.ink
     };
-    let bg = palette.ink.scale_alpha(if unavailable {
-        bg_alpha * 0.5
-    } else {
-        bg_alpha
-    });
+    let bg = palette
+        .ink
+        .scale_alpha(if unavailable { 0.11 } else { 0.24 });
 
     container(
         text("E")
             .size(9.5)
-            .font(BADGE_FONT)
+            .font(FONT_BOLD)
+            .line_height(1.0_f32)
             .color(text_color)
             .wrapping(text::Wrapping::None),
     )
-    .padding(Padding::from([1.0, 4.0]))
+    .width(Length::Fixed(14.0))
+    .height(Length::Fixed(14.0))
+    .align_x(Horizontal::Center)
+    .align_y(Vertical::Center)
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(bg)),
         border: Border {
             color: Color::TRANSPARENT,
             width: 0.0,
-            radius: 3.0.into(),
+            radius: 2.0.into(),
         },
         ..container::Style::default()
     })
@@ -1235,7 +1183,7 @@ fn downloaded_badge<'a, M: 'a>(palette: Palette, unavailable: bool) -> Element<'
     } else {
         palette.success
     };
-    container(icons::circle_arrow_down(12.5, color))
+    container(icons::circle_arrow_down(13.0, color))
         .align_y(Vertical::Center)
         .into()
 }
@@ -1243,26 +1191,29 @@ fn downloaded_badge<'a, M: 'a>(palette: Palette, unavailable: bool) -> Element<'
 fn downloading_pill<'a, M: 'a>(palette: Palette, progress: Option<u8>) -> Element<'a, M> {
     let label = match progress {
         Some(pct) => format!("{}%", pct.min(100)),
-        None => "...".to_string(),
+        None => "…".to_string(),
     };
-    let fill = palette
-        .accent
-        .scale_alpha(if palette.dark { 0.16 } else { 0.13 });
-    let rim = palette.accent.scale_alpha(0.36);
+    let fill = palette.accent.scale_alpha(0.14);
 
     container(
-        text(label)
-            .size(10.0)
-            .font(TITLE_CURRENT_FONT)
-            .color(palette.accent)
-            .wrapping(text::Wrapping::None),
+        Row::new()
+            .spacing(3.0)
+            .align_y(Vertical::Center)
+            .push(icons::circle_arrow_down(11.0, palette.accent))
+            .push(
+                text(label)
+                    .size(10.5)
+                    .font(FONT_MEDIUM)
+                    .color(palette.accent)
+                    .wrapping(text::Wrapping::None),
+            ),
     )
-    .padding(Padding::from([1.0, 6.0]))
+    .padding(Padding::from([1.5, 6.0]))
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(fill)),
         border: Border {
-            color: rim,
-            width: 1.0,
+            color: Color::TRANSPARENT,
+            width: 0.0,
             radius: 999.0.into(),
         },
         ..container::Style::default()
@@ -1280,11 +1231,16 @@ fn build_album_cell<'a, M: Clone + 'a>(
             if !item.unavailable
                 && let Some(target) = album.browse.as_ref()
             {
-                button(text(&album.text).size(13.0).wrapping(text::Wrapping::None))
-                    .padding(Padding::ZERO)
-                    .style(inline_link_button_style(palette))
-                    .on_press(on_album(target))
-                    .into()
+                button(
+                    text(&album.text)
+                        .size(13.0)
+                        .shaping(text::Shaping::Auto)
+                        .wrapping(text::Wrapping::None),
+                )
+                .padding(Padding::ZERO)
+                .style(inline_link_button_style(palette))
+                .on_press(on_album(target))
+                .into()
             } else {
                 let color = if item.unavailable {
                     palette.ink3.scale_alpha(0.45)
@@ -1294,6 +1250,7 @@ fn build_album_cell<'a, M: Clone + 'a>(
                 text(&album.text)
                     .size(13.0)
                     .color(color)
+                    .shaping(text::Shaping::Auto)
                     .wrapping(text::Wrapping::None)
                     .into()
             }
@@ -1318,23 +1275,18 @@ fn build_like_cell<'a, M: Clone + 'a>(
     opts: TrackRowOptions,
     palette: Palette,
     on_toggle_like: Option<M>,
-    is_hovered: bool,
+    show_hover: bool,
 ) -> Element<'a, M> {
     let inner: Element<'a, M> = if opts.is_liked {
-        let color = if item.unavailable {
-            palette.accent.scale_alpha(0.45)
-        } else {
-            palette.accent
-        };
-        let glyph = container(icons::heart(15.0, color))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Horizontal::Center)
-            .align_y(Vertical::Center);
-
         if !item.unavailable
             && let Some(msg) = on_toggle_like
         {
+            let glyph = container(lc::icon_heart().size(16.0))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center);
+
             button(glyph)
                 .width(Length::Fixed(ACTION_BTN_SIZE))
                 .height(Length::Fixed(ACTION_BTN_SIZE))
@@ -1343,16 +1295,23 @@ fn build_like_cell<'a, M: Clone + 'a>(
                 .on_press(msg)
                 .into()
         } else {
-            container(glyph)
+            let color = if item.unavailable {
+                palette.accent.scale_alpha(0.45)
+            } else {
+                palette.accent
+            };
+            container(icons::heart(16.0, color))
                 .width(Length::Fixed(ACTION_BTN_SIZE))
                 .height(Length::Fixed(ACTION_BTN_SIZE))
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center)
                 .into()
         }
-    } else if is_hovered
+    } else if show_hover
         && !item.unavailable
         && let Some(msg) = on_toggle_like
     {
-        let glyph = container(icons::heart(15.0, palette.ink2))
+        let glyph = container(lc::icon_heart().size(16.0))
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(Horizontal::Center)
@@ -1373,7 +1332,41 @@ fn build_like_cell<'a, M: Clone + 'a>(
     };
 
     container(inner)
-        .width(Length::Fixed(COL_LIKE_W))
+        .width(Length::Fixed(ACTION_BTN_SIZE))
+        .height(Length::Fill)
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center)
+        .into()
+}
+
+fn build_menu_cell<'a, M: Clone + 'a>(
+    palette: Palette,
+    on_menu: M,
+    show_hover: bool,
+) -> Element<'a, M> {
+    let inner: Element<'a, M> = if show_hover {
+        let glyph = container(lc::icon_ellipsis().size(18.0))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center);
+
+        button(glyph)
+            .width(Length::Fixed(ACTION_BTN_SIZE))
+            .height(Length::Fixed(ACTION_BTN_SIZE))
+            .padding(Padding::ZERO)
+            .style(row_icon_button_style(palette, false))
+            .on_press(on_menu)
+            .into()
+    } else {
+        Space::new()
+            .width(Length::Fixed(ACTION_BTN_SIZE))
+            .height(Length::Fixed(ACTION_BTN_SIZE))
+            .into()
+    };
+
+    container(inner)
+        .width(Length::Fixed(ACTION_BTN_SIZE))
         .height(Length::Fill)
         .align_x(Horizontal::Center)
         .align_y(Vertical::Center)
@@ -1677,22 +1670,20 @@ where
         let is_hovered = cursor.is_over(bounds);
         let is_pressed = state.is_pressed && !self.unavailable && self.on_play.is_some();
 
-        let (bg, border_color) = row_surface_colors(
+        if let Some(bg) = row_surface_color(
             self.palette,
             self.is_current,
             self.is_selected,
             self.unavailable,
             is_hovered,
             is_pressed,
-        );
-
-        if bg.a > 0.0 || border_color.a > 0.0 {
+        ) {
             renderer.fill_quad(
                 Quad {
                     bounds,
                     border: Border {
-                        color: border_color,
-                        width: if border_color.a > 0.0 { 1.0 } else { 0.0 },
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
                         radius: ROW_RADIUS.into(),
                     },
                     shadow: Shadow::default(),
@@ -1758,94 +1749,35 @@ where
 }
 
 // ---------------------------------------------------------------------------
-// Palette-Aware Component Styles
+// Palette-Aware Component Styles (Strictly Borderless Surface Language)
 // ---------------------------------------------------------------------------
 
-fn row_surface_colors(
+fn row_surface_color(
     palette: Palette,
     is_current: bool,
     is_selected: bool,
     unavailable: bool,
     is_hovered: bool,
     is_pressed: bool,
-) -> (Color, Color) {
+) -> Option<Color> {
     if unavailable {
-        let bg = if is_selected {
-            palette.accent.scale_alpha(0.08)
+        return if is_selected {
+            Some(palette.ink.scale_alpha(0.08))
         } else if is_hovered {
-            palette
-                .ink
-                .scale_alpha(if palette.dark { 0.025 } else { 0.02 })
+            Some(palette.ink.scale_alpha(0.04))
         } else {
-            Color::TRANSPARENT
+            None
         };
-        let border = if is_selected {
-            palette.accent.scale_alpha(0.25)
-        } else {
-            Color::TRANSPARENT
-        };
-        return (bg, border);
     }
 
-    if is_pressed {
-        let bg = if is_selected || is_current {
-            palette
-                .accent
-                .scale_alpha(if palette.dark { 0.22 } else { 0.18 })
-        } else {
-            palette
-                .ink
-                .scale_alpha(if palette.dark { 0.11 } else { 0.09 })
-        };
-        let border = if is_selected {
-            palette.accent.scale_alpha(0.45)
-        } else {
-            Color::TRANSPARENT
-        };
-        return (bg, border);
-    }
-
-    if is_hovered {
-        if is_selected {
-            return (
-                palette
-                    .accent
-                    .scale_alpha(if palette.dark { 0.18 } else { 0.14 }),
-                palette.accent.scale_alpha(0.42),
-            );
-        }
-        if is_current {
-            return (
-                palette
-                    .accent
-                    .scale_alpha(if palette.dark { 0.13 } else { 0.10 }),
-                Color::TRANSPARENT,
-            );
-        }
-        return (
-            palette
-                .ink
-                .scale_alpha(if palette.dark { 0.065 } else { 0.05 }),
-            Color::TRANSPARENT,
-        );
-    }
-
-    if is_selected {
-        (
-            palette
-                .accent
-                .scale_alpha(if palette.dark { 0.14 } else { 0.11 }),
-            palette.accent.scale_alpha(0.35),
-        )
+    if is_selected || is_pressed {
+        Some(palette.ink.scale_alpha(0.15))
+    } else if is_hovered {
+        Some(palette.ink.scale_alpha(0.09))
     } else if is_current {
-        (
-            palette
-                .accent
-                .scale_alpha(if palette.dark { 0.075 } else { 0.06 }),
-            Color::TRANSPARENT,
-        )
+        Some(palette.ink.scale_alpha(0.07))
     } else {
-        (Color::TRANSPARENT, Color::TRANSPARENT)
+        None
     }
 }
 
@@ -1878,7 +1810,7 @@ fn inline_link_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> bu
             },
             button::Status::Disabled => button::Style {
                 background: None,
-                text_color: p.ink3.scale_alpha(0.50),
+                text_color: p.ink3.scale_alpha(0.45),
                 border,
                 ..button::Style::default()
             },
@@ -1890,9 +1822,6 @@ fn row_icon_button_style(
     p: Palette,
     active_accent: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hover_alpha = if p.dark { 0.11 } else { 0.08 };
-    let press_alpha = if p.dark { 0.18 } else { 0.14 };
-
     move |_theme, status| {
         let border = Border {
             color: Color::TRANSPARENT,
@@ -1903,38 +1832,26 @@ fn row_icon_button_style(
         if active_accent {
             match status {
                 button::Status::Active => button::Style {
-                    background: Some(Background::Color(p.accent.scale_alpha(if p.dark {
-                        0.14
-                    } else {
-                        0.12
-                    }))),
+                    background: None,
                     text_color: p.accent,
                     border,
                     ..button::Style::default()
                 },
                 button::Status::Hovered => button::Style {
-                    background: Some(Background::Color(p.accent.scale_alpha(if p.dark {
-                        0.24
-                    } else {
-                        0.20
-                    }))),
+                    background: Some(Background::Color(p.ink.scale_alpha(0.09))),
                     text_color: p.accent_hover,
                     border,
                     ..button::Style::default()
                 },
                 button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(p.accent.scale_alpha(if p.dark {
-                        0.30
-                    } else {
-                        0.25
-                    }))),
+                    background: Some(Background::Color(p.ink.scale_alpha(0.15))),
                     text_color: p.accent,
                     border,
                     ..button::Style::default()
                 },
                 button::Status::Disabled => button::Style {
                     background: None,
-                    text_color: p.accent.scale_alpha(0.40),
+                    text_color: p.accent.scale_alpha(0.32),
                     border,
                     ..button::Style::default()
                 },
@@ -1948,20 +1865,20 @@ fn row_icon_button_style(
                     ..button::Style::default()
                 },
                 button::Status::Hovered => button::Style {
-                    background: Some(Background::Color(p.ink.scale_alpha(hover_alpha))),
+                    background: Some(Background::Color(p.ink.scale_alpha(0.09))),
                     text_color: p.ink,
                     border,
                     ..button::Style::default()
                 },
                 button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(p.ink.scale_alpha(press_alpha))),
+                    background: Some(Background::Color(p.ink.scale_alpha(0.15))),
                     text_color: p.ink,
                     border,
                     ..button::Style::default()
                 },
                 button::Status::Disabled => button::Style {
                     background: None,
-                    text_color: p.ink3.scale_alpha(0.45),
+                    text_color: p.ink2.scale_alpha(0.32),
                     border,
                     ..button::Style::default()
                 },
@@ -1974,16 +1891,13 @@ fn header_sort_button_style(
     p: Palette,
     active: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hover_alpha = if p.dark { 0.08 } else { 0.06 };
-    let press_alpha = if p.dark { 0.14 } else { 0.10 };
-
     move |_theme, status| {
         let border = Border {
             color: Color::TRANSPARENT,
             width: 0.0,
-            radius: 6.0.into(),
+            radius: 0.0.into(),
         };
-        let rest_text = if active { p.accent } else { p.ink3 };
+        let rest_text = if active { p.ink } else { p.ink3 };
 
         match status {
             button::Status::Active => button::Style {
@@ -1992,21 +1906,15 @@ fn header_sort_button_style(
                 border,
                 ..button::Style::default()
             },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(hover_alpha))),
-                text_color: if active { p.accent_hover } else { p.ink },
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(press_alpha))),
-                text_color: if active { p.accent } else { p.ink },
+            button::Status::Hovered | button::Status::Pressed => button::Style {
+                background: None,
+                text_color: p.ink,
                 border,
                 ..button::Style::default()
             },
             button::Status::Disabled => button::Style {
                 background: None,
-                text_color: p.ink3.scale_alpha(0.50),
+                text_color: p.ink3.scale_alpha(0.45),
                 border,
                 ..button::Style::default()
             },
@@ -2193,5 +2101,38 @@ mod tests {
             TrackSort::next_state(TrackSort::Title, SortDir::Desc, TrackSort::Duration),
             (TrackSort::Duration, SortDir::Asc)
         );
+    }
+
+    #[test]
+    fn borderless_row_surface_tints_match_spec() {
+        let palette = Palette::default();
+
+        assert!((TRACK_ROW_HEIGHT - 56.0).abs() < f32::EPSILON);
+        assert!((TRACK_HEADER_HEIGHT - 36.0).abs() < f32::EPSILON);
+
+        // Resting row is completely transparent
+        assert!(row_surface_color(palette, false, false, false, false, false).is_none());
+
+        // Active current row at rest uses subtle 7% ink tint
+        let current =
+            row_surface_color(palette, true, false, false, false, false).expect("current row tint");
+        assert!((current.a - 0.07).abs() < 1e-4);
+
+        // Hovered row uses 9% ink tint
+        let hovered =
+            row_surface_color(palette, false, false, false, true, false).expect("hovered row tint");
+        assert!((hovered.a - 0.09).abs() < 1e-4);
+
+        // Selected or pressed row uses 15% ink tint
+        let selected = row_surface_color(palette, false, true, false, false, false)
+            .expect("selected row tint");
+        assert!((selected.a - 0.15).abs() < 1e-4);
+
+        let pressed =
+            row_surface_color(palette, false, false, false, true, true).expect("pressed row tint");
+        assert!((pressed.a - 0.15).abs() < 1e-4);
+
+        // Unavailable resting row stays transparent
+        assert!(row_surface_color(palette, false, false, true, false, false).is_none());
     }
 }

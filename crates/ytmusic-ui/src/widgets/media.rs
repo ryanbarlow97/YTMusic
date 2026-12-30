@@ -4,29 +4,14 @@ use iced::widget::{
     Column, Row, button, canvas, container, image, opaque, scrollable, space, text,
 };
 use iced::{
-    Alignment, Background, Border, Color, ContentFit, Element, Font, Length, Padding, Point,
-    Rectangle, Renderer, Size, Theme, alignment, border, font, mouse,
+    Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Point, Rectangle,
+    Renderer, Shadow, Size, Theme, Vector, alignment, border, mouse,
 };
 use ytmusic_core::Chip;
 
 use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::theme::{self, Palette};
-
-const BOLD_FONT: Font = Font {
-    weight: font::Weight::Bold,
-    ..Font::DEFAULT
-};
-
-const SEMIBOLD_FONT: Font = Font {
-    weight: font::Weight::Semibold,
-    ..Font::DEFAULT
-};
-
-const MEDIUM_FONT: Font = Font {
-    weight: font::Weight::Medium,
-    ..Font::DEFAULT
-};
 
 /// Floating notification pill displayed by [`toast_stack`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,7 +52,7 @@ impl Toast {
 }
 
 /// Renders square album, track, or artist artwork clipped cleanly to rounded or
-/// circular bounds, falling back to a music-note placeholder until cached.
+/// circular bounds, falling back to a subtle sleeve placeholder until cached.
 pub fn cover<'a, M: 'a>(
     url: Option<&str>,
     size: f32,
@@ -82,11 +67,11 @@ pub fn cover<'a, M: 'a>(
     } else {
         sanitize_radius(radius).min(side * 0.5)
     };
-    cover_box(url, side, side, corner_radius, images, palette)
+    cover_box(url, side, side, corner_radius, round, images, palette)
 }
 
 /// Renders rectangular (e.g. 16:9 video or banner) artwork clipped cleanly to
-/// rounded corners, falling back to a music-note placeholder until cached.
+/// rounded corners, falling back to a subtle sleeve placeholder until cached.
 pub fn cover_rect<'a, M: 'a>(
     url: Option<&str>,
     width: f32,
@@ -98,12 +83,12 @@ pub fn cover_rect<'a, M: 'a>(
     let w = sanitize_dim(width, 160.0);
     let h = sanitize_dim(height, 90.0);
     let corner_radius = sanitize_radius(radius).min(w.min(h) * 0.5);
-    cover_box(url, w, h, corner_radius, images, palette)
+    cover_box(url, w, h, corner_radius, false, images, palette)
 }
 
-/// Renders a bold headline whose font size scales smoothly from `max_size`
-/// (for short titles `<= 24` chars) down to `min_size` for long titles,
-/// using a tight `1.12` line height with deterministic sizing and zero layout jitter.
+/// Renders an ExtraBold display headline whose font size scales smoothly from
+/// `max_size` (for short titles `<= 24` chars) down to `min_size` for long titles,
+/// using a tight `1.04` line height with deterministic sizing and zero layout jitter.
 pub fn fit_title<'a, M: 'a>(
     title: &'a str,
     max_size: f32,
@@ -114,16 +99,16 @@ pub fn fit_title<'a, M: 'a>(
 
     text(title)
         .size(font_size)
-        .font(BOLD_FONT)
-        .line_height(1.12_f32)
+        .font(theme::FONT_EXTRABOLD)
+        .line_height(1.04_f32)
         .color(color)
         .shaping(text::Shaping::Auto)
         .wrapping(text::Wrapping::WordOrGlyph)
         .into()
 }
 
-/// Renders a horizontally scrollable strip of tactile filter pill chips without
-/// horizontal overflow.
+/// Renders a horizontally scrollable strip of borderless filter pill chips
+/// without horizontal overflow.
 pub fn chips_bar<'a, M: Clone + 'a>(
     chips: &'a [Chip],
     palette: Palette,
@@ -144,20 +129,21 @@ pub fn chips_bar<'a, M: Clone + 'a>(
         });
 
     for (idx, chip) in chips.iter().enumerate() {
-        let label = text(chip.text.as_str())
-            .size(13.0)
-            .font(if chip.selected {
-                SEMIBOLD_FONT
-            } else {
-                MEDIUM_FONT
-            })
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None);
+        let label = container(
+            text(chip.text.as_str())
+                .size(13.5)
+                .font(theme::FONT_SEMIBOLD)
+                .shaping(text::Shaping::Auto)
+                .wrapping(text::Wrapping::None),
+        )
+        .height(Length::Fill)
+        .align_y(alignment::Vertical::Center);
 
         let pill = button(label)
-            .padding([7.0_f32, 15.0_f32])
+            .height(Length::Fixed(34.0))
+            .padding([0.0_f32, 15.0_f32])
             .on_press(on_select(idx, chip))
-            .style(theme::pill_button_style(palette, chip.selected));
+            .style(chip_button_style(palette, chip.selected));
 
         strip = strip.push(pill);
     }
@@ -197,7 +183,7 @@ pub fn playing_bars<'a, M: 'a>(
     .into()
 }
 
-/// Renders a wrapping grid of subtle rounded card loading placeholders.
+/// Renders a wrapping grid of borderless rounded card loading placeholders.
 pub fn skeleton_cards<'a, M: 'a>(count: usize, palette: Palette) -> Element<'a, M> {
     if count == 0 {
         return space().into();
@@ -206,7 +192,7 @@ pub fn skeleton_cards<'a, M: 'a>(count: usize, palette: Palette) -> Element<'a, 
     const TITLE_WIDTHS: [f32; 4] = [116.0, 96.0, 128.0, 106.0];
     const SUBTITLE_WIDTHS: [f32; 4] = [78.0, 92.0, 66.0, 84.0];
 
-    let mut cards: Row<'a, M> = Row::with_capacity(count).spacing(16.0).width(Length::Fill);
+    let mut cards: Row<'a, M> = Row::with_capacity(count).spacing(4.0).width(Length::Fill);
 
     for i in 0..count {
         let title_w = TITLE_WIDTHS[i % TITLE_WIDTHS.len()];
@@ -214,45 +200,34 @@ pub fn skeleton_cards<'a, M: 'a>(count: usize, palette: Palette) -> Element<'a, 
 
         let card_body: Column<'a, M> = Column::new()
             .spacing(8.0)
-            .width(Length::Fixed(148.0))
+            .width(Length::Fixed(152.0))
             .push(skeleton_box(
-                Length::Fixed(148.0),
-                148.0,
+                Length::Fixed(152.0),
+                152.0,
                 10.0,
-                palette.raise,
+                palette.ink.scale_alpha(0.07),
             ))
             .push(skeleton_box(
                 Length::Fixed(title_w),
                 13.0,
                 6.0,
-                palette.raise,
+                palette.ink.scale_alpha(0.08),
             ))
             .push(skeleton_box(
                 Length::Fixed(sub_w),
                 10.0,
                 5.0,
-                palette.raise.scale_alpha(0.65),
+                palette.ink.scale_alpha(0.05),
             ));
 
-        let card = container(card_body)
-            .padding(10.0_f32)
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(palette.surface)),
-                border: Border {
-                    color: palette.border,
-                    width: 1.0,
-                    radius: border::radius(14.0),
-                },
-                ..container::Style::default()
-            });
-
+        let card = container(card_body).padding(12.0_f32);
         cards = cards.push(card);
     }
 
-    cards.wrap().vertical_spacing(16.0).into()
+    cards.wrap().vertical_spacing(12.0).into()
 }
 
-/// Renders a vertical stack of subtle rounded track-row loading placeholders.
+/// Renders a vertical stack of borderless track-row loading placeholders.
 pub fn skeleton_rows<'a, M: 'a>(count: usize, palette: Palette) -> Element<'a, M> {
     if count == 0 {
         return space().into();
@@ -262,7 +237,7 @@ pub fn skeleton_rows<'a, M: 'a>(count: usize, palette: Palette) -> Element<'a, M
     const SUBTITLE_PORTIONS: [u16; 4] = [38, 48, 32, 42];
 
     let mut rows: Column<'a, M> = Column::with_capacity(count)
-        .spacing(8.0)
+        .spacing(2.0)
         .width(Length::Fill);
 
     for i in 0..count {
@@ -275,7 +250,7 @@ pub fn skeleton_rows<'a, M: 'a>(count: usize, palette: Palette) -> Element<'a, M
                 Length::FillPortion(title_p),
                 13.0,
                 6.0,
-                palette.raise,
+                palette.ink.scale_alpha(0.08),
             ))
             .push(space().width(Length::FillPortion(100 - title_p)));
 
@@ -285,7 +260,7 @@ pub fn skeleton_rows<'a, M: 'a>(count: usize, palette: Palette) -> Element<'a, M
                 Length::FillPortion(sub_p),
                 10.0,
                 5.0,
-                palette.raise.scale_alpha(0.65),
+                palette.ink.scale_alpha(0.05),
             ))
             .push(space().width(Length::FillPortion(100 - sub_p)));
 
@@ -300,27 +275,23 @@ pub fn skeleton_rows<'a, M: 'a>(count: usize, palette: Palette) -> Element<'a, M
             .spacing(12.0)
             .align_y(Alignment::Center)
             .width(Length::Fill)
-            .push(skeleton_box(Length::Fixed(44.0), 44.0, 8.0, palette.raise))
+            .push(skeleton_box(
+                Length::Fixed(44.0),
+                44.0,
+                7.0,
+                palette.ink.scale_alpha(0.07),
+            ))
             .push(container(text_lines).width(Length::Fill))
             .push(skeleton_box(
                 Length::Fixed(36.0),
                 10.0,
                 5.0,
-                palette.raise.scale_alpha(0.55),
+                palette.ink.scale_alpha(0.05),
             ));
 
         let row_card = container(row_content)
             .width(Length::Fill)
-            .padding([10.0_f32, 12.0_f32])
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(palette.surface)),
-                border: Border {
-                    color: palette.border,
-                    width: 1.0,
-                    radius: border::radius(10.0),
-                },
-                ..container::Style::default()
-            });
+            .padding([6.0_f32, 12.0_f32]);
 
         rows = rows.push(row_card);
     }
@@ -328,7 +299,7 @@ pub fn skeleton_rows<'a, M: 'a>(count: usize, palette: Palette) -> Element<'a, M
     rows.into()
 }
 
-/// Renders floating glass toast pills stacked neatly at bottom-right above the dock.
+/// Renders crisp inverted floating toast pills stacked above the dock.
 ///
 /// Outside the toast pills, pointer events pass straight through to underlying content;
 /// clicks on a toast surface itself are captured so they never trigger widgets beneath it.
@@ -344,84 +315,80 @@ pub fn toast_stack<'a, M: Clone + 'a>(
 
     let mut stack_col: Column<'a, M> = Column::with_capacity(toasts.len())
         .spacing(8.0)
-        .width(Length::Fill)
-        .max_width(380.0)
-        .align_x(alignment::Horizontal::Right);
+        .align_x(alignment::Horizontal::Center);
+
+    let error_icon_color = if palette.dark {
+        theme::oklch_to_color(0.48, 0.20, 24.0, 1.0)
+    } else {
+        theme::oklch_to_color(0.70, 0.20, 24.0, 1.0)
+    };
 
     for toast in toasts {
-        let icon = if toast.is_error {
-            icons::alert(16.0, palette.danger)
-        } else {
-            icons::info(16.0, palette.accent)
-        };
-
         let msg = text(toast.message.as_str())
-            .size(13.0)
-            .line_height(1.3_f32)
-            .color(palette.ink)
-            .width(Length::Fill)
+            .size(14.0)
+            .font(theme::FONT_MEDIUM)
+            .line_height(1.35_f32)
+            .color(palette.well)
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::WordOrGlyph);
 
-        let mut content_row = Row::new()
-            .spacing(10.0)
-            .align_y(Alignment::Center)
-            .width(Length::Fill)
-            .push(icon)
-            .push(msg);
+        let mut content_row = Row::new().spacing(12.0).align_y(Alignment::Center);
+
+        if toast.is_error {
+            content_row = content_row.push(icons::alert(15.0, error_icon_color));
+        }
+
+        content_row = content_row.push(msg);
 
         if let Some(action_label) = toast.action_label.as_deref().filter(|s| !s.is_empty()) {
             let action_btn = button(
                 text(action_label)
-                    .size(12.0)
-                    .font(SEMIBOLD_FONT)
+                    .size(13.5)
+                    .font(theme::FONT_BOLD)
                     .shaping(text::Shaping::Auto)
                     .wrapping(text::Wrapping::None),
             )
-            .padding([5.0_f32, 11.0_f32])
+            .padding([4.0_f32, 10.0_f32])
             .on_press(on_action(toast.id))
-            .style(theme::pill_button_style(palette, false));
+            .style(toast_action_button_style(palette));
 
             content_row = content_row.push(action_btn);
         }
 
-        let dismiss_btn = button(icons::close(14.0, palette.ink2))
-            .padding(6.0_f32)
-            .on_press(on_dismiss(toast.id))
-            .style(theme::ghost_button_style(palette));
+        let dismiss_btn = button(
+            container(icons::close(13.0, palette.well.scale_alpha(0.70)))
+                .center_x(Length::Fixed(24.0))
+                .center_y(Length::Fixed(24.0)),
+        )
+        .padding(0.0_f32)
+        .on_press(on_dismiss(toast.id))
+        .style(toast_dismiss_button_style(palette));
 
         content_row = content_row.push(dismiss_btn);
 
-        let is_error = toast.is_error;
-        let card = container(content_row)
-            .width(Length::Fill)
+        let pill = container(content_row)
+            .max_width(540.0)
             .padding(Padding {
                 top: 10.0,
-                right: 10.0,
+                right: 12.0,
                 bottom: 10.0,
-                left: 14.0,
+                left: 16.0,
             })
-            .style(move |_theme: &Theme| {
-                let mut style = theme::glass_card_style(palette, 14.0);
-                if is_error {
-                    style.border.color = palette.danger.scale_alpha(0.55);
-                }
-                style
-            });
+            .style(move |_theme: &Theme| toast_card_style(palette));
 
-        stack_col = stack_col.push(opaque(card));
+        stack_col = stack_col.push(opaque(pill));
     }
 
     container(stack_col)
         .width(Length::Fill)
         .height(Length::Fill)
-        .align_x(alignment::Horizontal::Right)
+        .align_x(alignment::Horizontal::Center)
         .align_y(alignment::Vertical::Bottom)
         .padding(Padding {
             top: 16.0,
-            right: 20.0,
-            bottom: 96.0,
-            left: 20.0,
+            right: 24.0,
+            bottom: 108.0,
+            left: 24.0,
         })
         .into()
 }
@@ -439,18 +406,18 @@ pub fn empty_state<'a, M: 'a>(
         .center_x(Length::Fixed(64.0))
         .center_y(Length::Fixed(64.0))
         .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(palette.raise)),
+            background: Some(Background::Color(palette.ink.scale_alpha(0.07))),
             border: Border {
-                color: palette.border,
-                width: 1.0,
+                color: Color::TRANSPARENT,
+                width: 0.0,
                 radius: border::radius(32.0),
             },
             ..container::Style::default()
         });
 
     let title_el = text(title)
-        .size(18.0)
-        .font(BOLD_FONT)
+        .size(20.0)
+        .font(theme::FONT_BOLD)
         .line_height(1.2_f32)
         .color(palette.ink)
         .align_x(alignment::Horizontal::Center)
@@ -466,7 +433,7 @@ pub fn empty_state<'a, M: 'a>(
 
     if !subtitle.is_empty() {
         let subtitle_el = text(subtitle)
-            .size(13.5)
+            .size(14.0)
             .line_height(1.45_f32)
             .color(palette.ink2)
             .align_x(alignment::Horizontal::Center)
@@ -521,6 +488,7 @@ fn cover_box<'a, M: 'a>(
     width: f32,
     height: f32,
     corner_radius: f32,
+    round: bool,
     images: &'a ImageCache,
     palette: Palette,
 ) -> Element<'a, M> {
@@ -540,7 +508,7 @@ fn cover_box<'a, M: 'a>(
             .height(Length::Fixed(height))
             .clip(true)
             .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(palette.raise)),
+                background: None,
                 border: Border {
                     color: Color::TRANSPARENT,
                     width: 0.0,
@@ -550,22 +518,186 @@ fn cover_box<'a, M: 'a>(
             })
             .into()
     } else {
-        let icon_size = (width.min(height) * 0.36).max(8.0);
+        let min_side = width.min(height);
+        let raw_icon = (min_side * 0.32)
+            .clamp(12.0, 40.0)
+            .min((min_side * 0.65).max(8.0));
+        let icon_size = ((raw_icon * 0.5).round() * 2.0).max(8.0);
+        let placeholder = if round {
+            icons::user(icon_size, palette.ink3)
+        } else {
+            icons::music(icon_size, palette.ink3)
+        };
 
-        container(icons::music(icon_size, palette.ink3))
+        container(placeholder)
             .center_x(Length::Fixed(width))
             .center_y(Length::Fixed(height))
             .clip(true)
             .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(palette.raise)),
+                background: Some(Background::Color(palette.ink.scale_alpha(0.06))),
                 border: Border {
-                    color: palette.border,
-                    width: 1.0,
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
                     radius: border::radius(corner_radius),
                 },
                 ..container::Style::default()
             })
             .into()
+    }
+}
+
+fn chip_button_style(
+    p: Palette,
+    selected: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: border::radius(17.0),
+        };
+
+        if selected {
+            match status {
+                button::Status::Active | button::Status::Hovered => button::Style {
+                    background: Some(Background::Color(p.ink)),
+                    text_color: p.well,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Pressed => button::Style {
+                    background: Some(Background::Color(p.ink.scale_alpha(0.90))),
+                    text_color: p.well,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Disabled => button::Style {
+                    background: Some(Background::Color(p.ink.scale_alpha(0.45))),
+                    text_color: p.well.scale_alpha(0.65),
+                    border,
+                    ..button::Style::default()
+                },
+            }
+        } else {
+            match status {
+                button::Status::Active => button::Style {
+                    background: Some(Background::Color(p.ink.scale_alpha(0.10))),
+                    text_color: p.ink,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Hovered => button::Style {
+                    background: Some(Background::Color(p.ink.scale_alpha(0.18))),
+                    text_color: p.ink,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Pressed => button::Style {
+                    background: Some(Background::Color(p.ink.scale_alpha(0.24))),
+                    text_color: p.ink,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Disabled => button::Style {
+                    background: Some(Background::Color(p.ink.scale_alpha(0.05))),
+                    text_color: p.ink3,
+                    border,
+                    ..button::Style::default()
+                },
+            }
+        }
+    }
+}
+
+fn toast_card_style(p: Palette) -> container::Style {
+    container::Style {
+        text_color: Some(p.well),
+        background: Some(Background::Color(p.ink)),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: border::radius(14.0),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.34 } else { 0.22 }),
+            offset: Vector::new(0.0, 8.0),
+            blur_radius: 30.0,
+        },
+        ..container::Style::default()
+    }
+}
+
+fn toast_action_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: border::radius(7.0),
+        };
+
+        match status {
+            button::Status::Active => button::Style {
+                background: None,
+                text_color: p.well,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Hovered => button::Style {
+                background: Some(Background::Color(p.well.scale_alpha(0.12))),
+                text_color: p.well.scale_alpha(0.84),
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Pressed => button::Style {
+                background: Some(Background::Color(p.well.scale_alpha(0.20))),
+                text_color: p.well,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Disabled => button::Style {
+                background: None,
+                text_color: p.well.scale_alpha(0.45),
+                border,
+                ..button::Style::default()
+            },
+        }
+    }
+}
+
+fn toast_dismiss_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: border::radius(12.0),
+        };
+
+        match status {
+            button::Status::Active => button::Style {
+                background: None,
+                text_color: p.well.scale_alpha(0.70),
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Hovered => button::Style {
+                background: Some(Background::Color(p.well.scale_alpha(0.12))),
+                text_color: p.well,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Pressed => button::Style {
+                background: Some(Background::Color(p.well.scale_alpha(0.20))),
+                text_color: p.well,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Disabled => button::Style {
+                background: None,
+                text_color: p.well.scale_alpha(0.35),
+                border,
+                ..button::Style::default()
+            },
+        }
     }
 }
 
@@ -830,6 +962,43 @@ mod tests {
                 Some(action),
                 palette,
             );
+        }
+    }
+
+    #[test]
+    fn chips_and_toasts_use_borderless_inverted_surfaces() {
+        for dark in [true, false] {
+            let palette = Palette::build(theme::Seed::DEFAULT, dark);
+            let iced_theme = palette.iced_theme();
+
+            let selected_chip = chip_button_style(palette, true);
+            let active_sel = selected_chip(&iced_theme, button::Status::Active);
+            let hovered_sel = selected_chip(&iced_theme, button::Status::Hovered);
+            assert_eq!(active_sel.border.width, 0.0);
+            assert_eq!(active_sel.border.radius.top_left, 17.0);
+            assert_eq!(active_sel.background, Some(Background::Color(palette.ink)));
+            assert_eq!(active_sel.text_color, palette.well);
+            assert_eq!(hovered_sel.background, Some(Background::Color(palette.ink)));
+
+            let unselected_chip = chip_button_style(palette, false);
+            let active_unsel = unselected_chip(&iced_theme, button::Status::Active);
+            let hovered_unsel = unselected_chip(&iced_theme, button::Status::Hovered);
+            assert_eq!(active_unsel.border.width, 0.0);
+            assert_eq!(
+                active_unsel.background,
+                Some(Background::Color(palette.ink.scale_alpha(0.10)))
+            );
+            assert_eq!(
+                hovered_unsel.background,
+                Some(Background::Color(palette.ink.scale_alpha(0.18)))
+            );
+            assert_eq!(active_unsel.text_color, palette.ink);
+
+            let toast = toast_card_style(palette);
+            assert_eq!(toast.border.width, 0.0);
+            assert_eq!(toast.border.radius.top_left, 14.0);
+            assert_eq!(toast.background, Some(Background::Color(palette.ink)));
+            assert_eq!(toast.text_color, Some(palette.well));
         }
     }
 }

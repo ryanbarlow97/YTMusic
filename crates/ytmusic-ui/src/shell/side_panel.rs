@@ -1,13 +1,16 @@
-//! Right-hand contextual side panel (`Playing`, `Queue`, `Lyrics`, `Related`)
+//! Right-hand contextual side panel (`Playing`, `Up next`, `Lyrics`, `Related`)
 //! and shared synced lyrics renderer for `ytmusic-ui`.
+//!
+//! Renders transparently inside the outer rounded glass pane supplied by the
+//! main shell, using pure typographic tabs, borderless controls, generous
+//! floating-dock scroll clearance, and color-only synced lyric transitions.
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, button, column, container, image, row, rule, scrollable, space, text,
+    Column, Row, button, column, container, hover, image, row, rule, scrollable, space, text,
 };
 use iced::{
-    Background, Border, Color, ContentFit, Element, Font, Length, Padding, Shadow, Theme, Vector,
-    border, font,
+    Background, Border, Color, ContentFit, Element, Length, Padding, Shadow, Theme, Vector, border,
 };
 use ytmusic_audio::VideoFrame;
 use ytmusic_core::{
@@ -18,9 +21,8 @@ use ytmusic_core::{
 use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
-use crate::theme::{self, Palette};
+use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::widgets::cards::{self, CardActions};
-use crate::widgets::controls::icon_button;
 use crate::widgets::media::{cover, empty_state, fit_title, playing_bars, skeleton_rows};
 
 /// Stable scrollable widget ID for the side-panel Lyrics viewport so smooth
@@ -30,44 +32,28 @@ pub const LYRICS_SCROLLABLE_ID: &str = "ytmusic-side-lyrics-scroll";
 const PANEL_MIN_WIDTH: f32 = 290.0;
 const PANEL_MAX_WIDTH: f32 = 440.0;
 const PANEL_DEFAULT_WIDTH: f32 = 344.0;
-const COVER_MAX_SIZE: f32 = 280.0;
+const PANEL_HEADER_HEIGHT: f32 = 56.0;
+const DOCK_SCROLL_CLEARANCE: f32 = 112.0;
+const DOCK_TOOLBAR_CLEARANCE: f32 = 104.0;
+const QUEUE_ROW_HEIGHT: f32 = 60.0;
 const RELATED_CARD_WIDTH: f32 = 136.0;
-
-const FONT_MEDIUM: Font = Font {
-    weight: font::Weight::Medium,
-    ..Font::DEFAULT
-};
-
-const FONT_SEMIBOLD: Font = Font {
-    weight: font::Weight::Semibold,
-    ..Font::DEFAULT
-};
-
-const FONT_BOLD: Font = Font {
-    weight: font::Weight::Bold,
-    ..Font::DEFAULT
-};
-
-const FONT_MONO_MEDIUM: Font = Font {
-    weight: font::Weight::Medium,
-    ..Font::DEFAULT
-};
+const UP_NEXT_PREVIEW_LIMIT: usize = 3;
 
 // ---------------------------------------------------------------------------
 // Public Entry Points
 // ---------------------------------------------------------------------------
 
-/// Renders the right-hand contextual side panel (`Playing`, `Queue`, `Lyrics`,
-/// `Related`) with a crisp zero-jump segmented tab bar and close control.
+/// Renders the right-hand contextual side panel (`Playing`, `Up next`,
+/// `Lyrics`, `Related`) transparently inside the shell's rounded glass pane,
+/// with pure typographic tabs and a borderless close control.
 pub fn side_panel<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     let palette = state.palette;
     let panel_width = clamp_panel_width(state.config.appearance.panel_width);
-    let inner_width = (panel_width - 1.0).max(PANEL_MIN_WIDTH - 1.0);
 
-    let header = panel_header(state.config.appearance.panel_tab, palette);
+    let header = panel_header(state.config.appearance.panel_tab, panel_width, palette);
 
     let body: Element<'a, UiMessage> = match state.config.appearance.panel_tab {
-        PanelTab::Playing => playing_tab(state, palette, inner_width),
+        PanelTab::Playing => playing_tab(state, palette, panel_width),
         PanelTab::Queue => queue_tab(state, palette),
         PanelTab::Lyrics => lyrics_tab(state, palette),
         PanelTab::Related => related_tab(state, palette),
@@ -75,42 +61,35 @@ pub fn side_panel<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
 
     let content_col = column![
         header,
-        horizontal_divider(palette),
         container(body).width(Length::Fill).height(Length::Fill),
     ]
     .width(Length::Fill)
     .height(Length::Fill)
     .spacing(0.0);
 
-    let panel_surface = container(content_col)
-        .width(Length::Fill)
+    container(content_col)
+        .width(Length::Fixed(panel_width))
         .height(Length::Fill)
         .style(move |_theme: &Theme| container::Style {
             text_color: Some(palette.ink),
-            background: Some(Background::Color(palette.glass)),
+            background: None,
+            border: Border::default(),
             ..container::Style::default()
-        });
-
-    let shell = row![vertical_divider(palette), panel_surface]
-        .width(Length::Fixed(panel_width))
-        .height(Length::Fill)
-        .spacing(0.0);
-
-    container(shell)
-        .width(Length::Fixed(panel_width))
-        .height(Length::Fill)
+        })
         .into()
 }
 
 /// Shared synced & plain lyrics viewport reused by both the Side Panel
-/// (`large = false`, 16px bold) and Fullscreen Stage (`large = true`, 26px bold).
+/// (`large = false`, 18px Bold) and Fullscreen Stage (`large = true`, 28px
+/// ExtraBold, 1.32 line height).
 ///
 /// All styling derives strictly from the passed `palette` so callers such as
 /// Stage can supply `Palette::forced_dark(...)`.
 ///
 /// Active-line transitions change **only** text color (`palette.ink` vs
-/// `palette.ink3`) while keeping font size, weight, line height, and padding
-/// completely invariant — guaranteeing zero layout jitter or scale bounce.
+/// `palette.ink.scale_alpha(0.38)`) while keeping font size, weight, line
+/// height, and padding completely invariant — guaranteeing zero layout jitter
+/// or scale bounce.
 pub fn lyrics_lines_view<'a>(
     state: &'a UiState,
     palette: Palette,
@@ -170,20 +149,20 @@ pub fn lyrics_lines_view<'a>(
         None
     };
 
-    let pad_x = if large { 24.0 } else { 14.0 };
+    let pad_x = if large { 24.0 } else { 18.0 };
     let mut root = Column::new()
         .width(Length::Fill)
         .height(Length::Fill)
         .spacing(0.0);
 
-    // Non-scrolled contextual banners pinned above the lyrics viewport.
+    // Non-scrolled contextual banners pinned cleanly above the lyrics viewport.
     let mut top_banners = Column::new()
         .width(Length::Fill)
         .spacing(8.0)
         .padding(Padding {
-            top: 10.0,
+            top: 4.0,
             right: pad_x,
-            bottom: 6.0,
+            bottom: 8.0,
             left: pad_x,
         });
     let mut has_banner = false;
@@ -238,91 +217,78 @@ pub fn lyrics_lines_view<'a>(
 }
 
 // ---------------------------------------------------------------------------
-// Header: Segmented Pill Tabs + Close Control
+// Header: Pure Typographic Tabs + Borderless Close Control
 // ---------------------------------------------------------------------------
 
-fn panel_header<'a>(active_tab: PanelTab, palette: Palette) -> Element<'a, UiMessage> {
+fn panel_header<'a>(
+    active_tab: PanelTab,
+    panel_width: f32,
+    palette: Palette,
+) -> Element<'a, UiMessage> {
     let tabs = [
         (PanelTab::Playing, "Playing"),
-        (PanelTab::Queue, "Queue"),
+        (PanelTab::Queue, "Up next"),
         (PanelTab::Lyrics, "Lyrics"),
         (PanelTab::Related, "Related"),
     ];
 
-    let mut seg_row = Row::with_capacity(tabs.len())
-        .spacing(2.0)
-        .align_y(Vertical::Center)
-        .width(Length::Fill);
+    let tab_spacing = if panel_width >= 330.0 { 16.0 } else { 10.0 };
+    let pad_left = if panel_width >= 330.0 { 18.0 } else { 14.0 };
+
+    let mut tabs_row = Row::with_capacity(tabs.len())
+        .spacing(tab_spacing)
+        .align_y(Vertical::Center);
 
     for (tab, label) in tabs {
         let is_active = tab == active_tab;
-        let tab_text = text(label)
-            .size(11.5)
+        let tab_label = text(label)
+            .size(15.0)
             .font(FONT_SEMIBOLD)
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::None);
 
-        let tab_btn = button(
-            container(tab_text)
-                .width(Length::Fill)
-                .align_x(Horizontal::Center)
-                .align_y(Vertical::Center)
-                .clip(true),
-        )
-        .width(Length::Fill)
-        .padding([6.0, 2.0])
-        .style(segmented_tab_style(palette, is_active))
-        .on_press(UiMessage::SelectPanelTab(tab));
+        let tab_btn = button(tab_label)
+            .padding([6.0, 0.0])
+            .style(typographic_tab_style(palette, is_active))
+            .on_press(UiMessage::SelectPanelTab(tab));
 
-        seg_row = seg_row.push(tab_btn);
+        tabs_row = tabs_row.push(tab_btn);
     }
 
-    let segmented_capsule =
-        container(seg_row)
-            .width(Length::Fill)
-            .padding(3.0)
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(palette.raise)),
-                border: Border {
-                    color: palette.border,
-                    width: 1.0,
-                    radius: 999.0.into(),
-                },
-                ..container::Style::default()
-            });
-
-    let close_btn = icon_button(
-        icons::close(15.0, palette.ink2).into(),
-        28.0,
+    let close_btn = borderless_icon_button(
+        icons::close(16.0, palette.ink2).into(),
+        36.0,
         false,
         palette,
         Some(UiMessage::ToggleSidePanel),
     );
 
     container(
-        row![segmented_capsule, close_btn]
-            .spacing(6.0)
+        row![tabs_row, space::horizontal(), close_btn]
+            .spacing(8.0)
             .align_y(Vertical::Center)
             .width(Length::Fill),
     )
     .width(Length::Fill)
+    .height(Length::Fixed(PANEL_HEADER_HEIGHT))
+    .align_y(Vertical::Center)
     .padding(Padding {
-        top: 10.0,
+        top: 0.0,
         right: 10.0,
-        bottom: 10.0,
-        left: 10.0,
+        bottom: 0.0,
+        left: pad_left,
     })
     .into()
 }
 
 // ---------------------------------------------------------------------------
-// Tab 1: Playing
+// Tab 1: Playing (Open, Borderless Sleeve + Metadata + Actions + Up Next)
 // ---------------------------------------------------------------------------
 
 fn playing_tab<'a>(
     state: &'a UiState,
     palette: Palette,
-    inner_width: f32,
+    panel_width: f32,
 ) -> Element<'a, UiMessage> {
     let Some(track) = state.player.track.as_ref() else {
         return empty_state(
@@ -335,9 +301,9 @@ fn playing_tab<'a>(
     };
 
     const PAD_X: f32 = 16.0;
-    let content_w = (inner_width - PAD_X * 2.0).max(200.0);
+    let content_w = (panel_width - PAD_X * 2.0).max(200.0);
 
-    // 1. Live RGBA inline video (16:9) or crisp large square cover art (up to 280px).
+    // 1. Full-width square cover art (12px radius, soft sleeve shadow) or 16:9 live video.
     let media_stage: Element<'a, UiMessage> = if state.show_inline_video
         && let Some(frame) = state
             .video_frame
@@ -361,8 +327,8 @@ fn playing_tab<'a>(
             .style(move |_theme: &Theme| container::Style {
                 background: Some(Background::Color(Color::BLACK)),
                 border: Border {
-                    color: palette.border,
-                    width: 1.0,
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
                     radius: border::radius(12.0),
                 },
                 shadow: artwork_shadow(palette),
@@ -370,7 +336,7 @@ fn playing_tab<'a>(
             })
             .into()
     } else {
-        let art_size = COVER_MAX_SIZE.min(content_w);
+        let art_size = content_w;
         let cover_url = track_cover_url(track, &state.images, 544);
         let art = cover(cover_url, art_size, 12.0, false, &state.images, palette);
 
@@ -379,8 +345,8 @@ fn playing_tab<'a>(
             .height(Length::Fixed(art_size))
             .style(move |_theme: &Theme| container::Style {
                 border: Border {
-                    color: palette.border,
-                    width: 1.0,
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
                     radius: border::radius(12.0),
                 },
                 shadow: artwork_shadow(palette),
@@ -393,90 +359,11 @@ fn playing_tab<'a>(
         .width(Length::Fill)
         .align_x(Horizontal::Center);
 
-    // 2. Compact "Video" / "Artwork" toggle pill + subtle stream info pill.
-    let has_video_toggle = state.player.stream_video_quality.is_some()
-        || state.video_frame.is_some()
-        || track.video_type == VideoType::MusicVideo
-        || state.show_inline_video;
-
-    let stream_info = stream_info_label(state, track);
-
-    let mut body = Column::new()
-        .width(Length::Fill)
-        .spacing(14.0)
-        .padding(Padding {
-            top: 16.0,
-            right: PAD_X,
-            bottom: 20.0,
-            left: PAD_X,
-        })
-        .push(media_centered);
-
-    if has_video_toggle || stream_info.is_some() {
-        let mut pills = Row::new()
-            .spacing(8.0)
-            .align_y(Vertical::Center)
-            .width(Length::Fill);
-
-        if has_video_toggle {
-            let showing_video = state.show_inline_video;
-            let (toggle_icon, toggle_label): (Element<'a, UiMessage>, &'static str) =
-                if showing_video {
-                    (icons::disc(12.0, palette.on_accent).into(), "Artwork")
-                } else {
-                    (icons::video(12.0, palette.ink).into(), "Video")
-                };
-
-            let toggle_btn = button(
-                row![
-                    toggle_icon,
-                    text(toggle_label)
-                        .size(11.5)
-                        .font(FONT_SEMIBOLD)
-                        .shaping(text::Shaping::Auto)
-                        .wrapping(text::Wrapping::None),
-                ]
-                .spacing(5.0)
-                .align_y(Vertical::Center),
-            )
-            .padding([4.0, 10.0])
-            .style(theme::pill_button_style(palette, showing_video))
-            .on_press(UiMessage::ToggleInlineVideo);
-
-            pills = pills.push(toggle_btn);
-        }
-
-        if let Some(info_label) = stream_info {
-            let info_badge = container(
-                text(info_label)
-                    .size(11.0)
-                    .font(FONT_MEDIUM)
-                    .color(palette.ink2)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            )
-            .padding([4.0, 9.0])
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(palette.raise)),
-                border: Border {
-                    color: palette.border,
-                    width: 1.0,
-                    radius: 999.0.into(),
-                },
-                ..container::Style::default()
-            });
-
-            pills = pills.push(info_badge);
-        }
-
-        body = body.push(pills.wrap().vertical_spacing(6.0));
-    }
-
-    // 3. Track title (20px..16px), clickable artist links, clickable album link.
+    // 2. Bold 20px title + 14px ink2 artist & album links + muted stream quality caption.
     let mut meta_col = Column::new()
         .width(Length::Fill)
-        .spacing(5.0)
-        .push(fit_title(&track.title, 20.0, 16.0, palette.ink));
+        .spacing(4.0)
+        .push(fit_title(&track.title, 20.0, 17.0, palette.ink));
 
     if let Some(artists_el) = clickable_artists_row(track, palette) {
         meta_col = meta_col.push(artists_el);
@@ -486,14 +373,50 @@ fn playing_tab<'a>(
         meta_col = meta_col.push(album_el);
     }
 
-    body = body.push(meta_col);
+    if let Some(info_label) = stream_info_label(state, track) {
+        meta_col = meta_col.push(
+            container(
+                text(info_label)
+                    .size(12.0)
+                    .font(FONT_MEDIUM)
+                    .color(palette.ink3)
+                    .shaping(text::Shaping::Auto)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            )
+            .padding(Padding {
+                top: 2.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            }),
+        );
+    }
 
-    // 4. Quick action row: Like, Add to playlist, Download/Downloaded badge, Fullscreen Stage.
-    body = body.push(playing_quick_actions(state, track, palette));
+    // 3. Clean open horizontal row of borderless action icons (no outer box).
+    let has_video_toggle = state.player.stream_video_quality.is_some()
+        || state.video_frame.is_some()
+        || track.video_type == VideoType::MusicVideo
+        || state.show_inline_video;
 
-    // 5. Subtle "Up next" preview card when another track follows in the queue.
-    if let Some(next_item) = next_upcoming_queue_item(state) {
-        body = body.push(up_next_preview_card(next_item, &state.images, palette));
+    let actions_row = playing_quick_actions(state, track, has_video_toggle, palette);
+
+    let mut body = Column::new()
+        .width(Length::Fill)
+        .spacing(14.0)
+        .padding(Padding {
+            top: 4.0,
+            right: PAD_X,
+            bottom: DOCK_SCROLL_CLEARANCE,
+            left: PAD_X,
+        })
+        .push(media_centered)
+        .push(meta_col)
+        .push(actions_row);
+
+    // 4. Open "Up next" preview section separated only by a subtle 1px ink @ 0.08 hairline.
+    let upcoming = upcoming_queue_items(state, UP_NEXT_PREVIEW_LIMIT);
+    if !upcoming.is_empty() {
+        body = body.push(up_next_preview_section(&upcoming, &state.images, palette));
     }
 
     scrollable(body)
@@ -520,7 +443,7 @@ fn clickable_artists_row<'a>(track: &'a Track, palette: Palette) -> Option<Eleme
             if idx > 0 {
                 links = links.push(
                     text(", ")
-                        .size(13.5)
+                        .size(14.0)
                         .font(FONT_MEDIUM)
                         .color(palette.ink3)
                         .shaping(text::Shaping::Auto),
@@ -531,7 +454,7 @@ fn clickable_artists_row<'a>(track: &'a Track, palette: Palette) -> Option<Eleme
                 links = links.push(
                     button(
                         text(artist.text.as_str())
-                            .size(13.5)
+                            .size(14.0)
                             .font(FONT_MEDIUM)
                             .shaping(text::Shaping::Auto),
                     )
@@ -542,7 +465,7 @@ fn clickable_artists_row<'a>(track: &'a Track, palette: Palette) -> Option<Eleme
             } else {
                 links = links.push(
                     text(artist.text.as_str())
-                        .size(13.5)
+                        .size(14.0)
                         .font(FONT_MEDIUM)
                         .color(palette.ink2)
                         .shaping(text::Shaping::Auto),
@@ -566,7 +489,7 @@ fn clickable_artists_row<'a>(track: &'a Track, palette: Palette) -> Option<Eleme
         Some(
             button(
                 text(author)
-                    .size(13.5)
+                    .size(14.0)
                     .font(FONT_MEDIUM)
                     .shaping(text::Shaping::Auto),
             )
@@ -578,7 +501,7 @@ fn clickable_artists_row<'a>(track: &'a Track, palette: Palette) -> Option<Eleme
     } else {
         Some(
             text(author)
-                .size(13.5)
+                .size(14.0)
                 .font(FONT_MEDIUM)
                 .color(palette.ink2)
                 .shaping(text::Shaping::Auto)
@@ -597,25 +520,25 @@ fn clickable_album_row<'a>(track: &'a Track, palette: Palette) -> Option<Element
     let album_el: Element<'a, UiMessage> = if let Some(target) = album.browse.as_ref() {
         button(
             text(label)
-                .size(12.5)
+                .size(14.0)
                 .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::WordOrGlyph),
         )
         .padding([1.0, 0.0])
-        .style(inline_link_button_style(palette, palette.ink3))
+        .style(inline_link_button_style(palette, palette.ink2))
         .on_press(UiMessage::OpenBrowse(target.clone()))
         .into()
     } else {
         text(label)
-            .size(12.5)
-            .color(palette.ink3)
+            .size(14.0)
+            .color(palette.ink2)
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::WordOrGlyph)
             .into()
     };
 
     Some(
-        row![icons::disc(12.5, palette.ink3), album_el]
+        row![icons::disc(13.0, palette.ink3), album_el]
             .spacing(6.0)
             .align_y(Vertical::Center)
             .width(Length::Fill)
@@ -626,14 +549,15 @@ fn clickable_album_row<'a>(track: &'a Track, palette: Palette) -> Option<Element
 fn playing_quick_actions<'a>(
     state: &'a UiState,
     track: &'a Track,
+    has_video_toggle: bool,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
     let like_status = state.effective_like(&track.id, track.like_status);
     let is_liked = like_status == LikeStatus::Like;
 
-    let like_btn = icon_button(
-        icons::thumbs_up(
-            16.0,
+    let heart_btn = borderless_icon_button(
+        icons::heart(
+            18.0,
             if is_liked {
                 palette.accent
             } else {
@@ -647,8 +571,8 @@ fn playing_quick_actions<'a>(
         Some(UiMessage::ToggleLikeCurrent),
     );
 
-    let add_playlist_btn = icon_button(
-        icons::list_plus(16.0, palette.ink2).into(),
+    let add_playlist_btn = borderless_icon_button(
+        icons::list_plus(18.0, palette.ink2).into(),
         36.0,
         false,
         palette,
@@ -658,46 +582,69 @@ fn playing_quick_actions<'a>(
         }),
     );
 
+    let video_toggle_btn: Option<Element<'a, UiMessage>> = has_video_toggle.then(|| {
+        let showing_video = state.show_inline_video;
+        borderless_icon_button(
+            icons::video(
+                18.0,
+                if showing_video {
+                    palette.accent
+                } else {
+                    palette.ink2
+                },
+            )
+            .into(),
+            36.0,
+            showing_video,
+            palette,
+            Some(UiMessage::ToggleInlineVideo),
+        )
+    });
+
     let download_control: Option<Element<'a, UiMessage>> = if state.is_track_downloaded(&track.id) {
-        let badge = button(
+        let pill = button(
             row![
                 icons::check_circle(13.5, palette.success),
                 text("Downloaded")
-                    .size(11.5)
+                    .size(12.0)
                     .font(FONT_SEMIBOLD)
-                    .color(palette.success)
+                    .color(palette.ink2)
                     .shaping(text::Shaping::Auto)
                     .wrapping(text::Wrapping::None),
             ]
-            .spacing(5.0)
-            .align_y(Vertical::Center),
+            .spacing(6.0)
+            .align_y(Vertical::Center)
+            .height(Length::Fill),
         )
-        .padding([6.0, 10.0])
-        .style(downloaded_badge_button_style(palette))
+        .height(Length::Fixed(32.0))
+        .padding([0.0, 11.0])
+        .style(soft_pill_button_style(palette))
         .on_press(UiMessage::Navigate(Route::Downloads {
             collection_id: None,
         }));
-        Some(badge.into())
+        Some(pill.into())
     } else if let Some(progress) = state.track_download_progress(&track.id) {
-        let progress_badge = button(
+        let progress_pill = button(
             row![
                 icons::download(13.5, palette.accent),
                 text(format!("{}%", progress.min(100)))
-                    .size(11.5)
-                    .font(FONT_MONO_MEDIUM)
+                    .size(12.0)
+                    .font(FONT_MEDIUM)
                     .color(palette.accent)
                     .wrapping(text::Wrapping::None),
             ]
-            .spacing(5.0)
-            .align_y(Vertical::Center),
+            .spacing(6.0)
+            .align_y(Vertical::Center)
+            .height(Length::Fill),
         )
-        .padding([6.0, 10.0])
-        .style(downloading_badge_button_style(palette))
+        .height(Length::Fixed(32.0))
+        .padding([0.0, 11.0])
+        .style(soft_pill_button_style(palette))
         .on_press(UiMessage::CancelDownloadTrack(track.id.clone()));
-        Some(progress_badge.into())
+        Some(progress_pill.into())
     } else if !track.is_live {
-        Some(icon_button(
-            icons::circle_arrow_down(16.0, palette.ink2).into(),
+        Some(borderless_icon_button(
+            icons::circle_arrow_down(18.0, palette.ink2).into(),
             36.0,
             false,
             palette,
@@ -707,8 +654,8 @@ fn playing_quick_actions<'a>(
         None
     };
 
-    let stage_btn = icon_button(
-        icons::maximize(16.0, palette.ink2).into(),
+    let stage_btn = borderless_icon_button(
+        icons::maximize(17.0, palette.ink2).into(),
         36.0,
         false,
         palette,
@@ -716,185 +663,220 @@ fn playing_quick_actions<'a>(
     );
 
     let mut actions = Row::new()
-        .spacing(6.0)
+        .spacing(4.0)
         .align_y(Vertical::Center)
         .width(Length::Fill)
-        .push(like_btn)
+        .push(heart_btn)
         .push(add_playlist_btn);
+
+    if let Some(video_btn) = video_toggle_btn {
+        actions = actions.push(video_btn);
+    }
 
     if let Some(dl) = download_control {
         actions = actions.push(dl);
     }
 
-    actions = actions.push(space::horizontal()).push(stage_btn);
-
-    container(actions)
-        .width(Length::Fill)
-        .padding([6.0, 8.0])
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(palette.surface)),
-            border: Border {
-                color: palette.border,
-                width: 1.0,
-                radius: 12.0.into(),
-            },
-            ..container::Style::default()
-        })
-        .into()
+    actions.push(space::horizontal()).push(stage_btn).into()
 }
 
-fn next_upcoming_queue_item(state: &UiState) -> Option<&QueueItem> {
-    let next_idx = state.player.current_index.map_or(0, |cur| cur + 1);
-    state.player.queue.get(next_idx)
+fn upcoming_queue_items(state: &UiState, limit: usize) -> Vec<(usize, &QueueItem)> {
+    let start_idx = state.player.current_index.map_or(0, |cur| cur + 1);
+    if start_idx >= state.player.queue.len() {
+        return Vec::new();
+    }
+    state.player.queue[start_idx..]
+        .iter()
+        .enumerate()
+        .take(limit)
+        .map(|(offset, item)| (start_idx + offset, item))
+        .collect()
 }
 
-fn up_next_preview_card<'a>(
-    next_item: &'a QueueItem,
+fn up_next_preview_section<'a>(
+    upcoming: &[(usize, &'a QueueItem)],
     images: &'a ImageCache,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
-    let thumb = cover(
-        track_cover_url(&next_item.track, images, 96),
-        36.0,
-        6.0,
-        false,
-        images,
-        palette,
-    );
-
-    let artist = display_track_artists(&next_item.track);
-
-    let info_col = column![
-        text("UP NEXT")
-            .size(10.0)
-            .font(FONT_BOLD)
-            .color(palette.ink3)
-            .wrapping(text::Wrapping::None),
-        container(
-            text(next_item.track.title.as_str())
-                .size(12.5)
-                .font(FONT_SEMIBOLD)
-                .color(palette.ink)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        )
-        .width(Length::Fill)
-        .clip(true),
-        container(
-            text(artist)
-                .size(11.5)
-                .color(palette.ink2)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        )
-        .width(Length::Fill)
-        .clip(true),
-    ]
-    .spacing(1.0)
-    .width(Length::Fill);
-
-    let card_row = row![thumb, info_col, icons::chevron_right(14.0, palette.ink3)]
-        .spacing(10.0)
-        .align_y(Vertical::Center)
-        .width(Length::Fill);
-
-    button(card_row)
-        .width(Length::Fill)
-        .padding([8.0, 10.0])
-        .style(surface_card_button_style(palette))
-        .on_press(UiMessage::SelectPanelTab(PanelTab::Queue))
-        .into()
-}
-
-// ---------------------------------------------------------------------------
-// Tab 2: Queue
-// ---------------------------------------------------------------------------
-
-fn queue_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {
-    let total = state.player.queue.len();
-    let upcoming_count = count_upcoming_tracks(state);
-
-    let count_text = if total == 1 {
-        "1 track".to_owned()
-    } else {
-        format!("{total} tracks")
-    };
-
-    let mut header_row = row![
+    let header_row = row![
         text("Up next")
             .size(14.5)
             .font(FONT_BOLD)
             .color(palette.ink)
             .wrapping(text::Wrapping::None),
-        text(count_text)
-            .size(12.0)
-            .font(FONT_MEDIUM)
-            .color(palette.ink3)
-            .wrapping(text::Wrapping::None),
         space::horizontal(),
+        button(
+            text("Open queue")
+                .size(12.5)
+                .font(FONT_SEMIBOLD)
+                .wrapping(text::Wrapping::None),
+        )
+        .padding([2.0, 0.0])
+        .style(inline_link_button_style(palette, palette.ink3))
+        .on_press(UiMessage::SelectPanelTab(PanelTab::Queue)),
     ]
     .spacing(8.0)
     .align_y(Vertical::Center)
     .width(Length::Fill);
 
-    if upcoming_count > 0 {
-        let clear_btn = button(
-            text("Clear")
-                .size(12.0)
-                .font(FONT_SEMIBOLD)
-                .wrapping(text::Wrapping::None),
-        )
-        .padding([4.0, 9.0])
-        .style(theme::ghost_button_style(palette))
-        .on_press(UiMessage::QueueClearUpcoming);
+    let mut rows = Column::with_capacity(upcoming.len())
+        .spacing(2.0)
+        .width(Length::Fill);
 
-        header_row = header_row.push(clear_btn);
-    }
+    for &(abs_idx, item) in upcoming {
+        let thumb = cover(
+            track_cover_url(&item.track, images, 96),
+            44.0,
+            8.0,
+            false,
+            images,
+            palette,
+        );
+        let artist = display_track_artists(&item.track);
 
-    let header = container(header_row)
-        .width(Length::Fill)
-        .padding([10.0, 14.0]);
-
-    if state.player.queue.is_empty() {
-        return column![
-            header,
-            horizontal_divider(palette),
-            empty_state(
-                icons::list_music(26.0, palette.ink3),
-                "Queue is empty",
-                "Play a song, album, or radio to fill your queue.",
-                None,
-                palette,
-            ),
+        let info_col = column![
+            container(
+                text(item.track.title.as_str())
+                    .size(13.5)
+                    .font(FONT_SEMIBOLD)
+                    .line_height(1.2)
+                    .color(palette.ink)
+                    .shaping(text::Shaping::Auto)
+                    .wrapping(text::Wrapping::None),
+            )
+            .width(Length::Fill)
+            .clip(true),
+            container(
+                text(artist)
+                    .size(12.5)
+                    .line_height(1.2)
+                    .color(palette.ink2)
+                    .shaping(text::Shaping::Auto)
+                    .wrapping(text::Wrapping::None),
+            )
+            .width(Length::Fill)
+            .clip(true),
         ]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .spacing(0.0)
-        .into();
+        .spacing(2.0)
+        .width(Length::Fill);
+
+        let mut row_line = Row::new()
+            .spacing(12.0)
+            .align_y(Vertical::Center)
+            .width(Length::Fill)
+            .push(thumb)
+            .push(info_col);
+
+        if item.track.duration_seconds > 0 {
+            row_line = row_line.push(
+                text(clock(f64::from(item.track.duration_seconds)))
+                    .size(12.0)
+                    .font(FONT_MEDIUM)
+                    .color(palette.ink3)
+                    .wrapping(text::Wrapping::None),
+            );
+        }
+
+        let preview_btn = button(row_line)
+            .width(Length::Fill)
+            .padding([6.0, 6.0])
+            .style(borderless_row_button_style(palette, false))
+            .on_press(UiMessage::PlayQueueIndex(abs_idx));
+
+        rows = rows.push(preview_btn);
     }
 
-    let mut list = Column::with_capacity(total + 1)
-        .spacing(4.0)
+    column![
+        subtle_hairline(palette),
+        container(header_row).padding(Padding {
+            top: 12.0,
+            right: 0.0,
+            bottom: 6.0,
+            left: 0.0,
+        }),
+        rows,
+    ]
+    .spacing(0.0)
+    .width(Length::Fill)
+    .into()
+}
+
+// ---------------------------------------------------------------------------
+// Tab 2: Up Next / Queue (Borderless 60px Rows + Subtle Autoplay Section)
+// ---------------------------------------------------------------------------
+
+fn queue_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {
+    if state.player.queue.is_empty() {
+        return empty_state(
+            icons::list_music(26.0, palette.ink3),
+            "Queue is empty",
+            "Play a song, album, or radio to fill your queue.",
+            None,
+            palette,
+        );
+    }
+
+    let queue = &state.player.queue;
+    let total = queue.len();
+    let current_idx = state.player.current_index.filter(|&i| i < total);
+    let upcoming_count = count_upcoming_tracks(state);
+
+    let (manual_upcoming_count, manual_upcoming_secs) =
+        count_manual_upcoming_stats(queue, current_idx);
+
+    let mut list = Column::with_capacity(total + 2)
+        .spacing(2.0)
         .width(Length::Fill)
         .padding(Padding {
-            top: 8.0,
+            top: 4.0,
             right: 8.0,
-            bottom: 16.0,
+            bottom: DOCK_SCROLL_CLEARANCE,
             left: 8.0,
         });
 
-    let mut shown_autoplay_divider = false;
+    let mut shown_next_header = false;
+    let mut shown_autoplay_header = false;
     let phase = state.anim_time * 4.0;
     let is_playing = state.is_playing();
 
-    for (idx, q_item) in state.player.queue.iter().enumerate() {
-        if q_item.is_automix && !shown_autoplay_divider {
-            shown_autoplay_divider = true;
-            list = list.push(autoplay_divider(palette));
+    if current_idx.is_none() {
+        shown_next_header = true;
+        let all_secs: u64 = queue
+            .iter()
+            .map(|q| u64::from(q.track.duration_seconds))
+            .sum();
+        list = list.push(queue_section_header(
+            "Next in the queue",
+            total,
+            all_secs,
+            upcoming_count > 0,
+            false,
+            palette,
+        ));
+    }
+
+    for (idx, q_item) in queue.iter().enumerate() {
+        let is_current = current_idx == Some(idx);
+        let is_past = current_idx.is_some_and(|cur| idx < cur);
+        let is_first_upcoming = current_idx.is_some_and(|cur| idx == cur + 1);
+
+        if is_first_upcoming && !q_item.is_automix && !shown_next_header {
+            shown_next_header = true;
+            list = list.push(queue_section_header(
+                "Next in the queue",
+                manual_upcoming_count,
+                manual_upcoming_secs,
+                upcoming_count > 0,
+                true,
+                palette,
+            ));
         }
 
-        let is_current = state.player.current_index == Some(idx);
-        let is_past = state.player.current_index.is_some_and(|cur| idx < cur);
+        if q_item.is_automix && !shown_autoplay_header {
+            shown_autoplay_header = true;
+            let show_clear_here = !shown_next_header && upcoming_count > 0;
+            list = list.push(autoplay_section_header(palette, show_clear_here));
+        }
 
         list = list.push(queue_row(
             q_item,
@@ -909,16 +891,110 @@ fn queue_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage>
         ));
     }
 
-    let scroll = scrollable(list)
+    scrollable(list)
         .width(Length::Fill)
         .height(Length::Fill)
         .direction(vertical_thin_scrollbar())
-        .style(theme::subtle_scrollable_style(palette));
+        .style(theme::subtle_scrollable_style(palette))
+        .into()
+}
 
-    column![header, horizontal_divider(palette), scroll]
+fn queue_section_header<'a>(
+    title: &'static str,
+    track_count: usize,
+    total_secs: u64,
+    show_clear: bool,
+    top_gap: bool,
+    palette: Palette,
+) -> Element<'a, UiMessage> {
+    let meta = format_queue_meta(track_count, total_secs);
+
+    let mut label_col = Column::new().spacing(2.0).width(Length::Fill).push(
+        text(title)
+            .size(14.5)
+            .font(FONT_BOLD)
+            .color(palette.ink)
+            .wrapping(text::Wrapping::None),
+    );
+
+    if !meta.is_empty() {
+        label_col = label_col.push(
+            text(meta)
+                .size(12.0)
+                .font(FONT_MEDIUM)
+                .color(palette.ink3)
+                .wrapping(text::Wrapping::None),
+        );
+    }
+
+    let mut header_row = Row::new()
+        .spacing(8.0)
+        .align_y(Vertical::Center)
         .width(Length::Fill)
-        .height(Length::Fill)
-        .spacing(0.0)
+        .push(label_col);
+
+    if show_clear {
+        let clear_btn = button(
+            text("Clear")
+                .size(12.5)
+                .font(FONT_SEMIBOLD)
+                .wrapping(text::Wrapping::None),
+        )
+        .padding([4.0, 8.0])
+        .style(subtle_text_action_style(palette))
+        .on_press(UiMessage::QueueClearUpcoming);
+
+        header_row = header_row.push(clear_btn);
+    }
+
+    container(header_row)
+        .width(Length::Fill)
+        .padding(Padding {
+            top: if top_gap { 16.0 } else { 4.0 },
+            right: 6.0,
+            bottom: 8.0,
+            left: 8.0,
+        })
+        .into()
+}
+
+fn autoplay_section_header<'a>(palette: Palette, show_clear: bool) -> Element<'a, UiMessage> {
+    let mut header_row = Row::new()
+        .spacing(6.0)
+        .align_y(Vertical::Center)
+        .width(Length::Fill)
+        .push(icons::sparkles(12.5, palette.ink3))
+        .push(
+            text("Autoplay")
+                .size(13.5)
+                .font(FONT_BOLD)
+                .color(palette.ink2)
+                .wrapping(text::Wrapping::None),
+        )
+        .push(space::horizontal());
+
+    if show_clear {
+        header_row = header_row.push(
+            button(
+                text("Clear")
+                    .size(12.5)
+                    .font(FONT_SEMIBOLD)
+                    .wrapping(text::Wrapping::None),
+            )
+            .padding([4.0, 8.0])
+            .style(subtle_text_action_style(palette))
+            .on_press(UiMessage::QueueClearUpcoming),
+        );
+    }
+
+    container(header_row)
+        .width(Length::Fill)
+        .padding(Padding {
+            top: 18.0,
+            right: 6.0,
+            bottom: 6.0,
+            left: 8.0,
+        })
         .into()
 }
 
@@ -936,8 +1012,8 @@ fn queue_row<'a>(
 ) -> Element<'a, UiMessage> {
     let thumb = cover(
         track_cover_url(&q_item.track, images, 96),
-        40.0,
-        6.0,
+        44.0,
+        8.0,
         false,
         images,
         palette,
@@ -951,14 +1027,10 @@ fn queue_row<'a>(
         palette.ink
     };
 
-    let title_label = container(
+    let title_el = container(
         text(q_item.track.title.as_str())
-            .size(13.0)
-            .font(if is_current {
-                FONT_SEMIBOLD
-            } else {
-                FONT_MEDIUM
-            })
+            .size(13.5)
+            .font(FONT_SEMIBOLD)
             .line_height(1.2)
             .color(title_color)
             .shaping(text::Shaping::Auto)
@@ -967,63 +1039,56 @@ fn queue_row<'a>(
     .width(Length::Fill)
     .clip(true);
 
-    let title_line: Element<'a, UiMessage> = if is_current {
-        row![
-            playing_bars(phase, is_playing, palette.accent, 13.0),
-            title_label,
-        ]
-        .spacing(6.0)
-        .align_y(Vertical::Center)
-        .width(Length::Fill)
-        .into()
-    } else {
-        title_label.into()
-    };
-
     let artist_text = display_track_artists(&q_item.track);
     let artist_color = if is_past { palette.ink3 } else { palette.ink2 };
 
-    let mut sub_row = Row::new()
-        .spacing(6.0)
+    let artist_el = container(
+        text(artist_text)
+            .size(12.5)
+            .line_height(1.2)
+            .color(artist_color)
+            .shaping(text::Shaping::Auto)
+            .wrapping(text::Wrapping::None),
+    )
+    .width(Length::Fill)
+    .clip(true);
+
+    let meta_col = column![title_el, artist_el]
+        .spacing(2.0)
+        .width(Length::Fill);
+
+    let mut content_row = Row::new()
+        .spacing(12.0)
         .align_y(Vertical::Center)
         .width(Length::Fill)
-        .push(
-            container(
-                text(artist_text)
-                    .size(11.5)
-                    .line_height(1.2)
-                    .color(artist_color)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            )
-            .width(Length::Fill)
-            .clip(true),
-        );
+        .height(Length::Fill)
+        .push(thumb)
+        .push(meta_col);
 
-    if q_item.track.duration_seconds > 0 {
-        sub_row = sub_row.push(
+    if is_current {
+        content_row = content_row.push(playing_bars(phase, is_playing, palette.accent, 14.0));
+    } else if q_item.track.duration_seconds > 0 {
+        content_row = content_row.push(
             text(clock(f64::from(q_item.track.duration_seconds)))
-                .size(11.0)
-                .font(Font::MONOSPACE)
+                .size(12.0)
+                .font(FONT_MEDIUM)
                 .color(palette.ink3)
                 .wrapping(text::Wrapping::None),
         );
     }
 
-    let meta_col = column![title_line, sub_row]
-        .spacing(3.0)
-        .width(Length::Fill);
-
-    let main_btn = button(
-        row![thumb, meta_col]
-            .spacing(9.0)
-            .align_y(Vertical::Center)
-            .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding([5.0, 4.0])
-    .style(queue_item_main_style(palette, is_current))
-    .on_press(UiMessage::PlayQueueIndex(idx));
+    let base_row = button(content_row)
+        .width(Length::Fill)
+        .height(Length::Fixed(QUEUE_ROW_HEIGHT))
+        .padding(Padding {
+            top: 0.0,
+            right: 10.0,
+            bottom: 0.0,
+            left: 8.0,
+        })
+        .clip(true)
+        .style(borderless_row_button_style(palette, is_current))
+        .on_press(UiMessage::PlayQueueIndex(idx));
 
     let can_up = idx > 0;
     let can_down = idx + 1 < total;
@@ -1034,7 +1099,7 @@ fn queue_row<'a>(
             if can_up {
                 palette.ink2
             } else {
-                palette.ink3.scale_alpha(0.35)
+                palette.ink3.scale_alpha(0.32)
             },
         )
         .into(),
@@ -1051,7 +1116,7 @@ fn queue_row<'a>(
             if can_down {
                 palette.ink2
             } else {
-                palette.ink3.scale_alpha(0.35)
+                palette.ink3.scale_alpha(0.32)
             },
         )
         .into(),
@@ -1063,93 +1128,44 @@ fn queue_row<'a>(
     );
 
     let remove_btn = compact_row_action_btn(
-        icons::close(12.0, palette.ink3).into(),
+        icons::close(12.0, palette.ink2).into(),
         palette,
         Some(UiMessage::QueueRemoveIndex(idx)),
     );
 
-    let actions = row![up_btn, down_btn, remove_btn]
-        .spacing(1.0)
-        .align_y(Vertical::Center);
-
-    container(
-        row![main_btn, actions]
-            .spacing(4.0)
-            .align_y(Vertical::Center)
-            .width(Length::Fill),
+    let actions_pill = container(
+        row![up_btn, down_btn, remove_btn]
+            .spacing(2.0)
+            .align_y(Vertical::Center),
     )
-    .width(Length::Fill)
-    .padding(Padding {
-        top: 2.0,
-        right: 6.0,
-        bottom: 2.0,
-        left: 4.0,
-    })
-    .style(move |_theme: &Theme| {
-        if is_current {
-            container::Style {
-                background: Some(Background::Color(palette.raise2)),
-                border: Border {
-                    color: palette.accent.scale_alpha(0.30),
-                    width: 1.0,
-                    radius: 10.0.into(),
-                },
-                ..container::Style::default()
-            }
-        } else {
-            container::Style {
-                background: None,
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 1.0,
-                    radius: 10.0.into(),
-                },
-                ..container::Style::default()
-            }
-        }
-    })
-    .into()
-}
+    .padding([3.0, 4.0])
+    .style(move |_theme: &Theme| container::Style {
+        background: Some(Background::Color(palette.raise.scale_alpha(0.94))),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 14.0.into(),
+        },
+        ..container::Style::default()
+    });
 
-fn autoplay_divider<'a>(palette: Palette) -> Element<'a, UiMessage> {
-    let line = || {
-        rule::horizontal(1.0).style(move |_theme: &Theme| rule::Style {
-            color: palette.border,
-            radius: 0.0.into(),
-            fill_mode: rule::FillMode::Full,
-            snap: true,
-        })
-    };
+    let actions_overlay = container(actions_pill)
+        .width(Length::Fill)
+        .height(Length::Fixed(QUEUE_ROW_HEIGHT))
+        .align_x(Horizontal::Right)
+        .align_y(Vertical::Center)
+        .padding(Padding {
+            top: 0.0,
+            right: 8.0,
+            bottom: 0.0,
+            left: 0.0,
+        });
 
-    let pill = row![
-        icons::sparkles(11.0, palette.ink3),
-        text("AUTOPLAY")
-            .size(10.5)
-            .font(FONT_SEMIBOLD)
-            .color(palette.ink3)
-            .wrapping(text::Wrapping::None),
-    ]
-    .spacing(5.0)
-    .align_y(Vertical::Center);
-
-    container(
-        row![line(), pill, line()]
-            .spacing(8.0)
-            .align_y(Vertical::Center)
-            .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding(Padding {
-        top: 10.0,
-        right: 6.0,
-        bottom: 6.0,
-        left: 6.0,
-    })
-    .into()
+    hover(base_row, actions_overlay)
 }
 
 // ---------------------------------------------------------------------------
-// Tab 3: Lyrics (Unmasked Footer Toolbar + Shared Lines Renderer)
+// Tab 3: Lyrics (Color-Only Synced Lines + Minimal Frosted Bottom Toolbar)
 // ---------------------------------------------------------------------------
 
 fn lyrics_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {
@@ -1181,11 +1197,9 @@ fn lyrics_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage
         .spacing(0.0)
         .push(viewport);
 
-    // Separate, unmasked non-scrolled footer container cleanly below the viewport.
+    // Sleek minimal frosted bottom toolbar cleanly separated above the floating dock.
     if show_toolbar {
-        col = col
-            .push(horizontal_divider(palette))
-            .push(lyrics_sync_toolbar(state, palette, has_synced));
+        col = col.push(lyrics_sync_toolbar(state, palette, has_synced));
     }
 
     col.into()
@@ -1196,130 +1210,114 @@ fn lyrics_sync_toolbar<'a>(
     palette: Palette,
     has_synced: bool,
 ) -> Element<'a, UiMessage> {
-    let mut footer_col = Column::new().width(Length::Fill).spacing(8.0);
-
-    if has_synced {
-        let offset_active = state.lyrics.offset_secs.abs() >= 0.005;
-        let offset_label = format_sync_offset(state.lyrics.offset_secs);
-
-        let minus_btn = button(
-            text("-0.25s")
-                .size(11.5)
-                .font(FONT_MONO_MEDIUM)
-                .wrapping(text::Wrapping::None),
-        )
-        .padding([4.0, 8.0])
-        .style(sync_nudge_button_style(palette, false))
-        .on_press(UiMessage::LyricsNudgeOffset(-0.25));
-
-        let readout_btn = button(
-            text(offset_label)
-                .size(11.5)
-                .font(FONT_MONO_MEDIUM)
-                .wrapping(text::Wrapping::None),
-        )
-        .padding([4.0, 9.0])
-        .style(sync_nudge_button_style(palette, offset_active))
-        .on_press(UiMessage::LyricsResetOffset);
-
-        let plus_btn = button(
-            text("+0.25s")
-                .size(11.5)
-                .font(FONT_MONO_MEDIUM)
-                .wrapping(text::Wrapping::None),
-        )
-        .padding([4.0, 8.0])
-        .style(sync_nudge_button_style(palette, false))
-        .on_press(UiMessage::LyricsNudgeOffset(0.25));
-
-        let nudge_row = row![
-            text("Sync")
-                .size(11.5)
-                .font(FONT_SEMIBOLD)
-                .color(palette.ink3)
-                .wrapping(text::Wrapping::None),
-            space::horizontal(),
-            minus_btn,
-            readout_btn,
-            plus_btn,
-        ]
-        .spacing(5.0)
-        .align_y(Vertical::Center)
-        .width(Length::Fill);
-
-        footer_col = footer_col.push(nudge_row);
-    }
-
-    let mut action_row = Row::new()
+    let mut bar_row = Row::new()
         .spacing(8.0)
         .align_y(Vertical::Center)
         .width(Length::Fill);
 
     if has_synced {
+        let offset_active = state.lyrics.offset_secs.abs() >= 0.005;
+        let offset_label = sync_pill_label(state.lyrics.offset_secs);
         let lining_up = state.lyrics.lining_up;
-        let line_up_icon_color = if lining_up {
-            palette.on_accent
-        } else {
-            palette.ink
-        };
-        let line_up_btn = button(
+
+        let minus_btn = button(container(icons::minus(13.0, palette.ink2)).center(Length::Fill))
+            .width(Length::Fixed(26.0))
+            .height(Length::Fixed(28.0))
+            .padding(0.0)
+            .style(sync_inner_button_style(palette, false))
+            .on_press(UiMessage::LyricsNudgeOffset(-0.25));
+
+        let readout_btn = button(
             container(
-                row![
-                    icons::clock(13.0, line_up_icon_color),
-                    text("Line up")
-                        .size(12.0)
-                        .font(FONT_SEMIBOLD)
-                        .wrapping(text::Wrapping::None),
-                ]
-                .spacing(6.0)
-                .align_y(Vertical::Center),
+                text(offset_label)
+                    .size(12.0)
+                    .font(FONT_SEMIBOLD)
+                    .wrapping(text::Wrapping::None),
             )
-            .width(Length::Fill)
-            .align_x(Horizontal::Center),
+            .height(Length::Fill)
+            .align_y(Vertical::Center),
         )
-        .width(Length::FillPortion(1))
-        .padding([6.0, 10.0])
-        .style(theme::pill_button_style(palette, lining_up))
+        .height(Length::Fixed(28.0))
+        .padding([0.0, 7.0])
+        .style(sync_inner_button_style(palette, offset_active))
+        .on_press(if offset_active {
+            UiMessage::LyricsResetOffset
+        } else {
+            UiMessage::LyricsToggleLineUp
+        });
+
+        let plus_btn = button(container(icons::plus(13.0, palette.ink2)).center(Length::Fill))
+            .width(Length::Fixed(26.0))
+            .height(Length::Fixed(28.0))
+            .padding(0.0)
+            .style(sync_inner_button_style(palette, false))
+            .on_press(UiMessage::LyricsNudgeOffset(0.25));
+
+        let line_up_btn = button(
+            container(icons::clock(
+                13.0,
+                if lining_up {
+                    palette.accent
+                } else {
+                    palette.ink3
+                },
+            ))
+            .center(Length::Fill),
+        )
+        .width(Length::Fixed(26.0))
+        .height(Length::Fixed(28.0))
+        .padding(0.0)
+        .style(sync_inner_button_style(palette, lining_up))
         .on_press(UiMessage::LyricsToggleLineUp);
 
-        action_row = action_row.push(line_up_btn);
+        let sync_pill = container(
+            row![minus_btn, readout_btn, plus_btn, line_up_btn]
+                .spacing(2.0)
+                .align_y(Vertical::Center),
+        )
+        .height(Length::Fixed(36.0))
+        .padding([0.0, 4.0])
+        .align_y(Vertical::Center)
+        .style(move |_theme: &Theme| frosted_pill_container_style(palette));
+
+        bar_row = bar_row.push(sync_pill);
     }
+
+    bar_row = bar_row.push(space::horizontal());
 
     let card_open = state.lyrics.card_picker_open;
     let card_icon_color = if card_open {
         palette.on_accent
     } else {
-        palette.ink
+        palette.well
     };
-    let card_btn = button(
-        container(
-            row![
-                icons::share(13.0, card_icon_color),
-                text("Card")
-                    .size(12.0)
-                    .font(FONT_SEMIBOLD)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(6.0)
-            .align_y(Vertical::Center),
-        )
-        .width(Length::Fill)
-        .align_x(Horizontal::Center),
+
+    let make_card_btn = button(
+        row![
+            icons::share(13.5, card_icon_color),
+            text("Make a card")
+                .size(12.5)
+                .font(FONT_SEMIBOLD)
+                .wrapping(text::Wrapping::None),
+        ]
+        .spacing(6.0)
+        .align_y(Vertical::Center)
+        .height(Length::Fill),
     )
-    .width(Length::FillPortion(1))
-    .padding([6.0, 10.0])
-    .style(theme::pill_button_style(palette, card_open))
+    .height(Length::Fixed(36.0))
+    .padding([0.0, 13.0])
+    .style(make_card_pill_style(palette, card_open))
     .on_press(UiMessage::LyricsToggleCardPicker);
 
-    action_row = action_row.push(card_btn);
-    footer_col = footer_col.push(action_row);
+    bar_row = bar_row.push(make_card_btn);
 
-    container(footer_col)
+    container(bar_row)
         .width(Length::Fill)
-        .padding([10.0, 12.0])
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(palette.surface)),
-            ..container::Style::default()
+        .padding(Padding {
+            top: 8.0,
+            right: 14.0,
+            bottom: DOCK_TOOLBAR_CLEARANCE,
+            left: 14.0,
         })
         .into()
 }
@@ -1331,12 +1329,15 @@ fn synced_lyrics_list<'a>(
     palette: Palette,
     large: bool,
 ) -> Element<'a, UiMessage> {
-    let font_size = if large { 26.0 } else { 16.0 };
-    let line_spacing = if large { 14.0 } else { 10.0 };
-    let pad_x = if large { 24.0 } else { 12.0 };
-    let pad_top = if large { 22.0 } else { 12.0 };
-    let pad_bottom = if large { 72.0 } else { 36.0 };
-    let btn_pad = if large { [6.0, 10.0] } else { [4.0, 8.0] };
+    let font_size = if large { 28.0 } else { 18.0 };
+    let line_font = if large { FONT_EXTRABOLD } else { FONT_BOLD };
+    let line_spacing = if large { 22.0 } else { 16.0 };
+    let pad_x = if large { 24.0 } else { 18.0 };
+    let pad_top = if large { 28.0 } else { 8.0 };
+    let pad_bottom = if large { 120.0 } else { 44.0 };
+    let btn_pad = [2.0, 4.0];
+
+    let inactive_color = palette.ink.scale_alpha(0.38);
 
     let mut lines_col = Column::with_capacity(lyrics.lines.len() + 1)
         .width(Length::Fill)
@@ -1372,20 +1373,20 @@ fn synced_lyrics_list<'a>(
             if is_selected {
                 palette.ink
             } else {
-                palette.ink3
+                inactive_color
             }
         } else if is_active {
             palette.ink
         } else {
-            palette.ink3
+            inactive_color
         };
 
-        // Strict uniform typography across active, past, and upcoming lines:
-        // identical size, bold weight, line height, and padding — color-only transition.
+        // Pure color-only active transition: identical font size, weight,
+        // line height (1.32), and padding across all lines so text never jumps.
         let line_el = text(display_text)
             .size(font_size)
-            .font(FONT_BOLD)
-            .line_height(1.45_f32)
+            .font(line_font)
+            .line_height(1.32_f32)
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::WordOrGlyph)
             .width(Length::Fill);
@@ -1393,7 +1394,12 @@ fn synced_lyrics_list<'a>(
         let line_btn = button(line_el)
             .width(Length::Fill)
             .padding(btn_pad)
-            .style(lyric_line_button_style(palette, base_color, is_selected))
+            .style(lyric_line_button_style(
+                palette,
+                base_color,
+                is_active && !card_picker,
+                is_selected,
+            ))
             .on_press(on_click);
 
         lines_col = lines_col.push(line_btn);
@@ -1403,16 +1409,16 @@ fn synced_lyrics_list<'a>(
         lines_col = lines_col.push(
             container(
                 text(attribution)
-                    .size(11.5)
+                    .size(12.5)
                     .color(palette.ink3)
                     .shaping(text::Shaping::Auto)
                     .wrapping(text::Wrapping::WordOrGlyph),
             )
             .padding(Padding {
-                top: 12.0,
-                right: 8.0,
+                top: 20.0,
+                right: 4.0,
                 bottom: 0.0,
-                left: 8.0,
+                left: 4.0,
             }),
         );
     }
@@ -1427,10 +1433,10 @@ fn plain_lyrics_list<'a>(
     palette: Palette,
     large: bool,
 ) -> Element<'a, UiMessage> {
-    let font_size = if large { 22.0 } else { 15.0 };
-    let pad_x = if large { 24.0 } else { 16.0 };
-    let pad_top = if large { 22.0 } else { 14.0 };
-    let pad_bottom = if large { 64.0 } else { 32.0 };
+    let font_size = if large { 22.0 } else { 16.0 };
+    let pad_x = if large { 24.0 } else { 18.0 };
+    let pad_top = if large { 28.0 } else { 8.0 };
+    let pad_bottom = if large { 120.0 } else { 44.0 };
 
     let mut col = Column::new()
         .width(Length::Fill)
@@ -1443,30 +1449,36 @@ fn plain_lyrics_list<'a>(
         });
 
     if state.lyrics.card_picker_open {
+        let unselected_color = palette.ink.scale_alpha(0.55);
         for (idx, raw_line) in plain.lines().enumerate() {
             let trimmed = raw_line.trim();
             if trimmed.is_empty() {
-                col = col.push(space().height(Length::Fixed(8.0)));
+                col = col.push(space().height(Length::Fixed(10.0)));
                 continue;
             }
             let is_selected = state.lyrics.card_selected_lines.contains(&idx);
             let base_color = if is_selected {
                 palette.ink
             } else {
-                palette.ink2
+                unselected_color
             };
             let line_btn = button(
                 text(trimmed)
                     .size(font_size)
                     .font(FONT_MEDIUM)
-                    .line_height(1.5_f32)
+                    .line_height(1.55_f32)
                     .shaping(text::Shaping::Auto)
                     .wrapping(text::Wrapping::WordOrGlyph)
                     .width(Length::Fill),
             )
             .width(Length::Fill)
-            .padding([4.0, 8.0])
-            .style(lyric_line_button_style(palette, base_color, is_selected))
+            .padding([3.0, 6.0])
+            .style(lyric_line_button_style(
+                palette,
+                base_color,
+                false,
+                is_selected,
+            ))
             .on_press(UiMessage::LyricsToggleCardLine(idx));
 
             col = col.push(line_btn);
@@ -1476,7 +1488,7 @@ fn plain_lyrics_list<'a>(
             text(plain)
                 .size(font_size)
                 .font(FONT_MEDIUM)
-                .line_height(1.55_f32)
+                .line_height(1.62_f32)
                 .color(palette.ink)
                 .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::WordOrGlyph)
@@ -1488,13 +1500,13 @@ fn plain_lyrics_list<'a>(
         col = col.push(
             container(
                 text(attribution)
-                    .size(11.5)
+                    .size(12.5)
                     .color(palette.ink3)
                     .shaping(text::Shaping::Auto)
                     .wrapping(text::Wrapping::WordOrGlyph),
             )
             .padding(Padding {
-                top: 14.0,
+                top: 20.0,
                 right: 0.0,
                 bottom: 0.0,
                 left: 0.0,
@@ -1506,7 +1518,6 @@ fn plain_lyrics_list<'a>(
 }
 
 fn line_up_banner<'a>(palette: Palette) -> Element<'a, UiMessage> {
-    let bg_alpha = if palette.dark { 0.16 } else { 0.12 };
     let banner_row = row![
         icons::lyrics(14.0, palette.accent),
         text("Tap the line you hear right now")
@@ -1515,10 +1526,13 @@ fn line_up_banner<'a>(palette: Palette) -> Element<'a, UiMessage> {
             .color(palette.ink)
             .wrapping(text::Wrapping::WordOrGlyph)
             .width(Length::Fill),
-        button(icons::close(13.0, palette.ink2))
-            .padding(4.0)
-            .style(theme::ghost_button_style(palette))
-            .on_press(UiMessage::LyricsToggleLineUp),
+        borderless_icon_button(
+            icons::close(13.0, palette.ink2).into(),
+            26.0,
+            false,
+            palette,
+            Some(UiMessage::LyricsToggleLineUp),
+        ),
     ]
     .spacing(8.0)
     .align_y(Vertical::Center)
@@ -1526,13 +1540,13 @@ fn line_up_banner<'a>(palette: Palette) -> Element<'a, UiMessage> {
 
     container(banner_row)
         .width(Length::Fill)
-        .padding([8.0, 10.0])
+        .padding([10.0, 12.0])
         .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(palette.accent.scale_alpha(bg_alpha))),
+            background: Some(Background::Color(palette.ink.scale_alpha(0.12))),
             border: Border {
-                color: palette.accent.scale_alpha(0.42),
-                width: 1.0,
-                radius: 10.0.into(),
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 14.0.into(),
             },
             ..container::Style::default()
         })
@@ -1561,20 +1575,22 @@ fn card_picker_banner<'a>(
             .font(FONT_SEMIBOLD)
             .wrapping(text::Wrapping::None),
     )
-    .padding([5.0, 10.0])
+    .padding([5.0, 11.0])
     .style(theme::accent_button_style(palette))
     .on_press_maybe(can_export.then_some(UiMessage::LyricsExportCardPng));
 
-    let cancel_btn = button(icons::close(13.0, palette.ink2))
-        .padding(4.0)
-        .style(theme::ghost_button_style(palette))
-        .on_press(UiMessage::LyricsToggleCardPicker);
+    let cancel_btn = borderless_icon_button(
+        icons::close(13.0, palette.ink2).into(),
+        26.0,
+        false,
+        palette,
+        Some(UiMessage::LyricsToggleCardPicker),
+    );
 
-    let bg_alpha = if palette.dark { 0.14 } else { 0.10 };
     container(
         row![
             text(prompt_label)
-                .size(12.0)
+                .size(12.5)
                 .font(FONT_SEMIBOLD)
                 .color(palette.ink)
                 .wrapping(text::Wrapping::WordOrGlyph)
@@ -1587,13 +1603,13 @@ fn card_picker_banner<'a>(
         .width(Length::Fill),
     )
     .width(Length::Fill)
-    .padding([8.0, 10.0])
+    .padding([10.0, 12.0])
     .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(palette.accent.scale_alpha(bg_alpha))),
+        background: Some(Background::Color(palette.ink.scale_alpha(0.12))),
         border: Border {
-            color: palette.accent.scale_alpha(0.35),
-            width: 1.0,
-            radius: 10.0.into(),
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 14.0.into(),
         },
         ..container::Style::default()
     })
@@ -1605,23 +1621,23 @@ fn lyrics_info_caption<'a>(caption: &'static str, palette: Palette) -> Element<'
         row![
             icons::info(13.0, palette.ink3),
             text(caption)
-                .size(11.5)
-                .color(palette.ink3)
+                .size(12.0)
+                .color(palette.ink2)
                 .wrapping(text::Wrapping::WordOrGlyph)
                 .width(Length::Fill),
         ]
-        .spacing(6.0)
+        .spacing(8.0)
         .align_y(Vertical::Center)
         .width(Length::Fill),
     )
     .width(Length::Fill)
-    .padding([6.0, 10.0])
+    .padding([9.0, 12.0])
     .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(palette.raise)),
+        background: Some(Background::Color(palette.ink.scale_alpha(0.08))),
         border: Border {
-            color: palette.border,
-            width: 1.0,
-            radius: 8.0.into(),
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 12.0.into(),
         },
         ..container::Style::default()
     })
@@ -1634,15 +1650,17 @@ fn return_to_active_pill<'a>(palette: Palette) -> Element<'a, UiMessage> {
             row![
                 icons::lyrics(12.0, palette.ink),
                 text("Return to active line")
-                    .size(11.5)
+                    .size(12.0)
                     .font(FONT_SEMIBOLD)
                     .wrapping(text::Wrapping::None),
             ]
             .spacing(6.0)
-            .align_y(Vertical::Center),
+            .align_y(Vertical::Center)
+            .height(Length::Fill),
         )
-        .padding([5.0, 12.0])
-        .style(theme::pill_button_style(palette, false))
+        .height(Length::Fixed(32.0))
+        .padding([0.0, 14.0])
+        .style(frosted_pill_button_style(palette))
         .on_press(UiMessage::LyricsReturnToActive),
     )
     .width(Length::Fill)
@@ -1652,20 +1670,25 @@ fn return_to_active_pill<'a>(palette: Palette) -> Element<'a, UiMessage> {
 
 fn lyrics_loading_skeleton<'a>(palette: Palette, large: bool) -> Element<'a, UiMessage> {
     const LINE_PORTIONS: [u16; 8] = [76, 58, 86, 48, 72, 82, 54, 66];
-    let bar_h = if large { 22.0 } else { 14.0 };
-    let gap = if large { 18.0 } else { 12.0 };
-    let pad = if large { 24.0 } else { 16.0 };
+    let bar_h = if large { 26.0 } else { 17.0 };
+    let gap = if large { 22.0 } else { 16.0 };
+    let pad_x = if large { 24.0 } else { 18.0 };
 
     let mut col = Column::with_capacity(LINE_PORTIONS.len())
         .width(Length::Fill)
         .spacing(gap)
-        .padding(pad);
+        .padding(Padding {
+            top: if large { 28.0 } else { 12.0 },
+            right: pad_x,
+            bottom: DOCK_SCROLL_CLEARANCE,
+            left: pad_x,
+        });
 
     for (i, &portion) in LINE_PORTIONS.iter().enumerate() {
         let fill = if i == 1 {
-            palette.raise2
+            palette.ink.scale_alpha(0.16)
         } else {
-            palette.raise.scale_alpha(0.75)
+            palette.ink.scale_alpha(0.08)
         };
         let bar = container(space())
             .width(Length::FillPortion(portion))
@@ -1675,7 +1698,7 @@ fn lyrics_loading_skeleton<'a>(palette: Palette, large: bool) -> Element<'a, UiM
                 border: Border {
                     color: Color::TRANSPARENT,
                     width: 0.0,
-                    radius: 7.0.into(),
+                    radius: 8.0.into(),
                 },
                 ..container::Style::default()
             });
@@ -1701,7 +1724,12 @@ fn related_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessag
         return container(skeleton_rows(6, palette))
             .width(Length::Fill)
             .height(Length::Fill)
-            .padding(12.0)
+            .padding(Padding {
+                top: 8.0,
+                right: 12.0,
+                bottom: DOCK_SCROLL_CLEARANCE,
+                left: 12.0,
+            })
             .into();
     }
 
@@ -1744,11 +1772,11 @@ fn related_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessag
 
     let mut sections_col = Column::with_capacity(visible_sections.len())
         .width(Length::Fill)
-        .spacing(20.0)
+        .spacing(22.0)
         .padding(Padding {
-            top: 12.0,
+            top: 4.0,
             right: 12.0,
-            bottom: 20.0,
+            bottom: DOCK_SCROLL_CLEARANCE,
             left: 12.0,
         });
 
@@ -1796,7 +1824,7 @@ fn related_section<'a>(
         if let Some(title) = title_str {
             heading_col = heading_col.push(
                 text(title)
-                    .size(14.5)
+                    .size(15.0)
                     .font(FONT_BOLD)
                     .color(palette.ink)
                     .shaping(text::Shaping::Auto)
@@ -1814,22 +1842,27 @@ fn related_section<'a>(
             let more_btn = button(
                 row![
                     text("More")
-                        .size(12.0)
+                        .size(12.5)
                         .font(FONT_SEMIBOLD)
                         .wrapping(text::Wrapping::None),
-                    icons::chevron_right(13.0, palette.ink2),
+                    icons::chevron_right(13.0, palette.ink3),
                 ]
                 .spacing(3.0)
                 .align_y(Vertical::Center),
             )
-            .padding([4.0, 8.0])
-            .style(theme::ghost_button_style(palette))
+            .padding([4.0, 6.0])
+            .style(subtle_text_action_style(palette))
             .on_press(UiMessage::OpenBrowse(more_target.clone()));
 
             header_row = header_row.push(more_btn);
         }
 
-        col = col.push(header_row);
+        col = col.push(container(header_row).padding(Padding {
+            top: 0.0,
+            right: 4.0,
+            bottom: 0.0,
+            left: 4.0,
+        }));
     }
 
     match section.layout {
@@ -1842,21 +1875,21 @@ fn related_section<'a>(
             {
                 let bio_card = container(
                     text(body_text)
-                        .size(12.5)
-                        .line_height(1.48_f32)
+                        .size(13.0)
+                        .line_height(1.5_f32)
                         .color(palette.ink2)
                         .shaping(text::Shaping::Auto)
                         .wrapping(text::Wrapping::WordOrGlyph)
                         .width(Length::Fill),
                 )
                 .width(Length::Fill)
-                .padding([12.0, 12.0])
+                .padding([12.0, 14.0])
                 .style(move |_theme: &Theme| container::Style {
-                    background: Some(Background::Color(palette.surface)),
+                    background: Some(Background::Color(palette.ink.scale_alpha(0.06))),
                     border: Border {
-                        color: palette.border,
-                        width: 1.0,
-                        radius: 10.0.into(),
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: 12.0.into(),
                     },
                     ..container::Style::default()
                 });
@@ -1917,7 +1950,7 @@ fn related_tracks_list<'a>(
     palette: Palette,
 ) -> Element<'a, UiMessage> {
     let mut rows = Column::with_capacity(section.items.len())
-        .spacing(4.0)
+        .spacing(2.0)
         .width(Length::Fill);
 
     let phase = state.anim_time * 4.0;
@@ -1933,8 +1966,8 @@ fn related_tracks_list<'a>(
 
         let thumb = cover(
             thumb_url,
-            40.0,
-            6.0,
+            44.0,
+            8.0,
             item.kind == ItemKind::Artist,
             &state.images,
             palette,
@@ -1950,12 +1983,8 @@ fn related_tracks_list<'a>(
 
         let title_text = container(
             text(item.title.as_str())
-                .size(13.0)
-                .font(if is_current {
-                    FONT_SEMIBOLD
-                } else {
-                    FONT_MEDIUM
-                })
+                .size(13.5)
+                .font(FONT_SEMIBOLD)
                 .line_height(1.2)
                 .color(title_color)
                 .shaping(text::Shaping::Auto)
@@ -1964,100 +1993,99 @@ fn related_tracks_list<'a>(
         .width(Length::Fill)
         .clip(true);
 
-        let title_row: Element<'a, UiMessage> = if is_current {
-            row![
-                playing_bars(phase, is_playing, palette.accent, 13.0),
-                title_text,
-            ]
-            .spacing(6.0)
-            .align_y(Vertical::Center)
-            .width(Length::Fill)
-            .into()
-        } else {
-            title_text.into()
-        };
-
         let subtitle = related_item_subtitle(item);
-        let mut sub_row = Row::new()
-            .spacing(6.0)
+        let sub_text = container(
+            text(subtitle)
+                .size(12.5)
+                .line_height(1.2)
+                .color(palette.ink2)
+                .shaping(text::Shaping::Auto)
+                .wrapping(text::Wrapping::None),
+        )
+        .width(Length::Fill)
+        .clip(true);
+
+        let meta_col = column![title_text, sub_text]
+            .spacing(2.0)
+            .width(Length::Fill);
+
+        let mut content_row = Row::new()
+            .spacing(12.0)
             .align_y(Vertical::Center)
             .width(Length::Fill)
-            .push(
-                container(
-                    text(subtitle)
-                        .size(11.5)
-                        .line_height(1.2)
-                        .color(palette.ink2)
-                        .shaping(text::Shaping::Auto)
-                        .wrapping(text::Wrapping::None),
-                )
-                .width(Length::Fill)
-                .clip(true),
-            );
+            .height(Length::Fill)
+            .push(thumb)
+            .push(meta_col);
 
-        if let Some(dur) = item
+        if is_current {
+            content_row = content_row.push(playing_bars(phase, is_playing, palette.accent, 14.0));
+        } else if let Some(dur) = item
             .duration
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            sub_row = sub_row.push(
+            content_row = content_row.push(
                 text(dur)
-                    .size(11.0)
-                    .font(Font::MONOSPACE)
+                    .size(12.0)
+                    .font(FONT_MEDIUM)
                     .color(palette.ink3)
                     .wrapping(text::Wrapping::None),
             );
         }
 
-        let meta_col = column![title_row, sub_row].spacing(2.0).width(Length::Fill);
-
-        let row_btn = button(
-            row![thumb, meta_col]
-                .spacing(9.0)
-                .align_y(Vertical::Center)
-                .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .padding([6.0, 6.0])
-        .style(queue_item_main_style(palette, is_current))
-        .on_press_maybe(
-            (!item.unavailable)
-                .then(|| related_item_primary_action(item, &section.items))
-                .flatten(),
-        );
-
-        let mut line = Row::new()
-            .spacing(4.0)
-            .align_y(Vertical::Center)
+        let row_btn = button(content_row)
             .width(Length::Fill)
-            .push(row_btn);
+            .height(Length::Fixed(QUEUE_ROW_HEIGHT))
+            .padding(Padding {
+                top: 0.0,
+                right: 10.0,
+                bottom: 0.0,
+                left: 8.0,
+            })
+            .clip(true)
+            .style(borderless_row_button_style(palette, is_current))
+            .on_press_maybe(
+                (!item.unavailable)
+                    .then(|| related_item_primary_action(item, &section.items))
+                    .flatten(),
+            );
 
-        if item.kind.is_playable_track() && !item.unavailable {
-            line = line.push(compact_row_action_btn(
+        let row_el: Element<'a, UiMessage> = if item.kind.is_playable_track() && !item.unavailable {
+            let add_pill = container(compact_row_action_btn(
                 icons::plus(13.0, palette.ink2).into(),
                 palette,
                 Some(UiMessage::AddToQueueItem(item.clone())),
-            ));
-        }
-
-        let row_shell = container(line)
-            .width(Length::Fill)
+            ))
+            .padding(3.0)
             .style(move |_theme: &Theme| container::Style {
-                background: is_current.then_some(Background::Color(palette.raise2)),
+                background: Some(Background::Color(palette.raise.scale_alpha(0.94))),
                 border: Border {
-                    color: if is_current {
-                        palette.accent.scale_alpha(0.28)
-                    } else {
-                        Color::TRANSPARENT
-                    },
-                    width: 1.0,
-                    radius: 10.0.into(),
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 14.0.into(),
                 },
                 ..container::Style::default()
             });
 
-        rows = rows.push(row_shell);
+            let add_overlay = container(add_pill)
+                .width(Length::Fill)
+                .height(Length::Fixed(QUEUE_ROW_HEIGHT))
+                .align_x(Horizontal::Right)
+                .align_y(Vertical::Center)
+                .padding(Padding {
+                    top: 0.0,
+                    right: 8.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                });
+
+            hover(row_btn, add_overlay)
+        } else {
+            row_btn.into()
+        };
+
+        rows = rows.push(row_el);
     }
 
     rows.into()
@@ -2135,7 +2163,7 @@ fn related_item_primary_action(item: &Item, section_items: &[Item]) -> Option<Ui
 }
 
 // ---------------------------------------------------------------------------
-// Shared Pure Helpers & Widget Styles
+// Shared Pure Helpers & Borderless Widget Styles
 // ---------------------------------------------------------------------------
 
 fn clamp_panel_width(raw: f32) -> f32 {
@@ -2303,6 +2331,40 @@ fn count_upcoming_tracks(state: &UiState) -> usize {
     }
 }
 
+fn count_manual_upcoming_stats(queue: &[QueueItem], current_idx: Option<usize>) -> (usize, u64) {
+    let start = current_idx.map_or(0, |cur| cur + 1);
+    if start >= queue.len() {
+        return (0, 0);
+    }
+    let mut count = 0usize;
+    let mut total_secs = 0u64;
+    for item in &queue[start..] {
+        if item.is_automix {
+            break;
+        }
+        count += 1;
+        total_secs += u64::from(item.track.duration_seconds);
+    }
+    (count, total_secs)
+}
+
+fn format_queue_meta(track_count: usize, total_secs: u64) -> String {
+    if track_count == 0 {
+        return String::new();
+    }
+    let tracks_label = if track_count == 1 {
+        "1 track".to_owned()
+    } else {
+        format!("{track_count} tracks")
+    };
+    let mins = total_secs / 60;
+    if mins >= 1 {
+        format!("{tracks_label} · {mins} min")
+    } else {
+        tracks_label
+    }
+}
+
 fn item_from_track(track: &Track) -> Item {
     let kind = match track.video_type {
         VideoType::MusicVideo => ItemKind::Video,
@@ -2353,6 +2415,19 @@ fn format_sync_offset(offset_secs: f64) -> String {
     }
 }
 
+fn sync_pill_label(offset_secs: f64) -> String {
+    let val = if offset_secs.is_finite() {
+        offset_secs
+    } else {
+        0.0
+    };
+    if val.abs() < 0.005 {
+        "Sync".to_owned()
+    } else {
+        format_sync_offset(val)
+    }
+}
+
 fn lyrics_status_caption(lyrics: &Lyrics) -> Option<&'static str> {
     if lyrics.unsure {
         Some("Timing may be approximate — adjust below")
@@ -2385,21 +2460,10 @@ fn vertical_thin_scrollbar() -> scrollable::Direction {
     )
 }
 
-fn horizontal_divider<'a>(palette: Palette) -> Element<'a, UiMessage> {
+fn subtle_hairline<'a>(palette: Palette) -> Element<'a, UiMessage> {
     rule::horizontal(1.0)
         .style(move |_theme: &Theme| rule::Style {
-            color: palette.border,
-            radius: 0.0.into(),
-            fill_mode: rule::FillMode::Full,
-            snap: true,
-        })
-        .into()
-}
-
-fn vertical_divider<'a>(palette: Palette) -> Element<'a, UiMessage> {
-    rule::vertical(1.0)
-        .style(move |_theme: &Theme| rule::Style {
-            color: palette.border,
+            color: palette.ink.scale_alpha(0.08),
             radius: 0.0.into(),
             fill_mode: rule::FillMode::Full,
             snap: true,
@@ -2409,10 +2473,26 @@ fn vertical_divider<'a>(palette: Palette) -> Element<'a, UiMessage> {
 
 fn artwork_shadow(palette: Palette) -> Shadow {
     Shadow {
-        color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.42 } else { 0.16 }),
-        offset: Vector::new(0.0, 10.0),
-        blur_radius: 26.0,
+        color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.44 } else { 0.18 }),
+        offset: Vector::new(0.0, 12.0),
+        blur_radius: 30.0,
     }
+}
+
+fn borderless_icon_button<'a>(
+    icon: Element<'a, UiMessage>,
+    size: f32,
+    active: bool,
+    palette: Palette,
+    on_press: Option<UiMessage>,
+) -> Element<'a, UiMessage> {
+    button(container(icon).center(Length::Fill))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .padding(0.0)
+        .style(borderless_circle_button_style(palette, active))
+        .on_press_maybe(on_press)
+        .into()
 }
 
 fn compact_row_action_btn<'a>(
@@ -2420,22 +2500,39 @@ fn compact_row_action_btn<'a>(
     palette: Palette,
     on_press: Option<UiMessage>,
 ) -> Element<'a, UiMessage> {
-    button(container(icon).center(Length::Fill))
-        .width(Length::Fixed(22.0))
-        .height(Length::Fixed(22.0))
-        .padding(0.0)
-        .style(theme::ghost_button_style(palette))
-        .on_press_maybe(on_press)
-        .into()
+    borderless_icon_button(icon, 24.0, false, palette, on_press)
 }
 
-fn segmented_tab_style(
+fn typographic_tab_style(
     palette: Palette,
     active: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hover_alpha = if palette.dark { 0.08 } else { 0.06 };
-    let press_alpha = if palette.dark { 0.14 } else { 0.11 };
+    move |_theme, status| {
+        let text_color = if active {
+            palette.ink
+        } else {
+            match status {
+                button::Status::Hovered => palette.ink2,
+                button::Status::Pressed => palette.ink,
+                button::Status::Disabled => palette.ink3.scale_alpha(0.45),
+                button::Status::Active => palette.ink3,
+            }
+        };
 
+        button::Style {
+            background: None,
+            text_color,
+            border: Border::default(),
+            shadow: Shadow::default(),
+            ..button::Style::default()
+        }
+    }
+}
+
+fn borderless_circle_button_style(
+    palette: Palette,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let border = Border {
             color: Color::TRANSPARENT,
@@ -2443,39 +2540,33 @@ fn segmented_tab_style(
             radius: 999.0.into(),
         };
 
-        if active {
-            let bg = match status {
-                button::Status::Hovered => palette.accent_hover,
-                button::Status::Pressed => palette.accent.scale_alpha(0.90),
-                _ => palette.accent,
-            };
-            button::Style {
-                background: Some(Background::Color(bg)),
-                text_color: palette.on_accent,
+        let fg = if active { palette.accent } else { palette.ink2 };
+
+        match status {
+            button::Status::Active => button::Style {
+                background: None,
+                text_color: fg,
                 border,
                 ..button::Style::default()
-            }
-        } else {
-            match status {
-                button::Status::Hovered => button::Style {
-                    background: Some(Background::Color(palette.ink.scale_alpha(hover_alpha))),
-                    text_color: palette.ink,
-                    border,
-                    ..button::Style::default()
-                },
-                button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(palette.ink.scale_alpha(press_alpha))),
-                    text_color: palette.ink,
-                    border,
-                    ..button::Style::default()
-                },
-                _ => button::Style {
-                    background: None,
-                    text_color: palette.ink2,
-                    border,
-                    ..button::Style::default()
-                },
-            }
+            },
+            button::Status::Hovered => button::Style {
+                background: Some(Background::Color(palette.ink.scale_alpha(0.09))),
+                text_color: if active { palette.accent } else { palette.ink },
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Pressed => button::Style {
+                background: Some(Background::Color(palette.ink.scale_alpha(0.15))),
+                text_color: if active { palette.accent } else { palette.ink },
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Disabled => button::Style {
+                background: None,
+                text_color: palette.ink3.scale_alpha(0.32),
+                border,
+                ..button::Style::default()
+            },
         }
     }
 }
@@ -2499,101 +2590,87 @@ fn inline_link_button_style(
     }
 }
 
-fn downloaded_badge_button_style(
-    palette: Palette,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let base_alpha = if palette.dark { 0.16 } else { 0.12 };
-    let hover_alpha = if palette.dark { 0.24 } else { 0.18 };
-
-    move |_theme, status| {
-        let alpha = match status {
-            button::Status::Hovered | button::Status::Pressed => hover_alpha,
-            _ => base_alpha,
-        };
-        button::Style {
-            background: Some(Background::Color(palette.success.scale_alpha(alpha))),
-            text_color: palette.success,
-            border: Border {
-                color: palette.success.scale_alpha(0.35),
-                width: 1.0,
-                radius: 999.0.into(),
-            },
-            ..button::Style::default()
-        }
-    }
-}
-
-fn downloading_badge_button_style(
-    palette: Palette,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let base_alpha = if palette.dark { 0.16 } else { 0.12 };
-    let hover_alpha = if palette.dark { 0.24 } else { 0.18 };
-
-    move |_theme, status| {
-        let alpha = match status {
-            button::Status::Hovered | button::Status::Pressed => hover_alpha,
-            _ => base_alpha,
-        };
-        button::Style {
-            background: Some(Background::Color(palette.accent.scale_alpha(alpha))),
-            text_color: palette.accent,
-            border: Border {
-                color: palette.accent.scale_alpha(0.35),
-                width: 1.0,
-                radius: 999.0.into(),
-            },
-            ..button::Style::default()
-        }
-    }
-}
-
-fn surface_card_button_style(palette: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme, status| {
-        let (bg, border_color) = match status {
-            button::Status::Hovered => (palette.raise, palette.border_strong),
-            button::Status::Pressed => (palette.raise2, palette.border_strong),
-            _ => (palette.surface, palette.border),
-        };
-        button::Style {
-            background: Some(Background::Color(bg)),
-            text_color: palette.ink,
-            border: Border {
-                color: border_color,
-                width: 1.0,
-                radius: 10.0.into(),
-            },
-            ..button::Style::default()
-        }
-    }
-}
-
-fn queue_item_main_style(
-    palette: Palette,
-    is_current: bool,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hover_alpha = if palette.dark { 0.07 } else { 0.05 };
-    let press_alpha = if palette.dark { 0.12 } else { 0.09 };
-
+fn subtle_text_action_style(palette: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let border = Border {
             color: Color::TRANSPARENT,
             width: 0.0,
             radius: 8.0.into(),
         };
+
+        match status {
+            button::Status::Active => button::Style {
+                background: None,
+                text_color: palette.ink3,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Hovered => button::Style {
+                background: Some(Background::Color(palette.ink.scale_alpha(0.09))),
+                text_color: palette.ink,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Pressed => button::Style {
+                background: Some(Background::Color(palette.ink.scale_alpha(0.15))),
+                text_color: palette.ink,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Disabled => button::Style {
+                background: None,
+                text_color: palette.ink3.scale_alpha(0.40),
+                border,
+                ..button::Style::default()
+            },
+        }
+    }
+}
+
+fn soft_pill_button_style(palette: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 999.0.into(),
+        };
+        let alpha = match status {
+            button::Status::Hovered => 0.16,
+            button::Status::Pressed => 0.21,
+            button::Status::Disabled => 0.06,
+            button::Status::Active => 0.10,
+        };
+
+        button::Style {
+            background: Some(Background::Color(palette.ink.scale_alpha(alpha))),
+            text_color: palette.ink2,
+            border,
+            ..button::Style::default()
+        }
+    }
+}
+
+fn borderless_row_button_style(
+    palette: Palette,
+    is_current: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 10.0.into(),
+        };
+
         let bg = if is_current {
             match status {
-                button::Status::Hovered => Some(Background::Color(palette.ink.scale_alpha(0.04))),
-                button::Status::Pressed => Some(Background::Color(palette.ink.scale_alpha(0.08))),
-                _ => None,
+                button::Status::Hovered => Some(Background::Color(palette.ink.scale_alpha(0.16))),
+                button::Status::Pressed => Some(Background::Color(palette.ink.scale_alpha(0.20))),
+                _ => Some(Background::Color(palette.ink.scale_alpha(0.12))),
             }
         } else {
             match status {
-                button::Status::Hovered => {
-                    Some(Background::Color(palette.ink.scale_alpha(hover_alpha)))
-                }
-                button::Status::Pressed => {
-                    Some(Background::Color(palette.ink.scale_alpha(press_alpha)))
-                }
+                button::Status::Hovered => Some(Background::Color(palette.ink.scale_alpha(0.09))),
+                button::Status::Pressed => Some(Background::Color(palette.ink.scale_alpha(0.15))),
                 _ => None,
             }
         };
@@ -2607,44 +2684,128 @@ fn queue_item_main_style(
     }
 }
 
-fn sync_nudge_button_style(
+fn frosted_pill_container_style(palette: Palette) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(palette.raise.scale_alpha(0.85))),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 18.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.28 } else { 0.10 }),
+            offset: Vector::new(0.0, 6.0),
+            blur_radius: 18.0,
+        },
+        ..container::Style::default()
+    }
+}
+
+fn frosted_pill_button_style(palette: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let alpha = match status {
+            button::Status::Hovered => 0.94,
+            button::Status::Pressed => 0.98,
+            button::Status::Disabled => 0.55,
+            button::Status::Active => 0.85,
+        };
+        button::Style {
+            background: Some(Background::Color(palette.raise.scale_alpha(alpha))),
+            text_color: palette.ink,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 18.0.into(),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.26 } else { 0.10 }),
+                offset: Vector::new(0.0, 4.0),
+                blur_radius: 14.0,
+            },
+            ..button::Style::default()
+        }
+    }
+}
+
+fn sync_inner_button_style(
     palette: Palette,
     highlighted: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
-        let radius = 8.0.into();
-        if highlighted {
-            let tint = if palette.dark { 0.18 } else { 0.14 };
-            let hover_tint = if palette.dark { 0.26 } else { 0.20 };
-            let alpha = match status {
-                button::Status::Hovered | button::Status::Pressed => hover_tint,
-                _ => tint,
-            };
-            button::Style {
-                background: Some(Background::Color(palette.accent.scale_alpha(alpha))),
-                text_color: palette.accent,
-                border: Border {
-                    color: palette.accent.scale_alpha(0.40),
-                    width: 1.0,
-                    radius,
-                },
-                ..button::Style::default()
-            }
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 14.0.into(),
+        };
+
+        let fg = if highlighted {
+            palette.accent
         } else {
-            let (bg, border_color, fg) = match status {
-                button::Status::Hovered => (palette.raise2, palette.border_strong, palette.ink),
-                button::Status::Pressed => (palette.surface, palette.border_strong, palette.ink),
-                button::Status::Disabled => (palette.surface, palette.border, palette.ink3),
-                button::Status::Active => (palette.raise, palette.border, palette.ink2),
+            match status {
+                button::Status::Hovered | button::Status::Pressed => palette.ink,
+                button::Status::Disabled => palette.ink3.scale_alpha(0.45),
+                button::Status::Active => palette.ink2,
+            }
+        };
+
+        let bg = match status {
+            button::Status::Hovered => Some(Background::Color(palette.ink.scale_alpha(0.09))),
+            button::Status::Pressed => Some(Background::Color(palette.ink.scale_alpha(0.15))),
+            _ => None,
+        };
+
+        button::Style {
+            background: bg,
+            text_color: fg,
+            border,
+            ..button::Style::default()
+        }
+    }
+}
+
+fn make_card_pill_style(
+    palette: Palette,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 18.0.into(),
+        };
+
+        let shadow = Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.28 } else { 0.10 }),
+            offset: Vector::new(0.0, 6.0),
+            blur_radius: 18.0,
+        };
+
+        if active {
+            let bg = match status {
+                button::Status::Hovered => palette.accent_hover,
+                button::Status::Pressed => palette.accent.scale_alpha(0.90),
+                button::Status::Disabled => palette.accent.scale_alpha(0.40),
+                button::Status::Active => palette.accent,
             };
             button::Style {
                 background: Some(Background::Color(bg)),
-                text_color: fg,
-                border: Border {
-                    color: border_color,
-                    width: 1.0,
-                    radius,
-                },
+                text_color: palette.on_accent,
+                border,
+                shadow,
+                ..button::Style::default()
+            }
+        } else {
+            let bg = match status {
+                button::Status::Hovered => palette.ink.scale_alpha(0.86),
+                button::Status::Pressed => palette.ink.scale_alpha(0.78),
+                button::Status::Disabled => palette.ink.scale_alpha(0.35),
+                button::Status::Active => palette.ink,
+            };
+            button::Style {
+                background: Some(Background::Color(bg)),
+                text_color: palette.well,
+                border,
+                shadow,
                 ..button::Style::default()
             }
         }
@@ -2654,14 +2815,14 @@ fn sync_nudge_button_style(
 fn lyric_line_button_style(
     palette: Palette,
     base_color: Color,
+    is_active: bool,
     selected: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hover_bg = palette
-        .ink
-        .scale_alpha(if palette.dark { 0.06 } else { 0.05 });
-    let press_bg = palette
-        .ink
-        .scale_alpha(if palette.dark { 0.11 } else { 0.09 });
+    let hover_color = if is_active {
+        palette.ink
+    } else {
+        palette.ink.scale_alpha(0.76)
+    };
     let selected_bg = palette
         .accent
         .scale_alpha(if palette.dark { 0.18 } else { 0.14 });
@@ -2673,7 +2834,7 @@ fn lyric_line_button_style(
         let border = Border {
             color: Color::TRANSPARENT,
             width: 0.0,
-            radius: 8.0.into(),
+            radius: 10.0.into(),
         };
 
         if selected {
@@ -2688,25 +2849,16 @@ fn lyric_line_button_style(
                 ..button::Style::default()
             }
         } else {
-            match status {
-                button::Status::Hovered => button::Style {
-                    background: Some(Background::Color(hover_bg)),
-                    text_color: palette.ink,
-                    border,
-                    ..button::Style::default()
-                },
-                button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(press_bg)),
-                    text_color: palette.ink,
-                    border,
-                    ..button::Style::default()
-                },
-                _ => button::Style {
-                    background: None,
-                    text_color: base_color,
-                    border,
-                    ..button::Style::default()
-                },
+            let text_color = match status {
+                button::Status::Hovered => hover_color,
+                button::Status::Pressed => palette.ink,
+                _ => base_color,
+            };
+            button::Style {
+                background: None,
+                text_color,
+                border,
+                ..button::Style::default()
             }
         }
     }
@@ -2770,6 +2922,15 @@ mod tests {
         assert_eq!(format_sync_offset(-0.001), "0.00s");
         assert_eq!(format_sync_offset(0.5), "+0.50s");
         assert_eq!(format_sync_offset(-0.25), "-0.25s");
+
+        assert_eq!(sync_pill_label(0.0), "Sync");
+        assert_eq!(sync_pill_label(-0.001), "Sync");
+        assert_eq!(sync_pill_label(0.25), "+0.25s");
+        assert_eq!(sync_pill_label(-0.5), "-0.50s");
+
+        assert_eq!(format_queue_meta(0, 0), "");
+        assert_eq!(format_queue_meta(1, 45), "1 track");
+        assert_eq!(format_queue_meta(3, 420), "3 tracks · 7 min");
 
         assert_eq!(format_codec_label("opus"), "Opus");
         assert_eq!(format_codec_label("mp4a.40.2"), "AAC");
@@ -2835,7 +2996,7 @@ mod tests {
             state.player.track = Some(track.clone());
             state.player.state = PlaybackState::Playing;
             state.player.stream_codec = Some("opus".to_owned());
-            state.player.stream_bitrate_kbps = Some(160);
+            state.player.stream_bitrate_kbps = Some(256);
             state.player.stream_video_quality = Some("1080p".to_owned());
             state.show_inline_video = true;
             state.video_frame = Some(VideoFrame {
@@ -2846,6 +3007,12 @@ mod tests {
             });
 
             state.player.queue = vec![
+                QueueItem {
+                    track: track.clone(),
+                    set_video_id: None,
+                    counterpart_id: None,
+                    is_automix: false,
+                },
                 QueueItem {
                     track: track.clone(),
                     set_video_id: None,
@@ -2921,10 +3088,29 @@ mod tests {
                 let _el = side_panel(&state);
             }
 
+            // Lyric card picker mode & plain lyrics fallback
+            state.lyrics.lining_up = false;
+            state.lyrics.card_picker_open = true;
+            state.lyrics.card_selected_lines = vec![0];
+            state.config.appearance.panel_tab = PanelTab::Lyrics;
+            let _ = side_panel(&state);
+
+            state.lyrics.lyrics = Some(Lyrics {
+                lines: Vec::new(),
+                plain: Some(
+                    "City lights blur in the rain\n\nDriving past midnight again".to_owned(),
+                ),
+                source: Some("LyricFind".to_owned()),
+                borrowed: false,
+                unsure: false,
+            });
+            let _ = side_panel(&state);
+            state.lyrics.card_picker_open = false;
+            let _ = side_panel(&state);
+
             // Stage-sized forced-dark shared lyrics view
             let stage_palette = Palette::forced_dark(theme::Seed::DEFAULT);
-            let _stage_lyrics =
-                lyrics_lines_view(&state, stage_palette, true, "ytmusic-stage-lyrics-scroll");
+            let _ = lyrics_lines_view(&state, stage_palette, true, "ytmusic-stage-lyrics-scroll");
         }
     }
 }

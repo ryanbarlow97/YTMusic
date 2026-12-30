@@ -1,26 +1,25 @@
 //! Floating Sound & DSP Popover (`SoundPanel`) for `ytmusic-ui`.
 //!
-//! Renders an elevated frosted-glass audio control surface anchored bottom-right
-//! above `PlayerDock` with a transparent full-window dismiss backdrop and
-//! `opaque` click capture:
+//! Renders a borderless-interior frosted-glass audio control popover (`width:
+//! 500.0`, `raise @ 0.92`, `20px` radius, whisper specular rim + deep floating
+//! shadow) anchored cleanly above the floating dock (`bottom: 112.0, right:
+//! 24.0`), with transparent click-away dismissal and `opaque` pointer capture:
 //!
-//! 1. **10-Band Equaliser** — toggle, interactive parametric [`eq_curve`]
-//!    spline (`170px`), wrapping preset chips with active highlight and custom
-//!    preset deletion, plus inline preset saving.
-//! 2. **Dynamics & Volume Curve** — Even loudness & Fine low-volume control.
-//! 3. **Speed & Pitch Lock** — full-width `0.5x..=2.0x` slider with clean
-//!    speed readout, conditional Reset button, and an always-in-layout `"Keep
-//!    pitch"` toggle (dimmed & disabled at `1x`) so dragging never shifts layout.
-//! 4. **A–B Loop** — compact Set A / Set B timestamp pills and conditional Clear.
-//! 5. **Sleep Timer** — live remaining status badge + Cancel and wrapping
+//! 1. **10-Band Equaliser** — toggle, open interactive parametric [`eq_curve`]
+//!    spline (zero inner container box), borderless wrapping preset chips with
+//!    inverted active state and custom preset deletion, plus inline saving.
+//! 2. **Loudness & Volume** — Even loudness & Fine low-volume control toggles.
+//! 3. **Speed & Pitch Lock** — borderless quick speed chips, full-width
+//!    `0.5x..=2.0x` slider with clean speed readout, conditional Reset, and a
+//!    permanently rendered `"Keep pitch"` toggle (dimmed & disabled at `1x`) so
+//!    the slider never shifts width.
+//! 4. **A–B Loop** — borderless Set A / Set B timestamp pills and conditional Clear.
+//! 5. **Sleep Timer** — live remaining status readout + Cancel and borderless
 //!    duration / end-of-track preset chips.
 
 use crate::icons;
 use crate::state::{UiMessage, UiState};
-use crate::theme::{
-    Palette, accent_button_style, ghost_button_style, glass_card_style, pill_button_style,
-    subtle_scrollable_style,
-};
+use crate::theme::{Palette, pill_button_style, subtle_scrollable_style};
 use crate::widgets::canvas::{EqCurveProps, eq_curve};
 use crate::widgets::controls::{icon_button, styled_slider, toggle_switch};
 use iced::alignment;
@@ -36,40 +35,46 @@ use iced::{
 use ytmusic_core::{EqPreset, clock};
 
 /// Nominal width of the floating Sound & DSP popover in logical pixels.
-pub const SOUND_PANEL_WIDTH: f32 = 440.0;
+pub const SOUND_PANEL_WIDTH: f32 = 500.0;
 
 /// Stable widget ID for focusing the custom EQ preset name input.
 pub const SOUND_PRESET_NAME_INPUT_ID: &str = "ytmusic-sound-preset-name-input";
 
-const EQ_CURVE_HEIGHT: f32 = 170.0;
+const PANEL_RADIUS: f32 = 20.0;
 const PANEL_MIN_MAX_HEIGHT: f32 = 320.0;
-const VIEWPORT_VERTICAL_RESERVE: f32 = 150.0;
 const TOP_CLEARANCE: f32 = 62.0; // Clears the 56px TopBar with 6px breathing room.
-const BOTTOM_CLEARANCE: f32 = 88.0; // Anchors cleanly above PlayerDock (62 + 88 = 150).
-const RIGHT_MARGIN: f32 = 16.0;
-const LEFT_MARGIN: f32 = 12.0;
+const BOTTOM_CLEARANCE: f32 = 112.0; // Anchors cleanly above the floating player dock.
+const VIEWPORT_VERTICAL_RESERVE: f32 = TOP_CLEARANCE + BOTTOM_CLEARANCE;
+const RIGHT_MARGIN: f32 = 24.0;
+const LEFT_MARGIN: f32 = 16.0;
 const EQ_PRESET_MATCH_EPSILON: f32 = 0.051;
 const SPEED_RESET_EPSILON: f32 = 0.01;
 const KEEP_PITCH_DISABLE_EPSILON: f32 = 0.005;
+const SPEED_PRESETS: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
 const SLEEP_MINUTE_PRESETS: [u32; 4] = [15, 30, 45, 60];
 
 const FONT_MEDIUM: Font = Font {
+    family: font::Family::Name("Mona Sans"),
     weight: font::Weight::Medium,
     ..Font::DEFAULT
 };
 const FONT_SEMIBOLD: Font = Font {
+    family: font::Family::Name("Mona Sans"),
     weight: font::Weight::Semibold,
     ..Font::DEFAULT
 };
 const FONT_BOLD: Font = Font {
+    family: font::Family::Name("Mona Sans"),
     weight: font::Weight::Bold,
     ..Font::DEFAULT
 };
 const FONT_MONO_MEDIUM: Font = Font {
+    family: font::Family::Name("Mona Sans"),
     weight: font::Weight::Medium,
     ..Font::DEFAULT
 };
 const FONT_MONO_SEMIBOLD: Font = Font {
+    family: font::Family::Name("Mona Sans"),
     weight: font::Weight::Semibold,
     ..Font::DEFAULT
 };
@@ -101,7 +106,7 @@ pub fn format_speed_label(speed: f32) -> String {
 }
 
 /// Renders the floating Sound & DSP popover overlay anchored bottom-right above
-/// `PlayerDock`. Returns `None` when `state.sound.open` is `false`.
+/// the floating dock. Returns `None` when `state.sound.open` is `false`.
 pub fn sound_panel_overlay<'a>(state: &'a UiState) -> Option<Element<'a, UiMessage>> {
     if !state.sound.open {
         return None;
@@ -119,21 +124,21 @@ pub fn sound_panel_overlay<'a>(state: &'a UiState) -> Option<Element<'a, UiMessa
 
     let sections = column![
         equaliser_section(state, p),
-        divider(p),
+        section_hairline(p),
         dynamics_section(state, p),
-        divider(p),
+        section_hairline(p),
         speed_section(state, p),
-        divider(p),
+        section_hairline(p),
         ab_loop_section(state, p),
-        divider(p),
+        section_hairline(p),
         sleep_timer_section(state, p),
     ]
-    .spacing(10.0)
+    .spacing(14.0)
     .padding(Padding {
-        top: 12.0,
-        right: 16.0,
-        bottom: 14.0,
-        left: 16.0,
+        top: 4.0,
+        right: 20.0,
+        bottom: 20.0,
+        left: 20.0,
     })
     .width(Length::Fill);
 
@@ -143,14 +148,11 @@ pub fn sound_panel_overlay<'a>(state: &'a UiState) -> Option<Element<'a, UiMessa
         .direction(thin_scrollbar())
         .style(subtle_scrollable_style(p));
 
-    let card = container(
-        column![header, divider(p), body]
-            .spacing(0.0)
-            .width(Length::Fill),
-    )
-    .width(Length::Fixed(panel_width))
-    .max_height(max_h)
-    .style(move |_| panel_card_style(p));
+    let card = container(column![header, body].spacing(0.0).width(Length::Fill))
+        .width(Length::Fixed(panel_width))
+        .max_height(max_h)
+        .clip(true)
+        .style(move |_| panel_card_style(p));
 
     let anchored = container(opaque(card))
         .width(Length::Fill)
@@ -177,20 +179,15 @@ pub fn sound_panel_overlay<'a>(state: &'a UiState) -> Option<Element<'a, UiMessa
 // ---------------------------------------------------------------------------
 
 fn panel_header<'a>(p: Palette) -> Element<'a, UiMessage> {
-    let title = row![
-        icons::sliders(16.0, p.accent),
-        text("Sound")
-            .size(16.0)
-            .font(FONT_BOLD)
-            .color(p.ink)
-            .wrapping(text::Wrapping::None),
-    ]
-    .spacing(8.0)
-    .align_y(Alignment::Center);
+    let title = text("Sound")
+        .size(20.0)
+        .font(FONT_BOLD)
+        .color(p.ink)
+        .wrapping(text::Wrapping::None);
 
     let close_btn = icon_button(
-        icons::close(15.0, p.ink2).into(),
-        28.0,
+        icons::close(16.0, p.ink2).into(),
+        34.0,
         false,
         p,
         Some(UiMessage::ToggleSoundPanel),
@@ -202,13 +199,18 @@ fn panel_header<'a>(p: Palette) -> Element<'a, UiMessage> {
             .align_y(Alignment::Center)
             .width(Length::Fill),
     )
-    .padding(Padding::from([11.0, 16.0]))
+    .padding(Padding {
+        top: 14.0,
+        right: 14.0,
+        bottom: 8.0,
+        left: 20.0,
+    })
     .width(Length::Fill)
     .into()
 }
 
 // ---------------------------------------------------------------------------
-// Section 1 — 10-Band Equaliser
+// Section 1 — 10-Band Equaliser (Zero inner container boxes or borders)
 // ---------------------------------------------------------------------------
 
 fn equaliser_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
@@ -216,7 +218,7 @@ fn equaliser_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessag
 
     let heading = row![
         text("Equaliser")
-            .size(13.5)
+            .size(14.5)
             .font(FONT_SEMIBOLD)
             .color(p.ink)
             .wrapping(text::Wrapping::None),
@@ -227,7 +229,8 @@ fn equaliser_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessag
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    let curve_box = container(eq_curve(
+    // Parametric EQ canvas sits directly on the glass surface — zero inner border or box.
+    let curve = eq_curve(
         EqCurveProps {
             gains: state.config.sound.gains,
             enabled: state.config.sound.equaliser,
@@ -235,12 +238,9 @@ fn equaliser_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessag
         },
         UiMessage::SetEqBand,
         || UiMessage::CommitEq,
-    ))
-    .width(Length::Fill)
-    .height(Length::Fixed(EQ_CURVE_HEIGHT))
-    .style(move |_| eq_surface_style(p));
+    );
 
-    let mut content = column![heading, curve_box].spacing(8.0).width(Length::Fill);
+    let mut content = column![heading, curve].spacing(10.0).width(Length::Fill);
 
     if !state.sound.presets.is_empty() {
         let active_preset_id = matching_preset_id(&state.sound.presets, &state.config.sound.gains);
@@ -269,8 +269,8 @@ fn equaliser_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessag
 
         let input = text_input("Preset name…", &state.sound.new_preset_name)
             .id(SOUND_PRESET_NAME_INPUT_ID)
-            .size(12.5)
-            .padding([6.0, 10.0])
+            .size(13.0)
+            .padding([6.0, 12.0])
             .width(Length::Fill)
             .style(preset_name_input_style(p))
             .on_input(UiMessage::NewEqPresetNameChanged)
@@ -278,22 +278,22 @@ fn equaliser_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessag
 
         let save_btn = button(
             text("Save")
-                .size(12.0)
+                .size(12.5)
                 .font(FONT_SEMIBOLD)
                 .wrapping(text::Wrapping::None),
         )
-        .padding([6.0, 12.0])
-        .style(accent_button_style(p))
+        .padding([6.0, 14.0])
+        .style(pill_button_style(p, true))
         .on_press_maybe(can_save.then_some(UiMessage::ConfirmSaveEqPreset));
 
         let cancel_btn = button(
             text("Cancel")
-                .size(12.0)
+                .size(12.5)
                 .font(FONT_MEDIUM)
                 .wrapping(text::Wrapping::None),
         )
         .padding([6.0, 10.0])
-        .style(ghost_button_style(p))
+        .style(ghost_pill_button_style(p))
         .on_press(UiMessage::CancelSaveEqPreset);
 
         row![input, save_btn, cancel_btn]
@@ -304,11 +304,11 @@ fn equaliser_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessag
     } else {
         button(
             text("+ Save preset")
-                .size(12.0)
+                .size(12.5)
                 .font(FONT_MEDIUM)
                 .wrapping(text::Wrapping::None),
         )
-        .padding([5.0, 10.0])
+        .padding([6.0, 12.0])
         .style(ghost_pill_button_style(p))
         .on_press(UiMessage::StartSaveEqPreset)
         .into()
@@ -332,11 +332,11 @@ fn eq_preset_chip<'a>(
     if !preset.custom {
         return button(
             text(preset.name.as_str())
-                .size(12.0)
+                .size(12.5)
                 .font(label_font)
                 .wrapping(text::Wrapping::None),
         )
-        .padding([5.0, 11.0])
+        .padding([6.0, 12.0])
         .style(preset_pill_button_style(p, is_active, eq_enabled))
         .on_press(UiMessage::ApplyEqPreset(preset.id.clone()))
         .into();
@@ -344,28 +344,28 @@ fn eq_preset_chip<'a>(
 
     let apply_btn = button(
         text(preset.name.as_str())
-            .size(12.0)
+            .size(12.5)
             .font(label_font)
             .wrapping(text::Wrapping::None),
     )
     .padding(Padding {
-        top: 5.0,
+        top: 6.0,
         right: 4.0,
-        bottom: 5.0,
-        left: 11.0,
+        bottom: 6.0,
+        left: 12.0,
     })
     .style(custom_preset_label_style(p, is_active, eq_enabled))
     .on_press(UiMessage::ApplyEqPreset(preset.id.clone()));
 
     let delete_icon_color = if is_active && eq_enabled {
-        p.on_accent.scale_alpha(0.84)
+        p.well.scale_alpha(0.80)
     } else {
-        p.ink3
+        p.ink2
     };
 
-    let delete_btn = button(container(icons::close(10.5, delete_icon_color)).center(Length::Fill))
-        .width(Length::Fixed(18.0))
-        .height(Length::Fixed(18.0))
+    let delete_btn = button(container(icons::close(11.0, delete_icon_color)).center(Length::Fill))
+        .width(Length::Fixed(20.0))
+        .height(Length::Fixed(20.0))
         .padding(0.0)
         .style(custom_preset_delete_style(p, is_active, eq_enabled))
         .on_press(UiMessage::DeleteCustomEqPreset(preset.id.clone()));
@@ -386,7 +386,7 @@ fn eq_preset_chip<'a>(
 }
 
 // ---------------------------------------------------------------------------
-// Section 2 — Dynamics & Volume Curve
+// Section 2 — Loudness & Volume Curve
 // ---------------------------------------------------------------------------
 
 fn dynamics_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
@@ -408,7 +408,7 @@ fn dynamics_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage
             UiMessage::ToggleRatioVolume,
         ),
     ]
-    .spacing(8.0)
+    .spacing(12.0)
     .width(Length::Fill)
     .into()
 }
@@ -425,17 +425,17 @@ fn toggle_setting_row<'a>(
     let caption_color = if disabled {
         p.ink3.scale_alpha(0.65)
     } else {
-        p.ink3
+        p.ink2
     };
 
     let labels = column![
         text(title)
-            .size(13.0)
+            .size(14.0)
             .font(FONT_MEDIUM)
             .color(title_color)
             .wrapping(text::Wrapping::WordOrGlyph),
         text(caption)
-            .size(11.5)
+            .size(12.5)
             .color(caption_color)
             .wrapping(text::Wrapping::WordOrGlyph),
     ]
@@ -443,7 +443,7 @@ fn toggle_setting_row<'a>(
     .width(Length::Fill);
 
     row![labels, toggle_switch(value, disabled, p, on_toggle)]
-        .spacing(12.0)
+        .spacing(14.0)
         .align_y(Alignment::Center)
         .width(Length::Fill)
         .into()
@@ -462,7 +462,7 @@ fn speed_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
     // Reset or changing "1x" -> "1.25x" NEVER shifts slider width or position.
     let mut header = row![
         text("Playback speed")
-            .size(13.5)
+            .size(14.5)
             .font(FONT_SEMIBOLD)
             .color(p.ink)
             .wrapping(text::Wrapping::None),
@@ -476,33 +476,61 @@ fn speed_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
     if show_reset {
         let reset_btn = button(
             row![
-                icons::refresh(11.0, p.ink2),
+                icons::refresh(11.5, p.ink2),
                 text("Reset")
-                    .size(11.5)
+                    .size(12.0)
                     .font(FONT_MEDIUM)
                     .wrapping(text::Wrapping::None),
             ]
-            .spacing(4.0)
+            .spacing(5.0)
             .align_y(Alignment::Center),
         )
-        .padding([3.0, 8.0])
+        .padding([4.0, 9.0])
         .style(ghost_pill_button_style(p))
         .on_press(UiMessage::ResetSpeed);
 
         header = header.push(reset_btn);
     }
 
-    let speed_pill = container(
-        text(format_speed_label(speed))
-            .size(12.0)
-            .font(FONT_MONO_SEMIBOLD)
-            .color(if show_reset { p.accent } else { p.ink2 })
-            .wrapping(text::Wrapping::None),
-    )
-    .padding([3.0, 8.0])
-    .style(move |_| speed_badge_style(p, show_reset));
+    let speed_readout = text(format_speed_label(speed))
+        .size(13.0)
+        .font(FONT_MONO_SEMIBOLD)
+        .color(if show_reset { p.accent } else { p.ink2 })
+        .wrapping(text::Wrapping::None);
 
-    header = header.push(speed_pill);
+    header = header.push(speed_readout);
+
+    let speed_chips: Vec<Element<'a, UiMessage>> = SPEED_PRESETS
+        .iter()
+        .map(|&preset| {
+            let active = (speed - preset).abs() <= SPEED_RESET_EPSILON;
+            let msg = if (preset - 1.0).abs() <= SPEED_RESET_EPSILON {
+                UiMessage::ResetSpeed
+            } else {
+                UiMessage::SetSpeed(preset)
+            };
+            button(
+                text(format_speed_label(preset))
+                    .size(12.5)
+                    .font(if active {
+                        FONT_MONO_SEMIBOLD
+                    } else {
+                        FONT_MONO_MEDIUM
+                    })
+                    .wrapping(text::Wrapping::None),
+            )
+            .padding([5.0, 12.0])
+            .style(pill_button_style(p, active))
+            .on_press(msg)
+            .into()
+        })
+        .collect();
+
+    let preset_row = row(speed_chips)
+        .spacing(6.0)
+        .width(Length::Fill)
+        .wrap()
+        .vertical_spacing(6.0);
 
     let speed_slider = styled_slider(
         0.5..=2.0,
@@ -516,13 +544,13 @@ fn speed_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
 
     let scale_ticks = container(
         row![
-            text("0.5x").size(10.5).color(p.ink3),
+            text("0.5x").size(11.0).color(p.ink3),
             space::horizontal(),
-            text("1x").size(10.5).color(p.ink3),
+            text("1x").size(11.0).color(p.ink3),
             space::horizontal(),
-            text("1.5x").size(10.5).color(p.ink3),
+            text("1.5x").size(11.0).color(p.ink3),
             space::horizontal(),
-            text("2x").size(10.5).color(p.ink3),
+            text("2x").size(11.0).color(p.ink3),
         ]
         .width(Length::Fill),
     )
@@ -536,7 +564,7 @@ fn speed_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
     // ALWAYS rendered in layout: dimmed & disabled near 1.0x to guarantee zero layout shift.
     let pitch_row = row![
         text("Keep pitch")
-            .size(13.0)
+            .size(13.5)
             .font(FONT_MEDIUM)
             .color(if pitch_disabled { p.ink3 } else { p.ink })
             .wrapping(text::Wrapping::None),
@@ -552,8 +580,8 @@ fn speed_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    column![header, slider_block, pitch_row]
-        .spacing(7.0)
+    column![header, preset_row, slider_block, pitch_row]
+        .spacing(8.0)
         .width(Length::Fill)
         .into()
 }
@@ -578,7 +606,7 @@ fn ab_loop_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage>
 
     let btn_a = button(
         text(label_a)
-            .size(12.0)
+            .size(12.5)
             .font(if loop_a.is_some() {
                 FONT_MONO_SEMIBOLD
             } else {
@@ -586,13 +614,13 @@ fn ab_loop_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage>
             })
             .wrapping(text::Wrapping::None),
     )
-    .padding([5.0, 10.0])
+    .padding([6.0, 12.0])
     .style(pill_button_style(p, loop_a.is_some()))
     .on_press(UiMessage::LoopSetA);
 
     let btn_b = button(
         text(label_b)
-            .size(12.0)
+            .size(12.5)
             .font(if loop_b.is_some() {
                 FONT_MONO_SEMIBOLD
             } else {
@@ -600,7 +628,7 @@ fn ab_loop_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage>
             })
             .wrapping(text::Wrapping::None),
     )
-    .padding([5.0, 10.0])
+    .padding([6.0, 12.0])
     .style(pill_button_style(p, loop_b.is_some()))
     .on_press(UiMessage::LoopSetB);
 
@@ -609,11 +637,11 @@ fn ab_loop_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage>
     if has_loop {
         let clear_btn = button(
             text("Clear")
-                .size(12.0)
+                .size(12.5)
                 .font(FONT_MEDIUM)
                 .wrapping(text::Wrapping::None),
         )
-        .padding([5.0, 9.0])
+        .padding([6.0, 10.0])
         .style(ghost_pill_button_style(p))
         .on_press(UiMessage::LoopClear);
 
@@ -622,14 +650,14 @@ fn ab_loop_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage>
 
     row![
         row![
-            icons::repeat(14.0, if has_loop { p.accent } else { p.ink2 }),
+            icons::repeat(15.0, if has_loop { p.accent } else { p.ink2 }),
             text("Loop section")
-                .size(13.5)
+                .size(14.5)
                 .font(FONT_SEMIBOLD)
                 .color(p.ink)
                 .wrapping(text::Wrapping::None),
         ]
-        .spacing(7.0)
+        .spacing(8.0)
         .align_y(Alignment::Center),
         space::horizontal(),
         controls,
@@ -656,27 +684,27 @@ fn sleep_timer_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMess
 
     let mut header = row![
         row![
-            icons::moon(14.0, if is_active { p.accent } else { p.ink2 }),
+            icons::moon(15.0, if is_active { p.accent } else { p.ink2 }),
             text("Sleep timer")
-                .size(13.5)
+                .size(14.5)
                 .font(FONT_SEMIBOLD)
                 .color(p.ink)
                 .wrapping(text::Wrapping::None),
         ]
-        .spacing(7.0)
+        .spacing(8.0)
         .align_y(Alignment::Center),
         space::horizontal(),
     ]
-    .spacing(6.0)
+    .spacing(8.0)
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
     if let Some(label) = sleep_status {
-        let status_pill = container(
+        let status_badge = container(
             row![
-                icons::clock(11.5, p.accent),
+                icons::clock(12.0, p.accent),
                 text(label)
-                    .size(11.5)
+                    .size(12.0)
                     .font(FONT_SEMIBOLD)
                     .color(p.accent)
                     .wrapping(text::Wrapping::None),
@@ -684,33 +712,39 @@ fn sleep_timer_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMess
             .spacing(5.0)
             .align_y(Alignment::Center),
         )
-        .padding([3.0, 9.0])
-        .style(move |_| sleep_status_pill_style(p));
+        .padding([4.0, 10.0])
+        .style(move |_| sleep_status_badge_style(p));
 
         let cancel_btn = button(
             text("Cancel")
-                .size(11.5)
+                .size(12.0)
                 .font(FONT_MEDIUM)
                 .wrapping(text::Wrapping::None),
         )
-        .padding([4.0, 9.0])
+        .padding([4.0, 10.0])
         .style(ghost_pill_button_style(p))
         .on_press(UiMessage::SleepCancel);
 
-        header = header.push(status_pill).push(cancel_btn);
+        header = header.push(status_badge).push(cancel_btn);
     }
 
     let mut chips: Vec<Element<'a, UiMessage>> = Vec::with_capacity(SLEEP_MINUTE_PRESETS.len() + 1);
 
     for mins in SLEEP_MINUTE_PRESETS {
+        let mins_match = sleep_status
+            .is_some_and(|label| label == format!("{mins} min") || label == format!("{mins}m"));
         let chip = button(
-            text(format!("{mins}m"))
-                .size(12.0)
-                .font(FONT_MONO_MEDIUM)
+            text(format!("{mins} min"))
+                .size(12.5)
+                .font(if mins_match {
+                    FONT_SEMIBOLD
+                } else {
+                    FONT_MEDIUM
+                })
                 .wrapping(text::Wrapping::None),
         )
-        .padding([5.0, 11.0])
-        .style(pill_button_style(p, false))
+        .padding([6.0, 12.0])
+        .style(pill_button_style(p, mins_match))
         .on_press(UiMessage::SleepSetMinutes(mins));
 
         chips.push(chip.into());
@@ -719,8 +753,8 @@ fn sleep_timer_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMess
     let end_of_track_active =
         state.sound.sleep_end_of_track || sleep_status == Some("End of track");
     let end_of_track_chip = button(
-        text("End of track")
-            .size(12.0)
+        text("After this track")
+            .size(12.5)
             .font(if end_of_track_active {
                 FONT_SEMIBOLD
             } else {
@@ -728,7 +762,7 @@ fn sleep_timer_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMess
             })
             .wrapping(text::Wrapping::None),
     )
-    .padding([5.0, 11.0])
+    .padding([6.0, 12.0])
     .style(pill_button_style(p, end_of_track_active))
     .on_press(UiMessage::SleepSetEndOfTrack);
 
@@ -741,7 +775,7 @@ fn sleep_timer_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMess
         .vertical_spacing(6.0);
 
     column![header, chip_wrap]
-        .spacing(8.0)
+        .spacing(10.0)
         .width(Length::Fill)
         .into()
 }
@@ -785,7 +819,7 @@ fn matching_preset_id<'a>(presets: &'a [EqPreset], gains: &[f32; 10]) -> Option<
 }
 
 // ---------------------------------------------------------------------------
-// Shared Chrome & Styling Helpers
+// Shared Chrome & Borderless Styling Helpers
 // ---------------------------------------------------------------------------
 
 fn transparent_backdrop<'a>(on_close: UiMessage) -> Element<'a, UiMessage> {
@@ -798,10 +832,10 @@ fn transparent_backdrop<'a>(on_close: UiMessage) -> Element<'a, UiMessage> {
         .into()
 }
 
-fn divider<'a>(p: Palette) -> Element<'a, UiMessage> {
+fn section_hairline<'a>(p: Palette) -> Element<'a, UiMessage> {
     rule::horizontal(1.0)
         .style(move |_| rule::Style {
-            color: p.border,
+            color: p.ink.scale_alpha(0.08),
             radius: 0.0.into(),
             fill_mode: rule::FillMode::Full,
             snap: true,
@@ -812,92 +846,56 @@ fn divider<'a>(p: Palette) -> Element<'a, UiMessage> {
 fn thin_scrollbar() -> scrollable::Direction {
     scrollable::Direction::Vertical(
         scrollable::Scrollbar::new()
-            .width(6.0)
-            .scroller_width(6.0)
+            .width(5.0)
+            .scroller_width(5.0)
             .margin(2.0),
     )
 }
 
 fn panel_card_style(p: Palette) -> container::Style {
-    let base = glass_card_style(p, 16.0);
-    let glass_bg = Color {
-        a: if p.dark { 0.94 } else { 0.96 },
-        ..p.glass
+    let glass_bg = Color { a: 0.98, ..p.raise };
+    let whisper_rim = if p.dark {
+        Color::from_rgba(1.0, 1.0, 1.0, 0.11)
+    } else {
+        Color::from_rgba(0.0, 0.0, 0.0, 0.09)
     };
     let shadow = if p.dark {
         Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.54),
-            offset: Vector::new(0.0, 14.0),
-            blur_radius: 36.0,
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.52),
+            offset: Vector::new(0.0, 18.0),
+            blur_radius: 50.0,
         }
     } else {
         Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.18),
-            offset: Vector::new(0.0, 12.0),
-            blur_radius: 30.0,
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.20),
+            offset: Vector::new(0.0, 16.0),
+            blur_radius: 44.0,
         }
     };
 
     container::Style {
+        text_color: Some(p.ink),
         background: Some(Background::Color(glass_bg)),
         border: Border {
-            color: p.border_strong,
+            color: whisper_rim,
             width: 1.0,
-            radius: 16.0.into(),
+            radius: PANEL_RADIUS.into(),
         },
         shadow,
-        ..base
-    }
-}
-
-fn eq_surface_style(p: Palette) -> container::Style {
-    let bg = if p.dark {
-        p.well.scale_alpha(0.68)
-    } else {
-        p.raise.scale_alpha(0.55)
-    };
-    container::Style {
-        background: Some(Background::Color(bg)),
-        border: Border {
-            color: p.border,
-            width: 1.0,
-            radius: 10.0.into(),
-        },
         ..container::Style::default()
     }
 }
 
-fn speed_badge_style(p: Palette, altered: bool) -> container::Style {
-    let (bg, border_color) = if altered {
-        (
-            p.accent.scale_alpha(if p.dark { 0.18 } else { 0.12 }),
-            p.accent.scale_alpha(0.38),
-        )
-    } else {
-        (p.raise, p.border)
-    };
-
-    container::Style {
-        background: Some(Background::Color(bg)),
-        border: Border {
-            color: border_color,
-            width: 1.0,
-            radius: 999.0.into(),
-        },
-        ..container::Style::default()
-    }
-}
-
-fn sleep_status_pill_style(p: Palette) -> container::Style {
+fn sleep_status_badge_style(p: Palette) -> container::Style {
     container::Style {
         background: Some(Background::Color(p.accent.scale_alpha(if p.dark {
-            0.18
+            0.14
         } else {
-            0.12
+            0.10
         }))),
         border: Border {
-            color: p.accent.scale_alpha(0.36),
-            width: 1.0,
+            color: Color::TRANSPARENT,
+            width: 0.0,
             radius: 999.0.into(),
         },
         ..container::Style::default()
@@ -911,9 +909,8 @@ fn preset_pill_button_style(
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     let active_pill = pill_button_style(p, true);
     let inactive_pill = pill_button_style(p, false);
-    let bypassed_bg = p.accent.scale_alpha(if p.dark { 0.16 } else { 0.12 });
-    let bypassed_hover = p.accent.scale_alpha(if p.dark { 0.24 } else { 0.18 });
-    let bypassed_border = p.accent.scale_alpha(0.42);
+    let bypassed_bg = p.ink.scale_alpha(0.16);
+    let bypassed_hover = p.ink.scale_alpha(0.22);
 
     move |theme, status| {
         if is_active && eq_enabled {
@@ -921,8 +918,8 @@ fn preset_pill_button_style(
         }
         if is_active {
             let border = Border {
-                color: bypassed_border,
-                width: 1.0,
+                color: Color::TRANSPARENT,
+                width: 0.0,
                 radius: 999.0.into(),
             };
             return match status {
@@ -951,40 +948,22 @@ fn preset_pill_button_style(
 }
 
 fn custom_preset_shell_style(p: Palette, is_active: bool, eq_enabled: bool) -> container::Style {
-    if is_active && eq_enabled {
-        container::Style {
-            background: Some(Background::Color(p.accent)),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 999.0.into(),
-            },
-            ..container::Style::default()
-        }
+    let bg = if is_active && eq_enabled {
+        p.ink
     } else if is_active {
-        container::Style {
-            background: Some(Background::Color(p.accent.scale_alpha(if p.dark {
-                0.16
-            } else {
-                0.12
-            }))),
-            border: Border {
-                color: p.accent.scale_alpha(0.42),
-                width: 1.0,
-                radius: 999.0.into(),
-            },
-            ..container::Style::default()
-        }
+        p.ink.scale_alpha(0.16)
     } else {
-        container::Style {
-            background: Some(Background::Color(p.raise)),
-            border: Border {
-                color: p.border,
-                width: 1.0,
-                radius: 999.0.into(),
-            },
-            ..container::Style::default()
-        }
+        p.ink.scale_alpha(0.10)
+    };
+
+    container::Style {
+        background: Some(Background::Color(bg)),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 999.0.into(),
+        },
+        ..container::Style::default()
     }
 }
 
@@ -994,19 +973,19 @@ fn custom_preset_label_style(
     eq_enabled: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     let fg = if is_active && eq_enabled {
-        p.on_accent
+        p.well
     } else {
         p.ink
     };
     let hover_bg = if is_active && eq_enabled {
-        p.on_accent.scale_alpha(0.10)
+        p.well.scale_alpha(0.10)
     } else {
-        p.ink.scale_alpha(if p.dark { 0.08 } else { 0.06 })
+        p.ink.scale_alpha(0.08)
     };
     let press_bg = if is_active && eq_enabled {
-        p.on_accent.scale_alpha(0.16)
+        p.well.scale_alpha(0.16)
     } else {
-        p.ink.scale_alpha(if p.dark { 0.13 } else { 0.10 })
+        p.ink.scale_alpha(0.14)
     };
 
     move |_theme, status| {
@@ -1037,7 +1016,7 @@ fn custom_preset_label_style(
             },
             button::Status::Disabled => button::Style {
                 background: None,
-                text_color: fg.scale_alpha(0.50),
+                text_color: fg.scale_alpha(0.45),
                 border,
                 ..button::Style::default()
             },
@@ -1051,19 +1030,19 @@ fn custom_preset_delete_style(
     eq_enabled: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     let hover_bg = if is_active && eq_enabled {
-        p.on_accent.scale_alpha(0.20)
+        p.well.scale_alpha(0.18)
     } else {
-        p.danger.scale_alpha(if p.dark { 0.22 } else { 0.16 })
+        p.ink.scale_alpha(0.14)
     };
     let press_bg = if is_active && eq_enabled {
-        p.on_accent.scale_alpha(0.32)
+        p.well.scale_alpha(0.26)
     } else {
-        p.danger.scale_alpha(if p.dark { 0.32 } else { 0.24 })
+        p.ink.scale_alpha(0.20)
     };
     let fg = if is_active && eq_enabled {
-        p.on_accent
+        p.well
     } else {
-        p.ink3
+        p.ink2
     };
 
     move |_theme, status| {
@@ -1103,8 +1082,8 @@ fn custom_preset_delete_style(
 }
 
 fn ghost_pill_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hover_alpha = if p.dark { 0.10 } else { 0.07 };
-    let press_alpha = if p.dark { 0.16 } else { 0.12 };
+    let hover_alpha = if p.dark { 0.09 } else { 0.07 };
+    let press_alpha = if p.dark { 0.15 } else { 0.12 };
 
     move |_theme, status| {
         let border = Border {
@@ -1134,7 +1113,7 @@ fn ghost_pill_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> but
             },
             button::Status::Disabled => button::Style {
                 background: None,
-                text_color: p.ink3.scale_alpha(0.50),
+                text_color: p.ink3.scale_alpha(0.45),
                 border,
                 ..button::Style::default()
             },
@@ -1147,11 +1126,11 @@ fn preset_name_input_style(p: Palette) -> impl Fn(&Theme, text_input::Status) ->
 
     move |_theme, status| {
         let base = text_input::Style {
-            background: Background::Color(p.surface),
+            background: Background::Color(p.ink.scale_alpha(0.09)),
             border: Border {
-                color: p.border,
-                width: 1.0,
-                radius: 8.0.into(),
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 16.0.into(),
             },
             icon: p.ink3,
             placeholder: p.ink3,
@@ -1162,26 +1141,20 @@ fn preset_name_input_style(p: Palette) -> impl Fn(&Theme, text_input::Status) ->
         match status {
             text_input::Status::Active => base,
             text_input::Status::Hovered => text_input::Style {
-                border: Border {
-                    color: p.border_strong,
-                    ..base.border
-                },
+                background: Background::Color(p.ink.scale_alpha(0.12)),
                 ..base
             },
             text_input::Status::Focused { .. } => text_input::Style {
+                background: Background::Color(p.ink.scale_alpha(0.12)),
                 border: Border {
-                    color: p.accent,
-                    width: 1.5,
-                    ..base.border
+                    color: p.ink.scale_alpha(0.28),
+                    width: 1.0,
+                    radius: 16.0.into(),
                 },
                 ..base
             },
             text_input::Status::Disabled => text_input::Style {
-                background: Background::Color(p.raise.scale_alpha(0.55)),
-                border: Border {
-                    color: p.border.scale_alpha(0.55),
-                    ..base.border
-                },
+                background: Background::Color(p.ink.scale_alpha(0.05)),
                 value: p.ink3,
                 placeholder: p.ink3.scale_alpha(0.70),
                 ..base
@@ -1209,9 +1182,9 @@ mod tests {
 
     #[test]
     fn sound_panel_max_height_respects_short_windows_and_top_bar() {
-        assert_eq!(sound_panel_max_height(880.0), 730.0);
-        assert_eq!(sound_panel_max_height(600.0), 450.0);
-        assert_eq!(sound_panel_max_height(470.0), 320.0);
+        assert_eq!(sound_panel_max_height(880.0), 706.0);
+        assert_eq!(sound_panel_max_height(600.0), 426.0);
+        assert_eq!(sound_panel_max_height(494.0), 320.0);
         assert_eq!(sound_panel_max_height(400.0), 320.0);
         assert_eq!(sound_panel_max_height(f32::NAN), 320.0);
         assert_eq!(TOP_CLEARANCE + BOTTOM_CLEARANCE, VIEWPORT_VERTICAL_RESERVE);

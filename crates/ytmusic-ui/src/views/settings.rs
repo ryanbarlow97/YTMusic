@@ -1,16 +1,16 @@
 //! Settings view (`views/settings.rs`) for `ytmusic-ui`.
 //!
-//! Organizes preferences into six clear tabs (`General`, `Playback`,
-//! `Downloads`, `Integrations`, `Shortcuts`, `About`) with concise end-user
-//! copy and full dark/light palette support.
+//! Renders an airy, single-column left-aligned open canvas (`max_width: 860px`)
+//! with a clean underline tab bar (`2px` accent indicator riding on a `1px`
+//! horizontal hairline) and completely borderless, divider-free setting rows.
 
 use iced::alignment::Vertical;
 use iced::widget::{
-    Column, Row, button, column, container, image, row, rule, scrollable, space, text, text_input,
+    Column, Row, button, column, container, image, row, rule, scrollable, space, stack, text,
+    text_input,
 };
 use iced::{
-    Alignment, Background, Border, Color, ContentFit, Element, Font, Length, Padding, Theme,
-    border, font,
+    Alignment, Background, Border, Color, ContentFit, Element, Font, Length, Padding, Theme, border,
 };
 use ytmusic_core::{
     AppearanceScheme, AudioQuality, DownloadQuality, EngineStatus, HotkeysSettings, SettingsTab,
@@ -19,23 +19,8 @@ use ytmusic_core::{
 
 use crate::icons;
 use crate::state::{HotkeySlot, UiMessage, UiState};
-use crate::theme::{self, Palette};
+use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::widgets::controls::{keybind_chip, toggle_switch};
-
-const FONT_MEDIUM: Font = Font {
-    weight: font::Weight::Medium,
-    ..Font::DEFAULT
-};
-
-const FONT_SEMIBOLD: Font = Font {
-    weight: font::Weight::Semibold,
-    ..Font::DEFAULT
-};
-
-const FONT_BOLD: Font = Font {
-    weight: font::Weight::Bold,
-    ..Font::DEFAULT
-};
 
 const REPO_URL: &str = "https://github.com/ryanbarlow97/YTMusic";
 const FALLBACK_RELEASE_URL: &str = "https://github.com/ryanbarlow97/YTMusic/releases/latest";
@@ -59,13 +44,13 @@ pub fn settings_view<'a>(state: &'a UiState, active_tab: SettingsTab) -> Element
     let p = state.palette;
 
     let heading = text("Settings")
-        .size(28.0)
-        .font(FONT_BOLD)
-        .line_height(1.15)
+        .size(34.0)
+        .font(FONT_EXTRABOLD)
+        .line_height(1.04)
         .color(p.ink)
         .shaping(text::Shaping::Auto);
 
-    let tabs = settings_tab_bar(active_tab, p);
+    let tabs = settings_tab_bar(active_tab, state.viewport_w, p);
 
     let tab_body: Element<'a, UiMessage> = match active_tab {
         SettingsTab::General => general_tab(state, p),
@@ -77,9 +62,9 @@ pub fn settings_view<'a>(state: &'a UiState, active_tab: SettingsTab) -> Element
     };
 
     let page = Column::new()
-        .spacing(20.0)
+        .spacing(22.0)
         .width(Length::Fill)
-        .max_width(880.0)
+        .max_width(860.0)
         .push(heading)
         .push(tabs)
         .push(tab_body);
@@ -87,7 +72,7 @@ pub fn settings_view<'a>(state: &'a UiState, active_tab: SettingsTab) -> Element
     let padded = container(page).width(Length::Fill).padding(Padding {
         top: 28.0,
         right: 32.0,
-        bottom: 48.0,
+        bottom: 72.0,
         left: 32.0,
     });
 
@@ -105,51 +90,77 @@ pub fn settings_view<'a>(state: &'a UiState, active_tab: SettingsTab) -> Element
 }
 
 // ---------------------------------------------------------------------------
-// Horizontal Tab Bar
+// Underline Tab Bar (15px SemiBold Text + 2px Accent Bar on 1px Hairline)
 // ---------------------------------------------------------------------------
 
-fn settings_tab_bar<'a>(active_tab: SettingsTab, p: Palette) -> Element<'a, UiMessage> {
-    let mut pills = Row::new().spacing(6.0).align_y(Alignment::Center);
+fn settings_tab_bar<'a>(
+    active_tab: SettingsTab,
+    viewport_w: f32,
+    p: Palette,
+) -> Element<'a, UiMessage> {
+    let tab_spacing = if viewport_w >= 680.0 { 24.0 } else { 16.0 };
+    let mut tabs_row = Row::new().spacing(tab_spacing).align_y(Vertical::Bottom);
 
     for tab in SettingsTab::ALL {
         let active = tab == active_tab;
-        let icon_color = if active { p.on_accent } else { p.ink2 };
-        let icon = tab_icon(tab, icon_color);
-
-        let pill = button(
-            row![
-                icon,
-                text(tab.label())
-                    .size(12.5)
-                    .font(if active { FONT_SEMIBOLD } else { FONT_MEDIUM })
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(6.0)
-            .align_y(Alignment::Center),
+        let label = container(
+            text(tab.label())
+                .size(15.0)
+                .font(FONT_SEMIBOLD)
+                .wrapping(text::Wrapping::None),
         )
-        .padding([7.0, 11.0])
-        .style(theme::pill_button_style(p, active))
-        .on_press(UiMessage::SelectSettingsTab(tab));
+        .padding(Padding {
+            top: 8.0,
+            right: 0.0,
+            bottom: 11.0,
+            left: 0.0,
+        });
 
-        pills = pills.push(pill);
+        let tab_content: Element<'a, UiMessage> = if active {
+            let accent_bar = container(space())
+                .width(Length::Fill)
+                .height(Length::Fixed(2.0))
+                .style(move |_theme: &Theme| container::Style {
+                    background: Some(Background::Color(p.accent)),
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: 1.0.into(),
+                    },
+                    ..container::Style::default()
+                });
+
+            let bottom_indicator = container(accent_bar)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_y(Vertical::Bottom);
+
+            stack![label, bottom_indicator].into()
+        } else {
+            label.into()
+        };
+
+        let tab_btn = button(tab_content)
+            .padding(0.0)
+            .style(underline_tab_style(p, active))
+            .on_press(UiMessage::SelectSettingsTab(tab));
+
+        tabs_row = tabs_row.push(tab_btn);
     }
 
-    pills
+    let hairline = rule::horizontal(1.0).style(move |_theme: &Theme| rule::Style {
+        color: p.ink.scale_alpha(0.14),
+        radius: 0.0.into(),
+        fill_mode: rule::FillMode::Full,
+        snap: true,
+    });
+
+    Column::new()
+        .spacing(0.0)
         .width(Length::Fill)
-        .wrap()
-        .vertical_spacing(6.0)
+        .push(tabs_row)
+        .push(hairline)
         .into()
-}
-
-fn tab_icon<'a>(tab: SettingsTab, color: Color) -> Element<'a, UiMessage> {
-    match tab {
-        SettingsTab::General => icons::settings(14.0, color).into(),
-        SettingsTab::Playback => icons::headphones(14.0, color).into(),
-        SettingsTab::Downloads => icons::download(14.0, color).into(),
-        SettingsTab::Integrations => icons::sparkles(14.0, color).into(),
-        SettingsTab::Shortcuts => icons::keyboard(14.0, color).into(),
-        SettingsTab::About => icons::info(14.0, color).into(),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -157,9 +168,8 @@ fn tab_icon<'a>(tab: SettingsTab, color: Color) -> Element<'a, UiMessage> {
 // ---------------------------------------------------------------------------
 
 fn general_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let account_card = account_section(state, p);
+    let account_strip = account_section(state, p);
 
-    // Appearance card
     let scheme_control = segmented_buttons(
         vec![
             (
@@ -167,13 +177,13 @@ fn general_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
                     icons::moon(
                         13.0,
                         if state.config.appearance.scheme == AppearanceScheme::Dark {
-                            p.on_accent
+                            p.well
                         } else {
                             p.ink2
                         },
                     ),
                     text("Dark")
-                        .size(12.5)
+                        .size(13.0)
                         .font(FONT_MEDIUM)
                         .wrapping(text::Wrapping::None),
                 ]
@@ -188,13 +198,13 @@ fn general_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
                     icons::sun(
                         13.0,
                         if state.config.appearance.scheme == AppearanceScheme::Light {
-                            p.on_accent
+                            p.well
                         } else {
                             p.ink2
                         },
                     ),
                     text("Light")
-                        .size(12.5)
+                        .size(13.0)
                         .font(FONT_MEDIUM)
                         .wrapping(text::Wrapping::None),
                 ]
@@ -209,13 +219,13 @@ fn general_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
                     icons::monitor(
                         13.0,
                         if state.config.appearance.scheme == AppearanceScheme::System {
-                            p.on_accent
+                            p.well
                         } else {
                             p.ink2
                         },
                     ),
                     text("System")
-                        .size(12.5)
+                        .size(13.0)
                         .font(FONT_MEDIUM)
                         .wrapping(text::Wrapping::None),
                 ]
@@ -233,7 +243,7 @@ fn general_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
         vec![
             (
                 text("Auto")
-                    .size(12.5)
+                    .size(13.0)
                     .font(FONT_MEDIUM)
                     .wrapping(text::Wrapping::None)
                     .into(),
@@ -242,7 +252,7 @@ fn general_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
             ),
             (
                 text("White")
-                    .size(12.5)
+                    .size(13.0)
                     .font(FONT_MEDIUM)
                     .wrapping(text::Wrapping::None)
                     .into(),
@@ -251,7 +261,7 @@ fn general_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
             ),
             (
                 text("Black")
-                    .size(12.5)
+                    .size(13.0)
                     .font(FONT_MEDIUM)
                     .wrapping(text::Wrapping::None)
                     .into(),
@@ -267,6 +277,7 @@ fn general_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
             "Appearance",
             "Choose a dark, light, or system-matched theme.",
             scheme_control,
+            false,
             p,
         ),
         setting_row(
@@ -278,12 +289,14 @@ fn general_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
                 p,
                 UiMessage::ToggleColourFromArtwork,
             ),
+            false,
             p,
         ),
         setting_row(
             "Tray icon style",
             "Pick an icon colour that stands out against your taskbar or menu bar.",
             tray_control,
+            false,
             p,
         ),
     ];
@@ -297,10 +310,9 @@ fn general_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
         appearance_rows.push(status_callout(err, false, p));
     }
 
-    let appearance_card = settings_card("Appearance", appearance_rows, p);
+    let appearance_section = settings_section("Appearance", appearance_rows, 28.0, p);
 
-    // Desktop behavior card
-    let behavior_card = settings_card(
+    let behavior_section = settings_section(
         "Desktop & notifications",
         vec![
             setting_row(
@@ -312,6 +324,7 @@ fn general_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
                     p,
                     UiMessage::ToggleStartOnBoot,
                 ),
+                false,
                 p,
             ),
             setting_row(
@@ -323,6 +336,7 @@ fn general_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
                     p,
                     UiMessage::ToggleHideToTray,
                 ),
+                false,
                 p,
             ),
             setting_row(
@@ -334,19 +348,22 @@ fn general_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
                     p,
                     UiMessage::ToggleNotifyOnTrackChange,
                 ),
+                false,
                 p,
             ),
         ],
+        28.0,
         p,
     );
 
-    column![account_card, appearance_card, behavior_card]
-        .spacing(16.0)
+    column![account_strip, appearance_section, behavior_section]
+        .spacing(0.0)
         .width(Length::Fill)
         .into()
 }
 
 fn account_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
+    let avatar_bg = p.ink.scale_alpha(if p.dark { 0.10 } else { 0.08 });
     let avatar: Element<'a, UiMessage> = if let Some(handle) = state
         .account
         .avatar
@@ -366,10 +383,10 @@ fn account_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage>
             .height(Length::Fixed(48.0))
             .clip(true)
             .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(p.raise)),
+                background: Some(Background::Color(avatar_bg)),
                 border: Border {
-                    color: p.border,
-                    width: 1.0,
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
                     radius: 24.0.into(),
                 },
                 ..container::Style::default()
@@ -388,10 +405,10 @@ fn account_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage>
         .height(Length::Fixed(48.0))
         .center(Length::Fixed(48.0))
         .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(p.raise)),
+            background: Some(Background::Color(avatar_bg)),
             border: Border {
-                color: p.border,
-                width: 1.0,
+                color: Color::TRANSPARENT,
+                width: 0.0,
                 radius: 24.0.into(),
             },
             ..container::Style::default()
@@ -419,7 +436,7 @@ fn account_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage>
             name_row = name_row.push(
                 container(
                     text("Premium")
-                        .size(10.5)
+                        .size(11.0)
                         .font(FONT_BOLD)
                         .color(p.accent)
                         .wrapping(text::Wrapping::None),
@@ -428,8 +445,8 @@ fn account_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage>
                 .style(move |_theme: &Theme| container::Style {
                     background: Some(Background::Color(p.accent.scale_alpha(0.16))),
                     border: Border {
-                        color: p.accent.scale_alpha(0.32),
-                        width: 1.0,
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
                         radius: 999.0.into(),
                     },
                     ..container::Style::default()
@@ -447,7 +464,7 @@ fn account_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage>
         let info_col = column![
             name_row,
             text(subtitle)
-                .size(12.5)
+                .size(13.0)
                 .color(p.ink2)
                 .shaping(text::Shaping::Auto),
         ]
@@ -458,15 +475,15 @@ fn account_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage>
             row![
                 icons::log_out(14.0, p.ink),
                 text("Sign out")
-                    .size(13.0)
+                    .size(13.5)
                     .font(FONT_MEDIUM)
                     .wrapping(text::Wrapping::None),
             ]
             .spacing(7.0)
             .align_y(Alignment::Center),
         )
-        .padding([8.0, 14.0])
-        .style(theme::pill_button_style(p, false))
+        .padding([8.0, 15.0])
+        .style(theme::secondary_button_style(p))
         .on_press(UiMessage::SignOut);
 
         row![avatar, info_col, sign_out_btn]
@@ -477,11 +494,11 @@ fn account_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage>
     } else {
         let info_col = column![
             text("Sign in to YouTube Music")
-                .size(15.0)
+                .size(15.5)
                 .font(FONT_SEMIBOLD)
                 .color(p.ink),
             text("Sync your library, playlists, likes, and personalized recommendations.")
-                .size(12.5)
+                .size(13.0)
                 .color(p.ink2)
                 .wrapping(text::Wrapping::WordOrGlyph),
         ]
@@ -490,9 +507,9 @@ fn account_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage>
 
         let sign_in_btn = button(
             row![
-                icons::log_in(14.0, p.on_accent),
+                icons::log_in(14.0, p.well),
                 text("Sign in")
-                    .size(13.0)
+                    .size(13.5)
                     .font(FONT_SEMIBOLD)
                     .wrapping(text::Wrapping::None),
             ]
@@ -500,7 +517,7 @@ fn account_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage>
             .align_y(Alignment::Center),
         )
         .padding([9.0, 18.0])
-        .style(theme::accent_button_style(p))
+        .style(theme::primary_button_style(p))
         .on_press(UiMessage::OpenSignInModal);
 
         row![avatar, info_col, sign_in_btn]
@@ -513,7 +530,7 @@ fn account_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage>
     container(content)
         .width(Length::Fill)
         .padding([16.0, 20.0])
-        .style(move |_theme: &Theme| theme::glass_card_style(p, 16.0))
+        .style(move |_theme: &Theme| subtle_strip_style(p, 14.0))
         .into()
 }
 
@@ -526,7 +543,7 @@ fn playback_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
         vec![
             (
                 text("Low")
-                    .size(12.5)
+                    .size(13.0)
                     .font(FONT_MEDIUM)
                     .wrapping(text::Wrapping::None)
                     .into(),
@@ -535,7 +552,7 @@ fn playback_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
             ),
             (
                 text("Normal")
-                    .size(12.5)
+                    .size(13.0)
                     .font(FONT_MEDIUM)
                     .wrapping(text::Wrapping::None)
                     .into(),
@@ -544,7 +561,7 @@ fn playback_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
             ),
             (
                 text("High")
-                    .size(12.5)
+                    .size(13.0)
                     .font(FONT_MEDIUM)
                     .wrapping(text::Wrapping::None)
                     .into(),
@@ -560,37 +577,50 @@ fn playback_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
         let active = state.config.quality.video == quality;
         let pill = button(
             text(quality.label())
-                .size(12.0)
+                .size(12.5)
                 .font(if active { FONT_SEMIBOLD } else { FONT_MEDIUM })
                 .wrapping(text::Wrapping::None),
         )
-        .padding([6.0, 11.0])
+        .padding([6.0, 12.0])
         .style(theme::pill_button_style(p, active))
         .on_press(UiMessage::SetVideoQuality(quality));
         video_pills = video_pills.push(pill);
     }
 
-    let video_quality_block = column![
-        text("Video quality")
-            .size(14.0)
-            .font(FONT_MEDIUM)
-            .color(p.ink),
-        text("Maximum resolution used when playing music videos.")
-            .size(12.5)
-            .color(p.ink2)
-            .wrapping(text::Wrapping::WordOrGlyph),
-        video_pills.width(Length::Fill).wrap().vertical_spacing(6.0),
-    ]
-    .spacing(8.0)
-    .width(Length::Fill);
+    let video_quality_block = container(
+        column![
+            text("Video quality")
+                .size(15.0)
+                .font(FONT_MEDIUM)
+                .color(p.ink),
+            text("Maximum resolution used when playing music videos.")
+                .size(13.0)
+                .line_height(1.4)
+                .color(p.ink2)
+                .wrapping(text::Wrapping::WordOrGlyph),
+            container(video_pills.width(Length::Fill).wrap().vertical_spacing(6.0)).padding(
+                Padding {
+                    top: 6.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                },
+            ),
+        ]
+        .spacing(3.0)
+        .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .padding([10.0, 0.0]);
 
-    let quality_card = settings_card(
-        "Streaming quality & video",
+    let quality_section = settings_section(
+        "Audio & video",
         vec![
             setting_row(
                 "Audio quality",
                 "Higher quality sounds richer and uses slightly more bandwidth.",
                 audio_control,
+                false,
                 p,
             ),
             video_quality_block.into(),
@@ -603,14 +633,16 @@ fn playback_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
                     p,
                     UiMessage::ToggleShowVideoByDefault,
                 ),
+                false,
                 p,
             ),
         ],
+        4.0,
         p,
     );
 
     let resume_enabled = state.config.playback.continue_where_left_off;
-    let resume_card = settings_card(
+    let resume_section = settings_section(
         "Session & startup",
         vec![
             setting_row(
@@ -622,6 +654,7 @@ fn playback_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
                     p,
                     UiMessage::ToggleContinueWhereLeftOff,
                 ),
+                false,
                 p,
             ),
             setting_row(
@@ -633,14 +666,16 @@ fn playback_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
                     p,
                     UiMessage::ToggleContinuePaused,
                 ),
+                !resume_enabled,
                 p,
             ),
         ],
+        28.0,
         p,
     );
 
-    column![quality_card, resume_card]
-        .spacing(16.0)
+    column![quality_section, resume_section]
+        .spacing(0.0)
         .width(Length::Fill)
         .into()
 }
@@ -654,7 +689,7 @@ fn downloads_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
         vec![
             (
                 text("Best")
-                    .size(12.5)
+                    .size(13.0)
                     .font(FONT_MEDIUM)
                     .wrapping(text::Wrapping::None)
                     .into(),
@@ -663,7 +698,7 @@ fn downloads_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
             ),
             (
                 text("High")
-                    .size(12.5)
+                    .size(13.0)
                     .font(FONT_MEDIUM)
                     .wrapping(text::Wrapping::None)
                     .into(),
@@ -672,7 +707,7 @@ fn downloads_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
             ),
             (
                 text("Normal")
-                    .size(12.5)
+                    .size(13.0)
                     .font(FONT_MEDIUM)
                     .wrapping(text::Wrapping::None)
                     .into(),
@@ -683,7 +718,7 @@ fn downloads_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
         p,
     );
 
-    let offline_card = settings_card(
+    let offline_section = settings_section(
         "Offline listening",
         vec![
             setting_row(
@@ -695,6 +730,7 @@ fn downloads_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
                     p,
                     UiMessage::ToggleOfflineMode,
                 ),
+                false,
                 p,
             ),
             setting_row(
@@ -706,19 +742,21 @@ fn downloads_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
                     p,
                     UiMessage::TogglePreferDownloaded,
                 ),
+                false,
                 p,
             ),
             setting_row(
                 "Download quality",
                 "Audio quality used when saving tracks for offline playback.",
                 quality_control,
+                false,
                 p,
             ),
         ],
+        4.0,
         p,
     );
 
-    // Download folder path + Change / Open buttons
     let folder_path = state
         .config
         .downloads
@@ -731,7 +769,7 @@ fn downloads_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
         })
         .unwrap_or("Default downloads folder");
 
-    let path_box = container(
+    let path_strip = container(
         text(folder_path)
             .size(12.5)
             .font(Font::MONOSPACE)
@@ -740,16 +778,8 @@ fn downloads_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
             .wrapping(text::Wrapping::WordOrGlyph),
     )
     .width(Length::Fill)
-    .padding([9.0, 12.0])
-    .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(p.ground)),
-        border: Border {
-            color: p.border,
-            width: 1.0,
-            radius: 10.0.into(),
-        },
-        ..container::Style::default()
-    });
+    .padding([10.0, 14.0])
+    .style(move |_theme: &Theme| subtle_strip_style(p, 10.0));
 
     let change_folder_btn = button(
         text("Change folder")
@@ -757,8 +787,8 @@ fn downloads_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
             .font(FONT_MEDIUM)
             .wrapping(text::Wrapping::None),
     )
-    .padding([8.0, 14.0])
-    .style(theme::pill_button_style(p, false))
+    .padding([8.0, 15.0])
+    .style(theme::secondary_button_style(p))
     .on_press(UiMessage::ChooseDownloadsFolder);
 
     let open_folder_btn = button(
@@ -773,37 +803,47 @@ fn downloads_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
         .align_y(Alignment::Center),
     )
     .padding([8.0, 14.0])
-    .style(theme::pill_button_style(p, false))
+    .style(theme::ghost_button_style(p))
     .on_press(UiMessage::OpenDownloadsFolder);
 
-    let folder_block = column![
-        text("Download folder")
-            .size(14.0)
-            .font(FONT_MEDIUM)
-            .color(p.ink),
-        text("Where offline audio files and album covers are stored.")
-            .size(12.5)
-            .color(p.ink2)
-            .wrapping(text::Wrapping::WordOrGlyph),
-        path_box,
-        row![change_folder_btn, open_folder_btn]
-            .spacing(10.0)
-            .align_y(Alignment::Center),
-    ]
-    .spacing(8.0)
-    .width(Length::Fill);
+    let folder_block = container(
+        column![
+            text("Download folder")
+                .size(15.0)
+                .font(FONT_MEDIUM)
+                .color(p.ink),
+            text("Where offline audio files and album covers are stored.")
+                .size(13.0)
+                .line_height(1.4)
+                .color(p.ink2)
+                .wrapping(text::Wrapping::WordOrGlyph),
+            container(path_strip).padding(Padding {
+                top: 4.0,
+                right: 0.0,
+                bottom: 2.0,
+                left: 0.0,
+            }),
+            row![change_folder_btn, open_folder_btn]
+                .spacing(8.0)
+                .align_y(Alignment::Center),
+        ]
+        .spacing(4.0)
+        .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .padding([10.0, 0.0]);
 
-    // Download engine status row
     let engine_block = download_engine_block(state, p);
 
-    let storage_card = settings_card(
+    let storage_section = settings_section(
         "Storage & download engine",
         vec![folder_block.into(), engine_block],
+        28.0,
         p,
     );
 
-    column![offline_card, storage_card]
-        .spacing(16.0)
+    column![offline_section, storage_section]
+        .spacing(0.0)
         .width(Length::Fill)
         .into()
 }
@@ -852,7 +892,7 @@ fn download_engine_block<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMe
         row![
             badge_icon,
             text(badge_label)
-                .size(12.0)
+                .size(12.5)
                 .font(FONT_SEMIBOLD)
                 .color(badge_color)
                 .wrapping(text::Wrapping::None),
@@ -860,7 +900,7 @@ fn download_engine_block<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMe
         .spacing(6.0)
         .align_y(Alignment::Center),
     )
-    .padding([5.0, 11.0])
+    .padding([6.0, 12.0])
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(badge_color.scale_alpha(if p.dark {
             0.14
@@ -868,30 +908,31 @@ fn download_engine_block<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMe
             0.10
         }))),
         border: Border {
-            color: badge_color.scale_alpha(0.32),
-            width: 1.0,
+            color: Color::TRANSPARENT,
+            width: 0.0,
             radius: 999.0.into(),
         },
         ..container::Style::default()
     });
 
-    let mut col = Column::new().spacing(8.0).width(Length::Fill).push(
+    let mut col = Column::new().spacing(6.0).width(Length::Fill).push(
         row![
             column![
                 text("Download engine")
-                    .size(14.0)
+                    .size(15.0)
                     .font(FONT_MEDIUM)
                     .color(p.ink),
                 text("Status of the optional fallback helper for saving tracks.")
-                    .size(12.5)
+                    .size(13.0)
+                    .line_height(1.4)
                     .color(p.ink2)
                     .wrapping(text::Wrapping::WordOrGlyph),
             ]
-            .spacing(2.0)
+            .spacing(3.0)
             .width(Length::Fill),
             status_pill,
         ]
-        .spacing(16.0)
+        .spacing(24.0)
         .align_y(Alignment::Center)
         .width(Length::Fill),
     );
@@ -899,13 +940,17 @@ fn download_engine_block<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMe
     if let Some(hint) = note {
         col = col.push(
             text(hint)
-                .size(12.0)
+                .size(12.5)
+                .line_height(1.4)
                 .color(p.ink3)
                 .wrapping(text::Wrapping::WordOrGlyph),
         );
     }
 
-    col.into()
+    container(col)
+        .width(Length::Fill)
+        .padding([10.0, 0.0])
+        .into()
 }
 
 // ---------------------------------------------------------------------------
@@ -913,7 +958,6 @@ fn download_engine_block<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMe
 // ---------------------------------------------------------------------------
 
 fn integrations_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    // System Media Controls
     let mut media_rows: Vec<Element<'a, UiMessage>> = vec![setting_row(
         "System media controls",
         "Show the current track and respond to media keys in your desktop environment.",
@@ -923,6 +967,7 @@ fn integrations_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage
             p,
             UiMessage::ToggleMediaControls,
         ),
+        false,
         p,
     )];
     if let Some(err) = state
@@ -933,15 +978,15 @@ fn integrations_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage
     {
         media_rows.push(status_callout(err, false, p));
     }
-    let media_card = settings_card("Desktop media controls", media_rows, p);
+    let media_section = settings_section("Desktop media controls", media_rows, 4.0, p);
 
-    // Discord Rich Presence
     let discord_on = state.config.integrations.discord_presence;
     let mut discord_rows: Vec<Element<'a, UiMessage>> = vec![
         setting_row(
             "Discord Rich Presence",
             "Share what you're listening to on your Discord profile.",
             toggle_switch(discord_on, false, p, UiMessage::ToggleDiscordPresence),
+            false,
             p,
         ),
         setting_row(
@@ -953,6 +998,7 @@ fn integrations_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage
                 p,
                 UiMessage::ToggleDiscordButtons,
             ),
+            !discord_on,
             p,
         ),
     ];
@@ -964,16 +1010,13 @@ fn integrations_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage
     {
         discord_rows.push(status_callout(err, false, p));
     }
-    let discord_card = settings_card("Discord", discord_rows, p);
+    let discord_section = settings_section("Discord", discord_rows, 28.0, p);
 
-    // Last.fm Scrobbling
-    let lastfm_card = lastfm_section(state, p);
+    let lastfm_sec = lastfm_section(state, p);
+    let companion_sec = companion_section(state, p);
 
-    // Companion Remote API
-    let companion_card = companion_section(state, p);
-
-    column![media_card, discord_card, lastfm_card, companion_card]
-        .spacing(16.0)
+    column![media_section, discord_section, lastfm_sec, companion_sec]
+        .spacing(0.0)
         .width(Length::Fill)
         .into()
 }
@@ -997,10 +1040,10 @@ fn lastfm_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> 
             p,
             UiMessage::ToggleLastFm,
         ),
+        false,
         p,
     )];
 
-    // Connection row
     let connection_row: Element<'a, UiMessage> = if connected {
         let connected_label = match username {
             Some(user) => format!("Connected as {user}"),
@@ -1013,23 +1056,27 @@ fn lastfm_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> 
                 .color(p.danger)
                 .wrapping(text::Wrapping::None),
         )
-        .padding([7.0, 14.0])
+        .padding([8.0, 14.0])
         .style(subtle_danger_button_style(p))
         .on_press(UiMessage::LastFmDisconnect);
 
-        row![
-            icons::check_circle(16.0, p.success),
-            text(connected_label)
-                .size(13.5)
-                .font(FONT_MEDIUM)
-                .color(p.ink)
-                .shaping(text::Shaping::Auto),
-            space::horizontal(),
-            disconnect_btn,
-        ]
-        .spacing(8.0)
-        .align_y(Alignment::Center)
+        container(
+            row![
+                icons::check_circle(16.0, p.success),
+                text(connected_label)
+                    .size(14.0)
+                    .font(FONT_MEDIUM)
+                    .color(p.ink)
+                    .shaping(text::Shaping::Auto),
+                space::horizontal(),
+                disconnect_btn,
+            ]
+            .spacing(10.0)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        )
         .width(Length::Fill)
+        .padding([10.0, 0.0])
         .into()
     } else if state.integrations.lastfm_auth_pending {
         let finish_btn = button(
@@ -1038,63 +1085,70 @@ fn lastfm_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> 
                 .font(FONT_SEMIBOLD)
                 .wrapping(text::Wrapping::None),
         )
-        .padding([8.0, 16.0])
-        .style(theme::accent_button_style(p))
+        .padding([9.0, 16.0])
+        .style(theme::primary_button_style(p))
         .on_press(UiMessage::LastFmFinishAuth);
 
         let restart_btn = button(
             text("Open again")
-                .size(12.5)
+                .size(13.0)
                 .font(FONT_MEDIUM)
                 .wrapping(text::Wrapping::None),
         )
-        .padding([8.0, 12.0])
+        .padding([9.0, 14.0])
         .style(theme::ghost_button_style(p))
         .on_press(UiMessage::LastFmStartAuth);
 
-        column![
-            text("Approve access in your browser, then select Complete connection.")
-                .size(12.5)
-                .color(p.ink2)
-                .wrapping(text::Wrapping::WordOrGlyph),
-            row![finish_btn, restart_btn]
-                .spacing(8.0)
-                .align_y(Alignment::Center),
-        ]
-        .spacing(8.0)
+        container(
+            column![
+                text("Approve access in your browser, then select Complete connection.")
+                    .size(13.0)
+                    .color(p.ink2)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+                row![finish_btn, restart_btn]
+                    .spacing(8.0)
+                    .align_y(Alignment::Center),
+            ]
+            .spacing(10.0)
+            .width(Length::Fill),
+        )
         .width(Length::Fill)
+        .padding([10.0, 0.0])
         .into()
     } else {
         let connect_btn = button(
             row![
-                icons::external(14.0, p.on_accent),
+                icons::external(14.0, p.well),
                 text("Connect Last.fm")
-                    .size(13.0)
+                    .size(13.5)
                     .font(FONT_SEMIBOLD)
                     .wrapping(text::Wrapping::None),
             ]
             .spacing(7.0)
             .align_y(Alignment::Center),
         )
-        .padding([8.0, 16.0])
-        .style(theme::accent_button_style(p))
+        .padding([9.0, 16.0])
+        .style(theme::primary_button_style(p))
         .on_press(UiMessage::LastFmStartAuth);
 
-        row![
-            text("Link your Last.fm account to start scrobbling.")
-                .size(13.0)
-                .color(p.ink2)
-                .width(Length::Fill),
-            connect_btn,
-        ]
-        .spacing(12.0)
-        .align_y(Alignment::Center)
+        container(
+            row![
+                text("Link your Last.fm account to start scrobbling.")
+                    .size(13.5)
+                    .color(p.ink2)
+                    .width(Length::Fill),
+                connect_btn,
+            ]
+            .spacing(16.0)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        )
         .width(Length::Fill)
+        .padding([10.0, 0.0])
         .into()
     };
     rows.push(connection_row);
 
-    // Optional API Key & Secret inputs
     let api_key_val = state
         .config
         .integrations
@@ -1108,47 +1162,60 @@ fn lastfm_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> 
         .as_deref()
         .unwrap_or("");
 
-    let creds_block = column![
-        text("Custom API credentials (optional)")
+    let creds_block = container(
+        column![
+            text("Custom API credentials (optional)")
+                .size(14.0)
+                .font(FONT_MEDIUM)
+                .color(p.ink),
+            text(
+                "Leave blank to use default credentials, or supply your own Last.fm API key and secret."
+            )
             .size(13.0)
-            .font(FONT_SEMIBOLD)
-            .color(p.ink2),
-        text(
-            "Leave blank to use default credentials, or supply your own Last.fm API key and secret."
-        )
-        .size(12.0)
-        .color(p.ink3)
-        .wrapping(text::Wrapping::WordOrGlyph),
-        row![
-            column![
-                text("API key").size(12.0).color(p.ink2),
-                text_input("Optional API key", api_key_val)
-                    .padding([8.0, 12.0])
-                    .size(13.0)
-                    .font(Font::MONOSPACE)
-                    .style(settings_text_input_style(p))
-                    .on_input(UiMessage::LastFmApiKeyChanged),
-            ]
-            .spacing(5.0)
-            .width(Length::FillPortion(1)),
-            column![
-                text("API secret").size(12.0).color(p.ink2),
-                text_input("Optional API secret", api_secret_val)
-                    .padding([8.0, 12.0])
-                    .size(13.0)
-                    .font(Font::MONOSPACE)
-                    .secure(true)
-                    .style(settings_text_input_style(p))
-                    .on_input(UiMessage::LastFmApiSecretChanged),
-            ]
-            .spacing(5.0)
-            .width(Length::FillPortion(1)),
+            .line_height(1.4)
+            .color(p.ink2)
+            .wrapping(text::Wrapping::WordOrGlyph),
+            container(
+                row![
+                    column![
+                        text("API key").size(12.5).font(FONT_MEDIUM).color(p.ink2),
+                        text_input("Optional API key", api_key_val)
+                            .padding([9.0, 14.0])
+                            .size(13.0)
+                            .font(Font::MONOSPACE)
+                            .style(borderless_field_style(p))
+                            .on_input(UiMessage::LastFmApiKeyChanged),
+                    ]
+                    .spacing(6.0)
+                    .width(Length::FillPortion(1)),
+                    column![
+                        text("API secret").size(12.5).font(FONT_MEDIUM).color(p.ink2),
+                        text_input("Optional API secret", api_secret_val)
+                            .padding([9.0, 14.0])
+                            .size(13.0)
+                            .font(Font::MONOSPACE)
+                            .secure(true)
+                            .style(borderless_field_style(p))
+                            .on_input(UiMessage::LastFmApiSecretChanged),
+                    ]
+                    .spacing(6.0)
+                    .width(Length::FillPortion(1)),
+                ]
+                .spacing(12.0)
+                .width(Length::Fill),
+            )
+            .padding(Padding {
+                top: 6.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            }),
         ]
-        .spacing(12.0)
+        .spacing(4.0)
         .width(Length::Fill),
-    ]
-    .spacing(8.0)
-    .width(Length::Fill);
+    )
+    .width(Length::Fill)
+    .padding([10.0, 0.0]);
 
     rows.push(creds_block.into());
 
@@ -1161,7 +1228,7 @@ fn lastfm_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> 
         rows.push(status_callout(err, true, p));
     }
 
-    settings_card("Last.fm", rows, p)
+    settings_section("Last.fm", rows, 28.0, p)
 }
 
 fn companion_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
@@ -1169,11 +1236,11 @@ fn companion_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessag
     let port_text = state.config.integrations.companion_port.to_string();
 
     let port_input = text_input("9863", &port_text)
-        .width(Length::Fixed(96.0))
-        .padding([7.0, 11.0])
-        .size(13.0)
+        .width(Length::Fixed(104.0))
+        .padding([8.0, 12.0])
+        .size(13.5)
         .font(Font::MONOSPACE)
-        .style(settings_text_input_style(p))
+        .style(borderless_field_style(p))
         .on_input(UiMessage::CompanionPortChanged);
 
     let mut rows: Vec<Element<'a, UiMessage>> = vec![
@@ -1181,6 +1248,7 @@ fn companion_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessag
             "Companion remote API",
             "Let trusted companion apps on your local network control playback.",
             toggle_switch(companion_on, false, p, UiMessage::ToggleCompanionServer),
+            false,
             p,
         ),
         setting_row(
@@ -1192,12 +1260,14 @@ fn companion_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessag
                 p,
                 UiMessage::ToggleCompanionAllowPairing,
             ),
+            !companion_on,
             p,
         ),
         setting_row(
             "Server port",
             "Local port used by the companion server (default 9863).",
             port_input.into(),
+            false,
             p,
         ),
     ];
@@ -1205,7 +1275,7 @@ fn companion_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessag
     if !state.integrations.companion_apps.is_empty() {
         let mut apps_col = Column::new().spacing(8.0).width(Length::Fill).push(
             text("Authorized remote apps")
-                .size(13.0)
+                .size(13.5)
                 .font(FONT_SEMIBOLD)
                 .color(p.ink2),
         );
@@ -1231,7 +1301,7 @@ fn companion_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessag
             let app_row = container(
                 row![
                     text(label)
-                        .size(13.5)
+                        .size(14.0)
                         .font(FONT_MEDIUM)
                         .color(p.ink)
                         .width(Length::Fill)
@@ -1242,28 +1312,29 @@ fn companion_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessag
                 .align_y(Alignment::Center)
                 .width(Length::Fill),
             )
-            .padding([9.0, 12.0])
+            .padding([10.0, 14.0])
             .width(Length::Fill)
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(p.ground)),
-                border: Border {
-                    color: p.border,
-                    width: 1.0,
-                    radius: 10.0.into(),
-                },
-                ..container::Style::default()
-            });
+            .style(move |_theme: &Theme| subtle_strip_style(p, 10.0));
 
             apps_col = apps_col.push(app_row);
         }
 
-        rows.push(apps_col.into());
+        rows.push(
+            container(apps_col)
+                .width(Length::Fill)
+                .padding([10.0, 0.0])
+                .into(),
+        );
     } else if companion_on {
         rows.push(
-            text("No remote apps have been authorized yet.")
-                .size(12.5)
-                .color(p.ink3)
-                .into(),
+            container(
+                text("No remote apps have been authorized yet.")
+                    .size(13.0)
+                    .color(p.ink3),
+            )
+            .width(Length::Fill)
+            .padding([6.0, 0.0])
+            .into(),
         );
     }
 
@@ -1276,7 +1347,7 @@ fn companion_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessag
         rows.push(status_callout(err, true, p));
     }
 
-    settings_card("Companion remote", rows, p)
+    settings_section("Companion remote", rows, 28.0, p)
 }
 
 // ---------------------------------------------------------------------------
@@ -1287,11 +1358,16 @@ fn shortcuts_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
     let mut rows: Vec<Element<'a, UiMessage>> = Vec::new();
 
     rows.push(
-        text("Control playback from anywhere on your desktop. Click a shortcut to record a new key combination.")
-            .size(12.5)
-            .color(p.ink2)
-            .wrapping(text::Wrapping::WordOrGlyph)
-            .into(),
+        container(
+            text("Control playback from anywhere on your desktop. Click a shortcut to record a new key combination.")
+                .size(13.5)
+                .line_height(1.45)
+                .color(p.ink2)
+                .wrapping(text::Wrapping::WordOrGlyph),
+        )
+        .width(Length::Fill)
+        .padding([4.0, 0.0])
+        .into(),
     );
 
     if let Some(err) = state
@@ -1315,14 +1391,14 @@ fn shortcuts_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
                 row![
                     icons::keyboard(15.0, p.accent),
                     text("Recording shortcut — press your desired key combination, or press Esc to cancel.")
-                        .size(12.5)
+                        .size(13.0)
                         .color(p.accent)
                         .wrapping(text::Wrapping::WordOrGlyph),
                 ]
-                .spacing(8.0)
+                .spacing(10.0)
                 .align_y(Alignment::Center),
             )
-            .padding([9.0, 12.0])
+            .padding([10.0, 14.0])
             .width(Length::Fill)
             .style(move |_theme: &Theme| container::Style {
                 background: Some(Background::Color(p.accent.scale_alpha(if p.dark {
@@ -1331,8 +1407,8 @@ fn shortcuts_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
                     0.10
                 }))),
                 border: Border {
-                    color: p.accent.scale_alpha(0.38),
-                    width: 1.0,
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
                     radius: 10.0.into(),
                 },
                 ..container::Style::default()
@@ -1344,17 +1420,20 @@ fn shortcuts_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
     for slot in HotkeySlot::ALL {
         let binding = hotkey_binding(&state.config.hotkeys, slot);
         let recording = state.integrations.recording_hotkey == Some(slot);
-        rows.push(keybind_chip(
+        let chip_row = container(keybind_chip(
             slot.label(),
             binding,
             recording,
             p,
             UiMessage::StartRecordHotkey(slot),
             UiMessage::ClearHotkey(slot),
-        ));
+        ))
+        .width(Length::Fill)
+        .padding([12.0, 0.0]);
+        rows.push(chip_row.into());
     }
 
-    let global_card = settings_card("Global shortcuts", rows, p);
+    let global_section = settings_section("Global shortcuts", rows, 4.0, p);
 
     let open_sheet_btn = button(
         row![
@@ -1367,23 +1446,25 @@ fn shortcuts_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
         .spacing(7.0)
         .align_y(Alignment::Center),
     )
-    .padding([8.0, 14.0])
-    .style(theme::pill_button_style(p, false))
+    .padding([8.0, 15.0])
+    .style(theme::secondary_button_style(p))
     .on_press(UiMessage::ToggleShortcutSheet);
 
-    let in_app_card = settings_card(
+    let in_app_section = settings_section(
         "In-app shortcuts",
         vec![setting_row(
             "Keyboard shortcut reference",
             "Browse all built-in playback, queue, and navigation shortcuts.",
             open_sheet_btn.into(),
+            false,
             p,
         )],
+        28.0,
         p,
     );
 
-    column![global_card, in_app_card]
-        .spacing(16.0)
+    column![global_section, in_app_section]
+        .spacing(0.0)
         .width(Length::Fill)
         .into()
 }
@@ -1429,10 +1510,14 @@ fn about_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
     )
     .padding([3.0, 9.0])
     .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(p.raise)),
+        background: Some(Background::Color(p.ink.scale_alpha(if p.dark {
+            0.10
+        } else {
+            0.08
+        }))),
         border: Border {
-            color: p.border,
-            width: 1.0,
+            color: Color::TRANSPARENT,
+            width: 0.0,
             radius: 999.0.into(),
         },
         ..container::Style::default()
@@ -1449,45 +1534,36 @@ fn about_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
         .spacing(7.0)
         .align_y(Alignment::Center),
     )
-    .padding([8.0, 14.0])
-    .style(theme::pill_button_style(p, false))
+    .padding([8.0, 15.0])
+    .style(theme::secondary_button_style(p))
     .on_press(UiMessage::OpenUrlExternal(REPO_URL.to_owned()));
 
-    let identity_card = container(
-        column![
-            row![
-                app_badge,
-                column![
-                    row![
-                        text("YTMusic").size(21.0).font(FONT_BOLD).color(p.ink),
-                        version_pill,
-                    ]
-                    .spacing(10.0)
-                    .align_y(Alignment::Center),
-                    text("A fast, native YouTube Music desktop player.")
-                        .size(13.0)
-                        .color(p.ink2),
+    let identity_strip = container(
+        row![
+            app_badge,
+            column![
+                row![
+                    text("YTMusic").size(22.0).font(FONT_BOLD).color(p.ink),
+                    version_pill,
                 ]
-                .spacing(4.0)
-                .width(Length::Fill),
-                repo_btn,
+                .spacing(10.0)
+                .align_y(Alignment::Center),
+                text("A fast, native YouTube Music desktop player · MIT License")
+                    .size(13.0)
+                    .color(p.ink2),
             ]
-            .spacing(14.0)
-            .align_y(Alignment::Center)
+            .spacing(4.0)
             .width(Length::Fill),
-            hairline_divider(p),
-            text("Licensed under the MIT License.")
-                .size(12.5)
-                .color(p.ink3),
+            repo_btn,
         ]
-        .spacing(14.0)
+        .spacing(16.0)
+        .align_y(Alignment::Center)
         .width(Length::Fill),
     )
     .width(Length::Fill)
     .padding([18.0, 20.0])
-    .style(move |_theme: &Theme| theme::glass_card_style(p, 16.0));
+    .style(move |_theme: &Theme| subtle_strip_style(p, 14.0));
 
-    // Updates card
     let checking = state.integrations.update_checking;
     let check_now_btn = button(
         row![
@@ -1500,8 +1576,8 @@ fn about_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
         .spacing(7.0)
         .align_y(Alignment::Center),
     )
-    .padding([8.0, 14.0])
-    .style(theme::pill_button_style(p, false))
+    .padding([8.0, 15.0])
+    .style(theme::secondary_button_style(p))
     .on_press_maybe((!checking).then_some(UiMessage::CheckForUpdatesNow));
 
     let status_subtitle: String = if checking {
@@ -1519,28 +1595,33 @@ fn about_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
         "Check GitHub Releases for new versions of YTMusic.".to_owned()
     };
 
-    let check_row = row![
-        column![
-            text("Software updates")
-                .size(14.0)
-                .font(FONT_MEDIUM)
-                .color(p.ink),
-            text(status_subtitle)
-                .size(12.5)
-                .color(if state.integrations.update_info.is_some() {
-                    p.accent
-                } else {
-                    p.ink2
-                })
-                .wrapping(text::Wrapping::WordOrGlyph),
+    let check_row = container(
+        row![
+            column![
+                text("Software updates")
+                    .size(15.0)
+                    .font(FONT_MEDIUM)
+                    .color(p.ink),
+                text(status_subtitle)
+                    .size(13.0)
+                    .line_height(1.4)
+                    .color(if state.integrations.update_info.is_some() {
+                        p.accent
+                    } else {
+                        p.ink2
+                    })
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            ]
+            .spacing(3.0)
+            .width(Length::Fill),
+            check_now_btn,
         ]
-        .spacing(3.0)
+        .spacing(24.0)
+        .align_y(Alignment::Center)
         .width(Length::Fill),
-        check_now_btn,
-    ]
-    .spacing(16.0)
-    .align_y(Alignment::Center)
-    .width(Length::Fill);
+    )
+    .width(Length::Fill)
+    .padding([10.0, 0.0]);
 
     let mut update_rows: Vec<Element<'a, UiMessage>> = vec![
         setting_row(
@@ -1552,6 +1633,7 @@ fn about_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
                 p,
                 UiMessage::ToggleCheckUpdates,
             ),
+            false,
             p,
         ),
         check_row.into(),
@@ -1561,10 +1643,10 @@ fn about_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
         update_rows.push(update_info_panel(info, p));
     }
 
-    let updates_card = settings_card("Updates", update_rows, p);
+    let updates_section = settings_section("Updates", update_rows, 28.0, p);
 
-    column![identity_card, updates_card]
-        .spacing(16.0)
+    column![identity_strip, updates_section]
+        .spacing(0.0)
         .width(Length::Fill)
         .into()
 }
@@ -1589,8 +1671,8 @@ fn update_info_panel<'a>(info: &'a UpdateInfo, p: Palette) -> Element<'a, UiMess
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(p.accent.scale_alpha(0.16))),
         border: Border {
-            color: p.accent.scale_alpha(0.32),
-            width: 1.0,
+            color: Color::TRANSPARENT,
+            width: 0.0,
             radius: 999.0.into(),
         },
         ..container::Style::default()
@@ -1598,7 +1680,7 @@ fn update_info_panel<'a>(info: &'a UpdateInfo, p: Palette) -> Element<'a, UiMess
 
     let open_release_btn = button(
         row![
-            icons::external(14.0, p.on_accent),
+            icons::external(14.0, p.well),
             text("Open release page")
                 .size(13.0)
                 .font(FONT_SEMIBOLD)
@@ -1608,7 +1690,7 @@ fn update_info_panel<'a>(info: &'a UpdateInfo, p: Palette) -> Element<'a, UiMess
         .align_y(Alignment::Center),
     )
     .padding([8.0, 16.0])
-    .style(theme::accent_button_style(p))
+    .style(theme::primary_button_style(p))
     .on_press(UiMessage::OpenUrlExternal(release_url));
 
     let mut body = Column::new().spacing(10.0).width(Length::Fill).push(
@@ -1631,7 +1713,7 @@ fn update_info_panel<'a>(info: &'a UpdateInfo, p: Palette) -> Element<'a, UiMess
         body = body.push(
             container(
                 text(clean_notes)
-                    .size(12.5)
+                    .size(13.0)
                     .line_height(1.45)
                     .color(p.ink2)
                     .shaping(text::Shaping::Auto)
@@ -1640,10 +1722,14 @@ fn update_info_panel<'a>(info: &'a UpdateInfo, p: Palette) -> Element<'a, UiMess
             .width(Length::Fill)
             .padding([10.0, 12.0])
             .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(p.ground)),
+                background: Some(Background::Color(p.ink.scale_alpha(if p.dark {
+                    0.05
+                } else {
+                    0.04
+                }))),
                 border: Border {
-                    color: p.border,
-                    width: 1.0,
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
                     radius: 10.0.into(),
                 },
                 ..container::Style::default()
@@ -1655,15 +1741,12 @@ fn update_info_panel<'a>(info: &'a UpdateInfo, p: Palette) -> Element<'a, UiMess
         .width(Length::Fill)
         .padding([14.0, 16.0])
         .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(p.accent.scale_alpha(if p.dark {
-                0.08
-            } else {
-                0.06
-            }))),
+            text_color: Some(p.ink),
+            background: Some(Background::Color(p.raise.scale_alpha(0.72))),
             border: Border {
-                color: p.accent.scale_alpha(0.30),
-                width: 1.0,
-                radius: 12.0.into(),
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 14.0.into(),
             },
             ..container::Style::default()
         })
@@ -1671,87 +1754,85 @@ fn update_info_panel<'a>(info: &'a UpdateInfo, p: Palette) -> Element<'a, UiMess
 }
 
 // ---------------------------------------------------------------------------
-// Shared Settings Layout Primitives & Helpers
+// Open Borderless Section & SettingRow Primitives
 // ---------------------------------------------------------------------------
 
-fn settings_card<'a>(
+fn settings_section<'a>(
     title: &'static str,
     rows: Vec<Element<'a, UiMessage>>,
+    top_spacing: f32,
     p: Palette,
 ) -> Element<'a, UiMessage> {
-    let mut col = Column::new()
-        .spacing(14.0)
-        .width(Length::Fill)
-        .push(text(title).size(15.5).font(FONT_BOLD).color(p.ink));
+    let mut col = Column::new().spacing(4.0).width(Length::Fill).push(
+        container(text(title).size(18.0).font(FONT_BOLD).color(p.ink)).padding(Padding {
+            top: top_spacing,
+            right: 0.0,
+            bottom: 6.0,
+            left: 0.0,
+        }),
+    );
 
-    for (idx, row_el) in rows.into_iter().enumerate() {
-        if idx > 0 {
-            col = col.push(hairline_divider(p));
-        }
+    for row_el in rows {
         col = col.push(row_el);
     }
 
-    container(col)
-        .width(Length::Fill)
-        .padding([18.0, 20.0])
-        .style(move |_theme: &Theme| container::Style {
-            text_color: Some(p.ink),
-            background: Some(Background::Color(p.surface)),
-            border: Border {
-                color: p.border,
-                width: 1.0,
-                radius: 16.0.into(),
-            },
-            ..container::Style::default()
-        })
-        .into()
+    col.into()
 }
 
 fn setting_row<'a>(
     title: &'static str,
     description: &'static str,
     control: Element<'a, UiMessage>,
+    disabled: bool,
     p: Palette,
 ) -> Element<'a, UiMessage> {
+    let title_color = if disabled { p.ink3 } else { p.ink };
+    let desc_color = if disabled { p.ink3 } else { p.ink2 };
+
     let label_col = column![
-        text(title).size(14.0).font(FONT_MEDIUM).color(p.ink),
+        text(title).size(15.0).font(FONT_MEDIUM).color(title_color),
         text(description)
-            .size(12.5)
-            .line_height(1.35)
-            .color(p.ink2)
+            .size(13.0)
+            .line_height(1.4)
+            .color(desc_color)
             .wrapping(text::Wrapping::WordOrGlyph),
     ]
     .spacing(3.0)
     .width(Length::Fill);
 
-    row![label_col, control]
-        .spacing(18.0)
-        .align_y(Alignment::Center)
-        .width(Length::Fill)
-        .into()
+    container(
+        row![label_col, control]
+            .spacing(24.0)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .padding([10.0, 0.0])
+    .into()
 }
 
 fn segmented_buttons<'a>(
     options: Vec<(Element<'a, UiMessage>, bool, UiMessage)>,
     p: Palette,
 ) -> Element<'a, UiMessage> {
-    let mut strip = Row::new().spacing(4.0).align_y(Alignment::Center);
+    let mut strip = Row::new().spacing(3.0).align_y(Alignment::Center);
 
     for (label, active, msg) in options {
         let btn = button(label)
-            .padding([6.0, 12.0])
+            .padding([7.0, 13.0])
             .style(segmented_item_style(p, active))
             .on_press(msg);
         strip = strip.push(btn);
     }
 
+    let track_bg = p.ink.scale_alpha(if p.dark { 0.10 } else { 0.08 });
     container(strip)
         .padding(3.0)
         .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(p.ground)),
+            background: Some(Background::Color(track_bg)),
             border: Border {
-                color: p.border,
-                width: 1.0,
+                color: Color::TRANSPARENT,
+                width: 0.0,
                 radius: 10.0.into(),
             },
             ..container::Style::default()
@@ -1762,14 +1843,9 @@ fn segmented_buttons<'a>(
 fn status_callout<'a>(message: &'a str, is_error: bool, p: Palette) -> Element<'a, UiMessage> {
     let tone = if is_error { p.danger } else { p.ink2 };
     let bg = if is_error {
-        p.danger.scale_alpha(if p.dark { 0.13 } else { 0.08 })
+        p.danger.scale_alpha(if p.dark { 0.12 } else { 0.08 })
     } else {
-        p.raise
-    };
-    let rim = if is_error {
-        p.danger.scale_alpha(0.36)
-    } else {
-        p.border
+        p.ink.scale_alpha(if p.dark { 0.07 } else { 0.06 })
     };
     let icon = if is_error {
         icons::alert(15.0, p.danger)
@@ -1781,23 +1857,23 @@ fn status_callout<'a>(message: &'a str, is_error: bool, p: Palette) -> Element<'
         row![
             icon,
             text(message)
-                .size(12.5)
-                .line_height(1.35)
+                .size(13.0)
+                .line_height(1.4)
                 .color(tone)
                 .width(Length::Fill)
                 .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::WordOrGlyph),
         ]
-        .spacing(8.0)
+        .spacing(10.0)
         .align_y(Vertical::Center),
     )
-    .padding([9.0, 12.0])
+    .padding([10.0, 14.0])
     .width(Length::Fill)
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(bg)),
         border: Border {
-            color: rim,
-            width: 1.0,
+            color: Color::TRANSPARENT,
+            width: 0.0,
             radius: 10.0.into(),
         },
         ..container::Style::default()
@@ -1805,15 +1881,21 @@ fn status_callout<'a>(message: &'a str, is_error: bool, p: Palette) -> Element<'
     .into()
 }
 
-fn hairline_divider<'a>(p: Palette) -> Element<'a, UiMessage> {
-    rule::horizontal(1.0)
-        .style(move |_theme: &Theme| rule::Style {
-            color: p.border,
-            radius: 0.0.into(),
-            fill_mode: rule::FillMode::Full,
-            snap: true,
-        })
-        .into()
+fn subtle_strip_style(p: Palette, radius: f32) -> container::Style {
+    container::Style {
+        text_color: Some(p.ink),
+        background: Some(Background::Color(p.ink.scale_alpha(if p.dark {
+            0.07
+        } else {
+            0.06
+        }))),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: radius.into(),
+        },
+        ..container::Style::default()
+    }
 }
 
 fn is_wayland_session() -> bool {
@@ -1890,42 +1972,74 @@ fn safe_release_url(raw: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Component Styles
+// Component Styles (100% Borderless)
 // ---------------------------------------------------------------------------
+
+fn underline_tab_style(
+    p: Palette,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let border = Border {
+        color: Color::TRANSPARENT,
+        width: 0.0,
+        radius: 0.0.into(),
+    };
+
+    move |_theme, status| {
+        let text_color = if active {
+            p.ink
+        } else {
+            match status {
+                button::Status::Hovered | button::Status::Pressed => p.ink,
+                button::Status::Disabled => p.ink3,
+                button::Status::Active => p.ink2,
+            }
+        };
+
+        button::Style {
+            background: None,
+            text_color,
+            border,
+            ..button::Style::default()
+        }
+    }
+}
 
 fn segmented_item_style(
     p: Palette,
     active: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 7.0.into(),
-        };
+    let hover_bg = p.ink.scale_alpha(if p.dark { 0.09 } else { 0.07 });
+    let press_bg = p.ink.scale_alpha(if p.dark { 0.15 } else { 0.12 });
+    let border = Border {
+        color: Color::TRANSPARENT,
+        width: 0.0,
+        radius: 7.5.into(),
+    };
 
+    move |_theme, status| {
         if active {
             let bg = match status {
-                button::Status::Hovered => p.accent_hover,
-                button::Status::Pressed => p.accent.scale_alpha(0.90),
-                _ => p.accent,
+                button::Status::Hovered => p.ink.scale_alpha(0.90),
+                button::Status::Pressed => p.ink.scale_alpha(0.84),
+                _ => p.ink,
             };
             button::Style {
                 background: Some(Background::Color(bg)),
-                text_color: p.on_accent,
+                text_color: p.well,
                 border,
                 ..button::Style::default()
             }
         } else {
             match status {
                 button::Status::Hovered => button::Style {
-                    background: Some(Background::Color(p.raise)),
+                    background: Some(Background::Color(hover_bg)),
                     text_color: p.ink,
                     border,
                     ..button::Style::default()
                 },
                 button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(p.raise2)),
+                    background: Some(Background::Color(press_bg)),
                     text_color: p.ink,
                     border,
                     ..button::Style::default()
@@ -1942,64 +2056,59 @@ fn segmented_item_style(
 }
 
 fn subtle_danger_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hover_bg = p.danger.scale_alpha(if p.dark { 0.16 } else { 0.10 });
-    let press_bg = p.danger.scale_alpha(if p.dark { 0.24 } else { 0.16 });
+    let rest_bg = p.danger.scale_alpha(if p.dark { 0.12 } else { 0.08 });
+    let hover_bg = p.danger.scale_alpha(if p.dark { 0.20 } else { 0.14 });
+    let press_bg = p.danger.scale_alpha(if p.dark { 0.28 } else { 0.20 });
+    let border = Border {
+        color: Color::TRANSPARENT,
+        width: 0.0,
+        radius: 999.0.into(),
+    };
 
-    move |_theme, status| {
-        let border = Border {
-            color: p.danger.scale_alpha(0.32),
-            width: 1.0,
-            radius: 999.0.into(),
-        };
-
-        match status {
-            button::Status::Active => button::Style {
-                background: Some(Background::Color(p.danger.scale_alpha(0.06))),
-                text_color: p.danger,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Color(hover_bg)),
-                text_color: p.danger,
-                border: Border {
-                    color: p.danger.scale_alpha(0.55),
-                    ..border
-                },
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(press_bg)),
-                text_color: p.danger,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: None,
-                text_color: p.danger.scale_alpha(0.42),
-                border: Border {
-                    color: p.danger.scale_alpha(0.18),
-                    ..border
-                },
-                ..button::Style::default()
-            },
-        }
+    move |_theme, status| match status {
+        button::Status::Active => button::Style {
+            background: Some(Background::Color(rest_bg)),
+            text_color: p.danger,
+            border,
+            ..button::Style::default()
+        },
+        button::Status::Hovered => button::Style {
+            background: Some(Background::Color(hover_bg)),
+            text_color: p.danger,
+            border,
+            ..button::Style::default()
+        },
+        button::Status::Pressed => button::Style {
+            background: Some(Background::Color(press_bg)),
+            text_color: p.danger,
+            border,
+            ..button::Style::default()
+        },
+        button::Status::Disabled => button::Style {
+            background: None,
+            text_color: p.danger.scale_alpha(0.42),
+            border,
+            ..button::Style::default()
+        },
     }
 }
 
-fn settings_text_input_style(
-    p: Palette,
-) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+fn borderless_field_style(p: Palette) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
     let selection = p.accent.scale_alpha(0.32);
+    let rest_bg = p.ink.scale_alpha(if p.dark { 0.09 } else { 0.07 });
+    let hover_bg = p.ink.scale_alpha(if p.dark { 0.13 } else { 0.10 });
+    let focus_bg = p.ink.scale_alpha(if p.dark { 0.14 } else { 0.11 });
 
     move |_theme, status| {
+        let base_border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 10.0.into(),
+        };
+
         let active = text_input::Style {
-            background: Background::Color(p.ground),
-            border: Border {
-                color: p.border,
-                width: 1.0,
-                radius: 9.0.into(),
-            },
+            background: Background::Color(rest_bg),
+            border: base_border,
             icon: p.ink3,
             placeholder: p.ink3,
             value: p.ink,
@@ -2009,28 +2118,22 @@ fn settings_text_input_style(
         match status {
             text_input::Status::Active => active,
             text_input::Status::Hovered => text_input::Style {
-                border: Border {
-                    color: p.border_strong,
-                    ..active.border
-                },
+                background: Background::Color(hover_bg),
                 ..active
             },
             text_input::Status::Focused { .. } => text_input::Style {
+                background: Background::Color(focus_bg),
                 border: Border {
                     color: p.accent,
                     width: 1.5,
-                    ..active.border
+                    radius: 10.0.into(),
                 },
                 ..active
             },
             text_input::Status::Disabled => text_input::Style {
-                background: Background::Color(p.raise.scale_alpha(0.55)),
-                border: Border {
-                    color: p.border.scale_alpha(0.55),
-                    ..active.border
-                },
+                background: Background::Color(p.ink.scale_alpha(0.05)),
                 value: p.ink3,
-                placeholder: p.ink3.scale_alpha(0.70),
+                placeholder: p.ink3.scale_alpha(0.65),
                 ..active
             },
         }
@@ -2040,6 +2143,7 @@ fn settings_text_input_style(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::Seed;
 
     #[test]
     fn release_notes_and_url_sanitization_work() {
@@ -2063,26 +2167,31 @@ mod tests {
 
     #[test]
     fn settings_view_builds_for_every_tab() {
-        let mut state = UiState::default();
-        state.account.signed_in = true;
-        state.account.name = Some("Listener".to_owned());
-        state.account.premium = true;
-        state.config.integrations.companion_server = true;
-        state.integrations.companion_apps = vec![(
-            "remote-1".to_owned(),
-            "Desktop Remote".to_owned(),
-            "1.0.0".to_owned(),
-        )];
-        state.integrations.recording_hotkey = Some(HotkeySlot::PlayPause);
-        state.integrations.update_info = Some(UpdateInfo {
-            version: "0.2.0".to_owned(),
-            name: "YTMusic 0.2.0".to_owned(),
-            notes: "- Better performance\n- Bug fixes".to_owned(),
-            url: "https://github.com/ryanbarlow97/YTMusic/releases/tag/v0.2.0".to_owned(),
-        });
+        for dark in [true, false] {
+            let mut state = UiState {
+                palette: Palette::build(Seed::DEFAULT, dark),
+                ..UiState::default()
+            };
+            state.account.signed_in = true;
+            state.account.name = Some("Listener".to_owned());
+            state.account.premium = true;
+            state.config.integrations.companion_server = true;
+            state.integrations.companion_apps = vec![(
+                "remote-1".to_owned(),
+                "Desktop Remote".to_owned(),
+                "1.0.0".to_owned(),
+            )];
+            state.integrations.recording_hotkey = Some(HotkeySlot::PlayPause);
+            state.integrations.update_info = Some(UpdateInfo {
+                version: "0.2.0".to_owned(),
+                name: "YTMusic 0.2.0".to_owned(),
+                notes: "- Better performance\n- Bug fixes".to_owned(),
+                url: "https://github.com/ryanbarlow97/YTMusic/releases/tag/v0.2.0".to_owned(),
+            });
 
-        for tab in SettingsTab::ALL {
-            let _ = settings_view(&state, tab);
+            for tab in SettingsTab::ALL {
+                let _ = settings_view(&state, tab);
+            }
         }
     }
 }

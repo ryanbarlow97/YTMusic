@@ -1,18 +1,19 @@
 //! Artist profile view for `ytmusic-ui`.
 //!
-//! Renders an artist hero banner inside a strictly clipped 260px rounded card
-//! with forced-dark overlay typography (preserving crisp contrast in both Dark
-//! and Light modes), a dedicated non-overlapping interactive action bar cleanly
-//! below the hero, all catalog sections via [`crate::views::home_browse::render_sections`],
-//! and a conditional About biography card.
+//! Renders a strictly clipped 280px rounded hero banner with a deep bottom-up
+//! dark scrim and crisp white ExtraBold display typography, followed cleanly
+//! below by an open borderless action bar (58px accent play disc and borderless
+//! translucent action pills), all catalog sections via
+//! [`crate::views::home_browse::render_sections`], and an open borderless About
+//! biography section.
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     Column, Row, Stack, button, column, container, image, row, scrollable, space, stack, text,
 };
 use iced::{
-    Background, Border, Color, ContentFit, Element, Font, Gradient, Length, Padding, Radians,
-    Shadow, Theme, Vector, border, font, gradient,
+    Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Radians, Shadow,
+    Theme, Vector, border, gradient,
 };
 use ytmusic_core::{Header, Item, Page, Route, Section, SectionLayout, best_thumbnail};
 
@@ -22,35 +23,20 @@ use crate::theme::{self, Palette, oklch_to_color};
 use crate::views::home_browse::render_sections;
 use crate::widgets::cards::section_header;
 use crate::widgets::controls::play_disc_button;
-use crate::widgets::media::{
-    chips_bar, cover, empty_state, fit_title, skeleton_cards, skeleton_rows,
-};
+use crate::widgets::media::{chips_bar, empty_state, skeleton_cards, skeleton_rows};
 
-const HERO_HEIGHT: f32 = 260.0;
+const HERO_HEIGHT: f32 = 280.0;
 const HERO_RADIUS: f32 = 16.0;
-const PLAY_DISC_SIZE: f32 = 48.0;
-
-const FONT_MEDIUM: Font = Font {
-    weight: font::Weight::Medium,
-    ..Font::DEFAULT
-};
-
-const FONT_SEMIBOLD: Font = Font {
-    weight: font::Weight::Semibold,
-    ..Font::DEFAULT
-};
-
-const FONT_BOLD: Font = Font {
-    weight: font::Weight::Bold,
-    ..Font::DEFAULT
-};
+const PLAY_DISC_SIZE: f32 = 58.0;
+const ACTION_PILL_HEIGHT: f32 = 38.0;
+const ABOUT_MAX_WIDTH: f32 = 720.0;
 
 /// Renders the full Artist view for `browse_id`.
 ///
-/// The hero banner is strictly clipped inside its own 260px rounded card with
-/// forced-dark text over a bottom-weighted dark scrim, and the interactive
-/// action bar is placed cleanly below the hero so no banner image or scrim can
-/// ever overlap or intercept clicks.
+/// The hero banner is strictly clipped inside its own 280px rounded container
+/// with crisp white display text over a deep bottom-up dark scrim, and the open
+/// borderless action bar is placed cleanly below so no banner layer or scrim
+/// can ever overlap or intercept clicks.
 pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, UiMessage> {
     let palette = state.palette;
 
@@ -118,11 +104,11 @@ pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, Ui
     }
 
     let header = page.header.as_ref();
-    let mut body: Column<'a, UiMessage> = Column::new().spacing(24.0).width(Length::Fill);
+    let mut body: Column<'a, UiMessage> = Column::new().spacing(28.0).width(Length::Fill);
 
-    // 1. Clipped 260px hero card + cleanly separated interactive action bar below it.
+    // 1. Clipped 280px hero banner + cleanly separated open borderless action bar below it.
     let hero_block = Column::new()
-        .spacing(16.0)
+        .spacing(20.0)
         .width(Length::Fill)
         .push(artist_hero_card(state, header))
         .push(artist_action_bar(state, page, header, browse_id));
@@ -170,14 +156,19 @@ pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, Ui
             "Load more"
         };
         let load_more_btn = button(
-            text(label)
-                .size(13.0)
-                .font(FONT_SEMIBOLD)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
+            container(
+                text(label)
+                    .size(14.0)
+                    .font(theme::FONT_SEMIBOLD)
+                    .shaping(text::Shaping::Auto)
+                    .wrapping(text::Wrapping::None),
+            )
+            .height(Length::Fill)
+            .align_y(Vertical::Center),
         )
-        .padding(Padding::from([9.0_f32, 20.0_f32]))
-        .style(theme::pill_button_style(palette, false))
+        .height(Length::Fixed(ACTION_PILL_HEIGHT))
+        .padding(Padding::from([0.0_f32, 22.0_f32]))
+        .style(theme::secondary_button_style(palette))
         .on_press_maybe((!loading_more).then_some(UiMessage::LoadMorePage));
 
         body = body.push(
@@ -187,16 +178,16 @@ pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, Ui
         );
     }
 
-    // 3. About biography card — rendered ONLY when `header.description` is non-empty.
+    // 3. Open borderless About biography section — rendered ONLY when `header.description` is non-empty.
     if let Some(description) = extract_about_description(header) {
-        body = body.push(about_section_card(description, palette));
+        body = body.push(about_section(description, palette));
     }
 
     wrap_scrollable(body.into(), palette)
 }
 
 // ---------------------------------------------------------------------------
-// Hero Banner (260px Clipped Card with Forced-Dark Overlay Typography)
+// Hero Banner (280px Clipped Rounded Banner with Deep Bottom-Up Dark Scrim)
 // ---------------------------------------------------------------------------
 
 fn artist_hero_card<'a>(state: &'a UiState, header: Option<&'a Header>) -> Element<'a, UiMessage> {
@@ -208,11 +199,7 @@ fn artist_hero_card<'a>(state: &'a UiState, header: Option<&'a Header>) -> Eleme
     });
     let banner_handle = banner_url.and_then(|url| state.images.get(url)).cloned();
 
-    let avatar_url = header
-        .and_then(|h| best_thumbnail(&h.by_thumbs, 180))
-        .filter(|url| Some(*url) != banner_url);
-
-    // Layer 0: Background hero photograph (strictly clipped to 260px) or forced-dark artwork gradient.
+    // Layer 0: Background hero photograph (strictly clipped to 280px) or forced-dark artwork gradient.
     let backdrop: Element<'a, UiMessage> = if let Some(handle) = banner_handle {
         container(
             image(handle)
@@ -237,8 +224,8 @@ fn artist_hero_card<'a>(state: &'a UiState, header: Option<&'a Header>) -> Eleme
         .into()
     };
 
-    // Layer 1: Dark vertical gradient scrim strictly UNDER foreground text so artist name
-    // and subscriber count remain crisp white over bright photography in Dark & Light modes.
+    // Layer 1: Deep bottom-up dark vertical scrim strictly UNDER foreground text so
+    // artist name and subscriber count remain crisp white in both Dark & Light modes.
     let scrim = container(
         space()
             .width(Length::Fill)
@@ -248,92 +235,39 @@ fn artist_hero_card<'a>(state: &'a UiState, header: Option<&'a Header>) -> Eleme
     .height(Length::Fixed(HERO_HEIGHT))
     .style(hero_scrim_style(hero_dark));
 
-    // Layer 2: Foreground text block styled strictly with `Palette::forced_dark(state.page_seed)`.
+    // Layer 2: Giant tight white ExtraBold display title + subscriber count inside hero.
     let title = header
         .map(|h| h.title.trim())
         .filter(|s| !s.is_empty())
         .unwrap_or("Artist");
 
-    let artist_badge = container(
-        text("ARTIST")
-            .size(10.5)
-            .font(FONT_BOLD)
-            .line_height(1.1)
-            .color(hero_dark.ink)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
-    )
-    .padding(Padding::from([4.0_f32, 10.0_f32]))
-    .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(hero_dark.well.scale_alpha(0.58))),
-        border: Border {
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.18),
-            width: 1.0,
-            radius: 999.0.into(),
-        },
-        ..container::Style::default()
-    });
-
     let mut text_col = Column::new()
-        .spacing(6.0)
+        .spacing(8.0)
         .width(Length::Fill)
-        .push(artist_badge)
-        .push(fit_title(title, 44.0, 26.0, hero_dark.ink));
+        .push(artist_hero_title(title));
 
     let metadata_line = format_hero_metadata(header);
     if !metadata_line.is_empty() {
         text_col = text_col.push(
             text(metadata_line)
-                .size(14.0)
-                .font(FONT_MEDIUM)
+                .size(15.0)
+                .font(theme::FONT_MEDIUM)
                 .line_height(1.3)
-                .color(hero_dark.ink2)
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.84))
                 .shaping(text::Shaping::Auto),
         );
     }
 
-    let foreground_inner: Element<'a, UiMessage> = if let Some(portrait_url) = avatar_url {
-        let portrait = container(cover(
-            Some(portrait_url),
-            72.0,
-            36.0,
-            true,
-            &state.images,
-            hero_dark,
-        ))
-        .style(|_theme: &Theme| container::Style {
-            border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.24),
-                width: 1.5,
-                radius: 999.0.into(),
-            },
-            shadow: Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
-                offset: Vector::new(0.0, 4.0),
-                blur_radius: 14.0,
-            },
-            ..container::Style::default()
-        });
-
-        row![portrait, text_col]
-            .spacing(16.0)
-            .align_y(Vertical::Bottom)
-            .width(Length::Fill)
-            .into()
-    } else {
-        text_col.into()
-    };
-
-    let foreground = container(foreground_inner)
+    let foreground = container(text_col)
         .width(Length::Fill)
         .height(Length::Fixed(HERO_HEIGHT))
         .align_x(Horizontal::Left)
         .align_y(Vertical::Bottom)
         .padding(Padding {
-            top: 20.0,
-            right: 28.0,
-            bottom: 22.0,
-            left: 28.0,
+            top: 24.0,
+            right: 32.0,
+            bottom: 26.0,
+            left: 32.0,
         })
         .clip(true);
 
@@ -349,8 +283,36 @@ fn artist_hero_card<'a>(state: &'a UiState, header: Option<&'a Header>) -> Eleme
         .into()
 }
 
+fn artist_hero_title<'a>(title: &'a str) -> Element<'a, UiMessage> {
+    let font_size = artist_hero_title_size(title);
+
+    text(title)
+        .size(font_size)
+        .font(theme::FONT_EXTRABOLD)
+        .line_height(1.02_f32)
+        .color(Color::WHITE)
+        .shaping(text::Shaping::Auto)
+        .wrapping(text::Wrapping::WordOrGlyph)
+        .into()
+}
+
+fn artist_hero_title_size(title: &str) -> f32 {
+    const MAX_SIZE: f32 = 44.0;
+    const MIN_SIZE: f32 = 28.0;
+
+    let chars = title.trim().chars().count();
+    if chars <= 18 {
+        return MAX_SIZE;
+    }
+
+    let t = ((chars - 18) as f32 / 42.0).clamp(0.0, 1.0);
+    let eased = 1.0 - (1.0 - t).powf(1.35);
+    let raw = MAX_SIZE - (MAX_SIZE - MIN_SIZE) * eased;
+    ((raw * 2.0).round() * 0.5).clamp(MIN_SIZE, MAX_SIZE)
+}
+
 // ---------------------------------------------------------------------------
-// Interactive Action Bar (Cleanly Below Hero — Zero Overlap)
+// Open Borderless Action Bar (Cleanly Below Hero — Zero Overlap)
 // ---------------------------------------------------------------------------
 
 fn artist_action_bar<'a>(
@@ -369,58 +331,41 @@ fn artist_action_bar<'a>(
     };
 
     let mut action_row: Row<'a, UiMessage> = Row::new()
-        .spacing(10.0)
+        .spacing(12.0)
         .align_y(Vertical::Center)
         .push(play_disc_button(
             is_artist_playing,
             PLAY_DISC_SIZE,
             palette,
             play_msg,
-        ));
+        ))
+        .push(space().width(Length::Fixed(4.0)));
 
-    // "Shuffle" pill (only when `header.shuffle` is present)
+    // "Shuffle" borderless pill (only when `header.shuffle` is present)
     if let Some(shuffle_ep) = header.and_then(|h| h.shuffle.clone()) {
-        let shuffle_btn = button(
-            row![
-                icons::shuffle(15.0, palette.ink),
-                text("Shuffle")
-                    .size(13.5)
-                    .font(FONT_SEMIBOLD)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(7.0)
-            .align_y(Vertical::Center),
-        )
-        .padding(Padding::from([9.0_f32, 16.0_f32]))
-        .style(theme::pill_button_style(palette, false))
-        .on_press(UiMessage::PlayWatchEndpoint(shuffle_ep));
-
+        let shuffle_btn = action_pill_button(
+            icons::shuffle(16.0, palette.ink).into(),
+            "Shuffle",
+            false,
+            palette,
+            UiMessage::PlayWatchEndpoint(shuffle_ep),
+        );
         action_row = action_row.push(shuffle_btn);
     }
 
-    // "Radio" pill (only when `header.radio` is present)
+    // "Radio" borderless pill (only when `header.radio` is present)
     if let Some(radio_ep) = header.and_then(|h| h.radio.clone()) {
-        let radio_btn = button(
-            row![
-                icons::radio(15.0, palette.ink),
-                text("Radio")
-                    .size(13.5)
-                    .font(FONT_SEMIBOLD)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(7.0)
-            .align_y(Vertical::Center),
-        )
-        .padding(Padding::from([9.0_f32, 16.0_f32]))
-        .style(theme::pill_button_style(palette, false))
-        .on_press(UiMessage::StartRadio(radio_ep));
-
+        let radio_btn = action_pill_button(
+            icons::radio(16.0, palette.ink).into(),
+            "Radio",
+            false,
+            palette,
+            UiMessage::StartRadio(radio_ep),
+        );
         action_row = action_row.push(radio_btn);
     }
 
-    // "Subscribe" / "Subscribed" pill with subscriber count (`header.channel`)
+    // "Subscribe" / "Subscribed" borderless pill with subscriber count (`header.channel`)
     if let Some(channel) = header.and_then(|h| h.channel.as_ref()) {
         let subscribed = channel.subscribed;
         let icon_color = if subscribed {
@@ -429,9 +374,9 @@ fn artist_action_bar<'a>(
             palette.ink
         };
         let icon = if subscribed {
-            icons::check(15.0, icon_color)
+            icons::check(16.0, icon_color)
         } else {
-            icons::plus(15.0, icon_color)
+            icons::plus(16.0, icon_color)
         };
         let base_label = if subscribed {
             "Subscribed"
@@ -443,26 +388,17 @@ fn artist_action_bar<'a>(
             None => base_label.to_owned(),
         };
 
-        let subscribe_btn = button(
-            row![
-                icon,
-                text(label)
-                    .size(13.5)
-                    .font(FONT_SEMIBOLD)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(7.0)
-            .align_y(Vertical::Center),
-        )
-        .padding(Padding::from([9.0_f32, 16.0_f32]))
-        .style(theme::pill_button_style(palette, subscribed))
-        .on_press(UiMessage::ToggleSubscribeArtist);
-
+        let subscribe_btn = action_pill_button(
+            icon.into(),
+            label,
+            subscribed,
+            palette,
+            UiMessage::ToggleSubscribeArtist,
+        );
         action_row = action_row.push(subscribe_btn);
     }
 
-    // "Pin" / "Pinned" toggle pill
+    // "Pin" / "Pinned" borderless toggle pill
     let is_pinned = state.is_pinned(browse_id)
         || header
             .and_then(|h| h.channel.as_ref())
@@ -473,80 +409,121 @@ fn artist_action_bar<'a>(
         palette.ink
     };
     let pin_label = if is_pinned { "Pinned" } else { "Pin" };
-    let pin_btn = button(
-        row![
-            icons::pin(15.0, pin_icon_color),
-            text(pin_label)
-                .size(13.5)
-                .font(FONT_SEMIBOLD)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(7.0)
-        .align_y(Vertical::Center),
-    )
-    .padding(Padding::from([9.0_f32, 16.0_f32]))
-    .style(theme::pill_button_style(palette, is_pinned))
-    .on_press(UiMessage::TogglePinCurrentHeader);
+    let pin_btn = action_pill_button(
+        icons::pin(16.0, pin_icon_color).into(),
+        pin_label,
+        is_pinned,
+        palette,
+        UiMessage::TogglePinCurrentHeader,
+    );
     action_row = action_row.push(pin_btn);
 
-    // "Copy link" ghost button
-    let copy_link_btn = button(
-        row![
-            icons::copy(14.0, palette.ink2),
-            text("Copy link")
-                .size(13.0)
-                .font(FONT_MEDIUM)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(6.0)
-        .align_y(Vertical::Center),
-    )
-    .padding(Padding::from([9.0_f32, 12.0_f32]))
-    .style(theme::ghost_button_style(palette))
-    .on_press(UiMessage::CopyText(format!(
-        "https://music.youtube.com/channel/{browse_id}"
-    )));
+    // "Copy link" borderless pill
+    let copy_link_btn = action_pill_button(
+        icons::copy(15.0, palette.ink).into(),
+        "Copy link",
+        false,
+        palette,
+        UiMessage::CopyText(format!("https://music.youtube.com/channel/{browse_id}")),
+    );
     action_row = action_row.push(copy_link_btn);
 
     container(action_row.wrap().vertical_spacing(10.0))
         .width(Length::Fill)
-        .padding(Padding::from([0.0_f32, 2.0_f32]))
         .into()
 }
 
+fn action_pill_button<'a>(
+    icon: Element<'a, UiMessage>,
+    label: impl text::IntoFragment<'a>,
+    active: bool,
+    palette: Palette,
+    on_press: UiMessage,
+) -> Element<'a, UiMessage> {
+    button(
+        row![
+            icon,
+            text(label)
+                .size(14.0)
+                .font(theme::FONT_SEMIBOLD)
+                .shaping(text::Shaping::Auto)
+                .wrapping(text::Wrapping::None),
+        ]
+        .spacing(8.0)
+        .height(Length::Fill)
+        .align_y(Vertical::Center),
+    )
+    .height(Length::Fixed(ACTION_PILL_HEIGHT))
+    .padding(Padding::from([0.0_f32, 18.0_f32]))
+    .style(action_pill_style(palette, active))
+    .on_press(on_press)
+    .into()
+}
+
+fn action_pill_style(p: Palette, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let secondary = theme::secondary_button_style(p);
+    move |theme, status| {
+        if active {
+            let border = Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 999.0.into(),
+            };
+            match status {
+                button::Status::Active => button::Style {
+                    background: Some(Background::Color(p.accent)),
+                    text_color: p.on_accent,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Hovered => button::Style {
+                    background: Some(Background::Color(p.accent_hover)),
+                    text_color: p.on_accent,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Pressed => button::Style {
+                    background: Some(Background::Color(p.accent.scale_alpha(0.88))),
+                    text_color: p.on_accent,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Disabled => button::Style {
+                    background: Some(Background::Color(p.accent.scale_alpha(0.45))),
+                    text_color: p.on_accent.scale_alpha(0.55),
+                    border,
+                    ..button::Style::default()
+                },
+            }
+        } else {
+            secondary(theme, status)
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
-// About Section Card (Rendered Only When Description Is Non-Empty)
+// Open Borderless About Section (Rendered Only When Description Is Non-Empty)
 // ---------------------------------------------------------------------------
 
-fn about_section_card(description: &str, palette: Palette) -> Element<'_, UiMessage> {
+fn about_section(description: &str, palette: Palette) -> Element<'_, UiMessage> {
     let heading = section_header(None, "About", None, None::<UiMessage>, palette);
 
     let body_text = text(description)
-        .size(14.0)
-        .line_height(1.55_f32)
+        .size(15.0)
+        .line_height(1.6_f32)
         .color(palette.ink2)
         .shaping(text::Shaping::Auto)
         .wrapping(text::Wrapping::WordOrGlyph);
 
-    let card = container(container(body_text).width(Length::Fill).max_width(820.0))
-        .width(Length::Fill)
-        .padding(Padding::from([18.0_f32, 22.0_f32]))
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(palette.surface)),
-            border: Border {
-                color: palette.border,
-                width: 1.0,
-                radius: border::radius(14.0),
-            },
-            ..container::Style::default()
-        });
-
-    column![heading, card]
-        .spacing(12.0)
-        .width(Length::Fill)
-        .into()
+    column![
+        heading,
+        container(body_text)
+            .width(Length::Fill)
+            .max_width(ABOUT_MAX_WIDTH),
+    ]
+    .spacing(12.0)
+    .width(Length::Fill)
+    .into()
 }
 
 // ---------------------------------------------------------------------------
@@ -556,13 +533,17 @@ fn about_section_card(description: &str, palette: Palette) -> Element<'_, UiMess
 fn artist_loading_skeleton<'a>(palette: Palette) -> Element<'a, UiMessage> {
     let hero_placeholder = container(
         column![
-            skeleton_bar(Length::Fixed(64.0), 18.0, 999.0, palette.raise2),
-            skeleton_bar(Length::Fixed(260.0), 34.0, 8.0, palette.raise2),
             skeleton_bar(
-                Length::Fixed(170.0),
-                14.0,
+                Length::Fixed(280.0),
+                38.0,
+                8.0,
+                palette.ink.scale_alpha(0.14)
+            ),
+            skeleton_bar(
+                Length::Fixed(180.0),
+                15.0,
                 6.0,
-                palette.raise2.scale_alpha(0.70)
+                palette.ink.scale_alpha(0.09)
             ),
         ]
         .spacing(10.0),
@@ -572,16 +553,16 @@ fn artist_loading_skeleton<'a>(palette: Palette) -> Element<'a, UiMessage> {
     .align_x(Horizontal::Left)
     .align_y(Vertical::Bottom)
     .padding(Padding {
-        top: 20.0,
-        right: 28.0,
-        bottom: 22.0,
-        left: 28.0,
+        top: 24.0,
+        right: 32.0,
+        bottom: 26.0,
+        left: 32.0,
     })
     .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(palette.raise)),
+        background: Some(Background::Color(palette.ink.scale_alpha(0.08))),
         border: Border {
-            color: palette.border,
-            width: 1.0,
+            color: Color::TRANSPARENT,
+            width: 0.0,
             radius: border::radius(HERO_RADIUS),
         },
         ..container::Style::default()
@@ -592,23 +573,38 @@ fn artist_loading_skeleton<'a>(palette: Palette) -> Element<'a, UiMessage> {
             Length::Fixed(PLAY_DISC_SIZE),
             PLAY_DISC_SIZE,
             PLAY_DISC_SIZE * 0.5,
-            palette.raise
+            palette.ink.scale_alpha(0.12)
         ),
-        skeleton_bar(Length::Fixed(104.0), 36.0, 999.0, palette.raise),
-        skeleton_bar(Length::Fixed(96.0), 36.0, 999.0, palette.raise),
-        skeleton_bar(Length::Fixed(140.0), 36.0, 999.0, palette.raise),
+        skeleton_bar(
+            Length::Fixed(108.0),
+            ACTION_PILL_HEIGHT,
+            19.0,
+            palette.ink.scale_alpha(0.09)
+        ),
+        skeleton_bar(
+            Length::Fixed(96.0),
+            ACTION_PILL_HEIGHT,
+            19.0,
+            palette.ink.scale_alpha(0.09)
+        ),
+        skeleton_bar(
+            Length::Fixed(148.0),
+            ACTION_PILL_HEIGHT,
+            19.0,
+            palette.ink.scale_alpha(0.09)
+        ),
     ]
-    .spacing(10.0)
+    .spacing(12.0)
     .align_y(Vertical::Center);
 
     column![
         column![hero_placeholder, actions_placeholder]
-            .spacing(16.0)
+            .spacing(20.0)
             .width(Length::Fill),
         skeleton_rows(5, palette),
         skeleton_cards(6, palette),
     ]
-    .spacing(24.0)
+    .spacing(28.0)
     .width(Length::Fill)
     .into()
 }
@@ -639,35 +635,35 @@ fn inline_error_banner(message: &str, palette: Palette) -> Element<'_, UiMessage
         row![
             icons::refresh(13.0, palette.ink),
             text("Retry")
-                .size(12.5)
-                .font(FONT_SEMIBOLD)
+                .size(13.0)
+                .font(theme::FONT_SEMIBOLD)
                 .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::None),
         ]
-        .spacing(5.0)
+        .spacing(6.0)
         .align_y(Vertical::Center),
     )
-    .padding(Padding::from([6.0_f32, 12.0_f32]))
-    .style(theme::pill_button_style(palette, false))
+    .padding(Padding::from([7.0_f32, 14.0_f32]))
+    .style(theme::secondary_button_style(palette))
     .on_press(UiMessage::RefreshPage);
 
     let inner = row![
         icons::alert(16.0, palette.danger),
         text(message)
-            .size(13.0)
+            .size(13.5)
             .color(palette.ink)
             .width(Length::Fill)
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::WordOrGlyph),
         retry_btn,
     ]
-    .spacing(10.0)
+    .spacing(12.0)
     .align_y(Vertical::Center)
     .width(Length::Fill);
 
     container(inner)
         .width(Length::Fill)
-        .padding(Padding::from([10.0_f32, 14.0_f32]))
+        .padding(Padding::from([12.0_f32, 16.0_f32]))
         .style(move |_theme: &Theme| container::Style {
             background: Some(Background::Color(
                 palette
@@ -675,9 +671,9 @@ fn inline_error_banner(message: &str, palette: Palette) -> Element<'_, UiMessage
                     .scale_alpha(if palette.dark { 0.14 } else { 0.09 }),
             )),
             border: Border {
-                color: palette.danger.scale_alpha(0.45),
-                width: 1.0,
-                radius: border::radius(12.0),
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: border::radius(14.0),
             },
             ..container::Style::default()
         })
@@ -694,15 +690,17 @@ fn action_accent_button<'a>(
         row![
             icon,
             text(label)
-                .size(13.5)
-                .font(FONT_SEMIBOLD)
+                .size(14.0)
+                .font(theme::FONT_SEMIBOLD)
                 .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::None),
         ]
-        .spacing(7.0)
+        .spacing(8.0)
+        .height(Length::Fill)
         .align_y(Vertical::Center),
     )
-    .padding(Padding::from([9.0_f32, 18.0_f32]))
+    .height(Length::Fixed(ACTION_PILL_HEIGHT))
+    .padding(Padding::from([0.0_f32, 18.0_f32]))
     .style(theme::accent_button_style(palette))
     .on_press(on_press)
     .into()
@@ -710,10 +708,10 @@ fn action_accent_button<'a>(
 
 fn wrap_scrollable(content: Element<'_, UiMessage>, palette: Palette) -> Element<'_, UiMessage> {
     let padded = container(content).width(Length::Fill).padding(Padding {
-        top: 20.0,
-        right: 24.0,
-        bottom: 36.0,
-        left: 24.0,
+        top: 28.0,
+        right: 32.0,
+        bottom: 72.0,
+        left: 32.0,
     });
 
     scrollable(padded)
@@ -764,10 +762,10 @@ fn hero_fallback_backdrop_style(hero_dark: Palette) -> impl Fn(&Theme) -> contai
 fn hero_scrim_style(hero_dark: Palette) -> impl Fn(&Theme) -> container::Style {
     let dark_base = hero_dark.well;
     let grad = gradient::Linear::new(Radians(std::f32::consts::PI))
-        .add_stop(0.0, dark_base.scale_alpha(0.14))
-        .add_stop(0.42, dark_base.scale_alpha(0.38))
-        .add_stop(0.74, dark_base.scale_alpha(0.76))
-        .add_stop(1.0, dark_base.scale_alpha(0.92));
+        .add_stop(0.0, Color::TRANSPARENT)
+        .add_stop(0.34, dark_base.scale_alpha(0.20))
+        .add_stop(0.68, dark_base.scale_alpha(0.72))
+        .add_stop(1.0, dark_base.scale_alpha(0.94));
 
     move |_theme| container::Style {
         background: Some(Background::Gradient(Gradient::Linear(grad))),
@@ -785,17 +783,17 @@ fn hero_card_frame_style(
     hero_dark: Palette,
 ) -> impl Fn(&Theme) -> container::Style {
     let shadow = Shadow {
-        color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.40 } else { 0.16 }),
+        color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.38 } else { 0.16 }),
         offset: Vector::new(0.0, 10.0),
         blur_radius: 28.0,
     };
 
     move |_theme| container::Style {
-        text_color: Some(hero_dark.ink),
+        text_color: Some(Color::WHITE),
         background: Some(Background::Color(hero_dark.well)),
         border: Border {
-            color: palette.border,
-            width: 1.0,
+            color: Color::TRANSPARENT,
+            width: 0.0,
             radius: border::radius(HERO_RADIUS),
         },
         shadow,

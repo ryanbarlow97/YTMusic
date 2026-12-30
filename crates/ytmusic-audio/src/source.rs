@@ -199,6 +199,12 @@ impl HttpRangeMediaSource {
                 header_map.insert(h_name, h_val);
             }
         }
+        if !header_map.contains_key(reqwest::header::ACCEPT_ENCODING) {
+            header_map.insert(
+                reqwest::header::ACCEPT_ENCODING,
+                HeaderValue::from_static("identity"),
+            );
+        }
 
         let initial_end = match content_length {
             Some(len) if len > 0 => (len - 1).min(HTTP_CHUNK_SIZE - 1),
@@ -222,12 +228,24 @@ impl HttpRangeMediaSource {
         }
 
         let init = run_io_blocking(async move {
-            let resp = client_clone
+            let mut resp = client_clone
                 .get(&url_clone)
-                .headers(headers_clone)
-                .header(RANGE, range_header)
+                .headers(headers_clone.clone())
+                .header(RANGE, range_header.clone())
                 .send()
                 .await?;
+
+            // Retry once after a short delay if YouTube's `available_at` warmup window
+            // had slight clock skew and briefly returned 403 on the initial range request.
+            if resp.status() == StatusCode::FORBIDDEN {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                resp = client_clone
+                    .get(&url_clone)
+                    .headers(headers_clone)
+                    .header(RANGE, range_header)
+                    .send()
+                    .await?;
+            }
 
             let status = resp.status();
             if status == StatusCode::PARTIAL_CONTENT {
