@@ -6,7 +6,11 @@ pub mod webview;
 
 pub use browsers::*;
 pub use cookies::*;
-pub use webview::*;
+pub use webview::{
+    GOOGLE_SIGNIN_URL, YOUTUBE_MUSIC_URL, find_chromium_app_binary, is_embedded_webview_supported,
+    is_interactive_signin_supported, open_system_browser_signin, run_browser_app_signin,
+    run_embedded_signin_webview, run_interactive_signin,
+};
 
 /// Errors returned by authentication, cookie parsing, browser import, and webview sign-in flows.
 #[derive(Debug, thiserror::Error)]

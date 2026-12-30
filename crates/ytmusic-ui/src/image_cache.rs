@@ -527,16 +527,22 @@ fn box_blur_vertical(src: &[[f32; 4]], dst: &mut [[f32; 4]], w: usize, h: usize,
     }
 }
 
-/// Exact vertical alpha ramp from `glow.ts`:
-/// `y = 0.0 -> 1.0`, `y = 0.45 -> 0.55`, `y = 1.0 -> 0.0`.
+/// Perceptually gamma-calibrated vertical alpha ramp matching Electron's `glow.ts`
+/// (`1.0` at `y = 0`, `0.55` sRGB at `y = 0.45`, tapering to exact `0.0` by `y = 0.94`)
+/// converted to linear-light alpha (`srgb^2.2`) for `iced_wgpu`'s linear blending so
+/// the wash dissolves seamlessly into `ground` with zero visible bottom cutoff.
 #[inline]
 fn vertical_fade_alpha(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
-    if t <= 0.45 {
+    if t >= 0.94 {
+        return 0.0;
+    }
+    let srgb = if t <= 0.45 {
         1.0 - (t / 0.45) * (1.0 - 0.55)
     } else {
-        0.55 * (1.0 - (t - 0.45) / (1.0 - 0.45))
-    }
+        0.55 * (1.0 - (t - 0.45) / (0.94 - 0.45))
+    };
+    srgb.clamp(0.0, 1.0).powf(2.2)
 }
 
 fn pack_ambient_rgba(buf: &[[f32; 4]], w: usize, h: usize, dim_scale: f32, fade: bool) -> Vec<u8> {
@@ -617,11 +623,15 @@ mod tests {
         let bottom_alpha = rgba[((h as usize - 1) * w as usize + 64) * 4 + 3];
 
         assert_eq!(top_alpha, 255);
+        let expected_mid = (0.55_f32.powf(2.2) * 255.0_f32).round() as i32;
         assert!(
-            (mid_alpha as i32 - (0.55 * 255.0_f32).round() as i32).abs() <= 4,
-            "expected ~140 alpha at 45% height, got {mid_alpha}"
+            (mid_alpha as i32 - expected_mid).abs() <= 4,
+            "expected ~{expected_mid} linear-calibrated alpha at 45% height, got {mid_alpha}"
         );
         assert_eq!(bottom_alpha, 0);
+        // Bottom 4 rows must be strictly 0 so linear GPU scaling never shows a bottom cutoff seam
+        let tail_row = ((h as usize).saturating_sub(4) * w as usize + 64) * 4 + 3;
+        assert_eq!(rgba[tail_row], 0);
     }
 
     #[test]

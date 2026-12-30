@@ -74,6 +74,7 @@ pub enum AppMessage {
         bytes: Option<Vec<u8>>,
         is_track_cover: bool,
         is_page_cover: bool,
+        page_gen: u64,
     },
     PlaylistOptionsLoaded {
         video_id: String,

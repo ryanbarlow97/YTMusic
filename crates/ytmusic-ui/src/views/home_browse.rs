@@ -2524,6 +2524,17 @@ fn build_wide_video_card<'a>(
     )
 }
 
+/// Compensates for `iced_wgpu 0.14.0`'s `image.wgsl` corner swizzle where
+/// `rounded_box_sdf` reads `(tl, tr, br, bl)` as visual `(br, bl, tl, tr)`.
+const fn image_shader_radius(r: border::Radius) -> border::Radius {
+    border::Radius {
+        top_left: r.bottom_right,
+        top_right: r.bottom_left,
+        bottom_right: r.top_left,
+        bottom_left: r.top_right,
+    }
+}
+
 fn render_cover_handle<'a>(
     handle: Option<image::Handle>,
     width: f32,
@@ -2537,7 +2548,7 @@ fn render_cover_handle<'a>(
             .width(Length::Fixed(width))
             .height(Length::Fixed(height))
             .content_fit(ContentFit::Cover)
-            .border_radius(radius);
+            .border_radius(image_shader_radius(radius));
 
         container(img)
             .width(Length::Fixed(width))

@@ -324,6 +324,7 @@ pub enum ModalKind {
         cookie_input: String,
         detected_browsers: Vec<(usize, String)>,
         webview_supported: bool,
+        show_advanced: bool,
         busy: bool,
         error: Option<String>,
     },
@@ -366,6 +367,8 @@ pub struct ModalCallbacks<M> {
     pub on_import_browser: fn(usize) -> M,
     /// Launch embedded WebView Google Sign-In flow.
     pub on_webview_sign_in: M,
+    /// Toggle visibility of advanced / fallback sign-in options in `SignIn`.
+    pub on_toggle_advanced: M,
     /// Approve remote pairing request in `CompanionPairing`.
     pub on_pairing_allow: M,
     /// Deny remote pairing request in `CompanionPairing` (also used for backdrop / `X`).
@@ -463,18 +466,21 @@ pub fn modal_dialog_overlay<'a, M: Clone + 'a>(
             cookie_input,
             detected_browsers,
             webview_supported,
+            show_advanced,
             busy,
             error,
         } => sign_in_modal(
             cookie_input,
             detected_browsers,
             *webview_supported,
+            *show_advanced,
             *busy,
             error.as_deref(),
             palette,
             callbacks.on_close,
             callbacks.on_import_browser,
             callbacks.on_webview_sign_in,
+            callbacks.on_toggle_advanced,
             callbacks.on_cookie_input_change,
             callbacks.on_cookie_submit,
         ),
@@ -836,145 +842,225 @@ fn sign_in_modal<'a, M: Clone + 'a>(
     cookie_input: &'a str,
     detected_browsers: &'a [(usize, String)],
     webview_supported: bool,
+    show_advanced: bool,
     busy: bool,
     error: Option<&'a str>,
     palette: Palette,
     on_close: M,
     on_import_browser: fn(usize) -> M,
     on_webview_sign_in: M,
+    on_toggle_advanced: M,
     on_cookie_input_change: fn(String) -> M,
     on_cookie_submit: M,
 ) -> Element<'a, M> {
-    let header = modal_header(
+    let forced_manual = !webview_supported && detected_browsers.is_empty();
+    let advanced_visible = show_advanced || forced_manual;
+    let modal_width: f32 = if advanced_visible { 480.0 } else { 420.0 };
+
+    let header = modal_header_sized(
         "Sign in to YouTube Music",
-        Some("Sync your library, playlists, likes, and personalized recommendations."),
+        Some("Sync your library, playlists, likes, and recommendations."),
         None,
+        20.0,
         palette,
         on_close.clone(),
     );
 
     let mut content = column![header].spacing(16.0).width(Length::Fill);
 
-    let has_quick_options = !detected_browsers.is_empty() || webview_supported;
+    if webview_supported {
+        if busy {
+            let status_bg_alpha: f32 = if palette.dark { 0.06 } else { 0.05 };
+            let badge = container(icons::external(16.0, palette.accent))
+                .width(Length::Fixed(36.0))
+                .height(Length::Fixed(36.0))
+                .center(Length::Fixed(36.0))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(palette.accent.scale_alpha(0.16))),
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: 18.0_f32.into(),
+                    },
+                    ..container::Style::default()
+                });
 
-    if !detected_browsers.is_empty() {
-        let mut browser_btns: Vec<Element<'a, M>> = Vec::with_capacity(detected_browsers.len());
-        for (idx, name) in detected_browsers {
-            let btn = button(
-                container(
-                    row![
-                        icons::key(14.0, palette.ink2),
-                        text(name.as_str())
-                            .size(13.5)
-                            .font(FONT_SEMIBOLD)
-                            .wrapping(text::Wrapping::None),
-                    ]
-                    .spacing(7.0)
-                    .align_y(Alignment::Center),
-                )
-                .height(Length::Fill)
-                .align_y(Alignment::Center),
+            let status_copy = column![
+                text("Complete sign-in in the Google window…")
+                    .size(14.5)
+                    .font(FONT_BOLD)
+                    .color(palette.ink)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+                text("This window will update and close automatically once you're signed in.")
+                    .size(13.0)
+                    .line_height(1.4)
+                    .color(palette.ink2)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            ]
+            .spacing(4.0)
+            .width(Length::Fill);
+
+            let status_card = container(
+                row![badge, status_copy]
+                    .spacing(14.0)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
             )
-            .height(Length::Fixed(34.0))
-            .padding([0.0, 14.0])
-            .style(browser_chip_button_style(palette))
-            .on_press_maybe((!busy).then(|| on_import_browser(*idx)));
+            .width(Length::Fill)
+            .padding(18.0)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(palette.ink.scale_alpha(status_bg_alpha))),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 14.0_f32.into(),
+                },
+                ..container::Style::default()
+            });
 
-            browser_btns.push(btn.into());
+            content = content.push(status_card);
+        } else {
+            let webview_btn = button(center(
+                row![
+                    icons::external(16.0, palette.well),
+                    text("Sign in with Google")
+                        .size(14.5)
+                        .font(FONT_SEMIBOLD)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(9.0)
+                .align_y(Alignment::Center),
+            ))
+            .width(Length::Fill)
+            .height(Length::Fixed(42.0))
+            .padding([0.0, 20.0])
+            .style(primary_button_style_radius(palette, 21.0))
+            .on_press(on_webview_sign_in);
+
+            content = content.push(webview_btn);
         }
-
+    } else if !detected_browsers.is_empty() {
+        let browser_hint = if busy {
+            "Importing your YouTube Music session…"
+        } else {
+            "Import your active music.youtube.com session from an installed browser."
+        };
         let browser_section = column![
-            text("One-click browser import")
-                .size(13.0)
+            text("Import from your browser")
+                .size(13.5)
                 .font(FONT_SEMIBOLD)
-                .color(palette.ink2),
-            text("Import your active music.youtube.com session from an installed browser.")
+                .color(palette.ink),
+            text(browser_hint)
                 .size(12.5)
                 .color(palette.ink3)
                 .wrapping(text::Wrapping::WordOrGlyph),
-            row(browser_btns)
-                .spacing(8.0)
-                .width(Length::Fill)
-                .wrap()
-                .vertical_spacing(8.0),
+            sign_in_browser_chips(detected_browsers, busy, palette, on_import_browser),
         ]
         .spacing(8.0)
         .width(Length::Fill);
 
         content = content.push(browser_section);
+    } else {
+        content = content.push(
+            text("No browser session was detected on this system. Sign in manually below.")
+                .size(13.0)
+                .line_height(1.4)
+                .color(palette.ink2)
+                .wrapping(text::Wrapping::WordOrGlyph),
+        );
     }
-
-    if webview_supported {
-        let webview_label = if busy {
-            "Signing in…"
-        } else {
-            "Sign in with Google"
-        };
-        let webview_btn = button(center(
-            row![
-                icons::external(15.0, palette.well),
-                text(webview_label)
-                    .size(14.0)
-                    .font(FONT_SEMIBOLD)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(8.0)
-            .align_y(Alignment::Center),
-        ))
-        .width(Length::Fill)
-        .height(Length::Fixed(38.0))
-        .padding([0.0, 18.0])
-        .style(primary_button_style(palette))
-        .on_press_maybe((!busy).then_some(on_webview_sign_in));
-
-        content = content.push(webview_btn);
-    }
-
-    if has_quick_options {
-        let separator_label = row![
-            divider_alpha(palette, 0.08),
-            text("or paste Cookie / cURL")
-                .size(12.0)
-                .color(palette.ink3)
-                .wrapping(text::Wrapping::None),
-            divider_alpha(palette, 0.08),
-        ]
-        .spacing(10.0)
-        .align_y(Alignment::Center);
-        content = content.push(separator_label);
-    }
-
-    let can_submit_cookie = !busy && !cookie_input.trim().is_empty();
-
-    let cookie_section = column![
-        text("Cookie header or cURL command")
-            .size(13.0)
-            .font(FONT_SEMIBOLD)
-            .color(palette.ink2),
-        text("Paste a Cookie header or 'Copy as cURL' from music.youtube.com developer tools.")
-            .size(12.5)
-            .color(palette.ink3)
-            .wrapping(text::Wrapping::WordOrGlyph),
-        text_input(
-            "SAPISID=… or curl 'https://music.youtube.com/…' -H 'cookie: …'",
-            cookie_input,
-        )
-        .id(MODAL_SIGN_IN_COOKIE_INPUT_ID)
-        .padding([10.0, 14.0])
-        .size(13.0)
-        .font(Font::MONOSPACE)
-        .style(modal_text_input_style(palette))
-        .on_input_maybe((!busy).then_some(on_cookie_input_change))
-        .on_submit_maybe(can_submit_cookie.then(|| on_cookie_submit.clone())),
-    ]
-    .spacing(6.0)
-    .width(Length::Fill);
-
-    content = content.push(cookie_section);
 
     if let Some(err) = error.filter(|s| !s.trim().is_empty()) {
         content = content.push(error_banner(err, palette));
     }
+
+    let can_submit_cookie = !busy && !cookie_input.trim().is_empty();
+
+    let mut advanced_block = column![].spacing(12.0).width(Length::Fill);
+
+    if !forced_manual {
+        let toggle_content = if show_advanced {
+            row![
+                text("Hide other options")
+                    .size(12.5)
+                    .font(FONT_MEDIUM)
+                    .wrapping(text::Wrapping::None),
+                icons::chevron_up(13.0, palette.ink3),
+            ]
+            .spacing(5.0)
+            .align_y(Alignment::Center)
+        } else {
+            row![
+                text("Other sign-in options")
+                    .size(12.5)
+                    .font(FONT_MEDIUM)
+                    .wrapping(text::Wrapping::None),
+                icons::chevron_down(13.0, palette.ink3),
+            ]
+            .spacing(5.0)
+            .align_y(Alignment::Center)
+        };
+
+        let toggle_row = container(
+            button(toggle_content)
+                .padding([4.0, 8.0])
+                .style(subtle_toggle_button_style(palette))
+                .on_press(on_toggle_advanced),
+        )
+        .width(Length::Fill)
+        .align_x(Alignment::Center);
+
+        advanced_block = advanced_block.push(toggle_row);
+    }
+
+    if advanced_visible {
+        advanced_block = advanced_block.push(divider_alpha(palette, 0.08));
+
+        let mut drawer_items = column![].spacing(14.0).width(Length::Fill);
+
+        if webview_supported && !detected_browsers.is_empty() {
+            let browser_fallback = column![
+                text("Import from browser")
+                    .size(12.5)
+                    .font(FONT_SEMIBOLD)
+                    .color(palette.ink2),
+                sign_in_browser_chips(detected_browsers, busy, palette, on_import_browser),
+            ]
+            .spacing(8.0)
+            .width(Length::Fill);
+
+            drawer_items = drawer_items.push(browser_fallback);
+        }
+
+        let cookie_section = column![
+            text("Manual cookie / cURL")
+                .size(12.5)
+                .font(FONT_SEMIBOLD)
+                .color(palette.ink2),
+            text("Paste a Cookie header or 'Copy as cURL' from music.youtube.com developer tools.")
+                .size(12.0)
+                .color(palette.ink3)
+                .wrapping(text::Wrapping::WordOrGlyph),
+            text_input(
+                "SAPISID=… or curl 'https://music.youtube.com/…' -H 'cookie: …'",
+                cookie_input,
+            )
+            .id(MODAL_SIGN_IN_COOKIE_INPUT_ID)
+            .padding([10.0, 14.0])
+            .size(13.0)
+            .font(Font::MONOSPACE)
+            .style(modal_text_input_style(palette))
+            .on_input_maybe((!busy).then_some(on_cookie_input_change))
+            .on_submit_maybe(can_submit_cookie.then(|| on_cookie_submit.clone())),
+        ]
+        .spacing(6.0)
+        .width(Length::Fill);
+
+        drawer_items = drawer_items.push(cookie_section);
+        advanced_block = advanced_block.push(drawer_items);
+    }
+
+    content = content.push(advanced_block);
 
     let cancel_btn = button(pill_label("Cancel"))
         .height(Length::Fixed(38.0))
@@ -982,23 +1068,68 @@ fn sign_in_modal<'a, M: Clone + 'a>(
         .style(quiet_button_style(palette))
         .on_press(on_close);
 
-    let submit_label = if busy { "Signing in…" } else { "Sign in" };
-    let submit_btn = button(pill_label(submit_label))
-        .height(Length::Fixed(38.0))
-        .padding([0.0, 22.0])
-        .style(primary_button_style(palette))
-        .on_press_maybe(can_submit_cookie.then_some(on_cookie_submit));
+    let footer = if advanced_visible {
+        let submit_label = if busy { "Signing in…" } else { "Sign in" };
+        let submit_btn = button(pill_label(submit_label))
+            .height(Length::Fixed(38.0))
+            .padding([0.0, 22.0])
+            .style(primary_button_style(palette))
+            .on_press_maybe(can_submit_cookie.then_some(on_cookie_submit));
 
-    let footer = row![space::horizontal(), cancel_btn, submit_btn]
-        .spacing(8.0)
-        .align_y(Alignment::Center);
+        row![space::horizontal(), cancel_btn, submit_btn]
+            .spacing(8.0)
+            .align_y(Alignment::Center)
+    } else {
+        row![space::horizontal(), cancel_btn]
+            .spacing(8.0)
+            .align_y(Alignment::Center)
+    };
 
     content = content.push(footer);
 
     container(content)
-        .width(Length::Fixed(504.0))
+        .width(Length::Fixed(modal_width))
         .padding(24.0)
         .style(move |_| opaque_modal_card_style(palette))
+        .into()
+}
+
+fn sign_in_browser_chips<'a, M: Clone + 'a>(
+    detected_browsers: &'a [(usize, String)],
+    busy: bool,
+    palette: Palette,
+    on_import_browser: fn(usize) -> M,
+) -> Element<'a, M> {
+    let mut browser_btns: Vec<Element<'a, M>> = Vec::with_capacity(detected_browsers.len());
+    for (idx, name) in detected_browsers {
+        let btn = button(
+            container(
+                row![
+                    icons::key(14.0, palette.ink2),
+                    text(name.as_str())
+                        .size(13.5)
+                        .font(FONT_SEMIBOLD)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(7.0)
+                .align_y(Alignment::Center),
+            )
+            .height(Length::Fill)
+            .align_y(Alignment::Center),
+        )
+        .height(Length::Fixed(34.0))
+        .padding([0.0, 14.0])
+        .style(browser_chip_button_style(palette))
+        .on_press_maybe((!busy).then(|| on_import_browser(*idx)));
+
+        browser_btns.push(btn.into());
+    }
+
+    row(browser_btns)
+        .spacing(8.0)
+        .width(Length::Fill)
+        .wrap()
+        .vertical_spacing(8.0)
         .into()
 }
 
@@ -2400,6 +2531,13 @@ fn playlist_row_button_style(
 }
 
 fn primary_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    primary_button_style_radius(p, 19.0)
+}
+
+fn primary_button_style_radius(
+    p: Palette,
+    radius: f32,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
     let hover_bg = mix_color(p.ink, p.well, 0.14);
     let press_bg = mix_color(p.ink, p.well, 0.24);
 
@@ -2407,7 +2545,7 @@ fn primary_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button
         let border = Border {
             color: Color::TRANSPARENT,
             width: 0.0,
-            radius: 19.0.into(),
+            radius: radius.into(),
         };
 
         match status {
@@ -2432,6 +2570,43 @@ fn primary_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button
             button::Status::Disabled => button::Style {
                 background: Some(Background::Color(p.ink.scale_alpha(0.45))),
                 text_color: p.well.scale_alpha(0.65),
+                border,
+                ..button::Style::default()
+            },
+        }
+    }
+}
+
+fn subtle_toggle_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 8.0_f32.into(),
+        };
+
+        match status {
+            button::Status::Active => button::Style {
+                background: None,
+                text_color: p.ink3,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Hovered => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.06))),
+                text_color: p.ink,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Pressed => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.11))),
+                text_color: p.ink,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Disabled => button::Style {
+                background: None,
+                text_color: p.ink3.scale_alpha(0.45),
                 border,
                 ..button::Style::default()
             },
@@ -2707,6 +2882,7 @@ mod tests {
         SubmitCookie,
         ImportBrowser(usize),
         Webview,
+        ToggleAdvanced,
         PairAllow,
         PairDeny,
     }
@@ -2725,6 +2901,7 @@ mod tests {
             on_cookie_submit: TestMsg::SubmitCookie,
             on_import_browser: TestMsg::ImportBrowser,
             on_webview_sign_in: TestMsg::Webview,
+            on_toggle_advanced: TestMsg::ToggleAdvanced,
             on_pairing_allow: TestMsg::PairAllow,
             on_pairing_deny: TestMsg::PairDeny,
         }
@@ -2924,6 +3101,47 @@ mod tests {
                     cookie_input: String::new(),
                     detected_browsers: vec![(0, "Firefox".into()), (1, "Chrome".into())],
                     webview_supported: true,
+                    show_advanced: false,
+                    busy: false,
+                    error: None,
+                },
+                ModalKind::SignIn {
+                    cookie_input: String::new(),
+                    detected_browsers: vec![(0, "Firefox".into()), (1, "Chrome".into())],
+                    webview_supported: true,
+                    show_advanced: false,
+                    busy: true,
+                    error: None,
+                },
+                ModalKind::SignIn {
+                    cookie_input: "SAPISID=test".into(),
+                    detected_browsers: vec![(0, "Firefox".into()), (1, "Chrome".into())],
+                    webview_supported: true,
+                    show_advanced: true,
+                    busy: false,
+                    error: Some("Invalid cookie header".into()),
+                },
+                ModalKind::SignIn {
+                    cookie_input: String::new(),
+                    detected_browsers: vec![(0, "Firefox".into())],
+                    webview_supported: false,
+                    show_advanced: false,
+                    busy: false,
+                    error: None,
+                },
+                ModalKind::SignIn {
+                    cookie_input: String::new(),
+                    detected_browsers: vec![(0, "Firefox".into())],
+                    webview_supported: false,
+                    show_advanced: true,
+                    busy: true,
+                    error: None,
+                },
+                ModalKind::SignIn {
+                    cookie_input: String::new(),
+                    detected_browsers: Vec::new(),
+                    webview_supported: false,
+                    show_advanced: false,
                     busy: false,
                     error: None,
                 },
@@ -3016,8 +3234,24 @@ mod tests {
 
             let primary = primary_button_style(p)(&iced_theme, button::Status::Active);
             assert_eq!(primary.border.width, 0.0);
+            assert_eq!(primary.border.radius.top_left, 19.0);
             assert_eq!(primary.background, Some(Background::Color(p.ink)));
             assert_eq!(primary.text_color, p.well);
+
+            let primary_tall =
+                primary_button_style_radius(p, 21.0)(&iced_theme, button::Status::Active);
+            assert_eq!(primary_tall.border.width, 0.0);
+            assert_eq!(primary_tall.border.radius.top_left, 21.0);
+            assert_eq!(primary_tall.background, Some(Background::Color(p.ink)));
+            assert_eq!(primary_tall.text_color, p.well);
+
+            let toggle_active = subtle_toggle_button_style(p)(&iced_theme, button::Status::Active);
+            assert_eq!(toggle_active.border.width, 0.0);
+            assert_eq!(toggle_active.background, None);
+            assert_eq!(toggle_active.text_color, p.ink3);
+
+            let toggle_hover = subtle_toggle_button_style(p)(&iced_theme, button::Status::Hovered);
+            assert_eq!(toggle_hover.text_color, p.ink);
 
             let secondary = secondary_button_style(p)(&iced_theme, button::Status::Active);
             assert_eq!(secondary.border.width, 0.0);

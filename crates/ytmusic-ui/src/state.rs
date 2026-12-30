@@ -229,8 +229,16 @@ pub struct UiState {
     pub images: ImageCache,
     /// Cover URL currently lighting the main-window / miniplayer room ambient backdrop.
     pub current_ambient_url: Option<String>,
+    /// Previous room ambient cover URL for smooth crossfading.
+    pub prev_room_ambient_url: Option<String>,
+    /// Room ambient crossfade progress (`0.0` = previous, `1.0` = current).
+    pub room_ambient_blend: f32,
     /// Cover URL currently lighting the top 640px faded wash of the active browse/collection page.
     pub page_ambient_url: Option<String>,
+    /// Previous top-of-page ambient cover URL for smooth crossfading.
+    pub prev_page_ambient_url: Option<String>,
+    /// Top-of-page ambient crossfade progress (`0.0` = previous, `1.0` = current).
+    pub page_ambient_blend: f32,
 
     // Live playback & audio state
     pub player: PlayerSnapshot,
@@ -292,7 +300,11 @@ impl Default for UiState {
             pins: Vec::new(),
             images: ImageCache::new(),
             current_ambient_url: None,
+            prev_room_ambient_url: None,
+            room_ambient_blend: 1.0,
             page_ambient_url: None,
+            prev_page_ambient_url: None,
+            page_ambient_blend: 1.0,
             player: PlayerSnapshot::default(),
             scrub_preview_secs: None,
             volume_popover_open: false,
@@ -567,6 +579,7 @@ pub enum UiMessage {
     SignOut,
     SignInImportBrowser(usize),
     SignInLaunchWebview,
+    SignInToggleAdvanced,
     SignInCookieChanged(String),
     SignInCookieSubmit,
     OpenSystemBrowserSignIn,

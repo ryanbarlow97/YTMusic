@@ -7,6 +7,8 @@ use iced::widget::{self, image as iced_image};
 use iced::{Element, Size, Subscription, Task, Theme, clipboard, system, theme, window};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use ytmusic_audio::{AudioCommand, AudioEvent, AudioSource, LoopBounds, SpectrumFrame};
 use ytmusic_auth::AuthCookies;
@@ -93,12 +95,18 @@ pub struct YtMusicApp {
     recorded_current_play: bool,
     pending_lastfm_token: Option<String>,
     pending_confirm: Option<PendingConfirm>,
+    signin_cancel: Option<Arc<AtomicBool>>,
     stage_last_activity: Instant,
     lyrics_scroll_target_y: f32,
     last_programmatic_lyric_scroll: Option<Instant>,
     next_toast_id: u64,
     last_anim_instant: Option<Instant>,
     artwork_bytes_cache: HashMap<String, Vec<u8>>,
+    page_cache_mem: HashMap<String, Page>,
+    prev_seed: Seed,
+    display_seed: Seed,
+    target_seed: Seed,
+    seed_blend: f32,
 
     // Multi-window lifecycle
     main_window: Option<window::Id>,
@@ -219,12 +227,18 @@ impl YtMusicApp {
             recorded_current_play: false,
             pending_lastfm_token: None,
             pending_confirm: None,
+            signin_cancel: None,
             stage_last_activity: now,
             lyrics_scroll_target_y: 0.0,
             last_programmatic_lyric_scroll: None,
             next_toast_id: 1,
             last_anim_instant: None,
             artwork_bytes_cache: HashMap::new(),
+            page_cache_mem: HashMap::new(),
+            prev_seed: Seed::DEFAULT,
+            display_seed: Seed::DEFAULT,
+            target_seed: Seed::DEFAULT,
+            seed_blend: 1.0,
             main_window: Some(main_id),
             mini_window: None,
             closing_app: false,
@@ -372,6 +386,9 @@ impl YtMusicApp {
             && (self.ui.lyrics.scroll_y - self.lyrics_scroll_target_y).abs() > 0.5;
         let animate_frames = self.ui.stage.open
             || self.ui.stage.glow_blend < 1.0
+            || self.ui.page_ambient_blend < 1.0
+            || self.ui.room_ambient_blend < 1.0
+            || self.seed_blend < 1.0
             || lyrics_gliding
             || (self.ui.is_playing() && self.verify_dir.is_none());
         let need_periodic_tick = self.sleep.is_active()
@@ -579,8 +596,9 @@ impl YtMusicApp {
                 bytes,
                 is_track_cover,
                 is_page_cover,
+                page_gen,
             } => {
-                self.handle_image_fetched(url, bytes, is_track_cover, is_page_cover);
+                self.handle_image_fetched(url, bytes, is_track_cover, is_page_cover, page_gen);
                 Task::none()
             }
 
@@ -1966,20 +1984,27 @@ impl YtMusicApp {
                     .enumerate()
                     .map(|(idx, b)| (idx, b.label.clone()))
                     .collect();
+                let interactive = ytmusic_auth::is_interactive_signin_supported();
                 self.ui.modal = Some(ModalKind::SignIn {
                     cookie_input: String::new(),
                     detected_browsers: browsers,
-                    webview_supported: ytmusic_auth::is_embedded_webview_supported(),
-                    busy: false,
+                    webview_supported: interactive,
+                    show_advanced: false,
+                    busy: interactive,
                     error: None,
                 });
+                if interactive {
+                    return self.launch_interactive_signin();
+                }
                 Task::none()
             }
 
             UiMessage::SignOut => {
+                self.cancel_active_signin();
                 let _ = AuthCookies::clear_keyring();
                 self.services.client.set_cookie_header(None);
                 let _ = self.services.storage.clear_page_cache();
+                self.page_cache_mem.clear();
                 self.ui.account = AccountInfo::default();
                 self.ui.sidebar_library.playlists.clear();
                 self.ui.sidebar_library.albums.clear();
@@ -1996,6 +2021,7 @@ impl YtMusicApp {
                 let Some(browser) = self.services.detected_browsers.get(idx).cloned() else {
                     return Task::none();
                 };
+                self.cancel_active_signin();
                 if let Some(ModalKind::SignIn { busy, error, .. }) = self.ui.modal.as_mut() {
                     *busy = true;
                     *error = None;
@@ -2011,31 +2037,13 @@ impl YtMusicApp {
                 )
             }
 
-            UiMessage::SignInLaunchWebview => {
-                if let Some(ModalKind::SignIn { busy, error, .. }) = self.ui.modal.as_mut() {
-                    *busy = true;
-                    *error = None;
+            UiMessage::SignInLaunchWebview => self.launch_interactive_signin(),
+
+            UiMessage::SignInToggleAdvanced => {
+                if let Some(ModalKind::SignIn { show_advanced, .. }) = self.ui.modal.as_mut() {
+                    *show_advanced = !*show_advanced;
                 }
-                Task::perform(
-                    async move {
-                        let (tx, rx) = tokio::sync::oneshot::channel();
-                        if let Err(err) = std::thread::Builder::new()
-                            .name("ytmusic-auth-webview".into())
-                            .spawn(move || {
-                                let res = ytmusic_auth::run_embedded_signin_webview()
-                                    .map_err(|e| e.to_string());
-                                let _ = tx.send(res);
-                            })
-                        {
-                            return Err(format!("failed to launch sign-in thread: {err}"));
-                        }
-                        match rx.await {
-                            Ok(res) => res,
-                            Err(_) => Err("sign-in window terminated unexpectedly".to_owned()),
-                        }
-                    },
-                    AppMessage::SignInFinished,
-                )
+                Task::none()
             }
 
             UiMessage::SignInCookieChanged(val) => {
@@ -2416,6 +2424,7 @@ impl YtMusicApp {
             }
 
             UiMessage::CloseModal => {
+                self.cancel_active_signin();
                 self.ui.modal = None;
                 self.pending_confirm = None;
                 Task::none()
@@ -2589,6 +2598,7 @@ impl YtMusicApp {
             tasks.push(window::close(mini_id));
         }
 
+        self.cancel_active_signin();
         self.services.integrations.shutdown();
         tasks.push(iced::exit());
         batch_tasks(tasks)
@@ -2621,6 +2631,7 @@ impl YtMusicApp {
             } else if self.ui.shortcut_sheet_open {
                 self.ui.shortcut_sheet_open = false;
             } else if self.ui.modal.is_some() {
+                self.cancel_active_signin();
                 self.ui.modal = None;
                 self.pending_confirm = None;
             } else if self.ui.sound.open {
@@ -2750,6 +2761,32 @@ impl YtMusicApp {
                 (self.ui.stage.glow_blend + dt / GLOW_CROSSFADE_SECS).min(1.0);
         }
 
+        if self.ui.page_ambient_blend < 1.0 {
+            self.ui.page_ambient_blend = (self.ui.page_ambient_blend + dt / 0.65_f32).min(1.0);
+            if self.ui.page_ambient_blend >= 1.0 {
+                self.ui.prev_page_ambient_url = None;
+            }
+        }
+
+        if self.ui.room_ambient_blend < 1.0 {
+            self.ui.room_ambient_blend = (self.ui.room_ambient_blend + dt / 0.85_f32).min(1.0);
+            if self.ui.room_ambient_blend >= 1.0 {
+                self.ui.prev_room_ambient_url = None;
+            }
+        }
+
+        if self.seed_blend < 1.0 {
+            self.seed_blend = (self.seed_blend + dt / 0.45_f32).min(1.0);
+            let ease = 1.0 - (1.0 - self.seed_blend).powi(3);
+            self.display_seed = Seed::lerp(self.prev_seed, self.target_seed, ease);
+            self.ui.palette = Palette::from_scheme(
+                self.display_seed,
+                self.ui.config.appearance.scheme,
+                self.ui.system_dark,
+                self.ui.config.appearance.colour_from_artwork,
+            );
+        }
+
         if self.ui.is_playing() && self.ui.stage.open {
             // Smooth 33.3 RPM vinyl rotation (~0.555 rev/sec -> ~3.49 rad/sec, slightly gentle ~1.25 rad/sec)
             self.ui.stage.vinyl_angle_rad =
@@ -2871,7 +2908,21 @@ impl YtMusicApp {
 
         if !matches!(route, Route::Browse { .. }) {
             self.ui.page_seed = Seed::DEFAULT;
-            self.ui.page_ambient_url = None;
+            if !matches!(
+                route,
+                Route::Home
+                    | Route::Explore
+                    | Route::NewReleases
+                    | Route::Charts
+                    | Route::Moods
+                    | Route::History
+                    | Route::Listening
+                    | Route::Downloads {
+                        collection_id: Some(_)
+                    }
+            ) {
+                self.set_page_ambient_url(None);
+            }
             self.rebuild_palette();
         }
 
@@ -2930,8 +2981,30 @@ impl YtMusicApp {
     fn fetch_route_page(&mut self, route: Route, force_refresh: bool) -> Task<AppMessage> {
         self.page_gen = self.page_gen.wrapping_add(1).max(1);
         let generation = self.page_gen;
-        self.ui.page_loading = true;
         self.ui.page_error = None;
+
+        // Synchronous in-memory / SQLite cache lookup eliminates 100% of skeleton flashes
+        // when switching between previously visited albums, playlists, and tabs.
+        if !force_refresh && let Some(key) = services::route_cache_key(&route) {
+            let cached_page = self.page_cache_mem.get(&key).cloned().or_else(|| {
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                match self.services.storage.get_cached_page(&key) {
+                    Ok(Some((page, saved_at)))
+                        if self.services.client.is_offline()
+                            || now_ms.saturating_sub(saved_at) < 3 * 60 * 1000 =>
+                    {
+                        Some(page)
+                    }
+                    _ => None,
+                }
+            });
+            if let Some(page) = cached_page {
+                self.ui.page_loading = false;
+                return self.handle_page_loaded(generation, route, Ok(page));
+            }
+        }
+
+        self.ui.page_loading = true;
         if !force_refresh {
             self.ui.current_page = None;
         }
@@ -2986,6 +3059,15 @@ impl YtMusicApp {
         match result {
             Ok(page) => {
                 self.ui.page_error = None;
+                if let Some(key) = services::route_cache_key(&route) {
+                    if self.page_cache_mem.len() >= 32
+                        && !self.page_cache_mem.contains_key(&key)
+                        && let Some(evict) = self.page_cache_mem.keys().next().cloned()
+                    {
+                        self.page_cache_mem.remove(&evict);
+                    }
+                    self.page_cache_mem.insert(key, page.clone());
+                }
                 let mut tasks = Vec::new();
                 let is_browse = matches!(route, Route::Browse { .. });
                 self.enqueue_page_images(&page, is_browse, &mut tasks);
@@ -3132,11 +3214,11 @@ impl YtMusicApp {
                     .insert_ambient_from_bytes(&url, &cached_bytes);
             }
             if is_track_cover {
-                self.ui.current_ambient_url = Some(url.clone());
+                self.set_room_ambient_url(Some(url.clone()));
                 self.apply_track_flow_grid(&url);
             }
             if is_page_cover {
-                self.ui.page_ambient_url = Some(url.clone());
+                self.set_page_ambient_url(Some(url.clone()));
             }
             if let Some(seed) = seed_from_image_bytes(&cached_bytes) {
                 if is_track_cover {
@@ -3157,11 +3239,11 @@ impl YtMusicApp {
                     self.ui.images.insert_ambient_from_path(&url, local_path);
                 }
                 if is_track_cover {
-                    self.ui.current_ambient_url = Some(url.clone());
+                    self.set_room_ambient_url(Some(url.clone()));
                     self.apply_track_flow_grid(&url);
                 }
                 if is_page_cover {
-                    self.ui.page_ambient_url = Some(url.clone());
+                    self.set_page_ambient_url(Some(url.clone()));
                 }
                 if let Ok(bytes) = std::fs::read(local_path)
                     && let Some(seed) = seed_from_image_bytes(&bytes)
@@ -3187,6 +3269,7 @@ impl YtMusicApp {
 
         self.ui.images.mark_pending(url.clone());
         let http = self.services.http.clone();
+        let page_gen = self.page_gen;
         tasks.push(Task::perform(
             services::fetch_image_bytes(http, url.clone()),
             move |bytes| AppMessage::ImageFetched {
@@ -3194,6 +3277,7 @@ impl YtMusicApp {
                 bytes,
                 is_track_cover,
                 is_page_cover,
+                page_gen,
             },
         ));
     }
@@ -3210,11 +3294,14 @@ impl YtMusicApp {
             } else {
                 400
             };
-            if let Some(url) = best_thumbnail(&header.thumbs, hero_min) {
-                self.enqueue_image_fetch(url.to_owned(), false, extract_page_seed, tasks);
+            let primary_url = best_thumbnail(&header.thumbs, hero_min).map(str::to_owned);
+            if let Some(url) = primary_url.clone() {
+                self.enqueue_image_fetch(url, false, extract_page_seed, tasks);
             }
-            if let Some(url) = best_thumbnail(&header.thumbs, 400) {
-                self.enqueue_image_fetch(url.to_owned(), false, extract_page_seed, tasks);
+            if let Some(url) = best_thumbnail(&header.thumbs, 400)
+                && primary_url.as_deref() != Some(url)
+            {
+                self.enqueue_image_fetch(url.to_owned(), false, false, tasks);
             }
             if let Some(url) = best_thumbnail(&header.by_thumbs, 180) {
                 self.enqueue_image_fetch(url.to_owned(), false, false, tasks);
@@ -3293,6 +3380,7 @@ impl YtMusicApp {
         bytes: Option<Vec<u8>>,
         is_track_cover: bool,
         is_page_cover: bool,
+        page_gen: u64,
     ) {
         let Some(bytes) = bytes else {
             self.ui.images.mark_failed(url);
@@ -3333,18 +3421,19 @@ impl YtMusicApp {
             }
 
             if is_track_cover && matches_current_track {
-                self.ui.current_ambient_url = Some(url.clone());
+                self.set_room_ambient_url(Some(url.clone()));
                 self.apply_track_flow_grid(&url);
             }
-            if is_page_cover {
-                self.ui.page_ambient_url = Some(url.clone());
+            let current_page_match = is_page_cover && page_gen == self.page_gen;
+            if current_page_match {
+                self.set_page_ambient_url(Some(url.clone()));
             }
 
             if let Some(seed) = seed_from_image_bytes(&bytes) {
                 if is_track_cover && matches_current_track {
                     self.apply_track_seed(seed);
                 }
-                if is_page_cover && matches!(self.ui.route, Route::Browse { .. }) {
+                if current_page_match && matches!(self.ui.route, Route::Browse { .. }) {
                     self.ui.page_seed = seed;
                     self.rebuild_palette();
                 }
@@ -3419,10 +3508,77 @@ impl YtMusicApp {
         }
     }
 
+    fn set_page_ambient_url(&mut self, next: Option<String>) {
+        if self.ui.page_ambient_url == next {
+            return;
+        }
+        if self.verify_dir.is_some() || next.is_none() {
+            self.ui.prev_page_ambient_url = None;
+            self.ui.page_ambient_url = next;
+            self.ui.page_ambient_blend = 1.0;
+            return;
+        }
+        if self.ui.page_ambient_url.is_some() {
+            self.ui.prev_page_ambient_url = self.ui.page_ambient_url.take();
+            self.ui.page_ambient_url = next;
+            self.ui.page_ambient_blend = 0.0;
+        } else {
+            self.ui.prev_page_ambient_url = None;
+            self.ui.page_ambient_url = next;
+            self.ui.page_ambient_blend = 1.0;
+        }
+    }
+
+    fn set_room_ambient_url(&mut self, next: Option<String>) {
+        if self.ui.current_ambient_url == next {
+            return;
+        }
+        if self.verify_dir.is_some() || next.is_none() {
+            self.ui.prev_room_ambient_url = None;
+            self.ui.current_ambient_url = next;
+            self.ui.room_ambient_blend = 1.0;
+            return;
+        }
+        if self.ui.current_ambient_url.is_some() {
+            self.ui.prev_room_ambient_url = self.ui.current_ambient_url.take();
+            self.ui.current_ambient_url = next;
+            self.ui.room_ambient_blend = 0.0;
+        } else {
+            self.ui.prev_room_ambient_url = None;
+            self.ui.current_ambient_url = next;
+            self.ui.room_ambient_blend = 1.0;
+        }
+    }
+
     fn rebuild_palette(&mut self) {
-        let seed = self.active_seed();
+        let next = self.active_seed();
+        if self.verify_dir.is_some() {
+            self.prev_seed = next;
+            self.display_seed = next;
+            self.target_seed = next;
+            self.seed_blend = 1.0;
+            self.ui.palette = Palette::from_scheme(
+                next,
+                self.ui.config.appearance.scheme,
+                self.ui.system_dark,
+                self.ui.config.appearance.colour_from_artwork,
+            );
+            return;
+        }
+        if next != self.target_seed {
+            self.prev_seed = self.display_seed;
+            self.target_seed = next;
+            self.seed_blend = 0.0;
+        }
+        // Always re-apply immediately for scheme / colour_from_artwork toggle changes
+        // while letting seed hue/chroma smoothly glide during album/track transitions.
+        let seed_to_render = if self.seed_blend >= 1.0 {
+            next
+        } else {
+            self.display_seed
+        };
         self.ui.palette = Palette::from_scheme(
-            seed,
+            seed_to_render,
             self.ui.config.appearance.scheme,
             self.ui.system_dark,
             self.ui.config.appearance.colour_from_artwork,
@@ -5303,7 +5459,32 @@ impl YtMusicApp {
         )
     }
 
+    fn cancel_active_signin(&mut self) {
+        if let Some(flag) = self.signin_cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn launch_interactive_signin(&mut self) -> Task<AppMessage> {
+        self.cancel_active_signin();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.signin_cancel = Some(Arc::clone(&cancel));
+        if let Some(ModalKind::SignIn { busy, error, .. }) = self.ui.modal.as_mut() {
+            *busy = true;
+            *error = None;
+        }
+        Task::perform(
+            async move {
+                ytmusic_auth::run_interactive_signin(cancel)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            AppMessage::SignInFinished,
+        )
+    }
+
     fn handle_sign_in_finished(&mut self, result: Result<AuthCookies, String>) -> Task<AppMessage> {
+        self.signin_cancel = None;
         match result {
             Ok(cookies) => {
                 if let Err(err) = cookies.save_to_keyring() {
@@ -5313,6 +5494,7 @@ impl YtMusicApp {
                     .client
                     .set_cookie_header(Some(cookies.raw_header));
                 let _ = self.services.storage.clear_page_cache();
+                self.page_cache_mem.clear();
                 self.ui.account.signed_in = true;
                 self.ui.modal = None;
                 self.push_info_toast("Signed in to YouTube Music");
@@ -5324,10 +5506,11 @@ impl YtMusicApp {
                 ])
             }
             Err(err) => {
+                let is_cancelled = err.to_ascii_lowercase().contains("cancel");
                 if let Some(ModalKind::SignIn { busy, error, .. }) = self.ui.modal.as_mut() {
                     *busy = false;
-                    *error = Some(err);
-                } else {
+                    *error = if is_cancelled { None } else { Some(err) };
+                } else if !is_cancelled {
                     self.push_error_toast(format!("Sign-in failed: {err}"));
                 }
                 Task::none()

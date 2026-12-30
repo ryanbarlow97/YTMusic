@@ -21,12 +21,12 @@ use ytmusic_core::{
 
 pub const MAIN_SCROLLABLE_ID: &str = "ytmusic-main-content-scroll";
 
-const ROOM_AMBIENT_OPACITY_DARK: f32 = 0.78_f32;
+const ROOM_AMBIENT_OPACITY_DARK: f32 = 0.72_f32;
 const ROOM_AMBIENT_OPACITY_LIGHT: f32 = 0.45_f32;
-const PAGE_WASH_OPACITY_DARK: f32 = 0.82_f32;
+const PAGE_WASH_OPACITY_DARK: f32 = 0.70_f32;
 const PAGE_WASH_OPACITY_LIGHT: f32 = 0.24_f32;
 const SIDE_PANE_OPACITY: f32 = 0.72_f32;
-const CENTER_PANE_OPACITY: f32 = 0.82_f32;
+const CENTER_PANE_OPACITY: f32 = 0.84_f32;
 
 /// Renders the complete Main Window UI tree (adaptive backdrop, shell chrome,
 /// active route view, optional Stage fullscreen showcase, and floating overlays).
@@ -64,16 +64,43 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         };
 
         let backdrop_layer: Element<'a, UiMessage> = if let Some(handle) = room_ambient_handle {
-            image(handle)
+            let base_op = if p.dark {
+                ROOM_AMBIENT_OPACITY_DARK
+            } else {
+                ROOM_AMBIENT_OPACITY_LIGHT
+            };
+            let blend = state.room_ambient_blend.clamp(0.0, 1.0);
+            let ease = 1.0 - (1.0 - blend).powi(3);
+            let prev_handle = if blend < 1.0 {
+                state
+                    .prev_room_ambient_url
+                    .as_deref()
+                    .and_then(|url| state.images.ambient_room(url, p.dark))
+            } else {
+                None
+            };
+            let next_img = image(handle)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .content_fit(ContentFit::Cover)
-                .opacity(if p.dark {
-                    ROOM_AMBIENT_OPACITY_DARK
+                .opacity(if prev_handle.is_some() {
+                    base_op * ease
                 } else {
-                    ROOM_AMBIENT_OPACITY_LIGHT
-                })
-                .into()
+                    base_op
+                });
+            if let Some(prev) = prev_handle {
+                let prev_img = image(prev)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .content_fit(ContentFit::Cover)
+                    .opacity(base_op);
+                stack![prev_img, next_img]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            } else {
+                next_img.into()
+            }
         } else {
             glow_widget::<UiMessage>(GlowShader {
                 well: color_to_f32(p.well),
@@ -97,20 +124,10 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             });
 
         // Layer 1: Unified 60px TopBar over 3 floating 16px-rounded glass panes
-        let main_scrollable = scrollable(container(active_route_view(state)).width(Length::Fill))
-            .id(MAIN_SCROLLABLE_ID)
-            .direction(scrollable::Direction::Vertical(
-                scrollable::Scrollbar::new()
-                    .width(6.0)
-                    .scroller_width(6.0)
-                    .margin(2.0),
-            ))
-            .style(subtle_scrollable_style(p))
-            .width(Length::Fill)
-            .height(Length::Fill);
-
-        // Top-of-page blurred artwork wash inside the center pane (Electron PageFrame.vue `.light`)
-        let page_ambient_handle = if state.config.appearance.colour_from_artwork
+        // Top-of-page blurred artwork wash lives INSIDE the scrollable content (matching
+        // Electron PageFrame.vue `.light`) so it sits behind the page header and scrolls
+        // naturally up off-screen as you browse long tracklists.
+        let show_page_wash = state.config.appearance.colour_from_artwork
             && matches!(
                 state.route,
                 Route::Home
@@ -124,7 +141,8 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
                     | Route::Downloads {
                         collection_id: Some(_)
                     }
-            ) {
+            );
+        let page_ambient_handle = if show_page_wash {
             state
                 .page_ambient_url
                 .as_deref()
@@ -134,42 +152,82 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             None
         };
 
-        let center_content: Element<'a, UiMessage> = if let Some(handle) = page_ambient_handle {
-            let top_wash = container(
-                image(handle)
+        let route_body: Element<'a, UiMessage> = container(active_route_view(state))
+            .width(Length::Fill)
+            .into();
+
+        let scrollable_body: Element<'a, UiMessage> = if let Some(handle) = page_ambient_handle {
+            let base_op = if p.dark {
+                PAGE_WASH_OPACITY_DARK
+            } else {
+                PAGE_WASH_OPACITY_LIGHT
+            };
+            let blend = state.page_ambient_blend.clamp(0.0, 1.0);
+            let ease = 1.0 - (1.0 - blend).powi(3);
+            let prev_handle = if blend < 1.0 {
+                state
+                    .prev_page_ambient_url
+                    .as_deref()
+                    .and_then(|url| state.images.ambient_page_fade(url, p.dark))
+            } else {
+                None
+            };
+            let next_wash = image(handle)
+                .width(Length::Fill)
+                .height(Length::Fixed(640.0))
+                .content_fit(ContentFit::Fill)
+                .border_radius(iced::border::radius(16.0))
+                .opacity(if prev_handle.is_some() {
+                    base_op * ease
+                } else {
+                    base_op
+                });
+            let wash_layer: Element<'a, UiMessage> = if let Some(prev) = prev_handle {
+                let prev_wash = image(prev)
                     .width(Length::Fill)
                     .height(Length::Fixed(640.0))
-                    .content_fit(ContentFit::Cover)
-                    .border_radius(iced::border::Radius {
-                        top_left: 16.0,
-                        top_right: 16.0,
-                        bottom_right: 0.0,
-                        bottom_left: 0.0,
-                    })
-                    .opacity(if p.dark {
-                        PAGE_WASH_OPACITY_DARK
-                    } else {
-                        PAGE_WASH_OPACITY_LIGHT
-                    }),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_y(Vertical::Top);
-
-            stack![top_wash, main_scrollable]
+                    .content_fit(ContentFit::Fill)
+                    .border_radius(iced::border::radius(16.0))
+                    .opacity(base_op);
+                stack![prev_wash, next_wash]
+                    .width(Length::Fill)
+                    .height(Length::Fixed(640.0))
+                    .into()
+            } else {
+                next_wash.into()
+            };
+            let top_wash = container(wash_layer)
                 .width(Length::Fill)
                 .height(Length::Fill)
+                .align_y(Vertical::Top);
+
+            iced::widget::Stack::new()
+                .push(route_body)
+                .push_under(top_wash)
+                .width(Length::Fill)
                 .into()
         } else {
-            main_scrollable.into()
+            route_body
         };
+
+        let main_scrollable = scrollable(scrollable_body)
+            .id(MAIN_SCROLLABLE_ID)
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new()
+                    .width(6.0)
+                    .scroller_width(6.0)
+                    .margin(2.0),
+            ))
+            .style(subtle_scrollable_style(p))
+            .width(Length::Fill)
+            .height(Length::Fill);
 
         let left_pane = container(sidebar::sidebar(state))
             .height(Length::Fill)
             .style(move |_| theme::pane_style(p, SIDE_PANE_OPACITY))
             .clip(true);
 
-        let center_pane = container(center_content)
+        let center_pane = container(main_scrollable)
             .width(Length::Fill)
             .height(Length::Fill)
             .style(move |_| theme::pane_style(p, CENTER_PANE_OPACITY))
@@ -283,6 +341,7 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             on_cookie_submit: UiMessage::SignInCookieSubmit,
             on_import_browser: UiMessage::SignInImportBrowser,
             on_webview_sign_in: UiMessage::SignInLaunchWebview,
+            on_toggle_advanced: UiMessage::SignInToggleAdvanced,
             on_pairing_allow: UiMessage::CompanionRespondPairing {
                 code: pairing_code.clone(),
                 allow: true,
@@ -970,12 +1029,12 @@ mod tests {
     #[test]
     fn main_window_view_builds_floating_glass_shell_in_dark_and_light() {
         assert_eq!(MAIN_SCROLLABLE_ID, "ytmusic-main-content-scroll");
-        assert_eq!(ROOM_AMBIENT_OPACITY_DARK, 0.78_f32);
+        assert_eq!(ROOM_AMBIENT_OPACITY_DARK, 0.72_f32);
         assert_eq!(ROOM_AMBIENT_OPACITY_LIGHT, 0.45_f32);
-        assert_eq!(PAGE_WASH_OPACITY_DARK, 0.82_f32);
+        assert_eq!(PAGE_WASH_OPACITY_DARK, 0.70_f32);
         assert_eq!(PAGE_WASH_OPACITY_LIGHT, 0.24_f32);
         assert_eq!(SIDE_PANE_OPACITY, 0.72_f32);
-        assert_eq!(CENTER_PANE_OPACITY, 0.82_f32);
+        assert_eq!(CENTER_PANE_OPACITY, 0.84_f32);
 
         for dark in [true, false] {
             let mut state = UiState {
