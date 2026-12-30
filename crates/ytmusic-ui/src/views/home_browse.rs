@@ -1189,6 +1189,24 @@ fn play_action_for_item(
     if let Some(ep) = item.radio.as_ref() {
         return Some(UiMessage::StartRadio(ep.clone()));
     }
+    if let Some(pid) = item_playlist_id(item) {
+        return Some(UiMessage::PlayWatchEndpoint(WatchEndpoint {
+            video_id: None,
+            playlist_id: Some(normalize_playlist_id(pid).to_owned()),
+            params: None,
+            index: None,
+        }));
+    }
+    if let Some(browse) = item.browse.as_ref()
+        && browse.id.starts_with("VL")
+    {
+        return Some(UiMessage::PlayWatchEndpoint(WatchEndpoint {
+            video_id: None,
+            playlist_id: Some(normalize_playlist_id(&browse.id).to_owned()),
+            params: None,
+            index: None,
+        }));
+    }
     item_playlist_id(item).map(|pl| {
         UiMessage::PlayWatchEndpoint(WatchEndpoint {
             video_id: None,

@@ -179,7 +179,7 @@ pub fn lyrics_lines_view<'a>(
         ));
     }
 
-    if let Some(caption) = lyrics_status_caption(lyrics) {
+    if let Some(caption) = lyrics_status_caption(lyrics, state.lyrics.offset_secs) {
         has_banner = true;
         top_banners = top_banners.push(lyrics_info_caption(caption, palette));
     }
@@ -1351,10 +1351,12 @@ fn synced_lyrics_list<'a>(
         });
 
     let card_picker = state.lyrics.card_picker_open;
-    let lining_up = state.lyrics.lining_up;
+    let needs_line_up = lyrics.unsure && state.lyrics.offset_secs.abs() < 0.005;
+    let lining_up = state.lyrics.lining_up || needs_line_up;
+    let unsure_color = palette.ink.scale_alpha(0.86);
 
     for (idx, line) in lyrics.lines.iter().enumerate() {
-        let is_active = active_idx == Some(idx);
+        let is_active = !needs_line_up && active_idx == Some(idx);
         let is_selected = card_picker && state.lyrics.card_selected_lines.contains(&idx);
         let display_text = if line.text.trim().is_empty() {
             "♪"
@@ -1376,6 +1378,8 @@ fn synced_lyrics_list<'a>(
             } else {
                 inactive_color
             }
+        } else if needs_line_up {
+            unsure_color
         } else if is_active {
             palette.ink
         } else {
@@ -1400,6 +1404,7 @@ fn synced_lyrics_list<'a>(
                 base_color,
                 is_active && !card_picker,
                 is_selected,
+                needs_line_up && !card_picker,
             ))
             .on_press(on_click);
 
@@ -1479,6 +1484,7 @@ fn plain_lyrics_list<'a>(
                 base_color,
                 false,
                 is_selected,
+                false,
             ))
             .on_press(UiMessage::LyricsToggleCardLine(idx));
 
@@ -2429,11 +2435,21 @@ fn sync_pill_label(offset_secs: f64) -> String {
     }
 }
 
-fn lyrics_status_caption(lyrics: &Lyrics) -> Option<&'static str> {
-    if lyrics.unsure {
-        Some("Timing may be approximate — adjust below")
+fn lyrics_status_caption(lyrics: &Lyrics, offset_secs: f64) -> Option<&'static str> {
+    if lyrics.unsure && offset_secs.abs() < 0.005 {
+        Some(
+            "The video isn't timed like the studio song. Click the line you hear and the rest will follow.",
+        )
     } else if lyrics.borrowed {
-        Some("Synced from studio recording")
+        if lyrics
+            .source
+            .as_deref()
+            .is_some_and(|s| s.contains("SponsorBlock"))
+        {
+            Some("Synced from studio version · aligned by SponsorBlock")
+        } else {
+            Some("Synced from studio version")
+        }
     } else {
         None
     }
@@ -2818,8 +2834,11 @@ fn lyric_line_button_style(
     base_color: Color,
     is_active: bool,
     selected: bool,
+    accent_hover: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hover_color = if is_active {
+    let hover_color = if accent_hover {
+        palette.accent
+    } else if is_active {
         palette.ink
     } else {
         palette.ink.scale_alpha(0.76)

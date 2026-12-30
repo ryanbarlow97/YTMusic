@@ -17,9 +17,11 @@ pub use downloads::{
 pub use error::{CoreError, CoreResult};
 pub use innertube::{ClientKind, InnertubeClient, compute_sapisidhash, extract_sapisid};
 pub use lyrics::{
-    MAX_SYNC_OFFSET_SECS, MIN_SYNC_OFFSET_SECS, SponsorBlockResult, active_line_index,
-    clean_video_title, fetch_sponsorblock_skips, line_up_offset, match_song_candidate,
-    nudge_offset, parts_between, place_lines, song_search_query,
+    MAX_LINE_UP_OFFSET_SECS, MAX_SYNC_OFFSET_SECS, MIN_LINE_UP_OFFSET_SECS, MIN_SYNC_OFFSET_SECS,
+    SharedAlignment, SponsorBlockResult, active_line_index, clean_video_title,
+    fetch_sponsorblock_skips, line_up_offset, line_up_video_offset, match_song_candidate,
+    match_song_candidate_with_duration, nudge_offset, nudge_offset_wide, parts_between,
+    place_lines, resolve_video_alignment, song_search_query,
 };
 pub use parse::{
     ParsedQueue, best_thumbnail, kind_of_browse, parse_account_info, parse_browse_page,

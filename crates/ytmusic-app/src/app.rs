@@ -19,8 +19,8 @@ use ytmusic_core::{
     RankedItem, RepeatMode, Route, Section, SectionLayout, Segment, SettingsTab, Settler,
     SleepTick, SleepTimer, StatsRange, Thumbnail, Track, VideoType, WatchEndpoint,
     active_line_index, best_thumbnail, builtin_eq_presets, clock, fast_endpoint, is_podcast_track,
-    line_up_offset, load_config, normalize_playlist_id, nudge_offset, parse_duration_str,
-    parse_ytm_url, safe_filename, save_config,
+    line_up_video_offset, load_config, normalize_playlist_id, nudge_offset_wide,
+    parse_duration_str, parse_ytm_url, safe_filename, save_config,
 };
 use ytmusic_integrations::{IntegrationEvent, IntegrationManager, PairingDecision};
 use ytmusic_ui::overlays::lyric_card::{MAX_LYRIC_CARD_LINES, render_lyric_card_png};
@@ -108,6 +108,7 @@ pub struct YtMusicApp {
     // Playback, lyrics, related & integration coordination
     pending_stream_autoplay: bool,
     pending_stream_start_secs: f64,
+    pending_playlist_start: Option<String>,
     current_lyrics_browse_id: Option<String>,
     current_related_browse_id: Option<String>,
     current_video_url: Option<String>,
@@ -229,6 +230,7 @@ impl YtMusicApp {
             closing_app: false,
             pending_stream_autoplay: true,
             pending_stream_start_secs: 0.0,
+            pending_playlist_start: None,
             current_lyrics_browse_id: None,
             current_related_browse_id: None,
             current_video_url: None,
@@ -1384,7 +1386,7 @@ impl YtMusicApp {
             }
 
             UiMessage::LyricsNudgeOffset(delta) => {
-                let new_offset = nudge_offset(self.ui.lyrics.offset_secs, delta);
+                let new_offset = nudge_offset_wide(self.ui.lyrics.offset_secs, delta);
                 self.apply_lyrics_offset(new_offset);
                 Task::none()
             }
@@ -1408,10 +1410,17 @@ impl YtMusicApp {
                     .and_then(|l| l.lines.get(idx))
                     .map(|line| line.start_secs);
                 if let Some(start) = start_secs {
-                    let new_offset = line_up_offset(start, self.ui.effective_position());
+                    let new_offset = line_up_video_offset(start, self.ui.effective_position());
+                    if let Some(lyrics) = self.ui.lyrics.lyrics.as_mut() {
+                        lyrics.unsure = false;
+                    }
                     self.apply_lyrics_offset(new_offset);
                     self.ui.lyrics.lining_up = false;
-                    self.push_info_toast(format!("Lyrics synced ({new_offset:+.2}s)"));
+                    self.ui.lyrics.manual_scroll = false;
+                    self.push_info_toast(format!(
+                        "Lyrics lined up with the video ({new_offset:+.2}s)"
+                    ));
+                    return self.sync_lyrics_scroll(false);
                 }
                 Task::none()
             }
@@ -3384,21 +3393,29 @@ impl YtMusicApp {
         }
 
         if let Some(pid) = enriched.playlist_id.clone() {
+            let clean_pid = normalize_playlist_id(&pid).to_owned();
             self.playback_gen = self.playback_gen.wrapping_add(1).max(1);
             let generation = self.playback_gen;
-            self.settler.expect_playlist(pid.clone());
+            self.settler.expect_playlist(clean_pid.clone());
             // Stop the currently playing track immediately so the previous song never keeps
-            // playing while the newly clicked track resolves its stream.
+            // playing while the newly clicked playlist loads its opening queue.
             self.services.audio.send(AudioCommand::Stop);
 
             self.pending_stream_autoplay = autoplay;
+            self.pending_playlist_start = Some(clean_pid.clone());
+            self.ui.player.state = if autoplay {
+                PlaybackState::Loading
+            } else {
+                PlaybackState::Paused
+            };
+
             let client = self.services.client.clone();
             let params = enriched.params.clone();
             return Task::perform(
-                services::fetch_queue_for_watch(client, None, Some(pid), params),
-                move |opt| match opt {
-                    Some(parsed) => AppMessage::QueueLoaded { generation, parsed },
-                    None => AppMessage::Ui(UiMessage::Noop),
+                services::fetch_queue_for_watch(client, None, Some(clean_pid), params),
+                move |opt| AppMessage::QueueLoaded {
+                    generation,
+                    parsed: opt.unwrap_or_default(),
                 },
             );
         }
@@ -3586,6 +3603,7 @@ impl YtMusicApp {
 
         self.pending_stream_autoplay = autoplay;
         self.pending_stream_start_secs = 0.0;
+        self.pending_playlist_start = None;
         self.current_lyrics_browse_id = None;
         self.current_related_browse_id = None;
         self.current_video_url = None;
@@ -3792,6 +3810,8 @@ impl YtMusicApp {
             return Task::none();
         }
 
+        let starting_playlist = self.pending_playlist_start.take();
+
         self.counterpart_segments
             .extend(parsed.counterpart_segments);
         if parsed.lyrics_browse_id.is_some() {
@@ -3803,9 +3823,16 @@ impl YtMusicApp {
 
         let mut tasks = Vec::new();
 
-        if !parsed.items.is_empty() {
-            // Case A: started from playlist-only endpoint without a known opening track
-            if self.ui.player.track.is_none() {
+        if parsed.items.is_empty() {
+            if starting_playlist.is_some() {
+                self.ui.player.state = PlaybackState::Stopped;
+                self.push_error_toast("Couldn't load tracks for this playlist.");
+                return self.push_integration_snapshot();
+            }
+        } else {
+            // Case A: started from playlist-only endpoint (e.g. Library playlist / Album / Recap card)
+            // — MUST replace any previously playing track & queue immediately!
+            if starting_playlist.is_some() || self.ui.player.track.is_none() {
                 let mut items = parsed.items;
                 for qi in &mut items {
                     self.enrich_track_local(&mut qi.track);
@@ -3815,7 +3842,7 @@ impl YtMusicApp {
                     .filter(|&i| i < items.len())
                     .unwrap_or(0);
                 let first_track = items[idx].track.clone();
-                let pid = parsed.playlist_id.clone();
+                let pid = parsed.playlist_id.clone().or(starting_playlist);
                 return self.start_playback(
                     first_track,
                     Some(items),
@@ -3894,10 +3921,17 @@ impl YtMusicApp {
             tasks.push(self.push_integration_snapshot());
         }
 
-        // Re-attempt lyrics with the newly discovered lyrics_browse_id if the initial lookup missed
-        if self.ui.lyrics.lyrics.is_none()
+        // Re-attempt lyrics when watch-next delivers a newly discovered lyrics_browse_id OR
+        // official YouTube counterpart segmentMap that can upgrade plain/unsure MV lyrics.
+        let needs_lyrics_upgrade = self.ui.player.track.as_ref().is_some_and(|t| {
+            let has_counterpart = self.counterpart_segments.contains_key(&t.id);
+            match self.ui.lyrics.lyrics.as_ref() {
+                None => self.current_lyrics_browse_id.is_some() || has_counterpart,
+                Some(l) => has_counterpart && (l.lines.is_empty() || l.unsure),
+            }
+        });
+        if needs_lyrics_upgrade
             && !self.ui.lyrics.loading
-            && self.current_lyrics_browse_id.is_some()
             && let Some(track) = self.ui.player.track.clone()
         {
             self.ui.lyrics.loading = true;

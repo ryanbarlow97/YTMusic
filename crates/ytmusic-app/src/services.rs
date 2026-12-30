@@ -9,9 +9,9 @@ use ytmusic_core::{
     DownloadSnapshot, InnertubeClient, Lyrics, Page, ParsedQueue, PlaylistOption, ResolvedStream,
     Route, SearchSuggestion, Segment, SponsorBlockResult, Storage, StreamCache,
     StreamResolveOptions, Track, VideoQuality, VideoType, fetch_sponsorblock_skips, find_ytdlp,
-    match_song_candidate, parse_account_info, parse_browse_page, parse_continuation,
+    match_song_candidate_with_duration, parse_account_info, parse_browse_page, parse_continuation,
     parse_playlist_options, parse_queue, parse_search_page, parse_suggestions, parse_timed_lyrics,
-    parts_between, place_lines, resolve_stream_multi_tier, song_search_query,
+    place_lines, resolve_stream_multi_tier, resolve_video_alignment, song_search_query,
 };
 use ytmusic_integrations::{IntegrationEvent, IntegrationHandle};
 
@@ -321,21 +321,75 @@ pub async fn fetch_queue_for_watch(
     if client.is_offline() {
         return None;
     }
-    match client
+    let clean_pid = playlist_id
+        .as_deref()
+        .map(ytmusic_core::normalize_playlist_id)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let next_res = client
         .next(
             video_id.as_deref(),
-            playlist_id.as_deref(),
+            clean_pid.as_deref(),
             params.as_deref(),
             None,
         )
-        .await
-    {
-        Ok(raw) => Some(parse_queue(&raw)),
+        .await;
+
+    match next_res {
+        Ok(raw) => {
+            let mut parsed = parse_queue(&raw);
+            if parsed.playlist_id.is_none() {
+                parsed.playlist_id = clean_pid.clone();
+            }
+            if !parsed.items.is_empty() || video_id.is_some() {
+                return Some(parsed);
+            }
+        }
         Err(err) => {
             tracing::warn!("watch next queue fetch failed: {err}");
-            None
+            if video_id.is_some() {
+                return None;
+            }
         }
     }
+
+    // Fallback for playlist-only watch endpoints (e.g. Recaps / Library playlists) when `/next`
+    // returns empty without an explicit opening `videoId`: browse the collection and start from its tracks.
+    let pid = clean_pid?;
+    let browse_id = if pid.starts_with("VL")
+        || pid.starts_with("MPRE")
+        || pid.starts_with("OLAK")
+        || pid.starts_with("FEmusic_")
+    {
+        pid.clone()
+    } else {
+        format!("VL{pid}")
+    };
+
+    let raw = client.browse(&browse_id, None, None).await.ok()?;
+    let page = parse_browse_page(&raw);
+    let mut items: Vec<ytmusic_core::QueueItem> = page
+        .sections
+        .iter()
+        .flat_map(|s| s.items.iter())
+        .filter_map(ytmusic_core::QueueManager::queue_item_from_item)
+        .collect();
+    for qi in &mut items {
+        if qi.track.playlist_id.is_none() {
+            qi.track.playlist_id = Some(pid.clone());
+        }
+    }
+    if items.is_empty() {
+        return None;
+    }
+
+    Some(ParsedQueue {
+        items,
+        current_index: Some(0),
+        playlist_id: Some(pid),
+        ..ParsedQueue::default()
+    })
 }
 
 pub async fn fetch_playlist_options_for_video(
@@ -404,9 +458,9 @@ pub async fn resolve_playback_source(
     Ok((source, Some(resolved)))
 }
 
-/// Complete timed + plain lyrics pipeline with video-to-song studio fallback,
-/// `segmentMap` / SponsorBlock `music_offtopic` alignment (never caching transient errors!),
-/// and SQLite persistence.
+/// Complete timed + plain lyrics pipeline with music-video studio borrowing,
+/// YouTube `segmentMap` + SponsorBlock `music_offtopic` + exact-length alignment
+/// (never caching transient errors!), and SQLite persistence.
 pub async fn fetch_lyrics_pipeline(
     client: InnertubeClient,
     storage: Storage,
@@ -414,120 +468,192 @@ pub async fn fetch_lyrics_pipeline(
     lyrics_browse_id: Option<String>,
     counterpart_segments: HashMap<String, (String, Vec<Segment>)>,
 ) -> (Option<Lyrics>, f64) {
+    const SONGS_SEARCH_PARAMS: &str = "EgWKAQIIAWoMEA4QChADEAQQCRAF";
+
     let saved_offset = storage.get_lyrics_offset(&track.id).unwrap_or(0.0);
+    let has_new_counterpart = counterpart_segments.contains_key(&track.id);
 
     // 1. SQLite cache hit (instant, works offline!)
+    // Upgrade stale plain-only cache hits or `unsure` cache hits once YouTube's official
+    // counterpart segmentMap becomes available.
     if let Ok(Some((cached, offset))) = storage.get_cached_lyrics(&track.id) {
-        return (Some(cached), offset);
+        let should_upgrade = !client.is_offline()
+            && !track.is_live
+            && track.video_type != VideoType::PodcastEpisode
+            && (cached.lines.is_empty() || (cached.unsure && has_new_counterpart));
+        if !should_upgrade {
+            return (Some(cached), offset);
+        }
     }
 
-    if client.is_offline() {
+    if client.is_offline() || track.is_live || track.video_type == VideoType::PodcastEpisode {
         return (None, saved_offset);
     }
 
-    // 2. Direct lyrics browse ID (either supplied by watch-next or fetched via next())
-    let browse_id = match lyrics_browse_id {
-        Some(id) => Some(id),
-        None => client
-            .next(Some(&track.id), None, None, None)
-            .await
-            .ok()
-            .and_then(|raw| parse_queue(&raw).lyrics_browse_id),
+    // 2. Fetch watch-next metadata (lyrics browseId, counterpart segmentMap, real title/author/duration)
+    //    AND SponsorBlock `music_offtopic` skips in parallel so alignment adds zero extra wait.
+    let need_watch = lyrics_browse_id.is_none()
+        || !has_new_counterpart
+        || track.duration_seconds == 0
+        || track.author.trim().is_empty()
+        || track.title == "Loading track…";
+
+    let watch_fut = async {
+        if need_watch {
+            client
+                .next(Some(&track.id), None, None, None)
+                .await
+                .ok()
+                .map(|raw| parse_queue(&raw))
+        } else {
+            None
+        }
+    };
+    let sb_fut = fetch_sponsorblock_skips(client.http_client(), &track.id);
+
+    let (parsed_watch, sb_result) = tokio::join!(watch_fut, sb_fut);
+
+    let browse_id = lyrics_browse_id.or_else(|| {
+        parsed_watch
+            .as_ref()
+            .and_then(|p| p.lyrics_browse_id.clone())
+    });
+
+    let watch_track = parsed_watch
+        .as_ref()
+        .and_then(|p| p.items.iter().find(|q| q.track.id == track.id))
+        .map(|q| &q.track);
+
+    let video_title = if track.title.trim().is_empty() || track.title == "Loading track…" {
+        watch_track
+            .map(|t| t.title.clone())
+            .unwrap_or_else(|| track.title.clone())
+    } else {
+        track.title.clone()
+    };
+    let video_author = if track.author.trim().is_empty() {
+        watch_track
+            .map(|t| t.author.clone())
+            .unwrap_or_else(|| track.author.clone())
+    } else {
+        track.author.clone()
+    };
+    let video_dur_secs: u32 = if track.duration_seconds > 0 {
+        track.duration_seconds
+    } else {
+        watch_track.map(|t| t.duration_seconds).unwrap_or(0)
     };
 
-    if let Some(bid) = browse_id.as_deref() {
-        // Prefer ANDROID_MUSIC timed lyrics
-        if let Ok(raw) = client.browse_android_music(bid).await
-            && let Some(lyrics) = parse_timed_lyrics(&raw)
-            && !lyrics.lines.is_empty()
-        {
-            let _ = storage.save_cached_lyrics(&track.id, &lyrics);
-            return (Some(lyrics), saved_offset);
-        }
-        // Fallback to WEB_REMIX plain lyrics
-        if let Ok(raw) = client.browse_anonymous(bid, None).await
-            && let Some(lyrics) = parse_timed_lyrics(&raw)
-        {
-            let _ = storage.save_cached_lyrics(&track.id, &lyrics);
-            return (Some(lyrics), saved_offset);
-        }
+    // 3. Try native ANDROID_MUSIC synced timed lyrics FIRST.
+    if let Some(bid) = browse_id.as_deref()
+        && let Ok(raw) = client.browse_android_music(bid).await
+        && let Some(lyrics) = parse_timed_lyrics(&raw)
+        && !lyrics.lines.is_empty()
+    {
+        let _ = storage.save_cached_lyrics(&track.id, &lyrics);
+        return (Some(lyrics), saved_offset);
     }
 
-    // 3. Video-to-song studio lyrics borrowing when playing a Music Video
-    if track.video_type == VideoType::MusicVideo || browse_id.is_none() {
-        let (song_id_opt, known_segments) = match counterpart_segments.get(&track.id) {
-            Some((cid, segs)) => (Some(cid.clone()), segs.clone()),
-            None => {
-                // Search for matching studio song candidate
-                let query = song_search_query(&track.title, &track.author);
-                let song_id = if !query.is_empty() {
-                    client
-                        .search(&query, Some("EgWKAQIIAWoMEAMQBBAJEAoQBRAV"), None)
-                        .await
-                        .ok()
-                        .and_then(|raw| {
-                            let page = parse_search_page(&raw);
-                            let candidates: Vec<_> =
-                                page.sections.into_iter().flat_map(|s| s.items).collect();
-                            match_song_candidate(&track.title, &track.author, &candidates)
-                        })
-                } else {
-                    None
-                };
-                (song_id, Vec::new())
-            }
-        };
+    // 4. Studio-song synced lyrics borrowing for music videos & tracks without native timings
+    //    (runs BEFORE plain-lyrics fallback so music videos with plain YouTube lyrics still get
+    //    synced karaoke lyrics aligned via YouTube segmentMap, SponsorBlock, or exact length!).
+    let (song_id_opt, yt_segments) = match counterpart_segments.get(&track.id).or_else(|| {
+        parsed_watch
+            .as_ref()
+            .and_then(|p| p.counterpart_segments.get(&track.id))
+    }) {
+        Some((cid, segs)) => (Some(cid.clone()), segs.clone()),
+        None => {
+            let query = song_search_query(&video_title, &video_author);
+            let song_id = if !query.is_empty() {
+                client
+                    .search(&query, Some(SONGS_SEARCH_PARAMS), None)
+                    .await
+                    .ok()
+                    .and_then(|raw| {
+                        let page = parse_search_page(&raw);
+                        let candidates: Vec<_> =
+                            page.sections.into_iter().flat_map(|s| s.items).collect();
+                        match_song_candidate_with_duration(
+                            &video_title,
+                            &video_author,
+                            &candidates,
+                            (video_dur_secs > 0).then_some(video_dur_secs),
+                        )
+                    })
+            } else {
+                None
+            };
+            (song_id, Vec::new())
+        }
+    };
 
-        if let Some(song_id) = song_id_opt
-            && song_id != track.id
-            && let Ok(next_raw) = client.next(Some(&song_id), None, None, None).await
-            && let Some(song_lyrics_bid) = parse_queue(&next_raw).lyrics_browse_id
+    if let Some(song_id) = song_id_opt
+        && song_id != track.id
+        && let Ok(next_raw) = client.next(Some(&song_id), None, None, None).await
+    {
+        let parsed_song = parse_queue(&next_raw);
+        let song_dur_secs = parsed_song
+            .items
+            .iter()
+            .find(|q| q.track.id == song_id)
+            .map(|q| q.track.duration_seconds)
+            .unwrap_or(0);
+
+        if let Some(song_lyrics_bid) = parsed_song.lyrics_browse_id
             && let Ok(raw) = client.browse_android_music(&song_lyrics_bid).await
             && let Some(mut borrowed) = parse_timed_lyrics(&raw)
             && !borrowed.lines.is_empty()
         {
             borrowed.borrowed = true;
-            let mut cacheable = true;
+            let (skips, sb_transient) = match sb_result {
+                SponsorBlockResult::Segments(s) => (s, false),
+                SponsorBlockResult::NoneFound => (Vec::new(), false),
+                SponsorBlockResult::TransientError(_) => (Vec::new(), true),
+            };
 
-            if !known_segments.is_empty() {
-                borrowed.lines = place_lines(&borrowed.lines, &known_segments);
-                borrowed.unsure = false;
+            let song_len = if song_dur_secs > 0 {
+                f64::from(song_dur_secs)
             } else {
-                // Try SponsorBlock music_offtopic alignment
-                match fetch_sponsorblock_skips(client.http_client(), &track.id).await {
-                    SponsorBlockResult::Segments(skips) if !skips.is_empty() => {
-                        let song_dur = borrowed
-                            .lines
-                            .last()
-                            .map(|l| l.end_secs)
-                            .unwrap_or(track.duration_seconds as f64);
-                        let segs = parts_between(&skips, song_dur, track.duration_seconds as f64);
-                        if !segs.is_empty() {
-                            borrowed.lines = place_lines(&borrowed.lines, &segs);
-                            borrowed.unsure = false;
-                        } else {
-                            borrowed.unsure = true;
-                        }
-                    }
-                    SponsorBlockResult::NoneFound => {
-                        borrowed.unsure = true;
-                    }
-                    SponsorBlockResult::Segments(_) => {
-                        borrowed.unsure = true;
-                    }
-                    SponsorBlockResult::TransientError(_) => {
-                        // CRITICAL: never permanently cache transient SponsorBlock errors!
-                        borrowed.unsure = true;
-                        cacheable = false;
-                    }
+                borrowed.lines.last().map_or(0.0, |l| l.end_secs)
+            };
+            let video_len = f64::from(video_dur_secs);
+
+            if let Some(alignment) =
+                resolve_video_alignment(&yt_segments, &skips, song_len, video_len)
+            {
+                if !alignment.segments.is_empty() {
+                    borrowed.lines = place_lines(&borrowed.lines, &alignment.segments);
                 }
+                borrowed.unsure = false;
+                if alignment.aligned_by_sponsorblock {
+                    let note = "Lined up with the video by SponsorBlock";
+                    borrowed.source = Some(match borrowed.source.take() {
+                        Some(existing) if !existing.trim().is_empty() => {
+                            format!("{}. {note}", existing.trim().trim_end_matches('.'))
+                        }
+                        _ => note.to_string(),
+                    });
+                }
+            } else {
+                borrowed.unsure = true;
             }
 
-            if cacheable {
+            // CRITICAL: never permanently cache transient SponsorBlock errors!
+            if !sb_transient {
                 let _ = storage.save_cached_lyrics(&track.id, &borrowed);
             }
             return (Some(borrowed), saved_offset);
         }
+    }
+
+    // 5. Fallback to WEB_REMIX plain lyrics only when no synced or borrowed lyrics exist.
+    if let Some(bid) = browse_id.as_deref()
+        && let Ok(raw) = client.browse_anonymous(bid, None).await
+        && let Some(lyrics) = parse_timed_lyrics(&raw)
+    {
+        let _ = storage.save_cached_lyrics(&track.id, &lyrics);
+        return (Some(lyrics), saved_offset);
     }
 
     (None, saved_offset)
@@ -655,6 +781,66 @@ mod live_tests {
                 total_ms < 2_500,
                 "track {vid} took {total_ms}ms (>2.5s budget!)"
             );
+        }
+    }
+
+    /// Live network smoke test verifying music-video synced lyrics borrowing & alignment on
+    /// real YouTube Music official videos (`Housewife` MV exact-length match + `Blinding Lights` MV
+    /// + `Blank Space` MV SponsorBlock alignment).
+    #[tokio::test]
+    #[ignore]
+    async fn live_music_video_borrowed_lyrics_pipeline() {
+        let client = InnertubeClient::new(None, false).expect("innertube client");
+        let storage = Storage::open_in_memory().expect("in-memory storage");
+
+        let cases = [
+            ("DPEodkHzH-s", "Housewife", "Tate McRae", 210),
+            (
+                "4NRXx6U8ABQ",
+                "Blinding Lights (Official Video)",
+                "The Weeknd",
+                263,
+            ),
+            ("e-ORhEE9VVg", "Blank Space", "Taylor Swift", 273),
+        ];
+
+        for (vid, title, author, dur) in cases {
+            let track = Track {
+                id: vid.to_string(),
+                title: title.to_string(),
+                author: author.to_string(),
+                artists: Vec::new(),
+                album: None,
+                channel_id: None,
+                duration_seconds: dur,
+                thumbnails: Vec::new(),
+                like_status: ytmusic_core::LikeStatus::Unknown,
+                video_type: VideoType::MusicVideo,
+                is_live: false,
+                local_path: None,
+                local_cover_path: None,
+                playlist_id: None,
+            };
+
+            let t0 = Instant::now();
+            let (lyrics_opt, _offset) =
+                fetch_lyrics_pipeline(client.clone(), storage.clone(), track, None, HashMap::new())
+                    .await;
+            let elapsed_ms = t0.elapsed().as_millis();
+            let lyrics = lyrics_opt.unwrap_or_else(|| panic!("expected lyrics for MV {vid}"));
+            let first_start = lyrics.lines.first().map(|l| l.start_secs).unwrap_or(-1.0);
+            eprintln!(
+                "MV_LYRICS {vid} ({title}): {elapsed_ms}ms | lines={} borrowed={} unsure={} first_start={first_start:.2}s source={:?}",
+                lyrics.lines.len(),
+                lyrics.borrowed,
+                lyrics.unsure,
+                lyrics.source,
+            );
+            assert!(
+                !lyrics.lines.is_empty(),
+                "MV {vid} must get synced lines from studio recording"
+            );
+            assert!(lyrics.borrowed, "MV {vid} lyrics should be marked borrowed");
         }
     }
 }

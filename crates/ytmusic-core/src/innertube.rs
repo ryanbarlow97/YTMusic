@@ -779,7 +779,10 @@ impl InnertubeClient {
                 map.insert("videoId".into(), Value::String(vid.to_string()));
             }
             if let Some(pid) = playlist_id.filter(|s| !s.is_empty()) {
-                map.insert("playlistId".into(), Value::String(pid.to_string()));
+                map.insert(
+                    "playlistId".into(),
+                    Value::String(normalize_playlist_id(pid).to_string()),
+                );
             }
             if let Some(p) = params.filter(|s| !s.is_empty()) {
                 map.insert("params".into(), Value::String(p.to_string()));

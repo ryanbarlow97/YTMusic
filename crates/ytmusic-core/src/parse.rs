@@ -2694,7 +2694,7 @@ fn parse_queue_entries(entries: &[&Value], default_automix: bool, parsed: &mut P
 
         if let Some(wrapper) = entry.get("playlistPanelVideoWrapperRenderer") {
             let primary = &wrapper["primaryRenderer"]["playlistPanelVideoRenderer"];
-            let (counterpart_id, segments) = parse_counterpart_info(wrapper);
+            let (counterpart_id, cp_video_type, raw_segments) = parse_counterpart_info(wrapper);
             if let Some((item, selected)) = parse_queue_video(
                 primary,
                 counterpart_id.clone(),
@@ -2705,9 +2705,30 @@ fn parse_queue_entries(entries: &[&Value], default_automix: bool, parsed: &mut P
                     parsed.current_index = Some(parsed.items.len());
                 }
                 if let Some(cp_id) = counterpart_id {
-                    parsed
-                        .counterpart_segments
-                        .insert(item.track.id.clone(), (cp_id, segments));
+                    // Normalize `counterpart_segments` so it ALWAYS maps:
+                    // `music_video_id -> (studio_song_id, segments_with_primary_as_song_and_counterpart_as_video)`.
+                    let primary_is_song = item.track.video_type == VideoType::MusicAudio;
+                    let cp_is_song = cp_video_type == VideoType::MusicAudio;
+                    if !primary_is_song && (cp_is_song || cp_video_type == VideoType::Unknown) {
+                        // Primary is the music video; counterpart is the studio song -> swap starts.
+                        let mut normalized: Vec<Segment> = raw_segments
+                            .into_iter()
+                            .map(|s| Segment {
+                                primary_start_ms: s.counterpart_start_ms,
+                                counterpart_start_ms: s.primary_start_ms,
+                                duration_ms: s.duration_ms,
+                            })
+                            .collect();
+                        normalized.sort_by_key(|s| s.primary_start_ms);
+                        parsed
+                            .counterpart_segments
+                            .insert(item.track.id.clone(), (cp_id, normalized));
+                    } else if primary_is_song && !cp_is_song {
+                        // Primary is the studio song; counterpart is the music video -> already song→video!
+                        parsed
+                            .counterpart_segments
+                            .insert(cp_id, (item.track.id.clone(), raw_segments));
+                    }
                 }
                 parsed.items.push(item);
             }
@@ -2726,12 +2747,12 @@ fn parse_queue_entries(entries: &[&Value], default_automix: bool, parsed: &mut P
     }
 }
 
-fn parse_counterpart_info(wrapper: &Value) -> (Option<String>, Vec<Segment>) {
+fn parse_counterpart_info(wrapper: &Value) -> (Option<String>, VideoType, Vec<Segment>) {
     let Some(counterparts) = wrapper.get("counterpart").and_then(Value::as_array) else {
-        return (None, Vec::new());
+        return (None, VideoType::Unknown, Vec::new());
     };
 
-    let mut fallback: Option<(String, Vec<Segment>)> = None;
+    let mut fallback: Option<(String, VideoType, Vec<Segment>)> = None;
 
     for cp in counterparts {
         let renderer = &cp["counterpartRenderer"]["playlistPanelVideoRenderer"];
@@ -2741,18 +2762,30 @@ fn parse_counterpart_info(wrapper: &Value) -> (Option<String>, Vec<Segment>) {
             continue;
         };
 
+        let cp_type = {
+            let direct = parse_video_type(&renderer["navigationEndpoint"]);
+            if direct != VideoType::Unknown {
+                direct
+            } else {
+                find_key(renderer, "musicVideoType")
+                    .and_then(Value::as_str)
+                    .map(video_type_from_str)
+                    .unwrap_or(VideoType::Unknown)
+            }
+        };
+
         let segments = parse_segments(&cp["segmentMap"]);
         if !segments.is_empty() {
-            return (Some(cp_id), segments);
+            return (Some(cp_id), cp_type, segments);
         }
         if fallback.is_none() {
-            fallback = Some((cp_id, segments));
+            fallback = Some((cp_id, cp_type, segments));
         }
     }
 
     match fallback {
-        Some((id, segs)) => (Some(id), segs),
-        None => (None, Vec::new()),
+        Some((id, vt, segs)) => (Some(id), vt, segs),
+        None => (None, VideoType::Unknown, Vec::new()),
     }
 }
 
@@ -3620,11 +3653,12 @@ mod tests {
             .get("vid_mv")
             .expect("counterpart segments");
         assert_eq!(cp_id, "vid_song");
+        // Normalized to song→video (`primary_start_ms` = song 0ms, `counterpart_start_ms` = video 5000ms)
         assert_eq!(
             segs,
             &vec![Segment {
-                primary_start_ms: 5000,
-                counterpart_start_ms: 0,
+                primary_start_ms: 0,
+                counterpart_start_ms: 5000,
                 duration_ms: 285000,
             }]
         );

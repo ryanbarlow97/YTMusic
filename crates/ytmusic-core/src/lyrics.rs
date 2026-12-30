@@ -14,6 +14,15 @@ use crate::types::{Item, ItemKind, LyricLine, Segment};
 pub const MIN_SYNC_OFFSET_SECS: f64 = -15.0;
 /// Maximum allowed manual lyrics sync offset in seconds (advances lyrics by 15s).
 pub const MAX_SYNC_OFFSET_SECS: f64 = 15.0;
+/// Wide manual line-up sync bounds for music videos with long non-music intros/outros (±3 min).
+pub const MIN_LINE_UP_OFFSET_SECS: f64 = -180.0;
+/// Wide manual line-up sync bounds for music videos with long non-music intros/outros (±3 min).
+pub const MAX_LINE_UP_OFFSET_SECS: f64 = 180.0;
+/// Human reaction time subtracted when clicking "I hear this line now" (300 ms).
+const LINE_UP_REACTION_SECS: f64 = 0.3;
+/// Maximum difference between a music video and its studio song (with no SponsorBlock skips)
+/// to treat them as identically timed.
+const EXACT_LENGTH_MATCH_SECS: f64 = 3.0;
 
 /// SponsorBlock API endpoint for skip segment queries.
 const SPONSORBLOCK_API_URL: &str = "https://sponsor.ajay.app/api/skipSegments";
@@ -252,6 +261,99 @@ pub fn parts_between(
     }
 }
 
+/// Resolved studio-song → music-video timestamp alignment returned by [`resolve_video_alignment`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SharedAlignment {
+    /// Ordered song→video segments (`primary_start_ms` = song, `counterpart_start_ms` = video).
+    /// Empty means 1:1 identity timing (e.g. a visualizer/video matching the studio length).
+    pub segments: Vec<Segment>,
+    /// `true` when alignment was derived from SponsorBlock `music_offtopic` skip segments.
+    pub aligned_by_sponsorblock: bool,
+}
+
+/// Determines the best studio-song → music-video timestamp alignment from YouTube's
+/// `segmentMap`, SponsorBlock `music_offtopic` skips, and track durations:
+///
+/// 1. Full-coverage YouTube `segmentMap` (`last_song_end > song_duration_secs - 15s`).
+/// 2. SponsorBlock `music_offtopic` `parts_between` (when unskipped music matches studio length).
+/// 3. Partial YouTube `segmentMap`, smoothly extending the final segment up to the next
+///    SponsorBlock skip or end of video (YouTube often stops segment maps halfway through).
+/// 4. Exact-length identity match (`sponsorblock_skips.is_empty()` and `|video - song| <= 3s`).
+///
+/// Returns `None` when none of those methods can confidently align the video, signaling
+/// callers to present the borrowed lines with `unsure = true` for one-click line-up.
+pub fn resolve_video_alignment(
+    youtube_segments: &[Segment],
+    sponsorblock_skips: &[(f64, f64)],
+    song_duration_secs: f64,
+    video_duration_secs: f64,
+) -> Option<SharedAlignment> {
+    let mut yt: Vec<Segment> = youtube_segments
+        .iter()
+        .filter(|s| s.duration_ms > 0)
+        .cloned()
+        .collect();
+    yt.sort_by_key(|s| s.primary_start_ms);
+
+    let last = yt.last().cloned();
+    let is_whole = last.as_ref().is_some_and(|seg| {
+        let end_secs = (seg.primary_start_ms + seg.duration_ms) as f64 / 1000.0;
+        song_duration_secs > 0.0 && end_secs > song_duration_secs - 15.0
+    });
+
+    if !is_whole {
+        let marked = parts_between(sponsorblock_skips, song_duration_secs, video_duration_secs);
+        if !marked.is_empty() {
+            return Some(SharedAlignment {
+                segments: marked,
+                aligned_by_sponsorblock: true,
+            });
+        }
+    }
+
+    if let Some(mut last_seg) = last {
+        // YouTube's segmentMap often stops midway while the music continues uninterrupted.
+        let last_video_start = last_seg.counterpart_start_ms as f64 / 1000.0;
+        let last_len = last_seg.duration_ms as f64 / 1000.0;
+        let last_video_end = last_video_start + last_len;
+
+        let mut stop_at = if video_duration_secs.is_finite() && video_duration_secs > 0.0 {
+            video_duration_secs
+        } else {
+            last_video_end
+        };
+        for &(from, _) in sponsorblock_skips {
+            if from.is_finite() && from > last_video_end - 1.0 && from < stop_at {
+                stop_at = from;
+            }
+        }
+        let extended_len = (stop_at - last_video_start).max(last_len);
+        last_seg.duration_ms = secs_to_ms(extended_len);
+        if let Some(slot) = yt.last_mut() {
+            *slot = last_seg;
+        }
+        return Some(SharedAlignment {
+            segments: yt,
+            aligned_by_sponsorblock: false,
+        });
+    }
+
+    if sponsorblock_skips.is_empty()
+        && song_duration_secs.is_finite()
+        && video_duration_secs.is_finite()
+        && song_duration_secs > 0.0
+        && video_duration_secs > 0.0
+        && (video_duration_secs - song_duration_secs).abs() <= EXACT_LENGTH_MATCH_SECS
+    {
+        return Some(SharedAlignment {
+            segments: Vec::new(),
+            aligned_by_sponsorblock: false,
+        });
+    }
+
+    None
+}
+
 fn secs_to_ms(secs: f64) -> u64 {
     if !secs.is_finite() || secs <= 0.0 {
         0
@@ -426,6 +528,39 @@ pub fn line_up_offset(line_start_secs: f64, current_position_secs: f64) -> f64 {
     let offset =
         (line_start_secs - current_position_secs).clamp(MIN_SYNC_OFFSET_SECS, MAX_SYNC_OFFSET_SECS);
     if offset == 0.0 { 0.0 } else { offset }
+}
+
+/// Computes a wide-range manual sync offset (`[-180s, +180s]`) when the user clicks
+/// "I hear this line now" on a music video (which may have a long non-music intro).
+/// Subtracts a 300 ms human reaction delay from `current_position_secs` and rounds to 2 decimals.
+pub fn line_up_video_offset(line_start_secs: f64, current_position_secs: f64) -> f64 {
+    if !line_start_secs.is_finite() || !current_position_secs.is_finite() {
+        return 0.0;
+    }
+    let heard_at = (current_position_secs - LINE_UP_REACTION_SECS).max(0.0);
+    let clamped =
+        (line_start_secs - heard_at).clamp(MIN_LINE_UP_OFFSET_SECS, MAX_LINE_UP_OFFSET_SECS);
+    let rounded = (clamped * 100.0).round() / 100.0;
+    if rounded == 0.0 { 0.0 } else { rounded }
+}
+
+/// Adjusts a manual sync offset by `delta_secs`, clamping to the wide video bounds
+/// `[MIN_LINE_UP_OFFSET_SECS, MAX_LINE_UP_OFFSET_SECS]` so nudging after lining up a long
+/// music-video intro never snaps back to ±15 s.
+pub fn nudge_offset_wide(current_offset: f64, delta_secs: f64) -> f64 {
+    let base = if current_offset.is_finite() {
+        current_offset
+    } else {
+        0.0
+    };
+    let delta = if delta_secs.is_finite() {
+        delta_secs
+    } else {
+        0.0
+    };
+    let clamped = (base + delta).clamp(MIN_LINE_UP_OFFSET_SECS, MAX_LINE_UP_OFFSET_SECS);
+    let rounded = (clamped * 100.0).round() / 100.0;
+    if rounded == 0.0 { 0.0 } else { rounded }
 }
 
 // ---------------------------------------------------------------------------
@@ -610,6 +745,17 @@ pub fn match_song_candidate(
     target_author: &str,
     candidates: &[Item],
 ) -> Option<String> {
+    match_song_candidate_with_duration(target_title, target_author, candidates, None)
+}
+
+/// Variant of [`match_song_candidate`] that prefers studio recordings whose duration closely
+/// matches `video_duration_secs` (within 2 seconds) when multiple otherwise-equal matches exist.
+pub fn match_song_candidate_with_duration(
+    target_title: &str,
+    target_author: &str,
+    candidates: &[Item],
+    video_duration_secs: Option<u32>,
+) -> Option<String> {
     let cleaned_target = clean_video_title(target_title);
     if cleaned_target.is_empty() || candidates.is_empty() {
         return None;
@@ -697,12 +843,19 @@ pub fn match_song_candidate(
             }
         }
 
-        if let Some(score) = candidate_best_score
-            && best
+        if let Some(mut score) = candidate_best_score {
+            if let (Some(v_dur), Some(dur_str)) = (video_duration_secs, item.duration.as_deref()) {
+                let c_dur = crate::player_state::parse_duration_str(dur_str);
+                if v_dur > 0 && c_dur > 0 && c_dur.abs_diff(v_dur) <= 2 {
+                    score += 0.025;
+                }
+            }
+            if best
                 .as_ref()
                 .is_none_or(|(best_score, _)| score > *best_score + 1e-6)
-        {
-            best = Some((score, video_id.to_string()));
+            {
+                best = Some((score, video_id.to_string()));
+            }
         }
     }
 
@@ -1671,5 +1824,39 @@ mod tests {
             match_song_candidate("Stay (Official Video)", "The Weeknd", &wrong_song),
             None
         );
+    }
+
+    #[test]
+    fn resolve_video_alignment_covers_youtube_sponsorblock_partial_and_exact_length() {
+        // 1. Exact-length video with no SponsorBlock skips -> aligned identity (e.g. Housewife MV 210s vs 209s)
+        let exact = resolve_video_alignment(&[], &[], 209.0, 210.0).expect("exact length aligns");
+        assert!(exact.segments.is_empty());
+        assert!(!exact.aligned_by_sponsorblock);
+
+        // 2. Video with 23s intro + 40s outro matched via SponsorBlock (200s music == 200s studio)
+        let sb_match = resolve_video_alignment(&[], &[(0.0, 23.0), (223.0, 263.0)], 200.0, 263.0)
+            .expect("SponsorBlock exact match");
+        assert!(sb_match.aligned_by_sponsorblock);
+        assert_eq!(sb_match.segments.len(), 1);
+        assert_eq!(sb_match.segments[0].primary_start_ms, 0);
+        assert_eq!(sb_match.segments[0].counterpart_start_ms, 23_000);
+
+        // 3. Partial YouTube segmentMap extended smoothly to video end (or next SponsorBlock stop)
+        let partial_yt = vec![Segment {
+            primary_start_ms: 0,
+            counterpart_start_ms: 15_000,
+            duration_ms: 90_000,
+        }];
+        let extended = resolve_video_alignment(&partial_yt, &[(215.0, 240.0)], 200.0, 240.0)
+            .expect("partial segment extends to SponsorBlock outro");
+        assert!(!extended.aligned_by_sponsorblock);
+        assert_eq!(extended.segments[0].duration_ms, 200_000);
+
+        // 4. Unaligned video (30s longer with no skips or YouTube segments) -> None (triggers unsure one-click line-up)
+        assert_eq!(resolve_video_alignment(&[], &[], 200.0, 235.0), None);
+
+        // 5. Wide line_up_video_offset supports long intros + 300ms reaction time
+        assert_eq!(line_up_video_offset(10.0, 45.3), -35.0);
+        assert_eq!(nudge_offset_wide(-35.0, 0.25), -34.75);
     }
 }
