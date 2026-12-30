@@ -1,0 +1,31 @@
+[package]
+name = "ytmusic-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "ytmusic"
+path = "src/main.rs"
+
+[dependencies]
+ytmusic-core.workspace = true
+ytmusic-audio.workspace = true
+ytmusic-auth.workspace = true
+ytmusic-integrations.workspace = true
+ytmusic-ui.workspace = true
+iced.workspace = true
+lucide-icons.workspace = true
+bytemuck.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+open.workspace = true
+rfd.workspace = true
+directories.workspace = true
+chrono.workspace = true
+image.workspace = true
+reqwest.workspace = true
+url.workspace = true

@@ -1,0 +1,945 @@
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+// ---------------------------------------------------------------------------
+// Music Catalog & Navigation Types (Clean-Room Normalized Model)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Thumbnail {
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct BrowseTarget {
+    pub id: String,
+    pub params: Option<String>,
+    pub kind: Option<ItemKind>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchEndpoint {
+    pub video_id: Option<String>,
+    pub playlist_id: Option<String>,
+    pub params: Option<String>,
+    pub index: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Endpoint {
+    Watch(WatchEndpoint),
+    Browse(BrowseTarget),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Link {
+    pub text: String,
+    pub browse: Option<BrowseTarget>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemKind {
+    Song,
+    Video,
+    Episode,
+    Album,
+    Playlist,
+    Artist,
+    Podcast,
+    Mood,
+    Other,
+}
+
+impl ItemKind {
+    pub fn is_playable_track(self) -> bool {
+        matches!(self, Self::Song | Self::Video | Self::Episode)
+    }
+
+    pub fn is_collection(self) -> bool {
+        matches!(self, Self::Album | Self::Playlist | Self::Podcast)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SectionLayout {
+    Tracks,
+    Cards,
+    Feature,
+    Grid,
+    Moods,
+    Message,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Item {
+    /// Stable cross-section identity key (never depends on per-section index).
+    pub key: String,
+    pub kind: ItemKind,
+    pub title: String,
+    pub artists: Vec<Link>,
+    pub album: Option<Link>,
+    pub details: Vec<Link>,
+    pub thumbs: Vec<Thumbnail>,
+    pub duration: Option<String>,
+    pub plays: Option<String>,
+    pub explicit: bool,
+    pub unavailable: bool,
+    pub video_id: Option<String>,
+    pub playlist_id: Option<String>,
+    pub set_video_id: Option<String>,
+    pub play: Option<WatchEndpoint>,
+    pub shuffle: Option<WatchEndpoint>,
+    pub radio: Option<WatchEndpoint>,
+    pub browse: Option<BrowseTarget>,
+    pub like_status: Option<LikeStatus>,
+    pub in_library: Option<bool>,
+    pub library_tokens: Option<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Section {
+    pub key: String,
+    pub title: Option<String>,
+    pub strapline: Option<String>,
+    pub text: Option<String>,
+    pub layout: SectionLayout,
+    pub items: Vec<Item>,
+    pub more: Option<BrowseTarget>,
+    pub continuation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chip {
+    pub text: String,
+    pub selected: bool,
+    pub browse: BrowseTarget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelInfo {
+    pub id: String,
+    pub subscribed: bool,
+    pub subscriber_count: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Header {
+    pub kind: ItemKind,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub description: Option<String>,
+    pub by: Vec<Link>,
+    pub by_thumbs: Vec<Thumbnail>,
+    pub facts: Vec<String>,
+    pub thumbs: Vec<Thumbnail>,
+    pub playlist_id: Option<String>,
+    pub play: Option<WatchEndpoint>,
+    pub shuffle: Option<WatchEndpoint>,
+    pub radio: Option<WatchEndpoint>,
+    pub editable: bool,
+    pub saved: Option<bool>,
+    pub channel: Option<ChannelInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Page {
+    pub header: Option<Header>,
+    pub chips: Vec<Chip>,
+    pub sections: Vec<Section>,
+    pub continuation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaylistOption {
+    pub id: String,
+    pub title: String,
+    pub thumbs: Vec<Thumbnail>,
+    pub contains: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchSuggestion {
+    pub text: String,
+    pub item: Option<Item>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AccountInfo {
+    pub signed_in: bool,
+    pub name: Option<String>,
+    pub handle: Option<String>,
+    pub avatar: Option<String>,
+    pub premium: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Playback, Queue, Lyrics & Audio Types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoType {
+    #[default]
+    Unknown,
+    MusicAudio,
+    MusicVideo,
+    MusicUploaded,
+    PodcastEpisode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LikeStatus {
+    #[default]
+    Unknown,
+    Dislike,
+    Indifferent,
+    Like,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RepeatMode {
+    #[default]
+    None,
+    All,
+    One,
+}
+
+impl RepeatMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::None => Self::All,
+            Self::All => Self::One,
+            Self::One => Self::None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "Repeat off",
+            Self::All => "Repeat all",
+            Self::One => "Repeat one",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaybackState {
+    #[default]
+    Stopped,
+    Loading,
+    Playing,
+    Paused,
+    Buffering,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Track {
+    pub id: String,
+    pub title: String,
+    pub author: String,
+    pub artists: Vec<Link>,
+    pub album: Option<Link>,
+    pub channel_id: Option<String>,
+    pub duration_seconds: u32,
+    pub thumbnails: Vec<Thumbnail>,
+    pub like_status: LikeStatus,
+    pub video_type: VideoType,
+    pub is_live: bool,
+    pub local_path: Option<String>,
+    pub local_cover_path: Option<String>,
+    pub playlist_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueItem {
+    pub track: Track,
+    pub set_video_id: Option<String>,
+    /// Alternative counterpart (e.g. Song ↔ Music Video version of the same track).
+    pub counterpart_id: Option<String>,
+    pub is_automix: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PlayerSnapshot {
+    pub track: Option<Track>,
+    pub playlist_id: Option<String>,
+    pub state: PlaybackState,
+    pub position_secs: f64,
+    pub duration_secs: f64,
+    pub volume: f32,
+    pub muted: bool,
+    pub shuffle: bool,
+    pub repeat: RepeatMode,
+    pub queue: Vec<QueueItem>,
+    pub current_index: Option<usize>,
+    pub is_local: bool,
+    pub stream_codec: Option<String>,
+    pub stream_bitrate_kbps: Option<u32>,
+    pub stream_video_quality: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LyricLine {
+    pub start_secs: f64,
+    pub end_secs: f64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Segment {
+    pub primary_start_ms: u64,
+    pub counterpart_start_ms: u64,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Lyrics {
+    pub lines: Vec<LyricLine>,
+    pub plain: Option<String>,
+    pub source: Option<String>,
+    /// True when borrowed from the studio song for a music video.
+    pub borrowed: bool,
+    /// True when borrowed without automatic segment/SponsorBlock alignment.
+    pub unsure: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Sound, Quality, Downloads, Appearance & App Configuration
+// ---------------------------------------------------------------------------
+
+pub const EQ_FREQUENCIES: [f32; 10] = [
+    32.0, 64.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
+];
+pub const LEVEL_BANDS: usize = 48;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EqPreset {
+    pub id: String,
+    pub name: String,
+    pub gains: [f32; 10],
+    pub custom: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SoundSettings {
+    pub equaliser: bool,
+    pub even_loudness: bool,
+    pub gains: [f32; 10],
+    pub speed: f32,
+    pub keep_pitch: bool,
+    /// Clean cubic gain curve applied after compressor & FFT meter.
+    pub ratio_volume: bool,
+}
+
+impl Default for SoundSettings {
+    fn default() -> Self {
+        Self {
+            equaliser: false,
+            even_loudness: false,
+            gains: [0.0; 10],
+            speed: 1.0,
+            keep_pitch: true,
+            ratio_volume: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioQuality {
+    Low,
+    Normal,
+    #[default]
+    High,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoQuality {
+    #[default]
+    Auto,
+    P4320,
+    P2880,
+    P2160,
+    P1440,
+    P1080,
+    P720,
+    P480,
+    P360,
+    P240,
+    P144,
+}
+
+impl VideoQuality {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Best available",
+            Self::P4320 => "4320p (8K)",
+            Self::P2880 => "2880p (5K)",
+            Self::P2160 => "2160p (4K)",
+            Self::P1440 => "1440p",
+            Self::P1080 => "1080p",
+            Self::P720 => "720p",
+            Self::P480 => "480p",
+            Self::P360 => "360p",
+            Self::P240 => "240p",
+            Self::P144 => "144p",
+        }
+    }
+
+    pub fn max_height(self) -> Option<u32> {
+        match self {
+            Self::Auto => None,
+            Self::P4320 => Some(4320),
+            Self::P2880 => Some(2880),
+            Self::P2160 => Some(2160),
+            Self::P1440 => Some(1440),
+            Self::P1080 => Some(1080),
+            Self::P720 => Some(720),
+            Self::P480 => Some(480),
+            Self::P360 => Some(360),
+            Self::P240 => Some(240),
+            Self::P144 => Some(144),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct QualitySettings {
+    pub audio: AudioQuality,
+    pub video: VideoQuality,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadQuality {
+    #[default]
+    Best,
+    High,
+    Normal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadSettings {
+    pub directory: Option<String>,
+    pub quality: DownloadQuality,
+    pub offline_mode: bool,
+    pub prefer_downloaded: bool,
+}
+
+impl Default for DownloadSettings {
+    fn default() -> Self {
+        Self {
+            directory: None,
+            quality: DownloadQuality::Best,
+            offline_mode: false,
+            prefer_downloaded: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AppearanceScheme {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TrayIconStyle {
+    #[default]
+    Auto,
+    White,
+    Black,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppearanceSettings {
+    pub scheme: AppearanceScheme,
+    pub colour_from_artwork: bool,
+    pub tray_icon_style: TrayIconStyle,
+    pub sidebar_width: f32,
+    pub sidebar_slim: bool,
+    pub panel_width: f32,
+    pub panel_open: bool,
+    pub panel_tab: PanelTab,
+}
+
+impl Default for AppearanceSettings {
+    fn default() -> Self {
+        Self {
+            scheme: AppearanceScheme::Dark,
+            colour_from_artwork: true,
+            tray_icon_style: TrayIconStyle::Auto,
+            sidebar_width: 248.0,
+            sidebar_slim: false,
+            panel_width: 344.0,
+            panel_open: true,
+            panel_tab: PanelTab::Playing,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelTab {
+    #[default]
+    Playing,
+    Queue,
+    Lyrics,
+    Related,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaybackSettings {
+    pub continue_where_left_off: bool,
+    pub continue_paused: bool,
+    pub progress_in_taskbar: bool,
+    pub hide_to_tray_on_close: bool,
+    pub start_on_boot: bool,
+    pub notify_on_track_change: bool,
+    pub show_video_by_default: bool,
+}
+
+impl Default for PlaybackSettings {
+    fn default() -> Self {
+        Self {
+            continue_where_left_off: true,
+            continue_paused: true,
+            progress_in_taskbar: true,
+            hide_to_tray_on_close: true,
+            start_on_boot: false,
+            notify_on_track_change: false,
+            show_video_by_default: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntegrationsSettings {
+    pub media_controls: bool,
+    pub discord_presence: bool,
+    pub discord_show_buttons: bool,
+    pub lastfm_enabled: bool,
+    pub lastfm_api_key: Option<String>,
+    pub lastfm_api_secret: Option<String>,
+    pub lastfm_username: Option<String>,
+    pub companion_server: bool,
+    pub companion_allow_pairing: bool,
+    pub companion_port: u16,
+    pub check_for_updates: bool,
+}
+
+impl Default for IntegrationsSettings {
+    fn default() -> Self {
+        Self {
+            media_controls: true,
+            discord_presence: false,
+            discord_show_buttons: true,
+            lastfm_enabled: false,
+            lastfm_api_key: None,
+            lastfm_api_secret: None,
+            lastfm_username: None,
+            companion_server: false,
+            companion_allow_pairing: false,
+            companion_port: 9863,
+            check_for_updates: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct HotkeysSettings {
+    pub play_pause: Option<String>,
+    pub next: Option<String>,
+    pub previous: Option<String>,
+    pub volume_up: Option<String>,
+    pub volume_down: Option<String>,
+    pub mute: Option<String>,
+    pub like: Option<String>,
+    pub dislike: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowState {
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
+    pub mini_width: f32,
+    pub mini_height: f32,
+    pub mini_always_on_top: bool,
+    pub last_video_id: Option<String>,
+    pub last_playlist_id: Option<String>,
+    pub last_volume: f32,
+}
+
+impl Default for WindowState {
+    fn default() -> Self {
+        Self {
+            width: 1380.0,
+            height: 880.0,
+            maximized: false,
+            mini_width: 320.0,
+            mini_height: 320.0,
+            mini_always_on_top: true,
+            last_video_id: None,
+            last_playlist_id: None,
+            last_volume: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct AppConfig {
+    pub appearance: AppearanceSettings,
+    pub playback: PlaybackSettings,
+    pub sound: SoundSettings,
+    pub quality: QualitySettings,
+    pub downloads: DownloadSettings,
+    pub integrations: IntegrationsSettings,
+    pub hotkeys: HotkeysSettings,
+    pub window: WindowState,
+}
+
+// ---------------------------------------------------------------------------
+// Listening Stats Types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayRecord {
+    pub at_ms: i64,
+    pub video_id: String,
+    pub title: String,
+    pub artists: Vec<Link>,
+    pub album: Option<Link>,
+    pub thumb: Option<String>,
+    pub seconds: u32,
+    pub is_podcast: bool,
+    pub playlist_id: Option<String>,
+    pub channel_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StatsRange {
+    Week,
+    #[default]
+    Month,
+    Year,
+    All,
+}
+
+impl StatsRange {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Week => "Last 7 days",
+            Self::Month => "Last 30 days",
+            Self::Year => "Last 12 months",
+            Self::All => "All time",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RankedItem {
+    pub key: String,
+    pub title: String,
+    pub subtitle: String,
+    pub thumb: Option<String>,
+    pub plays: u32,
+    pub seconds: u64,
+    pub video_id: Option<String>,
+    pub browse: Option<BrowseTarget>,
+    pub artists: Vec<Link>,
+    pub album: Option<Link>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BarPoint {
+    pub key: String,
+    pub label: String,
+    pub tooltip: String,
+    pub seconds: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ListeningSummary {
+    pub total_seconds: u64,
+    pub total_plays: u64,
+    pub unique_tracks: usize,
+    pub unique_artists: usize,
+    pub has_any_plays: bool,
+    pub has_podcasts: bool,
+    pub bars: Vec<BarPoint>,
+    pub top_tracks: Vec<RankedItem>,
+    pub top_artists: Vec<RankedItem>,
+    pub top_albums: Vec<RankedItem>,
+}
+
+// ---------------------------------------------------------------------------
+// Downloads & Offline Library Types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadedTrack {
+    pub video_id: String,
+    pub title: String,
+    pub artists: Vec<Link>,
+    pub album: Option<Link>,
+    pub duration_seconds: u32,
+    pub duration_text: String,
+    pub file: String,
+    pub cover: Option<String>,
+    pub size_bytes: u64,
+    pub format: String,
+    pub bitrate_kbps: Option<u32>,
+    pub added_at_ms: i64,
+    pub collection_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadedCollection {
+    pub id: String,
+    pub playlist_id: Option<String>,
+    pub kind: ItemKind,
+    pub title: String,
+    pub subtitle: String,
+    pub cover: Option<String>,
+    pub track_ids: Vec<String>,
+    pub added_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadJobStatus {
+    Queued,
+    Downloading,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadJob {
+    pub video_id: String,
+    pub title: String,
+    pub artist: String,
+    pub thumb_url: Option<String>,
+    pub collection_id: Option<String>,
+    pub status: DownloadJobStatus,
+    pub progress: u8,
+    pub speed: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineStatus {
+    Ready,
+    Updating,
+    #[default]
+    Missing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct DownloadSnapshot {
+    pub tracks: HashMap<String, DownloadedTrack>,
+    pub collections: HashMap<String, DownloadedCollection>,
+    pub jobs: Vec<DownloadJob>,
+    pub paused: bool,
+    pub directory: String,
+    pub total_bytes: u64,
+    pub engine_status: EngineStatus,
+    pub engine_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectionDownloadState {
+    None,
+    Downloading,
+    Partial,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollectionDownloadProgress {
+    pub total: usize,
+    pub done: usize,
+    pub percent: u8,
+    pub state: CollectionDownloadState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadTrackRequest {
+    pub video_id: String,
+    pub title: String,
+    pub artists: Vec<Link>,
+    pub album: Option<Link>,
+    pub duration_seconds: u32,
+    pub duration_text: String,
+    pub thumb_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadCollectionRequest {
+    pub id: String,
+    pub playlist_id: Option<String>,
+    pub kind: ItemKind,
+    pub title: String,
+    pub subtitle: String,
+    pub thumb_url: Option<String>,
+    pub tracks: Vec<DownloadTrackRequest>,
+}
+
+// ---------------------------------------------------------------------------
+// Pins, Routes & Resolved Streams
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedItem {
+    pub id: String,
+    pub kind: ItemKind,
+    pub title: String,
+    pub subtitle: String,
+    pub thumb: Option<String>,
+    pub browse: BrowseTarget,
+    pub playlist_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum Route {
+    #[default]
+    Home,
+    Explore,
+    NewReleases,
+    Charts,
+    Moods,
+    History,
+    Library {
+        tab: LibraryTab,
+    },
+    Search {
+        query: String,
+        params: Option<String>,
+    },
+    Browse {
+        target: BrowseTarget,
+    },
+    Listening,
+    Downloads {
+        collection_id: Option<String>,
+    },
+    Settings {
+        tab: SettingsTab,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryTab {
+    #[default]
+    Playlists,
+    Songs,
+    Albums,
+    Artists,
+    Podcasts,
+}
+
+impl LibraryTab {
+    pub const ALL: [Self; 5] = [
+        Self::Playlists,
+        Self::Songs,
+        Self::Albums,
+        Self::Artists,
+        Self::Podcasts,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Playlists => "Playlists",
+            Self::Songs => "Songs",
+            Self::Albums => "Albums",
+            Self::Artists => "Artists",
+            Self::Podcasts => "Podcasts",
+        }
+    }
+
+    pub fn browse_id(self) -> &'static str {
+        match self {
+            Self::Playlists => "FEmusic_liked_playlists",
+            Self::Songs => "FEmusic_liked_videos",
+            Self::Albums => "FEmusic_liked_albums",
+            Self::Artists => "FEmusic_library_corpus_track_artists",
+            Self::Podcasts => "FEmusic_library_non_music_audio_list",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Playback,
+    Downloads,
+    Integrations,
+    Shortcuts,
+    About,
+}
+
+impl SettingsTab {
+    pub const ALL: [Self; 6] = [
+        Self::General,
+        Self::Playback,
+        Self::Downloads,
+        Self::Integrations,
+        Self::Shortcuts,
+        Self::About,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Playback => "Playback",
+            Self::Downloads => "Downloads",
+            Self::Integrations => "Integrations",
+            Self::Shortcuts => "Shortcuts",
+            Self::About => "About",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedStream {
+    pub audio_url: String,
+    pub video_url: Option<String>,
+    pub mime_type: String,
+    pub codec: String,
+    pub ext: String,
+    pub bitrate_kbps: Option<u32>,
+    pub content_length: Option<u64>,
+    pub video_quality_label: Option<String>,
+    pub headers: Vec<(String, String)>,
+    pub is_local: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateInfo {
+    pub version: String,
+    pub name: String,
+    pub notes: String,
+    pub url: String,
+}
+
+/// Set of currently active download collection IDs (used to avoid deleting downloading collections).
+pub type ActiveCollectionSet = HashSet<String>;

@@ -1,0 +1,33 @@
+[package]
+name = "ytmusic-integrations"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+ytmusic-core.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+directories.workspace = true
+sha2.workspace = true
+md-5.workspace = true
+hex.workspace = true
+rand.workspace = true
+uuid.workspace = true
+url.workspace = true
+image.workspace = true
+souvlaki.workspace = true
+discord-rich-presence.workspace = true
+tray-icon.workspace = true
+global-hotkey.workspace = true
+notify-rust.workspace = true
+axum.workspace = true
+tower-http.workspace = true
+mdns-sd.workspace = true
+chrono.workspace = true

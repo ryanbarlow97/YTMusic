@@ -1,0 +1,119 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+use ytmusic_core::{LEVEL_BANDS, PlaybackState, SoundSettings};
+
+/// Input source for the native audio engine.
+#[derive(Debug, Clone)]
+pub enum AudioSource {
+    /// Local downloaded audio file on disk (zero network, instant seek).
+    LocalFile {
+        path: PathBuf,
+        video_id: String,
+    },
+    /// Remote HTTPS audio stream with optional HTTP headers and total byte length.
+    RemoteUrl {
+        url: String,
+        headers: Vec<(String, String)>,
+        content_length: Option<u64>,
+        ext_hint: Option<String>,
+        video_id: String,
+    },
+}
+
+impl AudioSource {
+    pub fn video_id(&self) -> &str {
+        match self {
+            Self::LocalFile { video_id, .. } | Self::RemoteUrl { video_id, .. } => video_id,
+        }
+    }
+
+    pub fn is_local(&self) -> bool {
+        matches!(self, Self::LocalFile { .. })
+    }
+}
+
+/// Optional A–B loop boundaries in seconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LoopBounds {
+    pub a_secs: f64,
+    pub b_secs: f64,
+}
+
+/// Decoded RGBA video frame ready for Iced GPU display (`image::Handle::from_rgba`).
+#[derive(Debug, Clone)]
+pub struct VideoFrame {
+    pub width: u32,
+    pub height: u32,
+    pub pts_secs: f64,
+    pub rgba: Arc<[u8]>,
+}
+
+/// Live spectrum & onset energy pushed from the audio engine for RecordPlayer / Stage / SoundPanel.
+#[derive(Debug, Clone, Copy)]
+pub struct SpectrumFrame {
+    /// 48 log-spaced frequency bands in `[0.0, 1.0]` (`36 Hz .. 15 kHz`).
+    pub bands: [f32; LEVEL_BANDS],
+    /// Smoothly tracked bass/onset kick energy in `[0.0, 1.0]` (never flares on track start silence).
+    pub kick: f32,
+    /// Overall RMS energy in `[0.0, 1.0]`.
+    pub rms: f32,
+}
+
+impl Default for SpectrumFrame {
+    fn default() -> Self {
+        Self {
+            bands: [0.0; LEVEL_BANDS],
+            kick: 0.0,
+            rms: 0.0,
+        }
+    }
+}
+
+/// Events emitted by the audio engine to the UI & OS integration layer.
+/// Never spams identical progress ticks while paused.
+#[derive(Debug, Clone)]
+pub enum AudioEvent {
+    StateChanged {
+        generation: u64,
+        state: PlaybackState,
+    },
+    Progress {
+        generation: u64,
+        position_secs: f64,
+        duration_secs: f64,
+    },
+    TrackEnded {
+        generation: u64,
+        video_id: String,
+    },
+    Spectrum(SpectrumFrame),
+    VideoFrame(VideoFrame),
+    Error {
+        generation: u64,
+        message: String,
+    },
+}
+
+/// Commands accepted by the audio engine.
+#[derive(Debug, Clone)]
+pub enum AudioCommand {
+    Load {
+        generation: u64,
+        source: AudioSource,
+        video_url: Option<String>,
+        video_headers: Vec<(String, String)>,
+        autoplay: bool,
+        start_secs: f64,
+    },
+    PreloadNext(Option<AudioSource>),
+    Play,
+    Pause,
+    Stop,
+    Seek(f64),
+    SetVolume(f32),
+    SetMuted(bool),
+    ApplySound(SoundSettings),
+    SetLoop(Option<LoopBounds>),
+    SetSpectrumActive(bool),
+    SetVideoActive(bool),
+}
