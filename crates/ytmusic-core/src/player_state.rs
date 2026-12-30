@@ -612,11 +612,18 @@ impl QueueManager {
             .map(|browse| browse.id.as_str())
             .find(|id| id.starts_with("UC"))
             .map(str::to_string);
-        let duration_seconds = item
+        let is_live = item
             .duration
             .as_deref()
-            .map(parse_duration_str)
-            .unwrap_or(0);
+            .is_some_and(|d| d.trim().eq_ignore_ascii_case("LIVE"));
+        let duration_seconds = if is_live {
+            0
+        } else {
+            item.duration
+                .as_deref()
+                .map(parse_duration_str)
+                .unwrap_or(0)
+        };
         let video_type = match item.kind {
             ItemKind::Song => VideoType::MusicAudio,
             ItemKind::Video => VideoType::MusicVideo,
@@ -639,7 +646,7 @@ impl QueueManager {
             thumbnails: item.thumbs.clone(),
             like_status: item.like_status.unwrap_or(LikeStatus::Unknown),
             video_type,
-            is_live: false,
+            is_live,
             local_path: None,
             local_cover_path: None,
             playlist_id,

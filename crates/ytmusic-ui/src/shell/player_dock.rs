@@ -640,13 +640,6 @@ fn build_center_cluster<'a>(state: &'a UiState, ultra_compact: bool) -> Element<
     } else {
         "0:00".to_owned()
     };
-    let duration_str = if is_live {
-        "Live".to_owned()
-    } else if has_track {
-        clock(duration_secs)
-    } else {
-        "0:00".to_owned()
-    };
     let time_color = if has_track {
         palette.ink2
     } else {
@@ -665,12 +658,12 @@ fn build_center_cluster<'a>(state: &'a UiState, ultra_compact: bool) -> Element<
 
     let scrubber = seek_bar(
         SeekBarProps {
-            position_secs,
-            duration_secs,
+            position_secs: if is_live { 0.0 } else { position_secs },
+            duration_secs: if is_live { 0.0 } else { duration_secs },
             disabled: scrub_disabled,
-            loop_a: state.sound.loop_a,
-            loop_b: state.sound.loop_b,
-            show_hover_time: true,
+            loop_a: if is_live { None } else { state.sound.loop_a },
+            loop_b: if is_live { None } else { state.sound.loop_b },
+            show_hover_time: !is_live,
             height: SEEK_BAR_HEIGHT,
             palette,
         },
@@ -678,15 +671,33 @@ fn build_center_cluster<'a>(state: &'a UiState, ultra_compact: bool) -> Element<
         UiMessage::SeekCommit,
     );
 
-    let duration_label = container(
-        text(duration_str)
-            .size(12.0)
-            .color(time_color)
-            .wrapping(text::Wrapping::None),
-    )
-    .width(Length::Fixed(CLOCK_LABEL_WIDTH))
-    .align_x(Horizontal::Left)
-    .align_y(Vertical::Center);
+    let duration_label = if is_live {
+        container(
+            text("LIVE")
+                .size(11.5)
+                .font(BOLD_FONT)
+                .color(palette.danger)
+                .wrapping(text::Wrapping::None),
+        )
+        .width(Length::Fixed(CLOCK_LABEL_WIDTH))
+        .align_x(Horizontal::Left)
+        .align_y(Vertical::Center)
+    } else {
+        let duration_str = if has_track {
+            clock(duration_secs)
+        } else {
+            "0:00".to_owned()
+        };
+        container(
+            text(duration_str)
+                .size(12.0)
+                .color(time_color)
+                .wrapping(text::Wrapping::None),
+        )
+        .width(Length::Fixed(CLOCK_LABEL_WIDTH))
+        .align_x(Horizontal::Left)
+        .align_y(Vertical::Center)
+    };
 
     let progress_gap = if ultra_compact { 6.0 } else { 10.0 };
     let scrubber_row = Row::new()

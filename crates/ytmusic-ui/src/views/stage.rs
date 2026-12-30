@@ -1061,12 +1061,12 @@ fn bottom_transport<'a>(
     // Full-width seek bar floating cleanly directly over the liquid light.
     let scrub = seek_bar(
         SeekBarProps {
-            position_secs: elapsed_secs,
-            duration_secs,
+            position_secs: if is_live { 0.0 } else { elapsed_secs },
+            duration_secs: if is_live { 0.0 } else { duration_secs },
             disabled: !has_track || is_live,
-            loop_a: state.sound.loop_a,
-            loop_b: state.sound.loop_b,
-            show_hover_time: !resting,
+            loop_a: if is_live { None } else { state.sound.loop_a },
+            loop_b: if is_live { None } else { state.sound.loop_b },
+            show_hover_time: !resting && !is_live,
             height: 22.0,
             palette: chrome,
         },

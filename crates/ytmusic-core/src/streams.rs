@@ -130,7 +130,26 @@ pub fn extract_from_player_json(
         }
     }
 
-    select_best_stream(&candidates, audio_quality, video_quality, want_video)
+    let is_live = player_json
+        .pointer("/videoDetails/isLive")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || (player_json
+            .pointer("/videoDetails/isLiveContent")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            && player_json
+                .pointer("/videoDetails/lengthSeconds")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s == "0"));
+
+    select_best_stream(
+        &candidates,
+        audio_quality,
+        video_quality,
+        want_video,
+        is_live,
+    )
 }
 
 fn parse_innertube_format(fmt: &Value, is_muxed_list: bool) -> Option<FormatCandidate> {
@@ -252,9 +271,16 @@ fn select_best_stream(
     audio_quality: AudioQuality,
     video_quality: VideoQuality,
     want_video: bool,
+    is_live: bool,
 ) -> Option<ResolvedStream> {
-    select_best_stream_with_availability(candidates, audio_quality, video_quality, want_video)
-        .map(|(stream, _)| stream)
+    select_best_stream_with_availability(
+        candidates,
+        audio_quality,
+        video_quality,
+        want_video,
+        is_live,
+    )
+    .map(|(stream, _)| stream)
 }
 
 fn is_manifest_url(url: &str) -> bool {
@@ -283,6 +309,7 @@ fn select_best_stream_with_availability(
     audio_quality: AudioQuality,
     video_quality: VideoQuality,
     want_video: bool,
+    is_live: bool,
 ) -> Option<(ResolvedStream, Option<f64>)> {
     // 1. Prefer direct HTTP(S) progressive audio-only streams, then direct muxed streams.
     let direct_audio_only: Vec<&FormatCandidate> = candidates
@@ -376,6 +403,12 @@ fn select_best_stream_with_availability(
         )
     };
 
+    let stream_is_live = is_live
+        || (using_hls && {
+            let lower = chosen_audio.url.to_ascii_lowercase();
+            lower.contains("source/yt_live_broadcast") || lower.contains("source=yt_live_broadcast")
+        });
+
     Some((
         ResolvedStream {
             audio_url: chosen_audio.url.clone(),
@@ -392,6 +425,7 @@ fn select_best_stream_with_availability(
             video_quality_label,
             headers: chosen_audio.headers.clone(),
             is_local: false,
+            is_live: stream_is_live,
         },
         available_at,
     ))
@@ -833,12 +867,27 @@ fn extract_from_ytdlp_json_with_availability(
             .is_some_and(|pref| pref > 0)
     });
 
+    let is_live = info_json
+        .get("is_live")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || info_json
+            .get("live_status")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.eq_ignore_ascii_case("is_live"));
+
     let candidates: Vec<FormatCandidate> = raw_formats
         .into_iter()
         .filter_map(|fmt| parse_ytdlp_format(fmt, &root_headers, has_preferred_language))
         .collect();
 
-    select_best_stream_with_availability(&candidates, audio_quality, video_quality, want_video)
+    select_best_stream_with_availability(
+        &candidates,
+        audio_quality,
+        video_quality,
+        want_video,
+        is_live,
+    )
 }
 
 fn parse_ytdlp_format(
@@ -2243,6 +2292,7 @@ mod tests {
             video_quality_label: None,
             headers: Vec::new(),
             is_local: false,
+            is_live: false,
         };
 
         let key_a_audio = CacheKey::new("vidA", AudioQuality::High, VideoQuality::Auto, false);
@@ -2405,5 +2455,40 @@ mod tests {
         assert!(wait.as_secs_f64() > 5.0 && wait.as_secs_f64() < 6.0);
         let capped = available_at_wait_duration(Some(1_800_000_500.0), 1_800_000_000.0).unwrap();
         assert!((capped.as_secs_f64() - MAX_AVAILABLE_AT_WAIT_SECS).abs() < 0.01);
+    }
+
+    #[test]
+    fn live_hls_ytdlp_payload_sets_is_live_and_m3u8() {
+        let payload = json!({
+            "is_live": true,
+            "live_status": "is_live",
+            "formats": [
+                {
+                    "format_id": "233",
+                    "url": "https://manifest.googlevideo.com/api/manifest/hls_playlist/itag/233/source/yt_live_broadcast/index.m3u8",
+                    "ext": "mp4",
+                    "protocol": "m3u8_native",
+                    "acodec": "mp4a.40.2",
+                    "vcodec": "none"
+                },
+                {
+                    "format_id": "234",
+                    "url": "https://manifest.googlevideo.com/api/manifest/hls_playlist/itag/234/source/yt_live_broadcast/index.m3u8",
+                    "ext": "mp4",
+                    "protocol": "m3u8_native",
+                    "acodec": "mp4a.40.2",
+                    "vcodec": "none"
+                }
+            ]
+        });
+
+        let stream =
+            extract_from_ytdlp_json(&payload, AudioQuality::High, VideoQuality::Auto, false)
+                .expect("live HLS audio stream should resolve");
+        assert!(stream.is_live);
+        assert_eq!(stream.ext, "m3u8");
+        assert_eq!(stream.codec, "aac");
+        assert!(stream.audio_url.contains("/itag/234/"));
+        assert_eq!(stream.content_length, None);
     }
 }

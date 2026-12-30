@@ -921,12 +921,14 @@ fn select_hls_master_audio_uri(master_text: &str, master_url: &str) -> Option<St
 struct ParsedMediaPlaylist {
     segments: Vec<String>,
     target_duration_secs: u64,
+    media_sequence: Option<u64>,
     is_vod: bool,
 }
 
 fn parse_hls_media_playlist(text: &str, playlist_url: &str) -> ParsedMediaPlaylist {
     let mut segments = Vec::new();
     let mut target_duration_secs = 5u64;
+    let mut media_sequence = None;
     let mut is_vod = false;
 
     for raw in text.lines() {
@@ -938,6 +940,10 @@ fn parse_hls_media_playlist(text: &str, playlist_url: &str) -> ParsedMediaPlayli
             if let Ok(secs) = rest.trim().parse::<u64>() {
                 target_duration_secs = secs.clamp(1, 30);
             }
+        } else if let Some(rest) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
+            if let Ok(seq) = rest.trim().parse::<u64>() {
+                media_sequence = Some(seq);
+            }
         } else if line == "#EXT-X-ENDLIST" {
             is_vod = true;
         } else if !line.starts_with('#') {
@@ -948,6 +954,7 @@ fn parse_hls_media_playlist(text: &str, playlist_url: &str) -> ParsedMediaPlayli
     ParsedMediaPlaylist {
         segments,
         target_duration_secs,
+        media_sequence,
         is_vod,
     }
 }
@@ -961,6 +968,7 @@ struct HlsAudioStream {
     pos: u64,
     eof: bool,
     detected_ext: &'static str,
+    is_live: bool,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -980,7 +988,7 @@ impl HlsAudioStream {
         let headers_init = header_map.clone();
         let cancel_bg = Arc::clone(&cancelled);
 
-        let (first_bytes, detected_ext, rx) = run_io_blocking(async move {
+        let (first_bytes, detected_ext, is_live, rx) = run_io_blocking(async move {
             let mut playlist_url = url;
             let mut playlist_text = fetch_text_async(&client_init, &playlist_url, &headers_init)
                 .await
@@ -1032,18 +1040,34 @@ impl HlsAudioStream {
                 "mp4"
             };
 
-            let remaining_initial: Vec<String> = parsed.segments[start_idx + 1..].to_vec();
+            let mut last_emitted_seq = parsed
+                .media_sequence
+                .map(|base| base.saturating_add(start_idx as u64));
+            let remaining_initial: Vec<(Option<u64>, String)> = parsed.segments[start_idx + 1..]
+                .iter()
+                .enumerate()
+                .map(|(offset, seg)| {
+                    let seq = parsed
+                        .media_sequence
+                        .map(|base| base.saturating_add((start_idx + 1 + offset) as u64));
+                    (seq, seg.clone())
+                })
+                .collect();
             let is_vod = parsed.is_vod;
+            let is_live = !is_vod;
             let poll_delay = Duration::from_secs((parsed.target_duration_secs / 2).clamp(2, 5));
 
             let (tx, rx) = mpsc::channel(16);
             tokio::spawn(async move {
                 // Drain remaining segments from the initial playlist first.
-                for seg_url in remaining_initial {
+                for (seg_seq, seg_url) in remaining_initial {
                     if cancel_bg.load(Ordering::Acquire) {
                         return;
                     }
                     remember_seen(&mut seen, seg_url.clone());
+                    if let Some(seq) = seg_seq {
+                        last_emitted_seq = Some(last_emitted_seq.map_or(seq, |prev| prev.max(seq)));
+                    }
                     if let Ok(raw) = fetch_bytes_async(&client_init, &seg_url, &headers_init).await
                     {
                         let clean = strip_leading_id3v2(&raw).to_vec();
@@ -1057,7 +1081,7 @@ impl HlsAudioStream {
                     return;
                 }
 
-                // Live playlist refresh loop
+                // Live playlist refresh loop (RFC 8216 media-sequence + URL deduplication).
                 let mut consecutive_failures = 0u32;
                 while !cancel_bg.load(Ordering::Acquire) {
                     tokio::time::sleep(poll_delay).await;
@@ -1078,14 +1102,26 @@ impl HlsAudioStream {
                     consecutive_failures = 0;
 
                     let refreshed = parse_hls_media_playlist(&next_text, &playlist_url);
-                    for seg_url in refreshed.segments {
+                    for (idx, seg_url) in refreshed.segments.into_iter().enumerate() {
                         if cancel_bg.load(Ordering::Acquire) {
                             return;
+                        }
+                        let seg_seq = refreshed
+                            .media_sequence
+                            .map(|base| base.saturating_add(idx as u64));
+                        if let (Some(seq), Some(last)) = (seg_seq, last_emitted_seq)
+                            && seq <= last
+                        {
+                            continue;
                         }
                         if seen.iter().any(|s| s == &seg_url) {
                             continue;
                         }
                         remember_seen(&mut seen, seg_url.clone());
+                        if let Some(seq) = seg_seq {
+                            last_emitted_seq =
+                                Some(last_emitted_seq.map_or(seq, |prev| prev.max(seq)));
+                        }
                         if let Ok(raw) =
                             fetch_bytes_async(&client_init, &seg_url, &headers_init).await
                         {
@@ -1101,7 +1137,7 @@ impl HlsAudioStream {
                 }
             });
 
-            Ok((stripped_first, detected_ext, rx))
+            Ok((stripped_first, detected_ext, is_live, rx))
         })?;
 
         Ok(Self {
@@ -1111,6 +1147,7 @@ impl HlsAudioStream {
             pos: 0,
             eof: false,
             detected_ext,
+            is_live,
             cancelled,
         })
     }
@@ -1246,6 +1283,7 @@ pub struct OpenedTrack {
     pub time_base: Option<TimeBase>,
     pub start_ts: Timestamp,
     pub duration_secs: f64,
+    pub is_live: bool,
     pub codec_name: String,
 }
 
@@ -1253,6 +1291,7 @@ pub struct OpenedTrack {
 /// the matching Symphonia audio decoder (including pure-Rust Opus).
 pub fn open_audio_source(source: &AudioSource) -> Result<OpenedTrack, AudioError> {
     let mut hint = Hint::new();
+    let mut is_live = false;
 
     let mss = match source {
         AudioSource::LocalFile { path, .. } => {
@@ -1271,6 +1310,7 @@ pub fn open_audio_source(source: &AudioSource) -> Result<OpenedTrack, AudioError
         } => {
             if ext_hint.as_deref() == Some("m3u8") || is_hls_url(url) {
                 let hls_source = HlsAudioStream::open(url.clone(), headers)?;
+                is_live = hls_source.is_live;
                 hint.with_extension(hls_source.detected_ext);
                 MediaSourceStream::new(Box::new(hls_source), Default::default())
             } else {
@@ -1327,17 +1367,21 @@ pub fn open_audio_source(source: &AudioSource) -> Result<OpenedTrack, AudioError
     let codec_name = decoder.codec_info().short_name.to_string();
 
     let media_info = format.media_info();
-    let duration_secs = track_duration
-        .and_then(|dur| time_base.and_then(|tb| tb.calc_duration(dur)))
-        .or_else(|| {
-            media_info
-                .duration
-                .and_then(|dur| media_info.time_base.and_then(|tb| tb.calc_duration(dur)))
-        })
-        .map(|t| t.as_secs_f64())
-        .or_else(|| num_frames.map(|frames| frames as f64 / sample_rate.max(1) as f64))
-        .unwrap_or(0.0)
-        .max(0.0);
+    let duration_secs = if is_live {
+        0.0
+    } else {
+        track_duration
+            .and_then(|dur| time_base.and_then(|tb| tb.calc_duration(dur)))
+            .or_else(|| {
+                media_info
+                    .duration
+                    .and_then(|dur| media_info.time_base.and_then(|tb| tb.calc_duration(dur)))
+            })
+            .map(|t| t.as_secs_f64())
+            .or_else(|| num_frames.map(|frames| frames as f64 / sample_rate.max(1) as f64))
+            .unwrap_or(0.0)
+            .max(0.0)
+    };
 
     Ok(OpenedTrack {
         format,
@@ -1348,6 +1392,7 @@ pub fn open_audio_source(source: &AudioSource) -> Result<OpenedTrack, AudioError
         time_base,
         start_ts,
         duration_secs,
+        is_live,
         codec_name,
     })
 }
@@ -1531,11 +1576,11 @@ mod tests {
             Some("https://cdn.example/itag/234/index.m3u8")
         );
 
-        let media =
-            "#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5.0,\nseg1.ts\n#EXTINF:5.0,\nseg2.ts\n";
+        let media = "#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXT-X-MEDIA-SEQUENCE:1656387\n#EXTINF:5.0,\nseg1.ts\n#EXTINF:5.0,\nseg2.ts\n";
         let parsed = parse_hls_media_playlist(media, "https://cdn.example/live/index.m3u8");
         assert!(!parsed.is_vod);
         assert_eq!(parsed.target_duration_secs, 5);
+        assert_eq!(parsed.media_sequence, Some(1_656_387));
         assert_eq!(
             parsed.segments,
             vec![

@@ -931,6 +931,8 @@ pub struct ResolvedStream {
     pub video_quality_label: Option<String>,
     pub headers: Vec<(String, String)>,
     pub is_local: bool,
+    #[serde(default)]
+    pub is_live: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

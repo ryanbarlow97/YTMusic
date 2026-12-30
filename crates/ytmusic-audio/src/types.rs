@@ -78,6 +78,7 @@ pub enum AudioEvent {
         generation: u64,
         position_secs: f64,
         duration_secs: f64,
+        is_live: bool,
     },
     TrackEnded {
         generation: u64,

@@ -3748,6 +3748,17 @@ impl YtMusicApp {
                     self.ui.player.stream_video_quality = resolved.video_quality_label.clone();
                     self.current_video_url = resolved.video_url.clone();
                     self.current_video_headers = resolved.headers.clone();
+                    if resolved.is_live {
+                        if let Some(track) = self.ui.player.track.as_mut() {
+                            track.is_live = true;
+                            track.duration_seconds = 0;
+                        }
+                        if let Some(cur) = self.queue.current_mut() {
+                            cur.track.is_live = true;
+                            cur.track.duration_seconds = 0;
+                        }
+                        self.ui.player.duration_secs = 0.0;
+                    }
                 } else if let Some(dl) = self.ui.downloads.tracks.get(&video_id) {
                     self.ui.player.stream_codec = Some(dl.format.clone());
                     self.ui.player.stream_bitrate_kbps = dl.bitrate_kbps;
@@ -3836,7 +3847,11 @@ impl YtMusicApp {
                 if cur.channel_id.is_none() {
                     cur.channel_id = rich.track.channel_id.clone();
                 }
-                if cur.duration_seconds == 0 {
+                if rich.track.is_live {
+                    cur.is_live = true;
+                    cur.duration_seconds = 0;
+                    self.ui.player.duration_secs = 0.0;
+                } else if cur.duration_seconds == 0 {
                     cur.duration_seconds = rich.track.duration_seconds;
                     if self.ui.player.duration_secs <= 0.0 {
                         self.ui.player.duration_secs = f64::from(rich.track.duration_seconds);
@@ -3948,12 +3963,29 @@ impl YtMusicApp {
                 generation,
                 position_secs,
                 duration_secs,
+                is_live,
             } => {
                 if generation != self.playback_gen {
                     return Task::none();
                 }
                 self.ui.player.position_secs = position_secs;
-                if duration_secs.is_finite() && duration_secs > 0.0 {
+                let track_is_live =
+                    is_live || self.ui.player.track.as_ref().is_some_and(|t| t.is_live);
+                if track_is_live {
+                    if let Some(track) = self.ui.player.track.as_mut()
+                        && !track.is_live
+                    {
+                        track.is_live = true;
+                        track.duration_seconds = 0;
+                    }
+                    if let Some(cur) = self.queue.current_mut()
+                        && !cur.track.is_live
+                    {
+                        cur.track.is_live = true;
+                        cur.track.duration_seconds = 0;
+                    }
+                    self.ui.player.duration_secs = 0.0;
+                } else if duration_secs.is_finite() && duration_secs > 0.0 {
                     self.ui.player.duration_secs = duration_secs;
                 }
 
@@ -3996,7 +4028,8 @@ impl YtMusicApp {
                 }
 
                 // Warm next track stream cache ~12 seconds before track end for seamless gapless switch
-                if self.ui.player.duration_secs > 15.0
+                if !track_is_live
+                    && self.ui.player.duration_secs > 15.0
                     && (self.ui.player.duration_secs - position_secs) <= 12.0
                     && let Some(warm_task) = self.maybe_warm_next_stream()
                 {
@@ -4111,7 +4144,7 @@ impl YtMusicApp {
     }
 
     fn seek_to(&mut self, secs: f64) -> Task<AppMessage> {
-        if !secs.is_finite() {
+        if !secs.is_finite() || self.ui.player.track.as_ref().is_some_and(|t| t.is_live) {
             return Task::none();
         }
         let max_dur = if self.ui.player.duration_secs > 0.0 {

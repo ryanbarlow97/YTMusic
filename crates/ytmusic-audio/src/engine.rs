@@ -911,7 +911,8 @@ impl EngineWorker {
         self.src_resampler.reset();
         self.ring.flush();
 
-        let duration_secs = opened.duration_secs;
+        let is_live = opened.is_live;
+        let duration_secs = if is_live { 0.0 } else { opened.duration_secs };
         self.track = Some(ActiveTrack {
             generation,
             video_id,
@@ -928,7 +929,7 @@ impl EngineWorker {
             loop_wrap_b_secs: 0.0,
         });
 
-        let initial_pos = if start_secs > 0.01 {
+        let initial_pos = if !is_live && start_secs > 0.01 {
             self.seek_active_track_inner(start_secs, true)
         } else {
             0.0
@@ -954,6 +955,7 @@ impl EngineWorker {
             generation,
             position_secs: initial_pos,
             duration_secs,
+            is_live,
         });
         self.last_progress_emit = Instant::now();
         self.last_spectrum_emit = Instant::now();
@@ -983,17 +985,22 @@ impl EngineWorker {
     }
 
     fn seek_active_track(&mut self, secs: f64, flush_pipeline: bool) {
+        if self.track.as_ref().is_some_and(|t| t.opened.is_live) {
+            return;
+        }
         let pos = self.seek_active_track_inner(secs, flush_pipeline);
         let Some(track) = self.track.as_ref() else {
             return;
         };
         let generation = track.generation;
         let duration_secs = track.opened.duration_secs;
+        let is_live = track.opened.is_live;
         self.clock.set_position(pos);
         self.emit(AudioEvent::Progress {
             generation,
             position_secs: pos,
             duration_secs,
+            is_live,
         });
         self.last_progress_emit = Instant::now();
         self.restart_video_if_active();
@@ -1003,6 +1010,9 @@ impl EngineWorker {
         let Some(track) = self.track.as_mut() else {
             return 0.0;
         };
+        if track.opened.is_live {
+            return track.decoded_pos_secs;
+        }
 
         let mut target = secs.max(0.0);
         if track.opened.duration_secs > 0.0 {
@@ -1078,7 +1088,7 @@ impl EngineWorker {
 
         let latency_secs = (queued_frames as f64 / out_rate) * speed;
         let pos = (track.decoded_pos_secs - latency_secs).max(0.0);
-        if track.opened.duration_secs > 0.0 {
+        if !track.opened.is_live && track.opened.duration_secs > 0.0 {
             pos.min(track.opened.duration_secs)
         } else {
             pos
@@ -1148,8 +1158,17 @@ impl EngineWorker {
             };
             let generation = track.generation;
             let video_id = track.video_id.clone();
-            let final_pos = track.opened.duration_secs.max(track.decoded_pos_secs);
-            let duration_secs = track.opened.duration_secs.max(final_pos);
+            let is_live = track.opened.is_live;
+            let final_pos = if is_live {
+                track.decoded_pos_secs
+            } else {
+                track.opened.duration_secs.max(track.decoded_pos_secs)
+            };
+            let duration_secs = if is_live {
+                0.0
+            } else {
+                track.opened.duration_secs.max(final_pos)
+            };
 
             self.clock.set_position(final_pos);
             self.video_decoder = None;
@@ -1157,6 +1176,7 @@ impl EngineWorker {
                 generation,
                 position_secs: final_pos,
                 duration_secs,
+                is_live,
             });
             self.set_state(generation, PlaybackState::Stopped);
             self.emit(AudioEvent::TrackEnded {
@@ -1170,7 +1190,12 @@ impl EngineWorker {
         let now = Instant::now();
         if let Some(track) = self.track.as_ref() {
             let pos = self.current_playback_position(track);
-            let duration = track.opened.duration_secs;
+            let is_live = track.opened.is_live;
+            let duration = if is_live {
+                0.0
+            } else {
+                track.opened.duration_secs
+            };
             let generation = track.generation;
             self.clock.set_position(pos);
 
@@ -1180,6 +1205,7 @@ impl EngineWorker {
                     generation,
                     position_secs: pos,
                     duration_secs: duration,
+                    is_live,
                 });
             }
         }
@@ -1353,7 +1379,9 @@ impl EngineWorker {
 
         // Sample-accurate A–B loop check: truncate block exactly at `b_secs` and wrap cleanly to `a_secs`.
         let mut trigger_loop_wrap: Option<LoopBounds> = None;
-        if let (Some(bounds), Some(track)) = (loop_bounds, self.track.as_mut()) {
+        if let (Some(bounds), Some(track)) = (loop_bounds, self.track.as_mut())
+            && !track.opened.is_live
+        {
             let block_start = track.decoded_pos_secs;
             let kept_frames = total_frames - start_frame;
             let block_end = block_start + kept_frames as f64 / src_rate as f64;
@@ -1381,7 +1409,12 @@ impl EngineWorker {
 
             if let Some(track) = self.track.as_mut() {
                 track.decoded_pos_secs += kept_frames as f64 / src_rate as f64;
-                if track.decoded_pos_secs > track.opened.duration_secs {
+                // Only adjust tiny container rounding drift on bounded VOD tracks; never invent a
+                // growing fake duration on live streams or unbounded tracks whose duration is 0.
+                if !track.opened.is_live
+                    && track.opened.duration_secs > 0.0
+                    && track.decoded_pos_secs > track.opened.duration_secs
+                {
                     track.opened.duration_secs = track.decoded_pos_secs;
                 }
 

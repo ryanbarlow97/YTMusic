@@ -2910,6 +2910,7 @@ mod tests {
                     video_quality_label: None,
                     headers: vec![],
                     is_local: false,
+                    is_live: false,
                 })
             })
         });
@@ -3153,6 +3154,7 @@ mod tests {
                     video_quality_label: None,
                     headers: vec![],
                     is_local: false,
+                    is_live: false,
                 })
             })
         });
