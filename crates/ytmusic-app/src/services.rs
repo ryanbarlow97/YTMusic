@@ -548,3 +548,113 @@ pub async fn fetch_image_bytes(http: reqwest::Client, url: String) -> Option<Vec
     }
     resp.bytes().await.ok().map(|b| b.to_vec())
 }
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    use std::time::Instant;
+    use ytmusic_audio::open_audio_source;
+    use ytmusic_core::{AudioQuality, VideoQuality};
+
+    /// Live network smoke test (`cargo test -p ytmusic-app -- --ignored --nocapture`)
+    /// verifying fast Tier 1 (`VISIONOS`) stream resolution + full `open_audio_source` +
+    /// Symphonia packet decoding across both normal songs and 24/7 live HLS stations.
+    #[tokio::test]
+    #[ignore]
+    async fn live_stream_resolve_and_decode_benchmark() {
+        let client = InnertubeClient::new(None, false).expect("innertube client");
+        let cache = StreamCache::default();
+        let bin_dir = std::env::temp_dir().join("ytmusic-live-test-bin");
+        let temp_dir = std::env::temp_dir().join("ytmusic-live-test-tmp");
+        let _ = std::fs::create_dir_all(&bin_dir);
+        let _ = std::fs::create_dir_all(&temp_dir);
+
+        let tracks = [
+            ("FXk4oLgkKL0", false),
+            ("2f97EtHjB-s", false),
+            ("Xrad79SqK7w", false),
+            ("DPEodkHzH-s", false),
+            ("c0Y4PqvDvqc", true),
+            ("4J41KdZ3JR8", true),
+        ];
+
+        for (vid, expect_live) in tracks {
+            let t0 = Instant::now();
+            let resolved = resolve_stream_multi_tier(
+                &client,
+                &cache,
+                vid,
+                StreamResolveOptions {
+                    audio_quality: AudioQuality::High,
+                    video_quality: VideoQuality::Auto,
+                    want_video: false,
+                    bin_dir: &bin_dir,
+                    temp_dir: &temp_dir,
+                },
+            )
+            .await
+            .unwrap_or_else(|e| panic!("failed to resolve {vid}: {e}"));
+            let resolve_ms = t0.elapsed().as_millis();
+
+            let src = AudioSource::RemoteUrl {
+                url: resolved.audio_url.clone(),
+                headers: resolved.headers.clone(),
+                content_length: resolved.content_length,
+                ext_hint: Some(resolved.ext.clone()),
+                video_id: vid.to_string(),
+            };
+
+            let t1 = Instant::now();
+            let mut opened = tokio::task::spawn_blocking(move || open_audio_source(&src))
+                .await
+                .expect("join")
+                .unwrap_or_else(|e| panic!("failed to open {vid}: {e}"));
+            let open_ms = t1.elapsed().as_millis();
+
+            // Decode 25 real packets to prove audio frames stream cleanly with zero errors.
+            let t2 = Instant::now();
+            let mut decoded_packets = 0usize;
+            while decoded_packets < 25 {
+                let pkt = opened
+                    .format
+                    .next_packet()
+                    .unwrap_or_else(|e| panic!("demux error on {vid}: {e}"))
+                    .unwrap_or_else(|| panic!("unexpected EOF on {vid}"));
+                if pkt.track_id != opened.track_id {
+                    continue;
+                }
+                let _audio = opened
+                    .decoder
+                    .decode(&pkt)
+                    .unwrap_or_else(|e| panic!("decode error on {vid}: {e}"));
+                decoded_packets += 1;
+            }
+            let decode_ms = t2.elapsed().as_millis();
+            let total_ms = t0.elapsed().as_millis();
+
+            eprintln!(
+                "LIVE_BENCH {vid}: resolve={resolve_ms}ms open={open_ms}ms decode25={decode_ms}ms total={total_ms}ms | ext={} codec={} live={} dur={:.1}s sr={}",
+                resolved.ext,
+                opened.codec_name,
+                opened.is_live || resolved.is_live,
+                opened.duration_secs,
+                opened.sample_rate,
+            );
+
+            assert_eq!(
+                opened.is_live || resolved.is_live,
+                expect_live,
+                "unexpected is_live for {vid}"
+            );
+            if expect_live {
+                assert_eq!(opened.duration_secs, 0.0, "live duration must stay 0.0");
+            } else {
+                assert!(opened.duration_secs > 30.0, "VOD track must have duration");
+            }
+            assert!(
+                total_ms < 2_500,
+                "track {vid} took {total_ms}ms (>2.5s budget!)"
+            );
+        }
+    }
+}

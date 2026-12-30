@@ -262,7 +262,22 @@ impl HttpRangeMediaSource {
 
         let client_clone = client.clone();
         let url_clone = url.clone();
-        let headers_clone = header_map.clone();
+        let mut headers_clone = header_map.clone();
+        // Send an explicit Range covering the entire track (`bytes=0-{len-1}` or `bytes=0-`).
+        // YouTube's GVS CDN throttles un-ranged requests to ~30 KB/s (or 403s on VISIONOS/IOS),
+        // whereas a single full-track Range request streams at full line speed (~7+ MB/s) over
+        // one TCP connection; servers that ignore Range simply reply `200 OK`.
+        let range_val = match content_length_hint {
+            Some(len) if len > 0 => format!("bytes=0-{}", len - 1),
+            _ => "bytes=0-".to_string(),
+        };
+        if let Ok(val) = HeaderValue::from_str(&range_val) {
+            headers_clone.insert(RANGE, val);
+        }
+        headers_clone.insert(
+            reqwest::header::ACCEPT_ENCODING,
+            HeaderValue::from_static("identity"),
+        );
 
         let outcome = run_io_blocking(async move {
             let mut resp = tokio::time::timeout(
@@ -296,9 +311,15 @@ impl HttpRangeMediaSource {
 
             let total_len = resp
                 .headers()
-                .get(CONTENT_LENGTH)
+                .get(CONTENT_RANGE)
                 .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.parse::<u64>().ok())
+                .and_then(parse_content_range_total)
+                .or_else(|| {
+                    resp.headers()
+                        .get(CONTENT_LENGTH)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.parse::<u64>().ok())
+                })
                 .or(content_length_hint);
 
             if let Some(len) = total_len

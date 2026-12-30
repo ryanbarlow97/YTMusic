@@ -100,48 +100,56 @@ pub async fn resolve_stream_multi_tier(
         return Ok(hit);
     }
 
-    // Tier 1: Direct Innertube /player via ANDROID_VR then WEB_REMIX.
-    // Always verify the returned URL with a 2-byte Range probe before accepting or caching so
-    // un-deciphered / SABR-blocked / 403 URLs fall through cleanly to Tier 2 (`yt-dlp`).
-    for (kind, anonymous) in [(ClientKind::AndroidVr, true), (ClientKind::WebRemix, false)] {
-        if let Ok(json) = client.player(kind, video_id, None, anonymous).await
-            && let Some(mut stream) = extract_from_player_json(
-                &json,
-                opts.audio_quality,
-                opts.video_quality,
-                opts.want_video,
-            )
+    let started = std::time::Instant::now();
+
+    // Tier 1: Direct Innertube /player via VISIONOS (requires cached visitorData).
+    // Resolves direct Opus/AAC audio, 1080p video, and 24/7 live HLS playlists in ~150 ms
+    // with zero JS challenge or `available_at` ad warmup delay.
+    // Always verify the returned URL with a lightweight Range / HLS-segment probe before
+    // accepting or caching so restricted/age-gated/403 tracks fall through cleanly to Tier 2.
+    let _ = client.ensure_visitor_data().await;
+    if let Ok(json) = client
+        .player(ClientKind::VisionOs, video_id, None, true)
+        .await
+        && let Some(mut stream) = extract_from_player_json(
+            &json,
+            opts.audio_quality,
+            opts.video_quality,
+            opts.want_video,
+        )
+    {
+        if !stream
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
         {
-            if !stream
-                .headers
-                .iter()
-                .any(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
-            {
-                stream
-                    .headers
-                    .push(("User-Agent".to_string(), kind.user_agent().to_string()));
-            }
-            if probe_stream_url(client.http_client(), &stream)
-                .await
-                .is_ok()
-            {
-                tracing::info!(
-                    video_id,
-                    tier = kind.client_name(),
-                    ext = %stream.ext,
-                    codec = %stream.codec,
-                    bitrate_kbps = ?stream.bitrate_kbps,
-                    "resolved audio stream via Tier 1"
-                );
-                cache.insert(key, stream.clone()).await;
-                return Ok(stream);
-            }
-            tracing::debug!(
-                client = kind.client_name(),
-                video_id,
-                "Tier 1 stream URL failed HTTP range probe; falling back"
-            );
+            stream.headers.push((
+                "User-Agent".to_string(),
+                ClientKind::VisionOs.user_agent().to_string(),
+            ));
         }
+        if probe_stream_url(client.http_client(), &stream)
+            .await
+            .is_ok()
+        {
+            tracing::info!(
+                video_id,
+                tier = ClientKind::VisionOs.client_name(),
+                ext = %stream.ext,
+                codec = %stream.codec,
+                bitrate_kbps = ?stream.bitrate_kbps,
+                is_live = stream.is_live,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "resolved audio stream via Tier 1"
+            );
+            cache.insert(key, stream.clone()).await;
+            return Ok(stream);
+        }
+        tracing::debug!(
+            client = ClientKind::VisionOs.client_name(),
+            video_id,
+            "Tier 1 stream URL failed probe; falling back to Tier 2"
+        );
     }
 
     // Tier 2: yt-dlp fallback (managed binary in bin_dir first, then system PATH;
@@ -175,6 +183,8 @@ pub async fn resolve_stream_multi_tier(
                         ext = %stream.ext,
                         codec = %stream.codec,
                         bitrate_kbps = ?stream.bitrate_kbps,
+                        is_live = stream.is_live,
+                        elapsed_ms = started.elapsed().as_millis() as u64,
                         "resolved audio stream via Tier 2"
                     );
                     cache.insert(key, stream.clone()).await;

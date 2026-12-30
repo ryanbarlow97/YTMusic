@@ -28,8 +28,10 @@ pub enum ClientKind {
     WebRemix,
     /// YouTube Music Android app client (`ANDROID_MUSIC`, client ID `21`), used for timed lyrics.
     AndroidMusic,
-    /// YouTube Android VR client (`ANDROID_VR`, client ID `28`), used for direct stream resolution.
+    /// YouTube Android VR client (`ANDROID_VR`, client ID `28`), fallback stream client.
     AndroidVr,
+    /// YouTube visionOS client (`VISIONOS`, client ID `101`), fast direct stream & live HLS resolver.
+    VisionOs,
 }
 
 impl ClientKind {
@@ -39,6 +41,7 @@ impl ClientKind {
             Self::WebRemix => "WEB_REMIX",
             Self::AndroidMusic => "ANDROID_MUSIC",
             Self::AndroidVr => "ANDROID_VR",
+            Self::VisionOs => "VISIONOS",
         }
     }
 
@@ -50,6 +53,7 @@ impl ClientKind {
             Self::WebRemix => format!("1.{}.01.00", Utc::now().format("%Y%m%d")),
             Self::AndroidMusic => "7.27.52".to_string(),
             Self::AndroidVr => "1.60.19".to_string(),
+            Self::VisionOs => "0.1".to_string(),
         }
     }
 
@@ -67,6 +71,10 @@ impl ClientKind {
                 "com.google.android.apps.youtube.vr.oculus/1.60.19 \
                  (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
             }
+            Self::VisionOs => {
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 \
+                 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+            }
         }
     }
 
@@ -76,6 +84,7 @@ impl ClientKind {
             Self::WebRemix => "67",
             Self::AndroidMusic => "21",
             Self::AndroidVr => "28",
+            Self::VisionOs => "101",
         }
     }
 
@@ -83,7 +92,7 @@ impl ClientKind {
     pub const fn base_url(self) -> &'static str {
         match self {
             Self::WebRemix | Self::AndroidMusic => MUSIC_BASE_URL,
-            Self::AndroidVr => YOUTUBE_BASE_URL,
+            Self::AndroidVr | Self::VisionOs => YOUTUBE_BASE_URL,
         }
     }
 
@@ -91,7 +100,7 @@ impl ClientKind {
     pub const fn origin(self) -> &'static str {
         match self {
             Self::WebRemix | Self::AndroidMusic => MUSIC_ORIGIN,
-            Self::AndroidVr => YOUTUBE_ORIGIN,
+            Self::AndroidVr | Self::VisionOs => YOUTUBE_ORIGIN,
         }
     }
 
@@ -99,7 +108,7 @@ impl ClientKind {
     pub const fn referer(self) -> &'static str {
         match self {
             Self::WebRemix | Self::AndroidMusic => MUSIC_REFERER,
-            Self::AndroidVr => YOUTUBE_REFERER,
+            Self::AndroidVr | Self::VisionOs => YOUTUBE_REFERER,
         }
     }
 
@@ -142,6 +151,16 @@ impl ClientKind {
                     "hl": "en",
                     "gl": "US",
                     "userAgent": self.user_agent(),
+                }
+            }),
+            Self::VisionOs => json!({
+                "client": {
+                    "clientName": self.client_name(),
+                    "clientVersion": client_version,
+                    "osName": "visionOS",
+                    "osVersion": "2.0",
+                    "hl": "en",
+                    "gl": "US",
                 }
             }),
         }
@@ -288,6 +307,7 @@ enum InflightSlot {
 pub struct InnertubeClient {
     http: reqwest::Client,
     cookie_header: Arc<RwLock<Option<String>>>,
+    visitor_data: Arc<RwLock<Option<String>>>,
     offline: Arc<AtomicBool>,
     inflight: Arc<StdMutex<InflightMap>>,
     #[cfg(test)]
@@ -317,6 +337,7 @@ impl InnertubeClient {
         Ok(Self {
             http,
             cookie_header: Arc::new(RwLock::new(normalize_cookie(cookie_header))),
+            visitor_data: Arc::new(RwLock::new(None)),
             offline: Arc::new(AtomicBool::new(offline)),
             inflight: Arc::new(StdMutex::new(HashMap::new())),
             #[cfg(test)]
@@ -375,6 +396,72 @@ impl InnertubeClient {
     /// Returns a reference to the underlying shared [`reqwest::Client`].
     pub fn http_client(&self) -> &reqwest::Client {
         &self.http
+    }
+
+    /// Returns a cached Innertube `visitorData` token, or fetches a fresh one once (~70 ms)
+    /// from `/youtubei/v1/visitor_id` so anonymous `VISIONOS` `/player` calls work instantly.
+    pub async fn ensure_visitor_data(&self) -> Option<String> {
+        if let Some(existing) = self.cached_visitor_data() {
+            return Some(existing);
+        }
+        if self.is_offline() {
+            return None;
+        }
+
+        let url = self.endpoint_url(ClientKind::VisionOs, "visitor_id");
+        let body = json!({
+            "context": {
+                "client": {
+                    "clientName": "IOS",
+                    "clientVersion": "20.10.4",
+                    "hl": "en",
+                    "gl": "US",
+                }
+            }
+        });
+
+        let resp = self
+            .http
+            .post(&url)
+            .header("Accept", "application/json")
+            .header(
+                "User-Agent",
+                "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            )
+            .json(&body)
+            .send()
+            .await
+            .ok()?;
+
+        if !resp.status().is_success() {
+            return None;
+        }
+        let val: Value = resp.json().await.ok()?;
+        let vd = val
+            .pointer("/responseContext/visitorData")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?
+            .to_string();
+        self.remember_visitor_data(&vd);
+        Some(vd)
+    }
+
+    fn cached_visitor_data(&self) -> Option<String> {
+        self.visitor_data
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn remember_visitor_data(&self, vd: &str) {
+        if vd.is_empty() {
+            return;
+        }
+        let mut guard = self.visitor_data.write().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = Some(vd.to_string());
+        }
     }
 
     fn ensure_online(&self) -> CoreResult<()> {
@@ -505,8 +592,20 @@ impl InnertubeClient {
         self.ensure_online()?;
 
         let url = self.endpoint_url(client, endpoint);
-        let payload = attach_context(body, client);
+        let mut payload = attach_context(body, client);
         let client_version = client.client_version();
+        let visitor = if client == ClientKind::VisionOs {
+            self.cached_visitor_data()
+        } else {
+            None
+        };
+        if let Some(ref vd) = visitor
+            && let Some(c) = payload
+                .pointer_mut("/context/client")
+                .and_then(Value::as_object_mut)
+        {
+            c.insert("visitorData".into(), Value::String(vd.clone()));
+        }
 
         let mut req = self
             .http
@@ -516,6 +615,9 @@ impl InnertubeClient {
             .header("User-Agent", client.user_agent())
             .header("X-YouTube-Client-Name", client.x_youtube_client_name())
             .header("X-YouTube-Client-Version", &client_version);
+        if let Some(ref vd) = visitor {
+            req = req.header("X-Goog-Visitor-Id", vd.as_str());
+        }
 
         if !anonymous {
             if let Some(cookie) = self.cookie_header() {
@@ -563,6 +665,14 @@ impl InnertubeClient {
         }
 
         let value: Value = serde_json::from_slice(&bytes)?;
+        if let Some(vd) = value
+            .pointer("/responseContext/visitorData")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.remember_visitor_data(vd);
+        }
         if let Some(err_obj) = value.get("error").and_then(Value::as_object) {
             let code = err_obj.get("code").and_then(Value::as_u64).unwrap_or(500) as u16;
             let message = err_obj
@@ -1236,6 +1346,14 @@ mod tests {
         assert!(vr_ctx["client"]["androidSdkVersion"].as_u64().is_some());
         assert_eq!(vr_ctx["client"]["hl"], "en");
         assert_eq!(vr_ctx["client"]["gl"], "US");
+
+        let vision_ctx = ClientKind::VisionOs.context();
+        assert_eq!(ClientKind::VisionOs.client_name(), "VISIONOS");
+        assert_eq!(ClientKind::VisionOs.x_youtube_client_name(), "101");
+        assert_eq!(vision_ctx["client"]["clientName"], "VISIONOS");
+        assert_eq!(vision_ctx["client"]["osName"], "visionOS");
+        assert_eq!(vision_ctx["client"]["hl"], "en");
+        assert_eq!(vision_ctx["client"]["gl"], "US");
     }
 
     #[tokio::test]

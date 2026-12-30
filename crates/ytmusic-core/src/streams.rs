@@ -130,6 +130,37 @@ pub fn extract_from_player_json(
         }
     }
 
+    // For live broadcasts (where adaptiveFormats only contain yt_live_broadcast DASH stubs),
+    // include `streamingData.hlsManifestUrl` so Tier 1 (`VISIONOS`) resolves live radio stations
+    // in ~0.3s; `probe_stream_url` strictly verifies an actual audio segment returns 2xx.
+    if let Some(hls_url) = streaming_data
+        .get("hlsManifestUrl")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+    {
+        candidates.push(FormatCandidate {
+            url: hls_url.to_string(),
+            itag: None,
+            mime_type: "application/vnd.apple.mpegurl".to_string(),
+            ext: "m3u8".to_string(),
+            audio_codec: Some("aac".to_string()),
+            video_codec: None,
+            has_audio: true,
+            has_video: false,
+            bitrate_kbps: Some(128),
+            content_length: None,
+            height: None,
+            fps: None,
+            quality_label: None,
+            headers: Vec::new(),
+            is_direct_http: false,
+            is_default_audio_track: true,
+            is_drc: false,
+            available_at: None,
+        });
+    }
+
     let is_live = player_json
         .pointer("/videoDetails/isLive")
         .and_then(Value::as_bool)
@@ -1169,13 +1200,40 @@ pub async fn probe_stream_url(http: &reqwest::Client, stream: &ResolvedStream) -
                 }
             }
             if is_hls {
-                // Verify an actual media segment inside the HLS playlist returns 2xx (not 403).
-                let text = timeout(STREAM_PROBE_TIMEOUT, resp.text())
+                // Verify an actual media segment inside the HLS playlist returns 2xx (not 403),
+                // following master playlists (`#EXT-X-MEDIA:TYPE=AUDIO`) when needed.
+                let mut playlist_url = stream.audio_url.clone();
+                let mut text = timeout(STREAM_PROBE_TIMEOUT, resp.text())
                     .await
                     .ok()
                     .and_then(Result::ok)
                     .unwrap_or_default();
-                if let Some(seg_url) = first_hls_segment_url(&text, &stream.audio_url) {
+
+                if (text.contains("#EXT-X-STREAM-INF:") || text.contains("#EXT-X-MEDIA:"))
+                    && let Some(audio_playlist_url) =
+                        select_hls_master_audio_uri_for_probe(&text, &playlist_url)
+                {
+                    let mut media_req = http
+                        .get(&audio_playlist_url)
+                        .header(reqwest::header::ACCEPT_ENCODING, "identity");
+                    for (k, v) in &stream.headers {
+                        media_req = media_req.header(k.as_str(), v.as_str());
+                    }
+                    match timeout(STREAM_PROBE_TIMEOUT, media_req.send()).await {
+                        Ok(Ok(media_resp)) if media_resp.status().is_success() => {
+                            playlist_url = audio_playlist_url;
+                            text = timeout(STREAM_PROBE_TIMEOUT, media_resp.text())
+                                .await
+                                .ok()
+                                .and_then(Result::ok)
+                                .unwrap_or_default();
+                        }
+                        Ok(Ok(media_resp)) => return Err(media_resp.status().as_u16()),
+                        _ => return Err(0),
+                    }
+                }
+
+                if let Some(seg_url) = first_hls_segment_url(&text, &playlist_url) {
                     let mut seg_req = http
                         .get(&seg_url)
                         .header(reqwest::header::RANGE, "bytes=0-1")
@@ -1195,6 +1253,43 @@ pub async fn probe_stream_url(http: &reqwest::Client, stream: &ResolvedStream) -
         }
         Ok(Err(_)) | Err(_) => Err(0),
     }
+}
+
+fn select_hls_master_audio_uri_for_probe(master_text: &str, master_url: &str) -> Option<String> {
+    let mut best_audio: Option<(u8, String)> = None;
+    for line in master_text.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with("#EXT-X-MEDIA:") || !trimmed.contains("TYPE=AUDIO") {
+            continue;
+        }
+        let Some(uri_start) = trimmed.find("URI=\"") else {
+            continue;
+        };
+        let rest = &trimmed[uri_start + 5..];
+        let Some(uri_end) = rest.find('"') else {
+            continue;
+        };
+        let raw_uri = rest[..uri_end].trim();
+        let uri = if raw_uri.starts_with("http://") || raw_uri.starts_with("https://") {
+            raw_uri.to_string()
+        } else {
+            reqwest::Url::parse(master_url)
+                .ok()
+                .and_then(|b| b.join(raw_uri).ok())
+                .map(|u| u.to_string())
+                .unwrap_or_else(|| raw_uri.to_string())
+        };
+        let score = u8::from(uri.contains("/itag/234/")) * 4
+            + u8::from(trimmed.contains("DEFAULT=YES")) * 2
+            + u8::from(trimmed.contains("AUTOSELECT=YES"));
+        if best_audio.as_ref().is_none_or(|(s, _)| score > *s) {
+            best_audio = Some((score, uri));
+        }
+    }
+    if let Some((_, uri)) = best_audio {
+        return Some(uri);
+    }
+    first_hls_segment_url(master_text, master_url)
 }
 
 fn first_hls_segment_url(playlist_text: &str, base_url: &str) -> Option<String> {
