@@ -130,7 +130,34 @@ pub fn extract_from_player_json(
         }
     }
 
-    select_best_stream(&candidates, audio_quality, video_quality, want_video)
+    if let Some(stream) = select_best_stream(&candidates, audio_quality, video_quality, want_video)
+    {
+        return Some(stream);
+    }
+
+    // Live broadcasts (e.g. 24/7 radio stations) deliver audio via `hlsManifestUrl` rather
+    // than single-file progressive URLs.
+    if let Some(hls_url) = streaming_data
+        .get("hlsManifestUrl")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(ResolvedStream {
+            audio_url: hls_url.to_string(),
+            video_url: None,
+            mime_type: "application/vnd.apple.mpegurl".to_string(),
+            codec: "aac".to_string(),
+            ext: "m3u8".to_string(),
+            bitrate_kbps: Some(128),
+            content_length: None,
+            video_quality_label: None,
+            headers: Vec::new(),
+            is_local: false,
+        });
+    }
+
+    None
 }
 
 fn parse_innertube_format(fmt: &Value, is_muxed_list: bool) -> Option<FormatCandidate> {
@@ -144,7 +171,7 @@ fn parse_innertube_format(fmt: &Value, is_muxed_list: bool) -> Option<FormatCand
     }
 
     let url = fmt.get("url").and_then(Value::as_str)?.trim();
-    if url.is_empty() {
+    if url.is_empty() || is_live_dash_stub_url(url) {
         return None;
     }
 
@@ -265,29 +292,74 @@ fn is_manifest_url(url: &str) -> bool {
         || lower.contains("manifest.googlevideo.com")
 }
 
+/// YouTube live broadcast DASH template URLs (`source=yt_live_broadcast` / `live=1` without
+/// an HLS manifest path) return an ~8 KB non-playable stub when fetched as a single file;
+/// live streams must be consumed via HLS (`m3u8`).
+fn is_live_dash_stub_url(url: &str) -> bool {
+    if is_manifest_url(url) {
+        return false;
+    }
+    let lower = url.to_ascii_lowercase();
+    lower.contains("source=yt_live_broadcast")
+        || lower.contains("/source/yt_live_broadcast/")
+        || lower.contains("&live=1")
+}
+
 fn select_best_stream_with_availability(
     candidates: &[FormatCandidate],
     audio_quality: AudioQuality,
     video_quality: VideoQuality,
     want_video: bool,
 ) -> Option<(ResolvedStream, Option<f64>)> {
-    // Only direct HTTP(S) media streams can be demuxed by Symphonia; never pass HLS/DASH
-    // text manifests (.m3u8 / .mpd) to the audio decoder.
+    // 1. Prefer direct HTTP(S) progressive audio-only streams, then direct muxed streams.
     let direct_audio_only: Vec<&FormatCandidate> = candidates
         .iter()
-        .filter(|c| c.is_audio_only() && c.is_direct_http && !is_manifest_url(&c.url))
+        .filter(|c| {
+            c.is_audio_only()
+                && c.is_direct_http
+                && !is_manifest_url(&c.url)
+                && !is_live_dash_stub_url(&c.url)
+        })
         .collect();
     let direct_muxed: Vec<&FormatCandidate> = candidates
         .iter()
-        .filter(|c| c.has_audio && c.has_video && c.is_direct_http && !is_manifest_url(&c.url))
+        .filter(|c| {
+            c.has_audio
+                && c.has_video
+                && c.is_direct_http
+                && !is_manifest_url(&c.url)
+                && !is_live_dash_stub_url(&c.url)
+        })
         .collect();
 
-    let audio_pool = if !direct_audio_only.is_empty() {
-        direct_audio_only
+    // 2. Fall back to HLS audio-only manifests (e.g. itag 234 / 233 on 24/7 live stations)
+    //    which `ytmusic-audio`'s pure-Rust `HlsAudioStream` decodes directly.
+    let hls_audio_only: Vec<&FormatCandidate> = candidates
+        .iter()
+        .filter(|c| c.is_audio_only() && is_manifest_url(&c.url))
+        .collect();
+
+    let (audio_pool, using_hls) = if !direct_audio_only.is_empty() {
+        (direct_audio_only, false)
+    } else if !direct_muxed.is_empty() {
+        (direct_muxed, false)
+    } else if !hls_audio_only.is_empty() {
+        (hls_audio_only, true)
     } else {
-        direct_muxed
+        return None;
     };
-    let chosen_audio = select_best_audio(&audio_pool, audio_quality)?;
+
+    let chosen_audio = if using_hls {
+        audio_pool.iter().copied().max_by_key(|c| {
+            (
+                c.bitrate_kbps.unwrap_or(0),
+                u8::from(c.itag == Some(234)),
+                c.itag.unwrap_or(0),
+            )
+        })?
+    } else {
+        select_best_audio(&audio_pool, audio_quality)?
+    };
 
     let mut available_at = chosen_audio.available_at;
 
@@ -317,15 +389,33 @@ fn select_best_stream_with_availability(
         (None, None)
     };
 
+    let (final_mime, final_ext, final_codec) = if using_hls {
+        (
+            "application/vnd.apple.mpegurl".to_string(),
+            "m3u8".to_string(),
+            "aac".to_string(),
+        )
+    } else {
+        (
+            chosen_audio.mime_type.clone(),
+            chosen_audio.ext.clone(),
+            chosen_audio.resolved_audio_codec(),
+        )
+    };
+
     Some((
         ResolvedStream {
             audio_url: chosen_audio.url.clone(),
             video_url,
-            mime_type: chosen_audio.mime_type.clone(),
-            codec: chosen_audio.resolved_audio_codec(),
-            ext: chosen_audio.ext.clone(),
+            mime_type: final_mime,
+            codec: final_codec,
+            ext: final_ext,
             bitrate_kbps: chosen_audio.bitrate_kbps,
-            content_length: chosen_audio.content_length,
+            content_length: if using_hls {
+                None
+            } else {
+                chosen_audio.content_length
+            },
             video_quality_label,
             headers: chosen_audio.headers.clone(),
             is_local: false,
@@ -1019,10 +1109,13 @@ fn available_at_wait_duration(available_at: Option<f64>, now_unix_secs: f64) -> 
 /// Performs a lightweight 2-byte `Range: bytes=0-1` probe on a resolved audio stream URL
 /// so stale/403/SABR-blocked URLs are rejected immediately instead of poisoning [`StreamCache`].
 pub async fn probe_stream_url(http: &reqwest::Client, stream: &ResolvedStream) -> Result<(), u16> {
+    let is_hls = stream.ext == "m3u8" || stream.mime_type.to_ascii_lowercase().contains("mpegurl");
     let mut req = http
         .get(&stream.audio_url)
-        .header(reqwest::header::RANGE, "bytes=0-1")
         .header(reqwest::header::ACCEPT_ENCODING, "identity");
+    if !is_hls {
+        req = req.header(reqwest::header::RANGE, "bytes=0-1");
+    }
     for (k, v) in &stream.headers {
         req = req.header(k.as_str(), v.as_str());
     }
@@ -1039,7 +1132,11 @@ pub async fn probe_stream_url(http: &reqwest::Client, stream: &ResolvedStream) -
                 .and_then(|v| v.to_str().ok())
             {
                 let lower = ct.to_ascii_lowercase();
-                if lower.starts_with("text/")
+                if is_hls {
+                    if lower.contains("html") || lower.contains("json") {
+                        return Err(415);
+                    }
+                } else if lower.starts_with("text/")
                     || lower.contains("mpegurl")
                     || lower.contains("dash+xml")
                     || lower.contains("html")

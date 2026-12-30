@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +19,7 @@ use symphonia_core::units::{TimeBase, Timestamp};
 use symphonia_opus::OpusDecoder;
 use thiserror::Error;
 use tokio::runtime::{Builder as RuntimeBuilder, Runtime};
+use tokio::sync::mpsc;
 
 use crate::types::AudioSource;
 
@@ -839,6 +841,401 @@ impl MediaSource for HttpRangeMediaSource {
     }
 }
 
+/// Strips one or more leading ID3v2 tags from an HLS ADTS AAC segment so Symphonia's
+/// `AdtsReader` receives a clean, continuous raw ADTS frame stream across segment boundaries.
+fn strip_leading_id3v2(mut bytes: &[u8]) -> &[u8] {
+    while bytes.len() >= 10 && &bytes[..3] == b"ID3" {
+        let size = (((bytes[6] & 0x7f) as usize) << 21)
+            | (((bytes[7] & 0x7f) as usize) << 14)
+            | (((bytes[8] & 0x7f) as usize) << 7)
+            | ((bytes[9] & 0x7f) as usize);
+        let footer = if (bytes[5] & 0x10) != 0 { 10 } else { 0 };
+        let total = 10usize.saturating_add(size).saturating_add(footer);
+        if total > bytes.len() {
+            break;
+        }
+        bytes = &bytes[total..];
+    }
+    bytes
+}
+
+fn is_hls_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.contains(".m3u8")
+        || lower.contains("/api/manifest/hls_")
+        || lower.contains("manifest.googlevideo.com")
+}
+
+fn resolve_hls_url(base: &str, uri: &str) -> String {
+    let trimmed = uri.trim();
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return trimmed.to_string();
+    }
+    reqwest::Url::parse(base)
+        .ok()
+        .and_then(|b| b.join(trimmed).ok())
+        .map(|u| u.to_string())
+        .unwrap_or_else(|| trimmed.to_string())
+}
+
+/// Selects the best audio media playlist URI from an HLS Master Playlist (`#EXT-X-MEDIA` / `#EXT-X-STREAM-INF`).
+fn select_hls_master_audio_uri(master_text: &str, master_url: &str) -> Option<String> {
+    let mut best_audio: Option<(u8, String)> = None;
+    for line in master_text.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with("#EXT-X-MEDIA:") || !trimmed.contains("TYPE=AUDIO") {
+            continue;
+        }
+        let Some(uri_start) = trimmed.find("URI=\"") else {
+            continue;
+        };
+        let rest = &trimmed[uri_start + 5..];
+        let Some(uri_end) = rest.find('"') else {
+            continue;
+        };
+        let uri = resolve_hls_url(master_url, &rest[..uri_end]);
+        let score = u8::from(uri.contains("/itag/234/")) * 4
+            + u8::from(trimmed.contains("DEFAULT=YES")) * 2
+            + u8::from(trimmed.contains("AUTOSELECT=YES"));
+        if best_audio.as_ref().is_none_or(|(s, _)| score > *s) {
+            best_audio = Some((score, uri));
+        }
+    }
+    if let Some((_, uri)) = best_audio {
+        return Some(uri);
+    }
+
+    // Fallback: pick first variant stream if master playlist has only `#EXT-X-STREAM-INF` entries.
+    let mut expect_uri = false;
+    for line in master_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("#EXT-X-STREAM-INF:") {
+            expect_uri = true;
+        } else if expect_uri && !trimmed.is_empty() && !trimmed.starts_with('#') {
+            return Some(resolve_hls_url(master_url, trimmed));
+        }
+    }
+    None
+}
+
+struct ParsedMediaPlaylist {
+    segments: Vec<String>,
+    target_duration_secs: u64,
+    is_vod: bool,
+}
+
+fn parse_hls_media_playlist(text: &str, playlist_url: &str) -> ParsedMediaPlaylist {
+    let mut segments = Vec::new();
+    let mut target_duration_secs = 5u64;
+    let mut is_vod = false;
+
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("#EXT-X-TARGETDURATION:") {
+            if let Ok(secs) = rest.trim().parse::<u64>() {
+                target_duration_secs = secs.clamp(1, 30);
+            }
+        } else if line == "#EXT-X-ENDLIST" {
+            is_vod = true;
+        } else if !line.starts_with('#') {
+            segments.push(resolve_hls_url(playlist_url, line));
+        }
+    }
+
+    ParsedMediaPlaylist {
+        segments,
+        target_duration_secs,
+        is_vod,
+    }
+}
+
+/// Pure-Rust continuous HLS audio `MediaSource` (supporting 24/7 YouTube live radio stations
+/// and HLS-only VOD tracks without external tools).
+struct HlsAudioStream {
+    rx: mpsc::Receiver<Result<Vec<u8>, String>>,
+    current: Vec<u8>,
+    offset: usize,
+    pos: u64,
+    eof: bool,
+    detected_ext: &'static str,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for HlsAudioStream {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+}
+
+impl HlsAudioStream {
+    fn open(url: String, headers: &[(String, String)]) -> Result<Self, AudioError> {
+        let client = shared_http_client().clone();
+        let header_map = build_header_map(headers);
+        let cancelled = Arc::new(AtomicBool::new(false));
+
+        let client_init = client.clone();
+        let headers_init = header_map.clone();
+        let cancel_bg = Arc::clone(&cancelled);
+
+        let (first_bytes, detected_ext, rx) = run_io_blocking(async move {
+            let mut playlist_url = url;
+            let mut playlist_text = fetch_text_async(&client_init, &playlist_url, &headers_init)
+                .await
+                .map_err(AudioError::Other)?;
+
+            // Follow master playlist to audio-only media playlist when needed.
+            if (playlist_text.contains("#EXT-X-STREAM-INF:")
+                || playlist_text.contains("#EXT-X-MEDIA:"))
+                && let Some(audio_uri) = select_hls_master_audio_uri(&playlist_text, &playlist_url)
+            {
+                playlist_url = audio_uri;
+                playlist_text = fetch_text_async(&client_init, &playlist_url, &headers_init)
+                    .await
+                    .map_err(AudioError::Other)?;
+            }
+
+            let parsed = parse_hls_media_playlist(&playlist_text, &playlist_url);
+            if parsed.segments.is_empty() {
+                return Err(AudioError::Other(
+                    "HLS playlist contained no playable audio segments".into(),
+                ));
+            }
+
+            // For live streams, start 3 segments back from the live edge (~15s smooth cushion).
+            let start_idx = if parsed.is_vod {
+                0
+            } else {
+                parsed.segments.len().saturating_sub(3)
+            };
+
+            let mut seen = VecDeque::with_capacity(96);
+            for seg in &parsed.segments[..start_idx] {
+                remember_seen(&mut seen, seg.clone());
+            }
+
+            let first_seg_url = parsed.segments[start_idx].clone();
+            remember_seen(&mut seen, first_seg_url.clone());
+
+            let raw_first = fetch_bytes_async(&client_init, &first_seg_url, &headers_init)
+                .await
+                .map_err(AudioError::Other)?;
+            let stripped_first = strip_leading_id3v2(&raw_first).to_vec();
+            let detected_ext = if stripped_first.len() >= 2
+                && stripped_first[0] == 0xFF
+                && (stripped_first[1] & 0xF0) == 0xF0
+            {
+                "aac"
+            } else {
+                "mp4"
+            };
+
+            let remaining_initial: Vec<String> = parsed.segments[start_idx + 1..].to_vec();
+            let is_vod = parsed.is_vod;
+            let poll_delay = Duration::from_secs((parsed.target_duration_secs / 2).clamp(2, 5));
+
+            let (tx, rx) = mpsc::channel(16);
+            tokio::spawn(async move {
+                // Drain remaining segments from the initial playlist first.
+                for seg_url in remaining_initial {
+                    if cancel_bg.load(Ordering::Acquire) {
+                        return;
+                    }
+                    remember_seen(&mut seen, seg_url.clone());
+                    if let Ok(raw) = fetch_bytes_async(&client_init, &seg_url, &headers_init).await
+                    {
+                        let clean = strip_leading_id3v2(&raw).to_vec();
+                        if !clean.is_empty() && tx.send(Ok(clean)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+
+                if is_vod {
+                    return;
+                }
+
+                // Live playlist refresh loop
+                let mut consecutive_failures = 0u32;
+                while !cancel_bg.load(Ordering::Acquire) {
+                    tokio::time::sleep(poll_delay).await;
+                    if cancel_bg.load(Ordering::Acquire) {
+                        return;
+                    }
+
+                    let Ok(next_text) =
+                        fetch_text_async(&client_init, &playlist_url, &headers_init).await
+                    else {
+                        consecutive_failures += 1;
+                        if consecutive_failures >= 5 {
+                            let _ = tx.send(Err("live HLS stream disconnected".into())).await;
+                            return;
+                        }
+                        continue;
+                    };
+                    consecutive_failures = 0;
+
+                    let refreshed = parse_hls_media_playlist(&next_text, &playlist_url);
+                    for seg_url in refreshed.segments {
+                        if cancel_bg.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if seen.iter().any(|s| s == &seg_url) {
+                            continue;
+                        }
+                        remember_seen(&mut seen, seg_url.clone());
+                        if let Ok(raw) =
+                            fetch_bytes_async(&client_init, &seg_url, &headers_init).await
+                        {
+                            let clean = strip_leading_id3v2(&raw).to_vec();
+                            if !clean.is_empty() && tx.send(Ok(clean)).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    if refreshed.is_vod {
+                        return;
+                    }
+                }
+            });
+
+            Ok((stripped_first, detected_ext, rx))
+        })?;
+
+        Ok(Self {
+            rx,
+            current: first_bytes,
+            offset: 0,
+            pos: 0,
+            eof: false,
+            detected_ext,
+            cancelled,
+        })
+    }
+
+    fn recv_next(&mut self) -> Option<Result<Vec<u8>, String>> {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            loop {
+                match self.rx.try_recv() {
+                    Ok(item) => return Some(item),
+                    Err(mpsc::error::TryRecvError::Disconnected) => return None,
+                    Err(mpsc::error::TryRecvError::Empty) => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+            }
+        } else {
+            self.rx.blocking_recv()
+        }
+    }
+}
+
+fn remember_seen(seen: &mut VecDeque<String>, url: String) {
+    if seen.len() >= 96 {
+        seen.pop_front();
+    }
+    seen.push_back(url);
+}
+
+async fn fetch_text_async(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &HeaderMap,
+) -> Result<String, String> {
+    let resp = tokio::time::timeout(
+        Duration::from_secs(15),
+        client.get(url).headers(headers.clone()).send(),
+    )
+    .await
+    .map_err(|_| "timed out fetching HLS playlist".to_string())?
+    .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HLS playlist HTTP {}", resp.status().as_u16()));
+    }
+    resp.text().await.map_err(|e| e.to_string())
+}
+
+async fn fetch_bytes_async(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &HeaderMap,
+) -> Result<Vec<u8>, String> {
+    let resp = tokio::time::timeout(
+        Duration::from_secs(15),
+        client.get(url).headers(headers.clone()).send(),
+    )
+    .await
+    .map_err(|_| "timed out fetching HLS segment".to_string())?
+    .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HLS segment HTTP {}", resp.status().as_u16()));
+    }
+    resp.bytes()
+        .await
+        .map(|b| b.to_vec())
+        .map_err(|e| e.to_string())
+}
+
+impl Read for HlsAudioStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        while self.offset >= self.current.len() {
+            if self.eof {
+                return Ok(0);
+            }
+            match self.recv_next() {
+                Some(Ok(chunk)) => {
+                    if chunk.is_empty() {
+                        continue;
+                    }
+                    self.current = chunk;
+                    self.offset = 0;
+                }
+                Some(Err(msg)) => {
+                    self.eof = true;
+                    return Err(io::Error::other(msg));
+                }
+                None => {
+                    self.eof = true;
+                    return Ok(0);
+                }
+            }
+        }
+        let avail = self.current.len() - self.offset;
+        let n = avail.min(buf.len());
+        buf[..n].copy_from_slice(&self.current[self.offset..self.offset + n]);
+        self.offset += n;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for HlsAudioStream {
+    fn seek(&mut self, style: SeekFrom) -> io::Result<u64> {
+        match style {
+            SeekFrom::Current(0) => Ok(self.pos),
+            _ => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "live HLS stream is not seekable",
+            )),
+        }
+    }
+}
+
+impl MediaSource for HlsAudioStream {
+    fn is_seekable(&self) -> bool {
+        false
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        None
+    }
+}
+
 /// Probed container reader, instantiated audio decoder, and normalized stream metadata.
 pub struct OpenedTrack {
     pub format: Box<dyn FormatReader>,
@@ -872,11 +1269,18 @@ pub fn open_audio_source(source: &AudioSource) -> Result<OpenedTrack, AudioError
             ext_hint,
             ..
         } => {
-            if let Some(ext) = ext_hint.as_deref() {
-                hint.with_extension(ext);
+            if ext_hint.as_deref() == Some("m3u8") || is_hls_url(url) {
+                let hls_source = HlsAudioStream::open(url.clone(), headers)?;
+                hint.with_extension(hls_source.detected_ext);
+                MediaSourceStream::new(Box::new(hls_source), Default::default())
+            } else {
+                if let Some(ext) = ext_hint.as_deref() {
+                    hint.with_extension(ext);
+                }
+                let http_source =
+                    HttpRangeMediaSource::open(url.clone(), headers, *content_length)?;
+                MediaSourceStream::new(Box::new(http_source), Default::default())
             }
-            let http_source = HttpRangeMediaSource::open(url.clone(), headers, *content_length)?;
-            MediaSourceStream::new(Box::new(http_source), Default::default())
         }
     };
 
@@ -1110,5 +1514,34 @@ mod tests {
         src.read_exact(&mut slice).expect("read after seek");
         assert_eq!(&slice, &payload[1024..1056]);
         assert_eq!(req_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn hls_helpers_strip_id3_and_parse_playlists() {
+        // ID3v2.3 header with synchsafe size 4 + 4 bytes payload + ADTS sync word 0xFFF1
+        let mut seg = vec![b'I', b'D', b'3', 3, 0, 0, 0, 0, 0, 4, 1, 2, 3, 4];
+        seg.extend_from_slice(&[0xFF, 0xF1, 0x50, 0x80]);
+        assert_eq!(strip_leading_id3v2(&seg), &[0xFF, 0xF1, 0x50, 0x80]);
+
+        let master = "#EXTM3U\n\
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"low\",URI=\"https://cdn.example/itag/233/index.m3u8\"\n\
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"high\",DEFAULT=YES,URI=\"https://cdn.example/itag/234/index.m3u8\"\n";
+        assert_eq!(
+            select_hls_master_audio_uri(master, "https://cdn.example/master.m3u8").as_deref(),
+            Some("https://cdn.example/itag/234/index.m3u8")
+        );
+
+        let media =
+            "#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5.0,\nseg1.ts\n#EXTINF:5.0,\nseg2.ts\n";
+        let parsed = parse_hls_media_playlist(media, "https://cdn.example/live/index.m3u8");
+        assert!(!parsed.is_vod);
+        assert_eq!(parsed.target_duration_secs, 5);
+        assert_eq!(
+            parsed.segments,
+            vec![
+                "https://cdn.example/live/seg1.ts".to_string(),
+                "https://cdn.example/live/seg2.ts".to_string(),
+            ]
+        );
     }
 }

@@ -125,6 +125,14 @@ pub async fn resolve_stream_multi_tier(
                 .await
                 .is_ok()
             {
+                tracing::info!(
+                    video_id,
+                    tier = kind.client_name(),
+                    ext = %stream.ext,
+                    codec = %stream.codec,
+                    bitrate_kbps = ?stream.bitrate_kbps,
+                    "resolved audio stream via Tier 1"
+                );
                 cache.insert(key, stream.clone()).await;
                 return Ok(stream);
             }
@@ -161,6 +169,14 @@ pub async fn resolve_stream_multi_tier(
         let failure_reason: Option<CoreError> = match resolved {
             Ok(stream) => match verify_resolved_stream(client.http_client(), &stream).await {
                 Ok(()) => {
+                    tracing::info!(
+                        video_id,
+                        tier = "yt-dlp",
+                        ext = %stream.ext,
+                        codec = %stream.codec,
+                        bitrate_kbps = ?stream.bitrate_kbps,
+                        "resolved audio stream via Tier 2"
+                    );
                     cache.insert(key, stream.clone()).await;
                     return Ok(stream);
                 }
