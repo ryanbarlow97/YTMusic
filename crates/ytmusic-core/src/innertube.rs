@@ -1584,27 +1584,28 @@ mod tests {
             .await
             .unwrap();
 
-        let calls = recorded.lock().unwrap();
-        assert_eq!(calls.len(), 3);
+        {
+            let calls = recorded.lock().unwrap();
+            assert_eq!(calls.len(), 3);
 
-        let create_body: Value = serde_json::from_str(&calls[0].2).unwrap();
-        assert_eq!(create_body["title"], "Road Trip");
-        assert_eq!(create_body["privacyStatus"], "UNLISTED");
-        assert_eq!(create_body["videoIds"][0], "vidA");
+            let create_body: Value = serde_json::from_str(&calls[0].2).unwrap();
+            assert_eq!(create_body["title"], "Road Trip");
+            assert_eq!(create_body["privacyStatus"], "UNLISTED");
+            assert_eq!(create_body["videoIds"][0], "vidA");
 
-        let move_after_body: Value = serde_json::from_str(&calls[1].2).unwrap();
-        assert_eq!(move_after_body["playlistId"], "PLnew123");
-        assert_eq!(move_after_body["actions"][0]["action"], "ACTION_MOVE_VIDEO_AFTER");
-        assert_eq!(move_after_body["actions"][0]["setVideoId"], "SET_B");
-        assert_eq!(
-            move_after_body["actions"][0]["movedSetVideoIdPredecessor"],
-            "SET_A"
-        );
+            let move_after_body: Value = serde_json::from_str(&calls[1].2).unwrap();
+            assert_eq!(move_after_body["playlistId"], "PLnew123");
+            assert_eq!(move_after_body["actions"][0]["action"], "ACTION_MOVE_VIDEO_AFTER");
+            assert_eq!(move_after_body["actions"][0]["setVideoId"], "SET_B");
+            assert_eq!(
+                move_after_body["actions"][0]["movedSetVideoIdPredecessor"],
+                "SET_A"
+            );
 
-        let move_top_body: Value = serde_json::from_str(&calls[2].2).unwrap();
-        assert_eq!(move_top_body["actions"][0]["action"], "ACTION_MOVE_VIDEO_AFTER");
-        assert!(move_top_body["actions"][0].get("movedSetVideoIdPredecessor").is_none());
-        drop(calls);
+            let move_top_body: Value = serde_json::from_str(&calls[2].2).unwrap();
+            assert_eq!(move_top_body["actions"][0]["action"], "ACTION_MOVE_VIDEO_AFTER");
+            assert!(move_top_body["actions"][0].get("movedSetVideoIdPredecessor").is_none());
+        }
 
         let (err_url, _, _) = spawn_mock_server(
             0,

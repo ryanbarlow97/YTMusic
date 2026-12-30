@@ -146,10 +146,10 @@ impl IntegrationManager {
         // 5. Companion HTTP/WS Remote Server
         let want_companion = config.integrations.companion_server;
         let port_changed = self.companion_port != config.integrations.companion_port;
-        if !want_companion || port_changed {
-            if let Some(handle) = self.companion.take() {
-                handle.stop();
-            }
+        if (!want_companion || port_changed)
+            && let Some(handle) = self.companion.take()
+        {
+            handle.stop();
         }
         self.companion_port = config.integrations.companion_port;
         if want_companion {

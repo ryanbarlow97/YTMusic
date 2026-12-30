@@ -550,8 +550,8 @@ mod tests {
             assert_eq!(height, TRAY_ICON_SIZE);
             assert_eq!(rgba.len(), (TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4) as usize);
 
-            let opaque_pixels = rgba.chunks_exact(4).filter(|px| px[3] > 0).count();
-            let transparent_pixels = rgba.chunks_exact(4).filter(|px| px[3] == 0).count();
+            let opaque_pixels = rgba.as_chunks::<4>().0.iter().filter(|px| px[3] > 0).count();
+            let transparent_pixels = rgba.as_chunks::<4>().0.iter().filter(|px| px[3] == 0).count();
             assert!(
                 opaque_pixels > 200,
                 "style {style:?} should have substantial visible pixels, got {opaque_pixels}"
