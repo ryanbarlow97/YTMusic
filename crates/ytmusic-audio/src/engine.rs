@@ -1,0 +1,1691 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
+use symphonia_core::errors::Error as SymphoniaError;
+use symphonia_core::formats::{SeekMode, SeekTo};
+use symphonia_core::units::{Time, Timestamp};
+use tokio::sync::broadcast;
+use ytmusic_core::PlaybackState;
+
+use crate::dsp::{AudioDsp, StereoHermiteResampler};
+use crate::source::{AudioError, OpenedTrack, open_audio_source};
+use crate::types::{AudioCommand, AudioEvent, AudioSource, LoopBounds};
+use crate::video::{PlaybackClock, VideoDecoder};
+
+/// Power-of-two ring buffer sample capacity (65536 samples = 32768 stereo frames ~= 682 ms @ 48 kHz).
+const RING_CAPACITY: usize = 65_536;
+const RING_MASK: usize = RING_CAPACITY - 1;
+
+/// Producer fill target (~85 ms @ 48 kHz) balancing low EQ/seek latency with glitch resistance.
+const TARGET_BUFFER_SAMPLES: usize = 8_192;
+
+/// Progress event cadence while playing (~15 Hz).
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(66);
+
+/// Spectrum FFT emission cadence while playing & active (~30 Hz).
+const SPECTRUM_INTERVAL: Duration = Duration::from_millis(33);
+
+/// Broadcast channel capacity for engine events.
+const EVENT_CHANNEL_CAPACITY: usize = 256;
+
+/// Lock-free, wait-free SPSC stereo `f32` ring buffer with zero allocations in the audio callback.
+struct AudioRingBuffer {
+    buf: Box<[AtomicU32]>,
+    read_pos: AtomicUsize,
+    write_pos: AtomicUsize,
+    playing: AtomicBool,
+}
+
+impl AudioRingBuffer {
+    fn new() -> Self {
+        let mut storage = Vec::with_capacity(RING_CAPACITY);
+        for _ in 0..RING_CAPACITY {
+            storage.push(AtomicU32::new(0.0_f32.to_bits()));
+        }
+        Self {
+            buf: storage.into_boxed_slice(),
+            read_pos: AtomicUsize::new(0),
+            write_pos: AtomicUsize::new(0),
+            playing: AtomicBool::new(false),
+        }
+    }
+
+    #[inline]
+    fn set_playing(&self, playing: bool) {
+        self.playing.store(playing, Ordering::Release);
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        let r = self.read_pos.load(Ordering::Acquire);
+        let w = self.write_pos.load(Ordering::Acquire);
+        w.wrapping_sub(r)
+    }
+
+    #[inline]
+    fn available_write(&self) -> usize {
+        (RING_CAPACITY - 2).saturating_sub(self.len())
+    }
+
+    /// Producer-only: pushes interleaved stereo `f32` samples (always even count) into the ring.
+    fn push_slice(&self, samples: &[f32]) -> usize {
+        let max_even = (self.available_write() / 2) * 2;
+        let to_write = ((samples.len() / 2) * 2).min(max_even);
+        if to_write == 0 {
+            return 0;
+        }
+        let w = self.write_pos.load(Ordering::Acquire);
+        for (i, &s) in samples[..to_write].iter().enumerate() {
+            self.buf[(w.wrapping_add(i)) & RING_MASK].store(s.to_bits(), Ordering::Relaxed);
+        }
+        self.write_pos
+            .store(w.wrapping_add(to_write), Ordering::Release);
+        to_write
+    }
+
+    /// Producer-only: atomically discards all buffered samples (used on seek/stop/load).
+    fn flush(&self) {
+        let w = self.write_pos.load(Ordering::Acquire);
+        self.read_pos.store(w, Ordering::Release);
+    }
+
+    /// Consumer-only (real-time `cpal` callback): reads stereo frames into any `cpal` sample format
+    /// and channel count with zero allocations and zero locks.
+    fn pop_into_output<T>(&self, output: &mut [T], device_channels: usize)
+    where
+        T: Sample + FromSample<f32>,
+    {
+        if !self.playing.load(Ordering::Acquire) {
+            output.fill(T::EQUILIBRIUM);
+            return;
+        }
+
+        let ch = device_channels.max(1);
+        let total_frames = output.len() / ch;
+        let r = self.read_pos.load(Ordering::Acquire);
+        let w = self.write_pos.load(Ordering::Acquire);
+        let avail_frames = w.wrapping_sub(r) / 2;
+        let frames_to_read = total_frames.min(avail_frames);
+
+        for frame_idx in 0..frames_to_read {
+            let base = r.wrapping_add(frame_idx * 2);
+            let l = f32::from_bits(self.buf[base & RING_MASK].load(Ordering::Relaxed));
+            let rv = f32::from_bits(self.buf[base.wrapping_add(1) & RING_MASK].load(Ordering::Relaxed));
+            let out_base = frame_idx * ch;
+            if ch == 2 {
+                output[out_base] = T::from_sample(l);
+                output[out_base + 1] = T::from_sample(rv);
+            } else if ch == 1 {
+                output[out_base] = T::from_sample(0.5 * (l + rv));
+            } else {
+                output[out_base] = T::from_sample(l);
+                output[out_base + 1] = T::from_sample(rv);
+                for extra in 2..ch {
+                    output[out_base + extra] = T::EQUILIBRIUM;
+                }
+            }
+        }
+
+        for sample in &mut output[frames_to_read * ch..] {
+            *sample = T::EQUILIBRIUM;
+        }
+
+        // Advance read_pos only if producer did not concurrently flush it.
+        if frames_to_read > 0
+            && self
+                .read_pos
+                .compare_exchange(
+                    r,
+                    r.wrapping_add(frames_to_read * 2),
+                    Ordering::AcqRel,
+                    Ordering::Relaxed,
+                )
+                .is_err()
+        {
+            // A concurrent seek/load flushed the buffer mid-callback; emit silence to avoid glitch.
+            output.fill(T::EQUILIBRIUM);
+        }
+    }
+
+    /// Consumer-only (headless software clock fallback): drains `frames` stereo frames.
+    fn drain_frames(&self, frames: usize) -> usize {
+        if frames == 0 || !self.playing.load(Ordering::Acquire) {
+            return 0;
+        }
+        let r = self.read_pos.load(Ordering::Acquire);
+        let w = self.write_pos.load(Ordering::Acquire);
+        let avail_frames = w.wrapping_sub(r) / 2;
+        let to_drain = frames.min(avail_frames);
+        if to_drain > 0
+            && self
+                .read_pos
+                .compare_exchange(
+                    r,
+                    r.wrapping_add(to_drain * 2),
+                    Ordering::AcqRel,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+        {
+            to_drain
+        } else {
+            0
+        }
+    }
+}
+
+enum OutputBackend {
+    Uninitialized,
+    Hardware {
+        _stream: cpal::Stream,
+        sample_rate: u32,
+    },
+    SoftwareClock {
+        sample_rate: u32,
+        last_tick: Instant,
+        frac_frames: f64,
+    },
+}
+
+impl OutputBackend {
+    fn sample_rate(&self) -> u32 {
+        match self {
+            Self::Uninitialized => 48_000,
+            Self::Hardware { sample_rate, .. } | Self::SoftwareClock { sample_rate, .. } => {
+                *sample_rate
+            }
+        }
+    }
+
+    fn is_initialized(&self) -> bool {
+        !matches!(self, Self::Uninitialized)
+    }
+
+    fn is_software(&self) -> bool {
+        matches!(self, Self::SoftwareClock { .. })
+    }
+}
+
+fn build_cpal_stream<T>(
+    device: &cpal::Device,
+    config: StreamConfig,
+    ring: Arc<AudioRingBuffer>,
+    device_error: Arc<AtomicBool>,
+) -> Result<cpal::Stream, cpal::Error>
+where
+    T: SizedSample + FromSample<f32>,
+{
+    let channels = config.channels as usize;
+    let stream = device.build_output_stream(
+        config,
+        move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+            ring.pop_into_output(data, channels);
+        },
+        move |err| {
+            tracing::warn!("cpal output stream error: {err}");
+            device_error.store(true, Ordering::Release);
+        },
+        None,
+    )?;
+    stream.play()?;
+    Ok(stream)
+}
+
+fn try_open_hardware_output(
+    ring: Arc<AudioRingBuffer>,
+    device_error: Arc<AtomicBool>,
+) -> Option<(cpal::Stream, u32)> {
+    let host = cpal::default_host();
+    let device = host.default_output_device()?;
+    let supported = device.default_output_config().ok()?;
+    let sample_format = supported.sample_format();
+    let sample_rate = supported.sample_rate();
+    let config: StreamConfig = supported.config();
+
+    let result = match sample_format {
+        SampleFormat::F32 => build_cpal_stream::<f32>(&device, config, ring, device_error),
+        SampleFormat::I16 => build_cpal_stream::<i16>(&device, config, ring, device_error),
+        SampleFormat::U16 => build_cpal_stream::<u16>(&device, config, ring, device_error),
+        SampleFormat::I32 => build_cpal_stream::<i32>(&device, config, ring, device_error),
+        SampleFormat::F64 => build_cpal_stream::<f64>(&device, config, ring, device_error),
+        other => {
+            tracing::debug!("unsupported default cpal sample format {other}; using software clock");
+            return None;
+        }
+    };
+
+    match result {
+        Ok(stream) => Some((stream, sample_rate)),
+        Err(err) => {
+            tracing::warn!("failed to open cpal output stream ({err}); falling back to software clock");
+            None
+        }
+    }
+}
+
+enum EngineMsg {
+    Command(AudioCommand),
+    TrackOpened {
+        generation: u64,
+        video_id: String,
+        video_url: Option<String>,
+        video_headers: Vec<(String, String)>,
+        autoplay: bool,
+        start_secs: f64,
+        result: Result<OpenedTrack, AudioError>,
+    },
+    PreloadReady {
+        seq: u64,
+        source: AudioSource,
+        result: Result<OpenedTrack, AudioError>,
+    },
+    Shutdown,
+}
+
+struct ActiveTrack {
+    generation: u64,
+    video_id: String,
+    opened: OpenedTrack,
+    video_url: Option<String>,
+    video_headers: Vec<(String, String)>,
+    decoded_pos_secs: f64,
+    seek_discard_frames: usize,
+    eof: bool,
+    pending_out: Vec<f32>,
+    pending_offset: usize,
+    decode_errors: u32,
+    loop_wrap_tail_frames: usize,
+    loop_wrap_b_secs: f64,
+}
+
+impl ActiveTrack {
+    fn pending_samples(&self) -> usize {
+        self.pending_out.len().saturating_sub(self.pending_offset)
+    }
+}
+
+fn sources_match(a: &AudioSource, b: &AudioSource) -> bool {
+    match (a, b) {
+        (
+            AudioSource::LocalFile {
+                path: p1,
+                video_id: v1,
+            },
+            AudioSource::LocalFile {
+                path: p2,
+                video_id: v2,
+            },
+        ) => p1 == p2 && v1 == v2,
+        (
+            AudioSource::RemoteUrl {
+                url: u1,
+                video_id: v1,
+                ..
+            },
+            AudioSource::RemoteUrl {
+                url: u2,
+                video_id: v2,
+                ..
+            },
+        ) => u1 == u2 && v1 == v2,
+        _ => false,
+    }
+}
+
+/// Mixes arbitrary interleaved channel layout (`1`, `2`, or `>= 3` channels) into interleaved stereo.
+fn downmix_to_stereo(src: &[f32], channels: usize, dst: &mut Vec<f32>) {
+    dst.clear();
+    if channels == 0 || src.is_empty() {
+        return;
+    }
+    let frames = src.len() / channels;
+    dst.reserve(frames * 2);
+
+    match channels {
+        2 => dst.extend_from_slice(&src[..frames * 2]),
+        1 => {
+            for &m in &src[..frames] {
+                dst.push(m);
+                dst.push(m);
+            }
+        }
+        3 => {
+            // FL, FR, FC
+            for &[fl, fr, fc] in src.as_chunks::<3>().0 {
+                let c = fc * 0.707_106_77;
+                dst.push(fl + c);
+                dst.push(fr + c);
+            }
+        }
+        n => {
+            // Standard multi-channel (e.g. 5.1: FL, FR, FC, LFE, RL, RR)
+            for frame in src.chunks_exact(n) {
+                let mut l = frame[0];
+                let mut r = frame[1];
+                if n >= 3 {
+                    let c = frame[2] * 0.707_106_77;
+                    l += c;
+                    r += c;
+                }
+                if n >= 6 {
+                    l += frame[4] * 0.5;
+                    r += frame[5] * 0.5;
+                }
+                dst.push(l);
+                dst.push(r);
+            }
+        }
+    }
+}
+
+/// Unified pure-Rust Audio, DSP, FFT, and optional Video Engine.
+pub struct AudioEngine {
+    cmd_tx: Sender<EngineMsg>,
+    event_tx: broadcast::Sender<AudioEvent>,
+    latest_load_gen: Arc<AtomicU64>,
+    clock: Arc<PlaybackClock>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl AudioEngine {
+    /// Starts the background audio worker thread and returns a handle to send commands and
+    /// subscribe to events. The audio output device is opened lazily on first `Load`/`Play`.
+    pub fn new() -> Self {
+        Self::new_with_mode(false)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_headless() -> Self {
+        Self::new_with_mode(true)
+    }
+
+    fn new_with_mode(force_software_clock: bool) -> Self {
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (event_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        let latest_load_gen = Arc::new(AtomicU64::new(0));
+        let clock = Arc::new(PlaybackClock::new());
+
+        let worker_tx = cmd_tx.clone();
+        let worker_events = event_tx.clone();
+        let worker_gen = Arc::clone(&latest_load_gen);
+        let worker_clock = Arc::clone(&clock);
+
+        let worker = thread::Builder::new()
+            .name("ytmusic-audio-engine".into())
+            .spawn(move || {
+                let mut inner = EngineWorker::new(
+                    worker_tx,
+                    cmd_rx,
+                    worker_events,
+                    worker_gen,
+                    worker_clock,
+                    force_software_clock,
+                );
+                inner.run();
+            })
+            .expect("failed to spawn ytmusic-audio engine thread");
+
+        Self {
+            cmd_tx,
+            event_tx,
+            latest_load_gen,
+            clock,
+            worker: Some(worker),
+        }
+    }
+
+    /// Sends a control command to the audio engine.
+    pub fn send(&self, cmd: AudioCommand) {
+        if let AudioCommand::Load { generation, .. } = &cmd {
+            self.latest_load_gen.store(*generation, Ordering::Release);
+        }
+        let _ = self.cmd_tx.send(EngineMsg::Command(cmd));
+    }
+
+    /// Subscribes to live `AudioEvent` notifications (`StateChanged`, `Progress`, `TrackEnded`,
+    /// `Spectrum`, `VideoFrame`, `Error`).
+    pub fn subscribe(&self) -> broadcast::Receiver<AudioEvent> {
+        self.event_tx.subscribe()
+    }
+
+    /// Returns the latest playback position in seconds from the shared atomic clock.
+    pub fn position_secs(&self) -> f64 {
+        self.clock.position()
+    }
+}
+
+impl Default for AudioEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for AudioEngine {
+    fn drop(&mut self) {
+        let _ = self.cmd_tx.send(EngineMsg::Shutdown);
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+struct EngineWorker {
+    self_tx: Sender<EngineMsg>,
+    rx: Receiver<EngineMsg>,
+    events: broadcast::Sender<AudioEvent>,
+    latest_load_gen: Arc<AtomicU64>,
+    clock: Arc<PlaybackClock>,
+    force_software_clock: bool,
+
+    ring: Arc<AudioRingBuffer>,
+    device_error: Arc<AtomicBool>,
+    output: OutputBackend,
+    dsp: AudioDsp,
+    src_resampler: StereoHermiteResampler,
+
+    state: PlaybackState,
+    current_generation: u64,
+    pending_load_autoplay: Option<bool>,
+    track: Option<ActiveTrack>,
+    preloaded: Option<(AudioSource, OpenedTrack)>,
+    preload_seq: u64,
+
+    loop_bounds: Option<LoopBounds>,
+    spectrum_active: bool,
+    video_active: bool,
+    video_decoder: Option<VideoDecoder>,
+
+    last_progress_emit: Instant,
+    last_spectrum_emit: Instant,
+
+    raw_f32_scratch: Vec<f32>,
+    stereo_scratch: Vec<f32>,
+    resampled_scratch: Vec<f32>,
+}
+
+impl EngineWorker {
+    fn new(
+        self_tx: Sender<EngineMsg>,
+        rx: Receiver<EngineMsg>,
+        events: broadcast::Sender<AudioEvent>,
+        latest_load_gen: Arc<AtomicU64>,
+        clock: Arc<PlaybackClock>,
+        force_software_clock: bool,
+    ) -> Self {
+        let now = Instant::now();
+        Self {
+            self_tx,
+            rx,
+            events,
+            latest_load_gen,
+            clock,
+            force_software_clock,
+            ring: Arc::new(AudioRingBuffer::new()),
+            device_error: Arc::new(AtomicBool::new(false)),
+            output: OutputBackend::Uninitialized,
+            dsp: AudioDsp::new(48_000),
+            src_resampler: StereoHermiteResampler::new(),
+            state: PlaybackState::Stopped,
+            current_generation: 0,
+            pending_load_autoplay: None,
+            track: None,
+            preloaded: None,
+            preload_seq: 0,
+            loop_bounds: None,
+            spectrum_active: false,
+            video_active: false,
+            video_decoder: None,
+            last_progress_emit: now,
+            last_spectrum_emit: now,
+            raw_f32_scratch: Vec::with_capacity(8192),
+            stereo_scratch: Vec::with_capacity(8192),
+            resampled_scratch: Vec::with_capacity(8192),
+        }
+    }
+
+    fn run(&mut self) {
+        loop {
+            let timeout = if self.state == PlaybackState::Playing {
+                Duration::from_millis(4)
+            } else {
+                Duration::from_millis(30)
+            };
+
+            match self.rx.recv_timeout(timeout) {
+                Ok(msg) => {
+                    if !self.handle_message(msg) {
+                        break;
+                    }
+                    // Drain any burst of queued commands immediately before decoding.
+                    while let Ok(more) = self.rx.try_recv() {
+                        if !self.handle_message(more) {
+                            self.cleanup();
+                            return;
+                        }
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+
+            if self.state == PlaybackState::Playing {
+                self.tick_playing();
+            }
+        }
+
+        self.cleanup();
+    }
+
+    fn cleanup(&mut self) {
+        self.ring.set_playing(false);
+        self.ring.flush();
+        self.clock.set_playing(false);
+        self.video_decoder = None;
+        self.track = None;
+        self.preloaded = None;
+        self.output = OutputBackend::Uninitialized;
+    }
+
+    fn emit(&self, event: AudioEvent) {
+        let _ = self.events.send(event);
+    }
+
+    fn set_state(&mut self, generation: u64, new_state: PlaybackState) {
+        let playing = new_state == PlaybackState::Playing;
+        self.ring.set_playing(playing);
+        self.clock.set_playing(playing);
+
+        if playing && let OutputBackend::SoftwareClock { last_tick, .. } = &mut self.output {
+            *last_tick = Instant::now();
+        }
+
+        if self.state != new_state || self.current_generation != generation {
+            self.state = new_state;
+            self.current_generation = generation;
+            self.emit(AudioEvent::StateChanged {
+                generation,
+                state: new_state,
+            });
+        }
+    }
+
+    fn ensure_output_opened(&mut self) {
+        if self.device_error.swap(false, Ordering::AcqRel) {
+            self.output = OutputBackend::Uninitialized;
+        }
+        if self.output.is_initialized() {
+            return;
+        }
+
+        if !self.force_software_clock
+            && let Some((stream, sample_rate)) =
+                try_open_hardware_output(Arc::clone(&self.ring), Arc::clone(&self.device_error))
+        {
+            self.output = OutputBackend::Hardware {
+                _stream: stream,
+                sample_rate,
+            };
+            self.dsp.set_sample_rate(sample_rate);
+            return;
+        }
+
+        let sr = 48_000;
+        self.output = OutputBackend::SoftwareClock {
+            sample_rate: sr,
+            last_tick: Instant::now(),
+            frac_frames: 0.0,
+        };
+        self.dsp.set_sample_rate(sr);
+    }
+
+    fn handle_message(&mut self, msg: EngineMsg) -> bool {
+        match msg {
+            EngineMsg::Shutdown => return false,
+            EngineMsg::Command(cmd) => self.handle_command(cmd),
+            EngineMsg::TrackOpened {
+                generation,
+                video_id,
+                video_url,
+                video_headers,
+                autoplay,
+                start_secs,
+                result,
+            } => {
+                // Ignore stale openings superseded by a newer Load or Stop.
+                if generation != self.latest_load_gen.load(Ordering::Acquire)
+                    || generation != self.current_generation
+                    || self.state != PlaybackState::Loading
+                {
+                    return true;
+                }
+                let final_autoplay = self.pending_load_autoplay.take().unwrap_or(autoplay);
+                self.finish_load(
+                    generation,
+                    video_id,
+                    video_url,
+                    video_headers,
+                    final_autoplay,
+                    start_secs,
+                    result,
+                );
+            }
+            EngineMsg::PreloadReady {
+                seq,
+                source,
+                result,
+            } => {
+                if seq == self.preload_seq
+                    && let Ok(opened) = result
+                {
+                    self.preloaded = Some((source, opened));
+                }
+            }
+        }
+        true
+    }
+
+    fn handle_command(&mut self, cmd: AudioCommand) {
+        match cmd {
+            AudioCommand::Load {
+                generation,
+                source,
+                video_url,
+                video_headers,
+                autoplay,
+                start_secs,
+            } => {
+                // Skip immediately if a newer Load was already issued on AudioEngine::send.
+                if generation != self.latest_load_gen.load(Ordering::Acquire) {
+                    return;
+                }
+
+                // Immediately cancel any previous track & video decoder.
+                self.ring.set_playing(false);
+                self.ring.flush();
+                self.clock.set_playing(false);
+                self.video_decoder = None;
+                self.track = None;
+                self.dsp.reset();
+                self.src_resampler.reset();
+                self.pending_load_autoplay = Some(autoplay);
+                self.set_state(generation, PlaybackState::Loading);
+
+                let video_id = source.video_id().to_string();
+
+                // Fast path: reuse pre-probed next track for near-gapless transitions.
+                if let Some((pre_src, pre_opened)) = self.preloaded.take()
+                    && sources_match(&pre_src, &source)
+                {
+                    let final_autoplay = self.pending_load_autoplay.take().unwrap_or(autoplay);
+                    self.finish_load(
+                        generation,
+                        video_id,
+                        video_url,
+                        video_headers,
+                        final_autoplay,
+                        start_secs,
+                        Ok(pre_opened),
+                    );
+                    return;
+                }
+
+                // Open on a background loader thread so commands stay instant while probing HTTP/disk.
+                let tx = self.self_tx.clone();
+                let latest = Arc::clone(&self.latest_load_gen);
+                let _ = thread::Builder::new()
+                    .name("ytmusic-audio-loader".into())
+                    .spawn(move || {
+                        if latest.load(Ordering::Acquire) != generation {
+                            return;
+                        }
+                        let result = open_audio_source(&source);
+                        if latest.load(Ordering::Acquire) != generation {
+                            return;
+                        }
+                        let _ = tx.send(EngineMsg::TrackOpened {
+                            generation,
+                            video_id,
+                            video_url,
+                            video_headers,
+                            autoplay,
+                            start_secs,
+                            result,
+                        });
+                    });
+            }
+
+            AudioCommand::PreloadNext(next) => {
+                self.preload_seq = self.preload_seq.wrapping_add(1);
+                let Some(source) = next else {
+                    self.preloaded = None;
+                    return;
+                };
+                if let Some((ref existing, _)) = self.preloaded
+                    && sources_match(existing, &source)
+                {
+                    return;
+                }
+                let seq = self.preload_seq;
+                let tx = self.self_tx.clone();
+                let _ = thread::Builder::new()
+                    .name("ytmusic-audio-preload".into())
+                    .spawn(move || {
+                        let result = open_audio_source(&source);
+                        let _ = tx.send(EngineMsg::PreloadReady {
+                            seq,
+                            source,
+                            result,
+                        });
+                    });
+            }
+
+            AudioCommand::Play => {
+                self.ensure_output_opened();
+                if self.state == PlaybackState::Loading {
+                    self.pending_load_autoplay = Some(true);
+                    return;
+                }
+                if let Some(track) = self.track.as_mut() {
+                    let generation = track.generation;
+                    if track.eof && self.ring.len() == 0 && track.pending_samples() == 0 {
+                        // Rewind if playing after reaching EOF.
+                        self.seek_active_track(0.0, true);
+                    }
+                    self.set_state(generation, PlaybackState::Playing);
+                    self.last_progress_emit = Instant::now();
+                    self.last_spectrum_emit = Instant::now();
+                }
+            }
+
+            AudioCommand::Pause => {
+                if self.state == PlaybackState::Loading {
+                    self.pending_load_autoplay = Some(false);
+                    return;
+                }
+                if matches!(self.state, PlaybackState::Playing | PlaybackState::Buffering) {
+                    let generation = self.current_generation;
+                    self.set_state(generation, PlaybackState::Paused);
+                }
+            }
+
+            AudioCommand::Stop => {
+                let generation = self.current_generation;
+                self.pending_load_autoplay = None;
+                self.ring.set_playing(false);
+                self.ring.flush();
+                self.clock.set_playing(false);
+                self.clock.set_position(0.0);
+                self.video_decoder = None;
+                self.track = None;
+                self.dsp.reset();
+                self.src_resampler.reset();
+                self.set_state(generation, PlaybackState::Stopped);
+            }
+
+            AudioCommand::Seek(secs) => {
+                if self.track.is_some() {
+                    self.seek_active_track(secs, true);
+                }
+            }
+
+            AudioCommand::SetVolume(vol) => {
+                self.dsp.set_volume(vol);
+            }
+
+            AudioCommand::SetMuted(muted) => {
+                self.dsp.set_muted(muted);
+            }
+
+            AudioCommand::ApplySound(settings) => {
+                self.clock.set_speed(settings.speed);
+                self.dsp.set_sound(settings);
+            }
+
+            AudioCommand::SetLoop(bounds) => {
+                self.loop_bounds = bounds.filter(|b| b.b_secs > b.a_secs + 0.05);
+                if self.loop_bounds.is_none()
+                    && let Some(track) = self.track.as_mut()
+                {
+                    track.loop_wrap_tail_frames = 0;
+                }
+            }
+
+            AudioCommand::SetSpectrumActive(active) => {
+                self.spectrum_active = active;
+                self.dsp.set_spectrum_enabled(active);
+                self.last_spectrum_emit = Instant::now();
+            }
+
+            AudioCommand::SetVideoActive(active) => {
+                if self.video_active == active {
+                    return;
+                }
+                self.video_active = active;
+                if !active {
+                    self.video_decoder = None;
+                } else {
+                    self.restart_video_if_active();
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_load(
+        &mut self,
+        generation: u64,
+        video_id: String,
+        video_url: Option<String>,
+        video_headers: Vec<(String, String)>,
+        autoplay: bool,
+        start_secs: f64,
+        result: Result<OpenedTrack, AudioError>,
+    ) {
+        let opened = match result {
+            Ok(opened) => opened,
+            Err(err) => {
+                self.emit(AudioEvent::Error {
+                    generation,
+                    message: err.to_string(),
+                });
+                self.set_state(generation, PlaybackState::Stopped);
+                return;
+            }
+        };
+
+        self.ensure_output_opened();
+        self.dsp.set_sample_rate(self.output.sample_rate());
+        self.dsp.reset();
+        self.src_resampler.reset();
+        self.ring.flush();
+
+        let duration_secs = opened.duration_secs;
+        self.track = Some(ActiveTrack {
+            generation,
+            video_id,
+            opened,
+            video_url,
+            video_headers,
+            decoded_pos_secs: 0.0,
+            seek_discard_frames: 0,
+            eof: false,
+            pending_out: Vec::with_capacity(4096),
+            pending_offset: 0,
+            decode_errors: 0,
+            loop_wrap_tail_frames: 0,
+            loop_wrap_b_secs: 0.0,
+        });
+
+        let initial_pos = if start_secs > 0.01 {
+            self.seek_active_track_inner(start_secs, true)
+        } else {
+            0.0
+        };
+
+        self.clock.set_position(initial_pos);
+
+        let target_state = if autoplay {
+            PlaybackState::Playing
+        } else {
+            PlaybackState::Paused
+        };
+        self.set_state(generation, target_state);
+
+        // Emit Progress once immediately on Load.
+        self.emit(AudioEvent::Progress {
+            generation,
+            position_secs: initial_pos,
+            duration_secs,
+        });
+        self.last_progress_emit = Instant::now();
+        self.last_spectrum_emit = Instant::now();
+
+        self.restart_video_if_active();
+    }
+
+    fn restart_video_if_active(&mut self) {
+        self.video_decoder = None;
+        if !self.video_active {
+            return;
+        }
+        let Some(track) = self.track.as_ref() else {
+            return;
+        };
+        let Some(ref url) = track.video_url else {
+            return;
+        };
+        let pos = self.current_playback_position(track);
+        self.video_decoder = Some(VideoDecoder::spawn(
+            url.clone(),
+            track.video_headers.clone(),
+            pos,
+            Arc::clone(&self.clock),
+            self.events.clone(),
+        ));
+    }
+
+    fn seek_active_track(&mut self, secs: f64, flush_pipeline: bool) {
+        let pos = self.seek_active_track_inner(secs, flush_pipeline);
+        let Some(track) = self.track.as_ref() else {
+            return;
+        };
+        let generation = track.generation;
+        let duration_secs = track.opened.duration_secs;
+        self.clock.set_position(pos);
+        self.emit(AudioEvent::Progress {
+            generation,
+            position_secs: pos,
+            duration_secs,
+        });
+        self.last_progress_emit = Instant::now();
+        self.restart_video_if_active();
+    }
+
+    fn seek_active_track_inner(&mut self, secs: f64, flush_pipeline: bool) -> f64 {
+        let Some(track) = self.track.as_mut() else {
+            return 0.0;
+        };
+
+        let mut target = secs.max(0.0);
+        if track.opened.duration_secs > 0.0 {
+            target = target.min(track.opened.duration_secs);
+        }
+
+        let Some(time) = Time::try_from_secs_f64(target) else {
+            return track.decoded_pos_secs;
+        };
+
+        match track.opened.format.seek(
+            SeekMode::Accurate,
+            SeekTo::Time {
+                time,
+                track_id: Some(track.opened.track_id),
+            },
+        ) {
+            Ok(seeked) => {
+                track.opened.decoder.reset();
+                track.eof = false;
+                track.decode_errors = 0;
+
+                let rel_ts = Timestamp::new(
+                    seeked
+                        .actual_ts
+                        .get()
+                        .saturating_sub(track.opened.start_ts.get()),
+                );
+                let actual_secs = track
+                    .opened
+                    .time_base
+                    .and_then(|tb| tb.calc_time(rel_ts))
+                    .map(|t| t.as_secs_f64())
+                    .unwrap_or(target);
+
+                if actual_secs < target {
+                    let delta = (target - actual_secs).min(5.0);
+                    track.seek_discard_frames =
+                        (delta * track.opened.sample_rate.max(1) as f64).round() as usize;
+                } else {
+                    track.seek_discard_frames = 0;
+                }
+
+                track.decoded_pos_secs = target;
+
+                if flush_pipeline {
+                    self.ring.flush();
+                    self.dsp.reset();
+                    self.src_resampler.reset();
+                    track.pending_out.clear();
+                    track.pending_offset = 0;
+                    track.loop_wrap_tail_frames = 0;
+                }
+
+                target
+            }
+            Err(err) => {
+                tracing::debug!("container seek to {target:.2}s failed: {err}");
+                track.decoded_pos_secs
+            }
+        }
+    }
+
+    fn current_playback_position(&self, track: &ActiveTrack) -> f64 {
+        let out_rate = self.output.sample_rate().max(1) as f64;
+        let speed = self.dsp.sound().speed.clamp(0.25, 4.0) as f64;
+        let queued_frames = (self.ring.len() + track.pending_samples()) / 2;
+
+        if track.loop_wrap_tail_frames > 0 && queued_frames > 0 {
+            let tail_secs = (track.loop_wrap_tail_frames as f64 / out_rate) * speed;
+            return (track.loop_wrap_b_secs - tail_secs).max(0.0);
+        }
+
+        let latency_secs = (queued_frames as f64 / out_rate) * speed;
+        let pos = (track.decoded_pos_secs - latency_secs).max(0.0);
+        if track.opened.duration_secs > 0.0 {
+            pos.min(track.opened.duration_secs)
+        } else {
+            pos
+        }
+    }
+
+    fn tick_playing(&mut self) {
+        // Recover lazily if the hardware audio device reported an error/disconnect.
+        if self.device_error.load(Ordering::Acquire) {
+            self.ensure_output_opened();
+            self.ring.set_playing(true);
+        }
+
+        // Advance headless software clock if running without a hardware output device.
+        let mut drained_frames_now = 0usize;
+        if let OutputBackend::SoftwareClock {
+            sample_rate,
+            last_tick,
+            frac_frames,
+        } = &mut self.output
+        {
+            let now = Instant::now();
+            let elapsed = now.duration_since(*last_tick).as_secs_f64();
+            *last_tick = now;
+            *frac_frames += elapsed * (*sample_rate as f64);
+            let whole = frac_frames.floor() as usize;
+            if whole > 0 {
+                *frac_frames -= whole as f64;
+                drained_frames_now = self.ring.drain_frames(whole);
+            }
+        }
+
+        let prev_ring_frames = self.ring.len() / 2;
+
+        // Decode & process audio until the ring buffer reaches TARGET_BUFFER_SAMPLES or EOF.
+        let mut decode_budget = 8usize;
+        while self.ring.len() < TARGET_BUFFER_SAMPLES && decode_budget > 0 {
+            decode_budget -= 1;
+
+            // 1. Push any already-processed overflow samples first.
+            let pushed_pending = {
+                let Some(track) = self.track.as_mut() else {
+                    return;
+                };
+                if track.pending_offset < track.pending_out.len() {
+                    let slice = &track.pending_out[track.pending_offset..];
+                    let written = self.ring.push_slice(slice);
+                    track.pending_offset += written;
+                    if track.pending_offset >= track.pending_out.len() {
+                        track.pending_out.clear();
+                        track.pending_offset = 0;
+                    }
+                    written > 0
+                } else {
+                    false
+                }
+            };
+
+            if pushed_pending {
+                if self.ring.len() >= TARGET_BUFFER_SAMPLES {
+                    break;
+                }
+                continue;
+            }
+
+            // 2. Decode the next packet from Symphonia.
+            let eof = self.track.as_ref().map(|t| t.eof).unwrap_or(true);
+            if eof {
+                break;
+            }
+
+            if !self.decode_one_packet() {
+                break;
+            }
+        }
+
+        // Update seamless loop tail counter as frames drain from the ring.
+        if let Some(track) = self.track.as_mut()
+            && track.loop_wrap_tail_frames > 0
+        {
+            let consumed = if self.output.is_software() {
+                drained_frames_now
+            } else {
+                prev_ring_frames.saturating_sub(self.ring.len() / 2)
+            };
+            track.loop_wrap_tail_frames = track.loop_wrap_tail_frames.saturating_sub(consumed);
+        }
+
+        // Check whether EOF has completely drained through the output ring buffer.
+        let track_finished = self
+            .track
+            .as_ref()
+            .map(|t| t.eof && t.pending_samples() == 0 && self.ring.len() == 0)
+            .unwrap_or(false);
+
+        if track_finished {
+            // If an A-B loop is active and B was at/beyond EOF, loop seamlessly back to A.
+            if let Some(bounds) = self.loop_bounds {
+                self.seek_active_track_inner(bounds.a_secs, false);
+                self.restart_video_if_active();
+                return;
+            }
+
+            let Some(track) = self.track.as_ref() else {
+                return;
+            };
+            let generation = track.generation;
+            let video_id = track.video_id.clone();
+            let final_pos = track.opened.duration_secs.max(track.decoded_pos_secs);
+            let duration_secs = track.opened.duration_secs.max(final_pos);
+
+            self.clock.set_position(final_pos);
+            self.video_decoder = None;
+            self.emit(AudioEvent::Progress {
+                generation,
+                position_secs: final_pos,
+                duration_secs,
+            });
+            self.set_state(generation, PlaybackState::Stopped);
+            self.emit(AudioEvent::TrackEnded {
+                generation,
+                video_id,
+            });
+            return;
+        }
+
+        // Update atomic clock & emit periodic Progress (~15 Hz) and Spectrum (~30 Hz) ONLY while Playing.
+        let now = Instant::now();
+        if let Some(track) = self.track.as_ref() {
+            let pos = self.current_playback_position(track);
+            let duration = track.opened.duration_secs;
+            let generation = track.generation;
+            self.clock.set_position(pos);
+
+            if now.duration_since(self.last_progress_emit) >= PROGRESS_INTERVAL {
+                self.last_progress_emit = now;
+                self.emit(AudioEvent::Progress {
+                    generation,
+                    position_secs: pos,
+                    duration_secs: duration,
+                });
+            }
+        }
+
+        if self.spectrum_active && now.duration_since(self.last_spectrum_emit) >= SPECTRUM_INTERVAL {
+            self.last_spectrum_emit = now;
+            let frame = self.dsp.compute_spectrum();
+            self.emit(AudioEvent::Spectrum(frame));
+        }
+    }
+
+    /// Decodes a single packet for the active track, resamples to device rate, runs `AudioDsp`,
+    /// handles sample-accurate A–B loop truncation, and queues output samples.
+    fn decode_one_packet(&mut self) -> bool {
+        let out_rate = self.output.sample_rate().max(8_000);
+        let loop_bounds = self.loop_bounds;
+
+        let packet = {
+            let Some(track) = self.track.as_mut() else {
+                return false;
+            };
+            loop {
+                match track.opened.format.next_packet() {
+                    Ok(Some(pkt)) => {
+                        if pkt.track_id == track.opened.track_id {
+                            break Some(pkt);
+                        }
+                    }
+                    Ok(None) => {
+                        track.eof = true;
+                        break None;
+                    }
+                    Err(SymphoniaError::ResetRequired) => {
+                        track.opened.decoder.reset();
+                    }
+                    Err(SymphoniaError::IoError(err))
+                        if err.kind() == std::io::ErrorKind::UnexpectedEof =>
+                    {
+                        track.eof = true;
+                        break None;
+                    }
+                    Err(err) => {
+                        let generation = track.generation;
+                        track.eof = true;
+                        self.emit(AudioEvent::Error {
+                            generation,
+                            message: format!("demux error: {err}"),
+                        });
+                        break None;
+                    }
+                }
+            }
+        };
+
+        let Some(packet) = packet else {
+            return false;
+        };
+
+        let (src_rate, src_channels) = {
+            let Some(track) = self.track.as_mut() else {
+                return false;
+            };
+            match track.opened.decoder.decode(&packet) {
+                Ok(decoded) => {
+                    track.decode_errors = 0;
+                    let spec = decoded.spec();
+                    let rate = spec.rate().max(1);
+                    let channels = spec.channels().count().max(1);
+                    track.opened.sample_rate = rate;
+                    track.opened.channels = channels;
+                    self.raw_f32_scratch.clear();
+                    decoded.copy_to_vec_interleaved::<f32>(&mut self.raw_f32_scratch);
+                    (rate, channels)
+                }
+                Err(SymphoniaError::DecodeError(msg)) => {
+                    track.decode_errors += 1;
+                    tracing::debug!("skipping corrupt audio packet ({msg})");
+                    if track.decode_errors > 32 {
+                        let generation = track.generation;
+                        track.eof = true;
+                        self.emit(AudioEvent::Error {
+                            generation,
+                            message: format!("repeated decode error: {msg}"),
+                        });
+                        return false;
+                    }
+                    return true;
+                }
+                Err(SymphoniaError::ResetRequired) => {
+                    track.opened.decoder.reset();
+                    return true;
+                }
+                Err(err) => {
+                    let generation = track.generation;
+                    track.eof = true;
+                    self.emit(AudioEvent::Error {
+                        generation,
+                        message: format!("decode error: {err}"),
+                    });
+                    return false;
+                }
+            }
+        };
+
+        downmix_to_stereo(&self.raw_f32_scratch, src_channels, &mut self.stereo_scratch);
+        let mut total_frames = self.stereo_scratch.len() / 2;
+        if total_frames == 0 {
+            return true;
+        }
+
+        // Discard leading samples after an accurate container seek.
+        let mut start_frame = 0usize;
+        if let Some(track) = self.track.as_mut()
+            && track.seek_discard_frames > 0
+        {
+            let skip = total_frames.min(track.seek_discard_frames);
+            track.seek_discard_frames -= skip;
+            start_frame = skip;
+            if start_frame >= total_frames {
+                return true;
+            }
+        }
+
+        // Sample-accurate A–B loop check: truncate block exactly at `b_secs` and wrap cleanly to `a_secs`.
+        let mut trigger_loop_wrap: Option<LoopBounds> = None;
+        if let (Some(bounds), Some(track)) = (loop_bounds, self.track.as_mut()) {
+            let block_start = track.decoded_pos_secs;
+            let kept_frames = total_frames - start_frame;
+            let block_end = block_start + kept_frames as f64 / src_rate as f64;
+            if block_end >= bounds.b_secs && block_start <= bounds.b_secs + 0.5 {
+                let cut = ((bounds.b_secs - block_start).max(0.0) * src_rate as f64).round() as usize;
+                total_frames = start_frame + cut.min(kept_frames);
+                trigger_loop_wrap = Some(bounds);
+            }
+        }
+
+        let stereo_slice = &self.stereo_scratch[start_frame * 2..total_frames * 2];
+        let kept_frames = stereo_slice.len() / 2;
+
+        if kept_frames > 0 {
+            let dsp_input: &[f32] = if src_rate == out_rate {
+                stereo_slice
+            } else {
+                self.resampled_scratch.clear();
+                let ratio = src_rate as f64 / out_rate as f64;
+                self.src_resampler
+                    .process(stereo_slice, ratio, &mut self.resampled_scratch);
+                &self.resampled_scratch
+            };
+
+            if let Some(track) = self.track.as_mut() {
+                track.decoded_pos_secs += kept_frames as f64 / src_rate as f64;
+                if track.decoded_pos_secs > track.opened.duration_secs {
+                    track.opened.duration_secs = track.decoded_pos_secs;
+                }
+
+                self.dsp.process(dsp_input, &mut track.pending_out);
+                if track.pending_offset < track.pending_out.len() {
+                    let written = self.ring.push_slice(&track.pending_out[track.pending_offset..]);
+                    track.pending_offset += written;
+                    if track.pending_offset >= track.pending_out.len() {
+                        track.pending_out.clear();
+                        track.pending_offset = 0;
+                    }
+                }
+            }
+        }
+
+        if let Some(bounds) = trigger_loop_wrap {
+            let queued_tail_frames = self
+                .track
+                .as_ref()
+                .map(|t| (self.ring.len() + t.pending_samples()) / 2)
+                .unwrap_or(0);
+            self.seek_active_track_inner(bounds.a_secs, false);
+            if let Some(track) = self.track.as_mut() {
+                track.loop_wrap_tail_frames = queued_tail_frames;
+                track.loop_wrap_b_secs = bounds.b_secs;
+            }
+            self.restart_video_if_active();
+        }
+
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::path::PathBuf;
+
+    /// Writes a valid 16-bit stereo PCM WAV file to a temporary path for end-to-end engine tests.
+    fn write_test_wav(name: &str, sample_rate: u32, duration_secs: f32, freq_hz: f32) -> PathBuf {
+        let frames = (sample_rate as f32 * duration_secs) as usize;
+        let data_bytes = (frames * 2 * 2) as u32;
+        let mut buf = Vec::with_capacity(44 + data_bytes as usize);
+
+        buf.extend_from_slice(b"RIFF");
+        buf.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        buf.extend_from_slice(b"WAVE");
+        buf.extend_from_slice(b"fmt ");
+        buf.extend_from_slice(&16u32.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        buf.extend_from_slice(&2u16.to_le_bytes()); // Stereo
+        buf.extend_from_slice(&sample_rate.to_le_bytes());
+        buf.extend_from_slice(&(sample_rate * 4).to_le_bytes()); // Byte rate
+        buf.extend_from_slice(&4u16.to_le_bytes()); // Block align
+        buf.extend_from_slice(&16u16.to_le_bytes()); // Bits per sample
+        buf.extend_from_slice(b"data");
+        buf.extend_from_slice(&data_bytes.to_le_bytes());
+
+        for n in 0..frames {
+            let v = if freq_hz > 0.0 {
+                (0.5 * (2.0 * std::f32::consts::PI * freq_hz * n as f32 / sample_rate as f32).sin()
+                    * i16::MAX as f32) as i16
+            } else {
+                0
+            };
+            buf.extend_from_slice(&v.to_le_bytes());
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+
+        let path = std::env::temp_dir().join(format!(
+            "ytmusic-audio-test-{}-{}.wav",
+            std::process::id(),
+            name
+        ));
+        let mut file = std::fs::File::create(&path).expect("create temp wav");
+        file.write_all(&buf).expect("write temp wav");
+        path
+    }
+
+    #[test]
+    fn ring_buffer_push_pop_and_flush_are_safe_and_exact() {
+        let ring = AudioRingBuffer::new();
+        ring.set_playing(true);
+
+        let input = [0.25_f32, -0.25, 0.5, -0.5, 0.75, -0.75];
+        assert_eq!(ring.push_slice(&input), 6);
+        assert_eq!(ring.len(), 6);
+
+        let mut out = [0.0_f32; 6];
+        ring.pop_into_output(&mut out, 2);
+        assert_eq!(out, input);
+        assert_eq!(ring.len(), 0);
+
+        assert_eq!(ring.push_slice(&input), 6);
+        ring.flush();
+        assert_eq!(ring.len(), 0);
+    }
+
+    #[test]
+    fn engine_loads_plays_pauses_without_pause_spam_and_emits_track_ended() {
+        let wav_path = write_test_wav("playback", 44_100, 0.35, 1_000.0);
+        let engine = AudioEngine::new_headless();
+        let mut rx = engine.subscribe();
+
+        engine.send(AudioCommand::SetSpectrumActive(true));
+        engine.send(AudioCommand::Load {
+            generation: 1,
+            source: AudioSource::LocalFile {
+                path: wav_path.clone(),
+                video_id: "test-wav-1".into(),
+            },
+            video_url: None,
+            video_headers: Vec::new(),
+            autoplay: false,
+            start_secs: 0.0,
+        });
+
+        // Wait until Loaded -> Paused + initial Progress.
+        let mut saw_loading = false;
+        let mut saw_paused = false;
+        let mut initial_progress_count = 0;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && !(saw_paused && initial_progress_count >= 1) {
+            match rx.try_recv() {
+                Ok(AudioEvent::StateChanged {
+                    generation: 1,
+                    state: PlaybackState::Loading,
+                }) => saw_loading = true,
+                Ok(AudioEvent::StateChanged {
+                    generation: 1,
+                    state: PlaybackState::Paused,
+                }) => saw_paused = true,
+                Ok(AudioEvent::Progress { generation: 1, .. }) => initial_progress_count += 1,
+                _ => thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        assert!(saw_loading && saw_paused && initial_progress_count == 1);
+
+        // Verify ZERO progress spam while paused for 200 ms.
+        thread::sleep(Duration::from_millis(200));
+        let mut paused_progress_events = 0;
+        while let Ok(ev) = rx.try_recv() {
+            if matches!(ev, AudioEvent::Progress { .. }) {
+                paused_progress_events += 1;
+            }
+        }
+        assert_eq!(
+            paused_progress_events, 0,
+            "engine must not spam Progress events while paused"
+        );
+
+        // Play to completion and verify Progress, Spectrum, and TrackEnded.
+        engine.send(AudioCommand::Play);
+        let mut saw_playing = false;
+        let mut saw_spectrum = false;
+        let mut saw_ended = false;
+        let play_deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < play_deadline && !saw_ended {
+            match rx.try_recv() {
+                Ok(AudioEvent::StateChanged {
+                    generation: 1,
+                    state: PlaybackState::Playing,
+                }) => saw_playing = true,
+                Ok(AudioEvent::Spectrum(_)) => saw_spectrum = true,
+                Ok(AudioEvent::TrackEnded {
+                    generation: 1,
+                    video_id,
+                }) if video_id == "test-wav-1" => saw_ended = true,
+                _ => thread::sleep(Duration::from_millis(5)),
+            }
+        }
+
+        let _ = std::fs::remove_file(&wav_path);
+
+        assert!(saw_playing, "expected Playing state");
+        assert!(saw_spectrum, "expected Spectrum event while active and playing");
+        assert!(saw_ended, "expected TrackEnded event after track finishes");
+    }
+
+    #[test]
+    fn engine_seek_updates_position_and_cancels_stale_generation() {
+        let wav_path = write_test_wav("seek", 48_000, 1.0, 440.0);
+        let engine = AudioEngine::new_headless();
+        let mut rx = engine.subscribe();
+
+        // Issue generation 1 and immediately supersede with generation 2.
+        engine.send(AudioCommand::Load {
+            generation: 1,
+            source: AudioSource::LocalFile {
+                path: wav_path.clone(),
+                video_id: "stale".into(),
+            },
+            video_url: None,
+            video_headers: Vec::new(),
+            autoplay: false,
+            start_secs: 0.0,
+        });
+        engine.send(AudioCommand::Load {
+            generation: 2,
+            source: AudioSource::LocalFile {
+                path: wav_path.clone(),
+                video_id: "fresh".into(),
+            },
+            video_url: None,
+            video_headers: Vec::new(),
+            autoplay: false,
+            start_secs: 0.0,
+        });
+
+        let mut ready_gen2 = false;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && !ready_gen2 {
+            match rx.try_recv() {
+                Ok(AudioEvent::StateChanged {
+                    generation: 2,
+                    state: PlaybackState::Paused,
+                }) => ready_gen2 = true,
+                _ => thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        assert!(ready_gen2, "generation 2 should load cleanly");
+
+        // Seek to 0.5s while paused -> should emit one immediate Progress at ~0.5s.
+        engine.send(AudioCommand::Seek(0.5));
+        let mut seek_pos = None;
+        let seek_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < seek_deadline && seek_pos.is_none() {
+            match rx.try_recv() {
+                Ok(AudioEvent::Progress {
+                    generation: 2,
+                    position_secs,
+                    ..
+                }) if position_secs >= 0.4 => seek_pos = Some(position_secs),
+                _ => thread::sleep(Duration::from_millis(5)),
+            }
+        }
+
+        let _ = std::fs::remove_file(&wav_path);
+
+        let pos = seek_pos.expect("expected immediate Progress event after Seek");
+        assert!((pos - 0.5).abs() < 0.05, "expected seek near 0.5s, got {pos}");
+    }
+
+    #[test]
+    fn engine_ab_loop_and_preload_work_cleanly() {
+        let wav_a = write_test_wav("loop-a", 48_000, 0.8, 330.0);
+        let wav_b = write_test_wav("preload-b", 48_000, 0.3, 660.0);
+
+        let engine = AudioEngine::new_headless();
+        let mut rx = engine.subscribe();
+
+        // Preload track B while playing track A in an A-B loop.
+        engine.send(AudioCommand::PreloadNext(Some(AudioSource::LocalFile {
+            path: wav_b.clone(),
+            video_id: "track-b".into(),
+        })));
+        engine.send(AudioCommand::SetLoop(Some(LoopBounds {
+            a_secs: 0.05,
+            b_secs: 0.20,
+        })));
+        engine.send(AudioCommand::Load {
+            generation: 10,
+            source: AudioSource::LocalFile {
+                path: wav_a.clone(),
+                video_id: "track-a".into(),
+            },
+            video_url: None,
+            video_headers: Vec::new(),
+            autoplay: true,
+            start_secs: 0.05,
+        });
+
+        // Play for ~380 ms (more than 2 full A-B loop cycles): track must not end and must stay bounded.
+        let loop_end = Instant::now() + Duration::from_millis(380);
+        let mut max_pos = 0.0_f64;
+        let mut saw_ended = false;
+        while Instant::now() < loop_end {
+            match rx.try_recv() {
+                Ok(AudioEvent::Progress {
+                    generation: 10,
+                    position_secs,
+                    ..
+                }) => {
+                    if position_secs > max_pos {
+                        max_pos = position_secs;
+                    }
+                }
+                Ok(AudioEvent::TrackEnded { generation: 10, .. }) => saw_ended = true,
+                _ => thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        assert!(!saw_ended, "A-B loop must prevent TrackEnded");
+        assert!(
+            max_pos <= 0.28,
+            "A-B loop must keep playback within loop bounds (max_pos={max_pos})"
+        );
+
+        // Now clear loop and load preloaded track B -> should transition cleanly to Playing.
+        engine.send(AudioCommand::SetLoop(None));
+        engine.send(AudioCommand::Load {
+            generation: 11,
+            source: AudioSource::LocalFile {
+                path: wav_b.clone(),
+                video_id: "track-b".into(),
+            },
+            video_url: None,
+            video_headers: Vec::new(),
+            autoplay: true,
+            start_secs: 0.0,
+        });
+
+        let mut saw_b_playing = false;
+        let b_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < b_deadline && !saw_b_playing {
+            match rx.try_recv() {
+                Ok(AudioEvent::StateChanged {
+                    generation: 11,
+                    state: PlaybackState::Playing,
+                }) => saw_b_playing = true,
+                _ => thread::sleep(Duration::from_millis(5)),
+            }
+        }
+
+        let _ = std::fs::remove_file(&wav_a);
+        let _ = std::fs::remove_file(&wav_b);
+
+        assert!(saw_b_playing, "preloaded track B must transition cleanly to Playing");
+    }
+}

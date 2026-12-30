@@ -1,4 +1,26 @@
-//! Cross-platform OS integrations (MPRIS/SMTC/MediaRemote, Discord, Tray, Hotkeys, Notifications, Autostart, Last.fm, Companion API, Updates).
-pub fn crate_ready() -> &'static str {
-    "ytmusic-integrations"
-}
+pub mod autostart;
+pub mod companion;
+pub mod discord;
+pub mod hotkeys;
+pub mod lastfm;
+pub mod manager;
+pub mod media_controls;
+pub mod notifications;
+pub mod tray;
+pub mod types;
+pub mod updates;
+
+pub use autostart::{is_autostart_enabled, set_autostart};
+pub use companion::{AuthorizedApp, CompanionConfig, CompanionHandle, CompanionServer};
+pub use discord::DiscordPresence;
+pub use hotkeys::{HotkeyBridge, format_shortcut, parse_shortcut};
+pub use lastfm::{
+    LastFmScrobbler, disconnect as disconnect_lastfm, exchange_session, get_auth_token,
+    has_credentials as has_lastfm_credentials, is_connected as is_lastfm_connected,
+};
+pub use manager::IntegrationManager;
+pub use media_controls::MediaControlsBridge;
+pub use notifications::Notifier;
+pub use tray::TrayBridge;
+pub use types::{IntegrationEvent, IntegrationHealth, PairingDecision};
+pub use updates::{check_for_updates, is_newer_version};
