@@ -67,23 +67,34 @@ impl DownloadPersistence for Storage {
     }
 }
 
+/// Options for multi-tier stream resolution.
+#[derive(Debug, Clone, Copy)]
+pub struct StreamResolveOptions<'a> {
+    pub audio_quality: AudioQuality,
+    pub video_quality: VideoQuality,
+    pub want_video: bool,
+    pub bin_dir: &'a std::path::Path,
+    pub temp_dir: &'a std::path::Path,
+}
+
 /// Multi-tier stream resolution helper combining direct Innertube `/player` (Tier 1)
 /// with `yt-dlp` fallback (Tier 2) and short-lived TTL caching.
 pub async fn resolve_stream_multi_tier(
     client: &InnertubeClient,
     cache: &StreamCache,
     video_id: &str,
-    audio_quality: AudioQuality,
-    video_quality: VideoQuality,
-    want_video: bool,
-    bin_dir: &std::path::Path,
-    temp_dir: &std::path::Path,
+    opts: StreamResolveOptions<'_>,
 ) -> CoreResult<ResolvedStream> {
     if client.is_offline() {
         return Err(CoreError::Offline);
     }
 
-    let key = CacheKey::new(video_id, audio_quality, video_quality, want_video);
+    let key = CacheKey::new(
+        video_id,
+        opts.audio_quality,
+        opts.video_quality,
+        opts.want_video,
+    );
     if let Some(hit) = cache.get(&key).await {
         return Ok(hit);
     }
@@ -91,8 +102,12 @@ pub async fn resolve_stream_multi_tier(
     // Tier 1: Direct Innertube /player via ANDROID_VR then WEB_REMIX
     for (kind, anonymous) in [(ClientKind::AndroidVr, true), (ClientKind::WebRemix, false)] {
         if let Ok(json) = client.player(kind, video_id, None, anonymous).await
-            && let Some(stream) =
-                extract_from_player_json(&json, audio_quality, video_quality, want_video)
+            && let Some(stream) = extract_from_player_json(
+                &json,
+                opts.audio_quality,
+                opts.video_quality,
+                opts.want_video,
+            )
         {
             cache.insert(key, stream.clone()).await;
             return Ok(stream);
@@ -100,7 +115,7 @@ pub async fn resolve_stream_multi_tier(
     }
 
     // Tier 2: yt-dlp fallback (system or managed binary)
-    let ytdlp = find_ytdlp(bin_dir).ok_or_else(|| {
+    let ytdlp = find_ytdlp(opts.bin_dir).ok_or_else(|| {
         CoreError::Stream(
             "Direct playback stream unavailable and yt-dlp was not found on this system.".into(),
         )
@@ -109,11 +124,11 @@ pub async fn resolve_stream_multi_tier(
     let stream = resolve_via_ytdlp(
         &ytdlp,
         video_id,
-        audio_quality,
-        video_quality,
-        want_video,
+        opts.audio_quality,
+        opts.video_quality,
+        opts.want_video,
         cookie.as_deref(),
-        temp_dir,
+        opts.temp_dir,
     )
     .await?;
     cache.insert(key, stream.clone()).await;

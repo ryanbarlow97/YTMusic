@@ -166,9 +166,9 @@ pub fn safe_filename(title: &str, video_id: &str, ext: &str) -> String {
 fn sanitize_title_stem(raw: &str) -> String {
     let mut cleaned = String::with_capacity(raw.len());
     for ch in raw.chars() {
-        if ch.is_control() {
-            cleaned.push(' ');
-        } else if matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+        if ch.is_control()
+            || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        {
             cleaned.push(' ');
         } else {
             cleaned.push(ch);
@@ -841,11 +841,11 @@ impl DownloadManager {
                 .is_some_and(|t| resolve_stored_path(&dir, &t.file).is_file());
 
             if already_on_disk {
-                if let Some(existing) = state.tracks.get_mut(&req.video_id) {
-                    if add_unique_ref(&mut existing.collection_ids, STANDALONE_COLLECTION_ID) {
-                        track_to_persist = Some(existing.clone());
-                        self.publish_snapshot(&state);
-                    }
+                if let Some(existing) = state.tracks.get_mut(&req.video_id)
+                    && add_unique_ref(&mut existing.collection_ids, STANDALONE_COLLECTION_ID)
+                {
+                    track_to_persist = Some(existing.clone());
+                    self.publish_snapshot(&state);
                 }
             } else {
                 // If an entry existed in tracks without a file on disk, heal it while keeping refs.
@@ -960,10 +960,10 @@ impl DownloadManager {
                     .is_some_and(|t| resolve_stored_path(&dir, &t.file).is_file());
 
                 if already_on_disk {
-                    if let Some(existing) = state.tracks.get_mut(&vid) {
-                        if add_unique_ref(&mut existing.collection_ids, &req.id) {
-                            tracks_to_persist.push(existing.clone());
-                        }
+                    if let Some(existing) = state.tracks.get_mut(&vid)
+                        && add_unique_ref(&mut existing.collection_ids, &req.id)
+                    {
+                        tracks_to_persist.push(existing.clone());
                     }
                     continue;
                 }
@@ -1242,14 +1242,15 @@ impl DownloadManager {
                     }
                 }
 
-                if let Some(cover) = &track.cover {
-                    if !is_remote_url(cover) && !Path::new(cover).is_absolute() {
-                        let old_cover = old_dir.join(cover);
-                        let new_cover = new_dir.join(cover);
-                        if old_cover.is_file() && !new_cover.is_file() {
-                            track.cover = Some(old_cover.to_string_lossy().into_owned());
-                            changed = true;
-                        }
+                if let Some(cover) = &track.cover
+                    && !is_remote_url(cover)
+                    && !Path::new(cover).is_absolute()
+                {
+                    let old_cover = old_dir.join(cover);
+                    let new_cover = new_dir.join(cover);
+                    if old_cover.is_file() && !new_cover.is_file() {
+                        track.cover = Some(old_cover.to_string_lossy().into_owned());
+                        changed = true;
                     }
                 }
 
@@ -1430,10 +1431,10 @@ impl DownloadManager {
                 pruned_collections.iter().map(String::as_str).collect();
 
             for cid in touched_collections {
-                if !pruned_set.contains(cid.as_str()) {
-                    if let Some(col) = state.collections.get(&cid) {
-                        collections_to_update.push(col.clone());
-                    }
+                if !pruned_set.contains(cid.as_str())
+                    && let Some(col) = state.collections.get(&cid)
+                {
+                    collections_to_update.push(col.clone());
                 }
             }
 
@@ -1828,12 +1829,12 @@ impl DownloadManager {
                         if cid == STANDALONE_COLLECTION_ID {
                             continue;
                         }
-                        if let Some(col) = state.collections.get_mut(cid) {
-                            if !col.track_ids.iter().any(|id| id == &completed.video_id) {
-                                col.track_ids.push(completed.video_id.clone());
-                                col.updated_at_ms = now;
-                                collections_to_persist.push(col.clone());
-                            }
+                        if let Some(col) = state.collections.get_mut(cid)
+                            && !col.track_ids.iter().any(|id| id == &completed.video_id)
+                        {
+                            col.track_ids.push(completed.video_id.clone());
+                            col.updated_at_ms = now;
+                            collections_to_persist.push(col.clone());
                         }
                     }
 
@@ -1848,13 +1849,13 @@ impl DownloadManager {
             return;
         }
 
-        if let Some(track) = track_to_persist {
-            if let Err(err) = self.persist_upsert_track(&track) {
-                tracing::warn!(
-                    "failed to persist downloaded track {}: {err}",
-                    track.video_id
-                );
-            }
+        if let Some(track) = track_to_persist
+            && let Err(err) = self.persist_upsert_track(&track)
+        {
+            tracing::warn!(
+                "failed to persist downloaded track {}: {err}",
+                track.video_id
+            );
         }
 
         for col in collections_to_persist {
@@ -2205,10 +2206,10 @@ fn is_remote_url(value: &str) -> bool {
 }
 
 async fn remove_file_if_exists(path: &Path) {
-    if let Err(err) = tokio::fs::remove_file(path).await {
-        if err.kind() != std::io::ErrorKind::NotFound {
-            tracing::warn!("failed to remove file {}: {err}", path.display());
-        }
+    if let Err(err) = tokio::fs::remove_file(path).await
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!("failed to remove file {}: {err}", path.display());
     }
 }
 
@@ -2237,10 +2238,10 @@ fn recompute_active_collections(state: &mut ManagerState) {
             job.status,
             DownloadJobStatus::Queued | DownloadJobStatus::Downloading
         ) {
-            if let Some(cid) = &job.collection_id {
-                if cid != STANDALONE_COLLECTION_ID {
-                    state.active_collections.insert(cid.clone());
-                }
+            if let Some(cid) = &job.collection_id
+                && cid != STANDALONE_COLLECTION_ID
+            {
+                state.active_collections.insert(cid.clone());
             }
             for cid in &job.pending_refs {
                 if cid != STANDALONE_COLLECTION_ID {

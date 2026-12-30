@@ -1604,6 +1604,7 @@ mod tests {
         let move_top_body: Value = serde_json::from_str(&calls[2].2).unwrap();
         assert_eq!(move_top_body["actions"][0]["action"], "ACTION_MOVE_VIDEO_AFTER");
         assert!(move_top_body["actions"][0].get("movedSetVideoIdPredecessor").is_none());
+        drop(calls);
 
         let (err_url, _, _) = spawn_mock_server(
             0,

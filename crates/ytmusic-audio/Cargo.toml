@@ -18,4 +18,3 @@ symphonia-core.workspace = true
 symphonia-opus.workspace = true
 cpal.workspace = true
 rustfft.workspace = true
-image.workspace = true
