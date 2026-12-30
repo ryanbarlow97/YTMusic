@@ -1,0 +1,715 @@
+use crate::overlays::{lyric_card, sound_panel};
+use crate::shaders::{GlowShader, color_to_f32, glow_widget};
+use crate::shell::{player_dock, side_panel, sidebar, top_bar};
+use crate::state::{UiMessage, UiState};
+use crate::theme::subtle_scrollable_style;
+use crate::views::{
+    artist, collection, downloads, home_browse, library, listening, search, settings, stage,
+};
+use crate::widgets::media::toast_stack;
+use crate::widgets::overlays::{
+    MenuEntry, ModalCallbacks, PaletteCommand, command_palette_overlay, context_menu_overlay,
+    modal_dialog_overlay, shortcut_sheet_overlay,
+};
+use iced::widget::{column, container, row, scrollable, stack};
+use iced::{Element, Length, Padding};
+use ytmusic_core::{
+    AppearanceScheme, ItemKind, LibraryTab, LikeStatus, PanelTab, Route, SettingsTab,
+    kind_of_browse,
+};
+
+pub const MAIN_SCROLLABLE_ID: &str = "ytmusic-main-content-scroll";
+
+/// Renders the complete Main Window UI tree (adaptive backdrop, shell chrome,
+/// active route view, optional Stage fullscreen showcase, and floating overlays).
+pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
+    let p = state.palette;
+    let glow_intensity = if state.config.appearance.colour_from_artwork {
+        1.0
+    } else {
+        0.0
+    };
+
+    // Base layer: Stage fullscreen OR standard main window shell
+    let base: Element<'a, UiMessage> = if state.stage.open {
+        stage::stage_view(state)
+    } else {
+        let backdrop = glow_widget(GlowShader {
+            well: color_to_f32(p.well),
+            colors: [
+                color_to_f32(p.glow[0]),
+                color_to_f32(p.glow[1]),
+                color_to_f32(p.glow[2]),
+            ],
+            intensity: glow_intensity,
+            dark: p.dark,
+            time: state.anim_time,
+        });
+
+        let main_content = scrollable(
+            container(active_route_view(state))
+                .width(Length::Fill)
+                .padding(Padding {
+                    top: 20.0,
+                    right: 28.0,
+                    bottom: 40.0,
+                    left: 28.0,
+                }),
+        )
+        .id(MAIN_SCROLLABLE_ID)
+        .style(subtle_scrollable_style(p))
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        let center_column = column![top_bar::top_bar(state), main_content]
+            .width(Length::Fill)
+            .height(Length::Fill);
+
+        let mut workspace = row![sidebar::sidebar(state), center_column]
+            .width(Length::Fill)
+            .height(Length::Fill);
+
+        if state.config.appearance.panel_open && state.viewport_w >= 880.0 {
+            workspace = workspace.push(side_panel::side_panel(state));
+        }
+
+        let shell = column![workspace, player_dock::player_dock(state)]
+            .width(Length::Fill)
+            .height(Length::Fill);
+
+        stack![backdrop, shell].into()
+    };
+
+    let mut layers: Vec<Element<'a, UiMessage>> = vec![base];
+
+    // Search suggestions dropdown (main shell only)
+    if !state.stage.open
+        && let Some(dropdown) = top_bar::search_dropdown(state)
+    {
+        layers.push(dropdown);
+    }
+
+    // Narrow-viewport volume popover
+    if let Some(vol) = player_dock::volume_popover(state) {
+        layers.push(vol);
+    }
+
+    // Floating Sound / EQ / Loop / Sleep panel
+    if let Some(sound) = sound_panel::sound_panel_overlay(state) {
+        layers.push(sound);
+    }
+
+    // Lyric Card export modal
+    if let Some(card_modal) = lyric_card::lyric_card_overlay(state) {
+        layers.push(card_modal);
+    }
+
+    // Context menu
+    if let Some(menu) = state.context_menu.as_ref() {
+        let entries = build_context_menu_entries(state, menu);
+        if !entries.is_empty() {
+            layers.push(context_menu_overlay(
+                menu.title.as_deref(),
+                entries,
+                menu.anchor_x,
+                menu.anchor_y,
+                state.viewport_w,
+                state.viewport_h,
+                p,
+                UiMessage::CloseContextMenu,
+            ));
+        }
+    }
+
+    // Modal dialogs (Confirm, Create/Rename/AddToPlaylist, SignIn, CompanionPairing)
+    if let Some(modal) = state.modal.as_ref() {
+        let pairing_code = match modal {
+            crate::widgets::overlays::ModalKind::CompanionPairing { code, .. } => code.clone(),
+            _ => String::new(),
+        };
+        let callbacks = ModalCallbacks {
+            on_close: UiMessage::CloseModal,
+            on_confirm: UiMessage::ConfirmModal,
+            on_playlist_title_change: UiMessage::ModalPlaylistTitleChanged,
+            on_playlist_description_change: UiMessage::ModalPlaylistDescriptionChanged,
+            on_playlist_submit: UiMessage::ModalPlaylistSubmit,
+            on_playlist_filter_change: UiMessage::ModalPlaylistFilterChanged,
+            on_toggle_playlist: |playlist_id, video_id, currently_contains| {
+                UiMessage::ModalToggleTrackInPlaylist {
+                    playlist_id,
+                    video_id,
+                    currently_contains,
+                }
+            },
+            on_new_playlist: Some(UiMessage::OpenCreatePlaylistModal),
+            on_cookie_input_change: UiMessage::SignInCookieChanged,
+            on_cookie_submit: UiMessage::SignInCookieSubmit,
+            on_import_browser: UiMessage::SignInImportBrowser,
+            on_webview_sign_in: UiMessage::SignInLaunchWebview,
+            on_pairing_allow: UiMessage::CompanionRespondPairing {
+                code: pairing_code.clone(),
+                allow: true,
+            },
+            on_pairing_deny: UiMessage::CompanionRespondPairing {
+                code: pairing_code,
+                allow: false,
+            },
+        };
+        layers.push(modal_dialog_overlay(modal, &state.images, p, callbacks));
+    }
+
+    // Command Palette (Ctrl+K / Ctrl+P)
+    if state.command_palette_open {
+        let (commands, total_matches) = filtered_palette_commands(state);
+        layers.push(command_palette_overlay(
+            &state.command_palette_query,
+            commands,
+            state.command_palette_selected_id.as_deref(),
+            total_matches,
+            p,
+            UiMessage::CommandPaletteQueryChanged,
+            UiMessage::CommandPaletteSelect,
+            UiMessage::CloseCommandPalette,
+        ));
+    }
+
+    // Keyboard Shortcuts Sheet
+    if state.shortcut_sheet_open {
+        layers.push(shortcut_sheet_overlay(p, UiMessage::ToggleShortcutSheet));
+    }
+
+    // Floating Toasts (always topmost)
+    if !state.toasts.is_empty() {
+        layers.push(toast_stack(
+            &state.toasts,
+            p,
+            UiMessage::DismissToast,
+            UiMessage::ToastAction,
+        ));
+    }
+
+    iced::widget::Stack::with_children(layers)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn active_route_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
+    match &state.route {
+        Route::Home
+        | Route::Explore
+        | Route::NewReleases
+        | Route::Charts
+        | Route::Moods
+        | Route::History => home_browse::home_browse_view(state),
+        Route::Library { tab } => library::library_view(state, *tab),
+        Route::Search { query, .. } => search::search_view(state, query),
+        Route::Browse { target } => {
+            let kind = target.kind.unwrap_or_else(|| kind_of_browse(&target.id));
+            match kind {
+                ItemKind::Artist => artist::artist_view(state, &target.id),
+                ItemKind::Album | ItemKind::Playlist | ItemKind::Podcast => {
+                    collection::collection_view(state, &target.id)
+                }
+                _ => home_browse::home_browse_view(state),
+            }
+        }
+        Route::Listening => listening::listening_view(state),
+        Route::Downloads { collection_id } => {
+            downloads::downloads_view(state, collection_id.as_deref())
+        }
+        Route::Settings { tab } => settings::settings_view(state, *tab),
+    }
+}
+
+fn build_context_menu_entries(
+    state: &UiState,
+    menu: &crate::state::ContextMenuState,
+) -> Vec<MenuEntry<UiMessage>> {
+    let mut entries = Vec::new();
+
+    if let Some(q_idx) = menu.queue_index
+        && let Some(qitem) = state.player.queue.get(q_idx)
+    {
+        entries.push(MenuEntry::Action {
+            label: "Play now".into(),
+            subtitle: None,
+            danger: false,
+            checked: false,
+            on_press: UiMessage::PlayQueueIndex(q_idx),
+        });
+        if q_idx > 0 {
+            entries.push(MenuEntry::Action {
+                label: "Move up".into(),
+                subtitle: None,
+                danger: false,
+                checked: false,
+                on_press: UiMessage::QueueMoveItem {
+                    from: q_idx,
+                    to: q_idx - 1,
+                },
+            });
+        }
+        if q_idx + 1 < state.player.queue.len() {
+            entries.push(MenuEntry::Action {
+                label: "Move down".into(),
+                subtitle: None,
+                danger: false,
+                checked: false,
+                on_press: UiMessage::QueueMoveItem {
+                    from: q_idx,
+                    to: q_idx + 1,
+                },
+            });
+        }
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuEntry::Action {
+            label: "Add to playlist…".into(),
+            subtitle: None,
+            danger: false,
+            checked: false,
+            on_press: UiMessage::OpenAddToPlaylistModal {
+                video_id: qitem.track.id.clone(),
+                title: qitem.track.title.clone(),
+            },
+        });
+        entries.push(MenuEntry::Action {
+            label: "Remove from queue".into(),
+            subtitle: None,
+            danger: true,
+            checked: false,
+            on_press: UiMessage::QueueRemoveIndex(q_idx),
+        });
+        return entries;
+    }
+
+    let Some(item) = menu.item.as_ref() else {
+        return entries;
+    };
+
+    if item.kind.is_playable_track() && !item.unavailable {
+        entries.push(MenuEntry::Action {
+            label: "Play next".into(),
+            subtitle: None,
+            danger: false,
+            checked: false,
+            on_press: UiMessage::PlayNextItem(item.clone()),
+        });
+        entries.push(MenuEntry::Action {
+            label: "Add to queue".into(),
+            subtitle: None,
+            danger: false,
+            checked: false,
+            on_press: UiMessage::AddToQueueItem(item.clone()),
+        });
+        if let Some(radio) = item.radio.clone().or_else(|| {
+            item.video_id.clone().map(|vid| ytmusic_core::WatchEndpoint {
+                video_id: Some(vid.clone()),
+                playlist_id: Some(format!("RDAMVM{vid}")),
+                params: Some("wAEB".into()),
+                index: None,
+            })
+        }) {
+            entries.push(MenuEntry::Action {
+                label: "Start radio".into(),
+                subtitle: None,
+                danger: false,
+                checked: false,
+                on_press: UiMessage::StartRadio(radio),
+            });
+        }
+
+        if let Some(vid) = item.video_id.as_ref() {
+            entries.push(MenuEntry::Separator);
+            let liked = state.effective_like(vid, item.like_status.unwrap_or_default())
+                == LikeStatus::Like;
+            entries.push(MenuEntry::Action {
+                label: if liked {
+                    "Remove from Liked songs".into()
+                } else {
+                    "Like song".into()
+                },
+                subtitle: None,
+                danger: false,
+                checked: liked,
+                on_press: UiMessage::ToggleLikeVideo(
+                    vid.clone(),
+                    if liked {
+                        LikeStatus::Indifferent
+                    } else {
+                        LikeStatus::Like
+                    },
+                ),
+            });
+            if state.account.signed_in {
+                entries.push(MenuEntry::Action {
+                    label: "Add to playlist…".into(),
+                    subtitle: None,
+                    danger: false,
+                    checked: false,
+                    on_press: UiMessage::OpenAddToPlaylistModal {
+                        video_id: vid.clone(),
+                        title: item.title.clone(),
+                    },
+                });
+            }
+            if state.is_track_downloaded(vid) {
+                entries.push(MenuEntry::Action {
+                    label: "Remove download".into(),
+                    subtitle: None,
+                    danger: true,
+                    checked: false,
+                    on_press: UiMessage::RemoveDownloadedTrack(vid.clone()),
+                });
+            } else {
+                entries.push(MenuEntry::Action {
+                    label: "Download for offline".into(),
+                    subtitle: None,
+                    danger: false,
+                    checked: false,
+                    on_press: UiMessage::DownloadTrack(item.clone()),
+                });
+            }
+            if let Some(set_id) = item.set_video_id.as_ref()
+                && state
+                    .current_page
+                    .as_ref()
+                    .and_then(|pg| pg.header.as_ref())
+                    .is_some_and(|h| h.editable)
+            {
+                entries.push(MenuEntry::Action {
+                    label: "Remove from this playlist".into(),
+                    subtitle: None,
+                    danger: true,
+                    checked: false,
+                    on_press: UiMessage::RemoveFromCurrentPlaylist {
+                        video_id: vid.clone(),
+                        set_video_id: set_id.clone(),
+                    },
+                });
+            }
+        }
+    }
+
+    if let Some(artist) = item.artists.iter().find_map(|a| a.browse.clone()) {
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuEntry::Action {
+            label: "Go to artist".into(),
+            subtitle: item.artists.first().map(|a| a.text.clone()),
+            danger: false,
+            checked: false,
+            on_press: UiMessage::OpenBrowse(artist),
+        });
+    }
+    if let Some(album) = item.album.as_ref().and_then(|a| a.browse.clone()) {
+        entries.push(MenuEntry::Action {
+            label: "Go to album".into(),
+            subtitle: item.album.as_ref().map(|a| a.text.clone()),
+            danger: false,
+            checked: false,
+            on_press: UiMessage::OpenBrowse(album),
+        });
+    }
+    if let Some(browse) = item.browse.as_ref() {
+        let pinned = state.is_pinned(&browse.id);
+        entries.push(MenuEntry::Action {
+            label: if pinned {
+                "Unpin from sidebar".into()
+            } else {
+                "Pin to sidebar".into()
+            },
+            subtitle: None,
+            danger: false,
+            checked: pinned,
+            on_press: UiMessage::TogglePinItem(item.clone()),
+        });
+    }
+
+    if let Some(url) = share_url_for_item(item) {
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuEntry::Action {
+            label: "Copy link".into(),
+            subtitle: None,
+            danger: false,
+            checked: false,
+            on_press: UiMessage::CopyText(url),
+        });
+    }
+
+    entries
+}
+
+fn share_url_for_item(item: &ytmusic_core::Item) -> Option<String> {
+    if let Some(vid) = item.video_id.as_deref() {
+        return Some(format!("https://music.youtube.com/watch?v={vid}"));
+    }
+    if let Some(pid) = item.playlist_id.as_deref() {
+        return Some(format!("https://music.youtube.com/playlist?list={pid}"));
+    }
+    if let Some(browse) = item.browse.as_ref() {
+        if browse.id.starts_with("UC") {
+            return Some(format!("https://music.youtube.com/channel/{}", browse.id));
+        }
+        return Some(format!("https://music.youtube.com/browse/{}", browse.id));
+    }
+    None
+}
+
+/// Builds and filters Command Palette entries using stable command IDs so live
+/// state ticks (e.g. active downloads) never reset the user's selected row.
+pub fn filtered_palette_commands(state: &UiState) -> (Vec<PaletteCommand<UiMessage>>, usize) {
+    let mut all = vec![
+        cmd(
+            "playback.toggle",
+            "Playback",
+            if state.is_playing() { "Pause" } else { "Play" },
+            None,
+            Some("Space"),
+            UiMessage::TogglePlayPause,
+        ),
+        cmd(
+            "playback.next",
+            "Playback",
+            "Next track",
+            None,
+            Some("Shift+N"),
+            UiMessage::NextTrack,
+        ),
+        cmd(
+            "playback.prev",
+            "Playback",
+            "Previous track",
+            None,
+            Some("Shift+P"),
+            UiMessage::PreviousTrack,
+        ),
+        cmd(
+            "playback.shuffle",
+            "Playback",
+            if state.player.shuffle {
+                "Turn shuffle off"
+            } else {
+                "Turn shuffle on"
+            },
+            None,
+            Some("S"),
+            UiMessage::ToggleShuffle,
+        ),
+        cmd(
+            "playback.repeat",
+            "Playback",
+            "Cycle repeat mode",
+            Some(state.player.repeat.label().into()),
+            Some("R"),
+            UiMessage::CycleRepeat,
+        ),
+        cmd(
+            "playback.mute",
+            "Playback",
+            if state.player.muted { "Unmute" } else { "Mute" },
+            None,
+            Some("M"),
+            UiMessage::ToggleMute,
+        ),
+        cmd(
+            "playback.like",
+            "Playback",
+            "Toggle like on current track",
+            None,
+            Some("L"),
+            UiMessage::ToggleLikeCurrent,
+        ),
+        cmd(
+            "view.stage",
+            "View",
+            if state.stage.open {
+                "Exit fullscreen Stage"
+            } else {
+                "Open fullscreen Stage"
+            },
+            None,
+            Some("F"),
+            UiMessage::OpenStage(!state.stage.open),
+        ),
+        cmd(
+            "view.miniplayer",
+            "View",
+            if state.miniplayer_open {
+                "Close Miniplayer"
+            } else {
+                "Open Miniplayer"
+            },
+            None,
+            None,
+            UiMessage::ToggleMiniplayer,
+        ),
+        cmd(
+            "view.sound",
+            "Sound",
+            "Toggle Sound & EQ panel",
+            None,
+            Some("E"),
+            UiMessage::ToggleSoundPanel,
+        ),
+        cmd(
+            "view.lyrics",
+            "View",
+            "Show Lyrics panel",
+            None,
+            None,
+            UiMessage::SelectPanelTab(PanelTab::Lyrics),
+        ),
+        cmd(
+            "view.queue",
+            "View",
+            "Show Queue panel",
+            None,
+            Some("Q"),
+            UiMessage::SelectPanelTab(PanelTab::Queue),
+        ),
+        cmd(
+            "view.shortcuts",
+            "Help",
+            "Show keyboard shortcuts",
+            None,
+            Some("?"),
+            UiMessage::ToggleShortcutSheet,
+        ),
+    ];
+
+    let nav_items: [(&str, &str, Route); 10] = [
+        ("nav.home", "Go to Home", Route::Home),
+        ("nav.explore", "Go to Explore", Route::Explore),
+        ("nav.new_releases", "Go to New releases", Route::NewReleases),
+        ("nav.charts", "Go to Charts", Route::Charts),
+        ("nav.moods", "Go to Moods & genres", Route::Moods),
+        (
+            "nav.library",
+            "Go to Library",
+            Route::Library {
+                tab: LibraryTab::Playlists,
+            },
+        ),
+        ("nav.listening", "Go to Listening stats", Route::Listening),
+        (
+            "nav.downloads",
+            "Go to Downloads",
+            Route::Downloads {
+                collection_id: None,
+            },
+        ),
+        ("nav.history", "Go to History", Route::History),
+        (
+            "nav.settings",
+            "Open Settings",
+            Route::Settings {
+                tab: SettingsTab::General,
+            },
+        ),
+    ];
+    for (id, label, route) in nav_items {
+        all.push(cmd(id, "Navigate", label, None, None, UiMessage::Navigate(route)));
+    }
+
+    let schemes = [
+        ("theme.dark", "Switch to Dark theme", AppearanceScheme::Dark),
+        ("theme.light", "Switch to Light theme", AppearanceScheme::Light),
+        ("theme.system", "Follow System theme", AppearanceScheme::System),
+    ];
+    for (id, label, scheme) in schemes {
+        all.push(cmd(
+            id,
+            "Appearance",
+            label,
+            None,
+            None,
+            UiMessage::SetAppearanceScheme(scheme),
+        ));
+    }
+
+    all.push(cmd(
+        "downloads.offline",
+        "Downloads",
+        if state.config.downloads.offline_mode {
+            "Turn Offline mode off"
+        } else {
+            "Turn Offline mode on"
+        },
+        None,
+        None,
+        UiMessage::ToggleOfflineMode(!state.config.downloads.offline_mode),
+    ));
+
+    if state.account.signed_in {
+        all.push(cmd(
+            "playlist.create",
+            "Library",
+            "Create new playlist",
+            None,
+            None,
+            UiMessage::OpenCreatePlaylistModal,
+        ));
+    } else {
+        all.push(cmd(
+            "account.signin",
+            "Account",
+            "Sign in to YouTube Music",
+            None,
+            None,
+            UiMessage::OpenSignInModal,
+        ));
+    }
+
+    // Add pinned items to palette for instant jump
+    for pin in &state.pins {
+        all.push(cmd(
+            &format!("pin.{}", pin.id),
+            "Pinned",
+            &pin.title,
+            if pin.subtitle.is_empty() {
+                None
+            } else {
+                Some(pin.subtitle.clone())
+            },
+            None,
+            UiMessage::OpenBrowse(pin.browse.clone()),
+        ));
+    }
+
+    let q = ytmusic_core::fold_search(&state.command_palette_query);
+    let matched: Vec<PaletteCommand<UiMessage>> = if q.is_empty() {
+        all
+    } else {
+        all.into_iter()
+            .filter(|c| {
+                ytmusic_core::fold_search(&c.label).contains(&q)
+                    || ytmusic_core::fold_search(&c.group).contains(&q)
+                    || c.detail
+                        .as_deref()
+                        .is_some_and(|d| ytmusic_core::fold_search(d).contains(&q))
+            })
+            .collect()
+    };
+
+    let total = matched.len();
+    let capped = matched.into_iter().take(24).collect();
+    (capped, total)
+}
+
+fn cmd(
+    id: &str,
+    group: &str,
+    label: &str,
+    detail: Option<String>,
+    shortcut: Option<&str>,
+    action: UiMessage,
+) -> PaletteCommand<UiMessage> {
+    PaletteCommand {
+        id: id.to_string(),
+        group: group.to_string(),
+        label: label.to_string(),
+        detail,
+        shortcut: shortcut.map(ToString::to_string),
+        action,
+    }
+}

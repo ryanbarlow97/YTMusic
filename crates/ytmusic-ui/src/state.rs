@@ -1,0 +1,590 @@
+use crate::image_cache::ImageCache;
+use crate::theme::{Palette, Seed};
+use crate::widgets::media::Toast;
+use crate::widgets::overlays::ModalKind;
+use crate::widgets::track_table::{SortDir, TrackSort};
+use std::collections::HashMap;
+use ytmusic_audio::{SpectrumFrame, VideoFrame};
+use ytmusic_core::{
+    AccountInfo, AppConfig, AppearanceScheme, AudioQuality, BrowseTarget, DownloadQuality,
+    DownloadSnapshot, EqPreset, Item, LibraryTab, LikeStatus, ListeningSummary, Lyrics, Page,
+    PanelTab, PinnedItem, PlayerSnapshot, Route, SearchSuggestion, SettingsTab, StatsRange,
+    TrayIconStyle, UpdateInfo, VideoQuality, WatchEndpoint,
+};
+
+/// Active right-hand or global floating drawer/overlay state.
+#[derive(Debug, Clone, Default)]
+pub struct ContextMenuState {
+    pub title: Option<String>,
+    pub item: Option<Item>,
+    pub queue_index: Option<usize>,
+    pub collection_browse_id: Option<String>,
+    pub anchor_x: f32,
+    pub anchor_y: f32,
+}
+
+/// Active lyrics view state for the currently playing track.
+#[derive(Debug, Clone, Default)]
+pub struct LyricsState {
+    pub video_id: Option<String>,
+    pub loading: bool,
+    pub lyrics: Option<Lyrics>,
+    pub offset_secs: f64,
+    pub active_line: Option<usize>,
+    /// Smooth spring-interpolated scroll offset in logical pixels for synced lyrics.
+    pub scroll_y: f32,
+    pub scroll_velocity: f32,
+    /// True when the user manually scrolled away from the active line.
+    pub manual_scroll: bool,
+    /// Interactive "Line up here" mode — clicking a lyric line aligns it to current position.
+    pub lining_up: bool,
+    /// Lyric Card export selection mode.
+    pub card_picker_open: bool,
+    pub card_selected_lines: Vec<usize>,
+    pub card_exporting: bool,
+}
+
+/// Active Sound Panel UI state (mirrors `config.sound` + live A–B loop & sleep timer).
+#[derive(Debug, Clone, Default)]
+pub struct SoundUiState {
+    pub open: bool,
+    pub presets: Vec<EqPreset>,
+    pub saving_preset: bool,
+    pub new_preset_name: String,
+    pub loop_a: Option<f64>,
+    pub loop_b: Option<f64>,
+    pub sleep_label: Option<String>,
+    pub sleep_end_of_track: bool,
+}
+
+/// Stage (fullscreen immersive Now Playing) UI state.
+#[derive(Debug, Clone)]
+pub struct StageState {
+    pub open: bool,
+    pub resting: bool,
+    pub show_lyrics: bool,
+    pub show_queue_drawer: bool,
+    pub show_video: bool,
+    pub vinyl_mode: bool,
+    pub vinyl_angle_rad: f32,
+    pub prev_glow: [[f32; 4]; 3],
+    pub target_glow: [[f32; 4]; 3],
+    pub glow_blend: f32,
+}
+
+impl Default for StageState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            resting: false,
+            show_lyrics: true,
+            show_queue_drawer: false,
+            show_video: false,
+            vinyl_mode: true,
+            vinyl_angle_rad: 0.0,
+            prev_glow: [[0.12, 0.10, 0.10, 1.0]; 3],
+            target_glow: [[0.12, 0.10, 0.10, 1.0]; 3],
+            glow_blend: 1.0,
+        }
+    }
+}
+
+/// Search box dropdown & suggestions state.
+#[derive(Debug, Clone, Default)]
+pub struct SearchUiState {
+    pub input: String,
+    pub focused: bool,
+    pub suggestions: Vec<SearchSuggestion>,
+    pub history: Vec<String>,
+    pub loading_suggestions: bool,
+}
+
+/// Listening stats view state.
+#[derive(Debug, Clone, Default)]
+pub struct ListeningUiState {
+    pub range: StatsRange,
+    pub include_podcasts: bool,
+    pub loading: bool,
+    pub summary: ListeningSummary,
+}
+
+/// Collection / Downloads local filtering & sorting state.
+#[derive(Debug, Clone, Default)]
+pub struct CollectionUiState {
+    pub filter: String,
+    pub sort: TrackSort,
+    pub dir: SortDir,
+    pub loading_more: bool,
+}
+
+/// Integration status & health shown in Settings -> Integrations / About.
+#[derive(Debug, Clone, Default)]
+pub struct IntegrationsUiState {
+    pub media_controls_err: Option<String>,
+    pub discord_err: Option<String>,
+    pub tray_err: Option<String>,
+    pub hotkeys_err: Option<String>,
+    pub lastfm_err: Option<String>,
+    pub lastfm_connected: bool,
+    pub lastfm_auth_pending: bool,
+    pub companion_err: Option<String>,
+    pub companion_apps: Vec<(String, String, String)>, // (app_id, app_name, app_version)
+    pub recording_hotkey: Option<HotkeySlot>,
+    pub autostart_enabled: bool,
+    pub update_checking: bool,
+    pub update_info: Option<UpdateInfo>,
+    pub update_status: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HotkeySlot {
+    PlayPause,
+    Next,
+    Previous,
+    VolumeUp,
+    VolumeDown,
+    Mute,
+    Like,
+    Dislike,
+}
+
+impl HotkeySlot {
+    pub const ALL: [Self; 8] = [
+        Self::PlayPause,
+        Self::Next,
+        Self::Previous,
+        Self::VolumeUp,
+        Self::VolumeDown,
+        Self::Mute,
+        Self::Like,
+        Self::Dislike,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PlayPause => "Play / Pause",
+            Self::Next => "Next track",
+            Self::Previous => "Previous track",
+            Self::VolumeUp => "Volume up",
+            Self::VolumeDown => "Volume down",
+            Self::Mute => "Mute / Unmute",
+            Self::Like => "Like track",
+            Self::Dislike => "Dislike track",
+        }
+    }
+}
+
+/// Read-only application state passed into all `ytmusic-ui` view functions.
+#[derive(Debug, Clone)]
+pub struct UiState {
+    pub route: Route,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub config: AppConfig,
+    pub account: AccountInfo,
+    pub palette: Palette,
+    pub page_seed: Seed,
+    pub track_seed: Seed,
+    pub system_dark: bool,
+    pub anim_time: f32,
+    pub viewport_w: f32,
+    pub viewport_h: f32,
+
+    // Page data & cache
+    pub page_loading: bool,
+    pub page_error: Option<String>,
+    pub current_page: Option<Page>,
+    pub related_page: Option<Page>,
+    pub related_loading: bool,
+    pub pins: Vec<PinnedItem>,
+    pub images: ImageCache,
+
+    // Live playback & audio state
+    pub player: PlayerSnapshot,
+    pub scrub_preview_secs: Option<f64>,
+    pub volume_popover_open: bool,
+    pub spectrum: SpectrumFrame,
+    pub video_frame: Option<VideoFrame>,
+    pub show_inline_video: bool,
+
+    // Sub-states
+    pub search: SearchUiState,
+    pub lyrics: LyricsState,
+    pub sound: SoundUiState,
+    pub stage: StageState,
+    pub listening: ListeningUiState,
+    pub collection: CollectionUiState,
+    pub downloads: DownloadSnapshot,
+    pub integrations: IntegrationsUiState,
+
+    // Floating windows & overlays
+    pub miniplayer_open: bool,
+    pub miniplayer_size: (f32, f32),
+    pub context_menu: Option<ContextMenuState>,
+    pub modal: Option<ModalKind>,
+    pub command_palette_open: bool,
+    pub command_palette_query: String,
+    pub command_palette_selected_id: Option<String>,
+    pub shortcut_sheet_open: bool,
+    pub toasts: Vec<Toast>,
+
+    // Quick lookup maps for track states (e.g. optimistic likes)
+    pub like_overrides: HashMap<String, LikeStatus>,
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        let config = AppConfig::default();
+        let palette = Palette::build(Seed::DEFAULT, true);
+        Self {
+            route: Route::Home,
+            can_go_back: false,
+            can_go_forward: false,
+            config,
+            account: AccountInfo::default(),
+            palette,
+            page_seed: Seed::DEFAULT,
+            track_seed: Seed::DEFAULT,
+            system_dark: true,
+            anim_time: 0.0,
+            viewport_w: 1380.0,
+            viewport_h: 880.0,
+            page_loading: false,
+            page_error: None,
+            current_page: None,
+            related_page: None,
+            related_loading: false,
+            pins: Vec::new(),
+            images: ImageCache::new(),
+            player: PlayerSnapshot::default(),
+            scrub_preview_secs: None,
+            volume_popover_open: false,
+            spectrum: SpectrumFrame::default(),
+            video_frame: None,
+            show_inline_video: false,
+            search: SearchUiState::default(),
+            lyrics: LyricsState::default(),
+            sound: SoundUiState::default(),
+            stage: StageState::default(),
+            listening: ListeningUiState::default(),
+            collection: CollectionUiState::default(),
+            downloads: DownloadSnapshot::default(),
+            integrations: IntegrationsUiState::default(),
+            miniplayer_open: false,
+            miniplayer_size: (320.0, 320.0),
+            context_menu: None,
+            modal: None,
+            command_palette_open: false,
+            command_palette_query: String::new(),
+            command_palette_selected_id: None,
+            shortcut_sheet_open: false,
+            toasts: Vec::new(),
+            like_overrides: HashMap::new(),
+        }
+    }
+}
+
+impl UiState {
+    /// Returns effective like status for a video (respecting optimistic overrides).
+    pub fn effective_like(&self, video_id: &str, fallback: LikeStatus) -> LikeStatus {
+        self.like_overrides
+            .get(video_id)
+            .copied()
+            .unwrap_or(fallback)
+    }
+
+    pub fn is_track_current(&self, video_id: &str) -> bool {
+        self.player
+            .track
+            .as_ref()
+            .is_some_and(|t| t.id == video_id)
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.player.state == ytmusic_core::PlaybackState::Playing
+    }
+
+    pub fn is_track_downloaded(&self, video_id: &str) -> bool {
+        self.downloads.tracks.contains_key(video_id)
+    }
+
+    pub fn track_download_progress(&self, video_id: &str) -> Option<u8> {
+        self.downloads.jobs.iter().find_map(|j| {
+            if j.video_id == video_id
+                && matches!(
+                    j.status,
+                    ytmusic_core::DownloadJobStatus::Queued
+                        | ytmusic_core::DownloadJobStatus::Downloading
+                )
+            {
+                Some(j.progress)
+            } else {
+                None
+            }
+        })
+    }
+
+    pub fn is_pinned(&self, browse_id: &str) -> bool {
+        self.pins.iter().any(|p| p.id == browse_id || p.browse.id == browse_id)
+    }
+
+    pub fn effective_position(&self) -> f64 {
+        self.scrub_preview_secs.unwrap_or(self.player.position_secs)
+    }
+}
+
+/// Unified UI message enum shared by all views, shell chrome, Stage, Miniplayer, and `ytmusic-app`.
+#[derive(Debug, Clone)]
+pub enum UiMessage {
+    // Navigation & Chrome
+    Navigate(Route),
+    OpenBrowse(BrowseTarget),
+    SelectChip(BrowseTarget),
+    GoBack,
+    GoForward,
+    RefreshPage,
+    LoadMorePage,
+    ToggleSidebarSlim,
+    ToggleSidePanel,
+    SelectPanelTab(PanelTab),
+    OpenStage(bool),
+    ToggleMiniplayer,
+    ToggleMiniplayerAlwaysOnTop,
+    OpenUrlExternal(String),
+
+    // Search
+    SearchInputChanged(String),
+    SearchFocusChanged(bool),
+    SearchSubmit,
+    SearchPickSuggestion(String),
+    SearchPickItem(Item),
+    SearchRemoveHistory(String),
+    SearchClearHistory,
+
+    // Playback & Transport
+    TogglePlayPause,
+    NextTrack,
+    PreviousTrack,
+    ScrubPreview(f64),
+    SeekCommit(f64),
+    SetVolume(f32),
+    CommitVolume,
+    ToggleMute,
+    ToggleVolumePopover,
+    ToggleShuffle,
+    CycleRepeat,
+    PlayItem {
+        item: Item,
+        context_items: Vec<Item>,
+        playlist_id: Option<String>,
+    },
+    PlayWatchEndpoint(WatchEndpoint),
+    PlayCollection {
+        shuffle: bool,
+    },
+    PlayQueueIndex(usize),
+    PlayNextItem(Item),
+    AddToQueueItem(Item),
+    QueueMoveItem {
+        from: usize,
+        to: usize,
+    },
+    QueueRemoveIndex(usize),
+    QueueClearUpcoming,
+    StartRadio(WatchEndpoint),
+    ToggleInlineVideo,
+
+    // Library, Likes, Subscriptions & Pins
+    ToggleLikeCurrent,
+    ToggleDislikeCurrent,
+    ToggleLikeVideo(String, LikeStatus),
+    ToggleSaveCollection,
+    ToggleSubscribeArtist,
+    TogglePinCurrentHeader,
+    TogglePinItem(Item),
+    RemovePin(String),
+    ReorderPin {
+        from: usize,
+        to: usize,
+    },
+    OpenCreatePlaylistModal,
+    OpenRenamePlaylistModal {
+        playlist_id: String,
+        title: String,
+        description: String,
+    },
+    OpenAddToPlaylistModal {
+        video_id: String,
+        title: String,
+    },
+    RequestDeletePlaylist {
+        playlist_id: String,
+        title: String,
+    },
+    RemoveFromCurrentPlaylist {
+        video_id: String,
+        set_video_id: String,
+    },
+
+    // Collection & Track Table
+    CollectionFilterChanged(String),
+    CollectionSortClicked(TrackSort),
+
+    // Lyrics & Lyric Card
+    LyricsSeekToLine(usize),
+    LyricsNudgeOffset(f64),
+    LyricsResetOffset,
+    LyricsToggleLineUp,
+    LyricsLineUpAt(usize),
+    LyricsReturnToActive,
+    LyricsToggleCardPicker,
+    LyricsToggleCardLine(usize),
+    LyricsExportCardPng,
+
+    // Sound Panel, EQ, A-B Loop & Sleep Timer
+    ToggleSoundPanel,
+    ToggleEqualiser(bool),
+    SetEqBand(usize, f32),
+    CommitEq,
+    ApplyEqPreset(String),
+    StartSaveEqPreset,
+    CancelSaveEqPreset,
+    NewEqPresetNameChanged(String),
+    ConfirmSaveEqPreset,
+    DeleteCustomEqPreset(String),
+    ToggleEvenLoudness(bool),
+    SetSpeed(f32),
+    CommitSpeed,
+    ResetSpeed,
+    ToggleKeepPitch(bool),
+    ToggleRatioVolume(bool),
+    LoopSetA,
+    LoopSetB,
+    LoopClear,
+    SleepSetMinutes(u32),
+    SleepSetEndOfTrack,
+    SleepCancel,
+
+    // Stage
+    StageToggleLyrics,
+    StageToggleQueueDrawer,
+    StageToggleVideo,
+    StageToggleVinyl,
+    StagePointerActivity,
+
+    // Listening Stats (Note: NO Clear mechanic!)
+    ListeningSetRange(StatsRange),
+    ListeningToggleIncludePodcasts(bool),
+
+    // Downloads & Offline Mode
+    DownloadTrack(Item),
+    DownloadCurrentCollection,
+    RemoveDownloadedTrack(String),
+    RemoveDownloadedCollection(String),
+    CancelDownloadTrack(String),
+    CancelDownloadCollection(String),
+    CancelAllDownloads,
+    PauseDownloads,
+    ResumeDownloads,
+    RetryFailedDownloads,
+    ClearFailedDownloads,
+    PlayDownloadedTrack {
+        video_id: String,
+        collection_id: Option<String>,
+    },
+    PlayDownloadedCollection {
+        collection_id: Option<String>,
+        shuffle: bool,
+    },
+    QueueDownloadedTrack {
+        video_id: String,
+        play_next: bool,
+    },
+    ChooseDownloadsFolder,
+    OpenDownloadsFolder,
+    SetDownloadQuality(DownloadQuality),
+    ToggleOfflineMode(bool),
+    TogglePreferDownloaded(bool),
+
+    // Auth
+    OpenSignInModal,
+    SignOut,
+    SignInImportBrowser(usize),
+    SignInLaunchWebview,
+    SignInCookieChanged(String),
+    SignInCookieSubmit,
+    OpenSystemBrowserSignIn,
+
+    // Settings
+    SelectSettingsTab(SettingsTab),
+    SetAppearanceScheme(AppearanceScheme),
+    ToggleColourFromArtwork(bool),
+    SetTrayIconStyle(TrayIconStyle),
+    SetAudioQuality(AudioQuality),
+    SetVideoQuality(VideoQuality),
+    ToggleContinueWhereLeftOff(bool),
+    ToggleContinuePaused(bool),
+    ToggleHideToTray(bool),
+    ToggleStartOnBoot(bool),
+    ToggleNotifyOnTrackChange(bool),
+    ToggleShowVideoByDefault(bool),
+    ToggleMediaControls(bool),
+    ToggleDiscordPresence(bool),
+    ToggleDiscordButtons(bool),
+    ToggleLastFm(bool),
+    LastFmApiKeyChanged(String),
+    LastFmApiSecretChanged(String),
+    LastFmStartAuth,
+    LastFmFinishAuth,
+    LastFmDisconnect,
+    ToggleCompanionServer(bool),
+    ToggleCompanionAllowPairing(bool),
+    CompanionPortChanged(String),
+    CompanionRevokeApp(String),
+    CompanionRespondPairing {
+        code: String,
+        allow: bool,
+    },
+    StartRecordHotkey(HotkeySlot),
+    ClearHotkey(HotkeySlot),
+    ToggleCheckUpdates(bool),
+    CheckForUpdatesNow,
+
+    // Overlays, Context Menu, Modals, Palette, Toasts
+    OpenItemContextMenu {
+        item: Item,
+        anchor_x: f32,
+        anchor_y: f32,
+    },
+    OpenQueueContextMenu {
+        index: usize,
+        anchor_x: f32,
+        anchor_y: f32,
+    },
+    CloseContextMenu,
+    CloseModal,
+    ConfirmModal,
+    ModalPlaylistTitleChanged(String),
+    ModalPlaylistDescriptionChanged(String),
+    ModalPlaylistSubmit,
+    ModalPlaylistFilterChanged(String),
+    ModalToggleTrackInPlaylist {
+        playlist_id: String,
+        video_id: String,
+        currently_contains: bool,
+    },
+    OpenCommandPalette,
+    CloseCommandPalette,
+    CommandPaletteQueryChanged(String),
+    CommandPaletteSelect(String),
+    ToggleShortcutSheet,
+    DismissToast(u64),
+    ToastAction(u64),
+    CopyText(String),
+    Noop,
+}
+
+/// Convenience helper for converting `LibraryTab` into its `Route`.
+pub fn library_route(tab: LibraryTab) -> Route {
+    Route::Library { tab }
+}
