@@ -130,34 +130,7 @@ pub fn extract_from_player_json(
         }
     }
 
-    if let Some(stream) = select_best_stream(&candidates, audio_quality, video_quality, want_video)
-    {
-        return Some(stream);
-    }
-
-    // Live broadcasts (e.g. 24/7 radio stations) deliver audio via `hlsManifestUrl` rather
-    // than single-file progressive URLs.
-    if let Some(hls_url) = streaming_data
-        .get("hlsManifestUrl")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Some(ResolvedStream {
-            audio_url: hls_url.to_string(),
-            video_url: None,
-            mime_type: "application/vnd.apple.mpegurl".to_string(),
-            codec: "aac".to_string(),
-            ext: "m3u8".to_string(),
-            bitrate_kbps: Some(128),
-            content_length: None,
-            video_quality_label: None,
-            headers: Vec::new(),
-            is_local: false,
-        });
-    }
-
-    None
+    select_best_stream(&candidates, audio_quality, video_quality, want_video)
 }
 
 fn parse_innertube_format(fmt: &Value, is_muxed_list: bool) -> Option<FormatCandidate> {
@@ -1146,10 +1119,51 @@ pub async fn probe_stream_url(http: &reqwest::Client, stream: &ResolvedStream) -
                     return Err(415);
                 }
             }
+            if is_hls {
+                // Verify an actual media segment inside the HLS playlist returns 2xx (not 403).
+                let text = timeout(STREAM_PROBE_TIMEOUT, resp.text())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_default();
+                if let Some(seg_url) = first_hls_segment_url(&text, &stream.audio_url) {
+                    let mut seg_req = http
+                        .get(&seg_url)
+                        .header(reqwest::header::RANGE, "bytes=0-1")
+                        .header(reqwest::header::ACCEPT_ENCODING, "identity");
+                    for (k, v) in &stream.headers {
+                        seg_req = seg_req.header(k.as_str(), v.as_str());
+                    }
+                    match timeout(STREAM_PROBE_TIMEOUT, seg_req.send()).await {
+                        Ok(Ok(seg_resp)) if seg_resp.status().is_success() => return Ok(()),
+                        Ok(Ok(seg_resp)) => return Err(seg_resp.status().as_u16()),
+                        _ => return Err(0),
+                    }
+                }
+                return Err(415);
+            }
             Ok(())
         }
         Ok(Err(_)) | Err(_) => Err(0),
     }
+}
+
+fn first_hls_segment_url(playlist_text: &str, base_url: &str) -> Option<String> {
+    for raw in playlist_text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with("http://") || line.starts_with("https://") {
+            return Some(line.to_string());
+        }
+        if let Ok(base) = reqwest::Url::parse(base_url)
+            && let Ok(joined) = base.join(line)
+        {
+            return Some(joined.to_string());
+        }
+    }
+    None
 }
 
 /// Returns the official standalone `yt-dlp` GitHub Releases URL for the current OS & architecture.

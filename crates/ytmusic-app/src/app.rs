@@ -5350,11 +5350,21 @@ impl YtMusicApp {
     }
 
     fn push_error_toast(&mut self, message: impl Into<String>) {
+        let msg = message.into();
+        let deadline = Instant::now() + TOAST_LIFETIME + Duration::from_secs(2);
+        if let Some(existing) = self
+            .ui
+            .toasts
+            .iter()
+            .find(|t| t.is_error && t.message == msg)
+        {
+            self.toast_deadlines.insert(existing.id, deadline);
+            return;
+        }
         let id = self.next_toast_id;
         self.next_toast_id = self.next_toast_id.wrapping_add(1).max(1);
-        self.ui.toasts.push(Toast::error(id, message));
-        self.toast_deadlines
-            .insert(id, Instant::now() + TOAST_LIFETIME + Duration::from_secs(2));
+        self.ui.toasts.push(Toast::error(id, msg));
+        self.toast_deadlines.insert(id, deadline);
         self.trim_toasts();
     }
 
