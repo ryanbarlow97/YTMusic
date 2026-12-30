@@ -1,15 +1,20 @@
 //! Album, playlist, and podcast collection detail view for `ytmusic-ui`.
 //!
-//! Renders an open borderless layout with the collection hero header,
-//! understated editable playlist controls, a borderless translucent track
-//! filter field with muted track count, the unified borderless sortable track
-//! table, continuation pagination, and trailing related card shelves.
+//! Mirrors Electron's `CollectionView.vue`, `CollectionHeader.vue`, and
+//! `PageFrame.vue`: responsive `clamp(150px, 24cqw, 264px)` 14px-rounded cover
+//! with float shadow, dramatic adaptive ExtraBold `FitTitle`, inline `.by`
+//! creator links and facts, 58px accent play disc + 46px circular icon actions +
+//! right-aligned inline filter pill (`height: 38px`, `10px` radius, `ink @ 0.09`,
+//! zero border), unified sortable `TrackTable`, continuation pagination,
+//! related shelves (`52px` top margin), and generous `132px` bottom clearance.
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     Column, Row, Space, button, column, container, row, scrollable, space, text, text_input,
 };
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Theme, border};
+use iced::{
+    Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Theme, Vector, border,
+};
 use ytmusic_core::{
     BrowseTarget, CollectionDownloadProgress, CollectionDownloadState, Header, Item, ItemKind,
     LikeStatus, Link, Page, PlaybackState, Route, Section, SectionLayout, best_thumbnail,
@@ -19,11 +24,12 @@ use ytmusic_core::{
 use crate::icons;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette};
-use crate::widgets::cards::{
-    CardActions, CollectionHeaderActions, CollectionHeaderProps, card, card_shelf,
-    collection_header, section_header,
+use crate::views::home_browse::{
+    calm_section_title_and_strap, is_wide_video_items, main_pane_width, page_pad_x,
+    render_cards_shelf_items, shelf_header,
 };
-use crate::widgets::media::{chips_bar, cover, empty_state, skeleton_rows};
+use crate::widgets::controls::play_disc_button;
+use crate::widgets::media::{chips_bar, cover, empty_state, fit_title, skeleton_rows};
 use crate::widgets::track_table::{
     TrackRowCallbacks, TrackRowState, TrackTableConfig, sort_track_indices, track_row, track_table,
     track_table_header,
@@ -32,22 +38,18 @@ use crate::widgets::track_table::{
 /// Stable widget ID for focusing the collection's local track filter input.
 pub const COLLECTION_FILTER_INPUT_ID: &str = "ytmusic-collection-filter-input";
 
-const CARD_SHELF_WIDTH: f32 = 168.0;
-const CARD_SHELF_SPACING: f32 = 12.0;
 const FILTER_FIELD_HEIGHT: f32 = 38.0;
-const PAGE_PADDING: Padding = Padding {
-    top: 28.0,
-    right: 32.0,
-    bottom: 72.0,
-    left: 32.0,
-};
+const BIG_ICON_SIZE: f32 = 46.0;
+const PLAY_DISC_SIZE: f32 = 58.0;
+const PAGE_PAD_BOTTOM: f32 = 132.0;
 
 /// Renders the Album, Playlist, or Podcast collection detail view for `browse_id`.
 pub fn collection_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, UiMessage> {
     let palette = state.palette;
+    let pad_x = page_pad_x(state);
 
     if state.page_loading && state.current_page.is_none() {
-        return loading_view(palette);
+        return loading_view(pad_x, palette);
     }
 
     if let Some(error) = state.page_error.as_deref()
@@ -86,7 +88,7 @@ pub fn collection_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a
 }
 
 // ---------------------------------------------------------------------------
-// Loaded Collection View
+// Loaded Collection View (CollectionView.vue + CollectionHeader.vue)
 // ---------------------------------------------------------------------------
 
 fn loaded_collection_view<'a>(
@@ -95,6 +97,7 @@ fn loaded_collection_view<'a>(
     browse_id: &'a str,
 ) -> Element<'a, UiMessage> {
     let palette = state.palette;
+    let pad_x = page_pad_x(state);
     let header = page.header.as_ref();
     let kind = resolve_collection_kind(header, browse_id);
 
@@ -151,16 +154,66 @@ fn loaded_collection_view<'a>(
         is_collection_current(state, browse_id, header_playlist_id, &all_track_refs);
     let header_is_playing = state.is_playing() && is_current_collection;
 
-    let mut content = Column::new().spacing(24.0).width(Length::Fill);
+    // Precompute filtered/sorted track indices and track count for the inline filter pill.
+    let context_items: Vec<Item> = all_track_refs.iter().map(|item| (*item).clone()).collect();
+    let indices = if all_track_refs.is_empty() {
+        Vec::new()
+    } else if track_sections.len() == 1 {
+        sort_track_indices(
+            track_sections[0].items.as_slice(),
+            state.collection.sort,
+            state.collection.dir,
+            &state.collection.filter,
+        )
+    } else {
+        sort_track_indices(
+            &context_items,
+            state.collection.sort,
+            state.collection.dir,
+            &state.collection.filter,
+        )
+    };
+
+    let total_secs = sum_track_durations_secs(&all_track_refs);
+    let is_filtered = !state.collection.filter.trim().is_empty();
+    let count_label = (!all_track_refs.is_empty()).then(|| {
+        format_track_count(
+            all_track_refs.len(),
+            indices.len(),
+            total_secs,
+            is_filtered,
+            kind,
+        )
+    });
+
+    let mut content = Column::new().spacing(0.0).width(Length::Fill);
 
     if let Some(error) = state.page_error.as_deref() {
-        content = content.push(inline_retry_banner(error, palette));
+        content = content.push(
+            container(inline_retry_banner(error, palette))
+                .width(Length::Fill)
+                .padding(Padding {
+                    top: 16.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                }),
+        );
     } else if state.page_loading {
-        content = content.push(refreshing_strip(palette));
+        content = content.push(
+            container(refreshing_strip(palette))
+                .width(Length::Fill)
+                .padding(Padding {
+                    top: 16.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                }),
+        );
     }
 
-    // 1. Collection Hero Header + optional creator / editable playlist utility strip
-    content = content.push(build_header_block(
+    // 1. CollectionHeader (hero cover + metadata + actions bar with inline filter pill)
+    content = content.push(build_collection_header(
         state,
         header,
         kind,
@@ -169,67 +222,54 @@ fn loaded_collection_view<'a>(
         &track_ids,
         download_progress,
         header_is_playing,
+        !all_track_refs.is_empty(),
+        count_label,
     ));
 
-    // 2. Optional page filter chips (e.g. season / topic selectors)
+    // 2. Optional page filter chips (e.g. podcast season / topic selectors)
     if !page.chips.is_empty() {
-        content = content.push(chips_bar(&page.chips, palette, |_idx, chip| {
-            UiMessage::SelectChip(chip.browse.clone())
-        }));
+        content = content.push(
+            container(chips_bar(&page.chips, palette, |_idx, chip| {
+                UiMessage::SelectChip(chip.browse.clone())
+            }))
+            .width(Length::Fill)
+            .padding(Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 20.0,
+                left: 0.0,
+            }),
+        );
     }
 
-    // 3. Borderless Filter Field + Muted Track Count + Unified Sortable Track Table
+    // 3. Unified Sortable TrackTable + Continuation Pagination
     let has_continuation = page.continuation.is_some()
         || track_sections
             .iter()
             .any(|section| section.continuation.is_some());
 
     if !all_track_refs.is_empty() {
-        let context_items: Vec<Item> = all_track_refs.iter().map(|item| (*item).clone()).collect();
-        let indices = if track_sections.len() == 1 {
-            sort_track_indices(
-                track_sections[0].items.as_slice(),
-                state.collection.sort,
-                state.collection.dir,
-                &state.collection.filter,
-            )
-        } else {
-            sort_track_indices(
-                &context_items,
-                state.collection.sort,
-                state.collection.dir,
-                &state.collection.filter,
-            )
-        };
-
-        let total_secs = sum_track_durations_secs(&all_track_refs);
-        let is_filtered = !state.collection.filter.trim().is_empty();
-        let count_label = format_track_count(
-            all_track_refs.len(),
-            indices.len(),
-            total_secs,
-            is_filtered,
-            kind,
-        );
-
-        let mut tracks_col = Column::new().spacing(14.0).width(Length::Fill);
-        tracks_col = tracks_col.push(build_filter_bar(
-            &state.collection.filter,
-            count_label,
-            palette,
-        ));
+        let has_album = all_track_refs.iter().any(|item| {
+            item.album
+                .as_ref()
+                .is_some_and(|a| !a.text.trim().is_empty())
+        });
+        let has_plays = all_track_refs
+            .iter()
+            .any(|item| item.plays.as_deref().is_some_and(|s| !s.trim().is_empty()));
 
         let table_config = TrackTableConfig {
             numbered: kind == ItemKind::Album,
             show_cover: kind != ItemKind::Album,
-            show_album: kind == ItemKind::Playlist,
-            show_plays: kind == ItemKind::Album,
+            show_album: kind != ItemKind::Album && has_album,
+            show_plays: has_plays,
             sortable: true,
             sort: state.collection.sort,
             dir: state.collection.dir,
         };
 
         let playlist_id_owned = header_playlist_id.map(str::to_owned);
+        let mut tracks_col = Column::new().spacing(12.0).width(Length::Fill);
 
         if indices.is_empty() {
             tracks_col = tracks_col.push(empty_filter_results(&state.collection.filter, palette));
@@ -284,33 +324,34 @@ fn loaded_collection_view<'a>(
             content = content.push(load_more_button(state.collection.loading_more, palette));
         }
         if extra_sections.is_empty() {
-            content = content.push(empty_tracks_placeholder(kind, palette));
+            let editable = header.is_some_and(|h| h.editable);
+            content = content.push(empty_tracks_placeholder(kind, editable, palette));
         }
     }
 
-    // 4. Trailing Related / More-by-Artist / Other Versions Card Sections
+    // 4. Trailing Related / More-by-Artist / Other Versions Card Sections (`.others { margin-top: 52px }`)
     if !extra_sections.is_empty() {
-        let mut related_col = Column::new().spacing(28.0).width(Length::Fill);
+        let mut related_col = Column::new().spacing(46.0).width(Length::Fill);
         for section in extra_sections {
             related_col = related_col.push(build_extra_section(state, section, palette));
         }
         content = content.push(container(related_col).width(Length::Fill).padding(Padding {
-            top: 16.0,
+            top: 52.0,
             right: 0.0,
             bottom: 0.0,
             left: 0.0,
         }));
     }
 
-    wrap_in_page_scroll(content.into(), palette)
+    wrap_in_page_scroll(content.into(), pad_x, palette)
 }
 
 // ---------------------------------------------------------------------------
-// Header & Editable Playlist Strip
+// CollectionHeader (CollectionHeader.vue + CollectionView.vue inline filter)
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
-fn build_header_block<'a>(
+fn build_collection_header<'a>(
     state: &'a UiState,
     header: Option<&'a Header>,
     kind: ItemKind,
@@ -319,29 +360,134 @@ fn build_header_block<'a>(
     track_ids: &[String],
     download_progress: CollectionDownloadProgress,
     is_playing: bool,
+    has_track_list: bool,
+    count_label: Option<String>,
 ) -> Element<'a, UiMessage> {
     let palette = state.palette;
-    let kind_label = collection_kind_label(kind);
+    let pane_w = main_pane_width(state);
+    let stacked = pane_w <= 560.0;
+    let cover_size = if stacked {
+        180.0
+    } else {
+        (pane_w * 0.24).clamp(150.0, 264.0).round()
+    };
+    let hero_gap = (pane_w * 0.03).clamp(20.0, 32.0).round();
 
+    let kind_label = collection_kind_label(kind);
     let title = header
         .map(|h| h.title.as_str())
         .filter(|t| !t.trim().is_empty())
         .unwrap_or(kind_label);
 
-    let subtitle = header.and_then(|h| {
-        h.subtitle
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| h.by.first().map(|link| link.text.as_str()))
-    });
-
-    let description = header.and_then(|h| h.description.as_deref());
-    let facts: &'a [String] = header.map_or(&[], |h| h.facts.as_slice());
-
     let cover_url = header
         .and_then(|h| best_thumbnail(&h.thumbs, 400))
         .or_else(|| tracks.first().and_then(|t| best_thumbnail(&t.thumbs, 400)));
 
+    let cover_art = container(cover(
+        cover_url,
+        cover_size,
+        14.0,
+        false,
+        &state.images,
+        palette,
+    ))
+    .width(Length::Fixed(cover_size))
+    .height(Length::Fixed(cover_size))
+    .style(move |_theme: &Theme| container::Style {
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 14.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.48 } else { 0.20 }),
+            offset: Vector::new(0.0, 14.0),
+            blur_radius: 38.0,
+        },
+        ..container::Style::default()
+    });
+
+    // Words block: `.type` + dramatic ExtraBold `FitTitle` + `.about` + `.by`
+    let mut words = Column::new().spacing(0.0).width(Length::Fill);
+
+    words = words.push(
+        container(
+            text(kind_label)
+                .size(14.0)
+                .font(theme::FONT_SEMIBOLD)
+                .line_height(1.2_f32)
+                .color(palette.ink)
+                .shaping(text::Shaping::Auto)
+                .wrapping(text::Wrapping::None),
+        )
+        .padding(Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: 8.0,
+            left: 0.0,
+        }),
+    );
+
+    let max_title_size = if pane_w >= 960.0 { 58.0 } else { 44.0 };
+    words = words.push(fit_title(title, max_title_size, 26.0, palette.ink));
+
+    if let Some(desc) = header
+        .and_then(|h| h.description.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        words = words.push(
+            container(
+                text(truncate_description(desc, 220))
+                    .size(14.0)
+                    .line_height(1.45_f32)
+                    .color(palette.ink.scale_alpha(0.74))
+                    .shaping(text::Shaping::Auto)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            )
+            .width(Length::Fill)
+            .max_width(680.0)
+            .padding(Padding {
+                top: 14.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            }),
+        );
+    }
+
+    if let Some(by_row) = build_by_metadata_row(state, header, palette) {
+        words = words.push(container(by_row).width(Length::Fill).padding(Padding {
+            top: 14.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        }));
+    }
+
+    let hero: Element<'a, UiMessage> = if stacked {
+        Column::new()
+            .spacing(20.0)
+            .width(Length::Fill)
+            .push(cover_art)
+            .push(words)
+            .into()
+    } else {
+        row![cover_art, words]
+            .spacing(hero_gap)
+            .align_y(Vertical::Bottom)
+            .width(Length::Fill)
+            .into()
+    };
+
+    let hero_padded = container(hero).width(Length::Fill).padding(Padding {
+        top: 44.0,
+        right: 0.0,
+        bottom: 0.0,
+        left: 0.0,
+    });
+
+    // Actions bar (`padding: 26px 0 20px; gap: 10px`) + right-aligned inline filter pill
     let has_playable_tracks = !track_ids.is_empty();
     let can_play =
         has_playable_tracks || header.is_some_and(|h| h.play.is_some() || h.playlist_id.is_some());
@@ -353,199 +499,403 @@ fn build_header_block<'a>(
     } else {
         UiMessage::PlayCollection { shuffle: false }
     });
-    let on_shuffle = can_shuffle.then_some(UiMessage::PlayCollection { shuffle: true });
-    let on_toggle_save = header
-        .and_then(|h| h.saved)
-        .map(|_| UiMessage::ToggleSaveCollection);
-    let on_download =
-        collection_download_action(download_progress, browse_id, !track_ids.is_empty());
-    let on_toggle_pin = Some(UiMessage::TogglePinCurrentHeader);
-    let on_menu = header.map(|h| UiMessage::OpenItemContextMenu {
-        item: collection_header_item(h, browse_id, kind),
-        anchor_x: 0.0,
-        anchor_y: 0.0,
-    });
 
-    let props = CollectionHeaderProps {
-        kind_label,
-        title,
-        subtitle,
-        description,
-        facts,
-        cover_url,
-        is_playing,
-        is_saved: header.and_then(|h| h.saved),
-        is_pinned: state.is_pinned(browse_id),
-        download_progress: Some(download_progress),
-    };
-
-    let actions = CollectionHeaderActions {
-        on_play,
-        on_shuffle,
-        on_toggle_save,
-        on_download,
-        on_toggle_pin,
-        on_menu,
-    };
-
-    let hero = collection_header(props, &state.images, palette, actions);
-
-    let utility_strip = header.and_then(|h| build_header_utility_strip(state, h, browse_id));
-
-    if let Some(strip) = utility_strip {
-        column![hero, strip]
-            .spacing(10.0)
-            .width(Length::Fill)
-            .into()
-    } else {
-        hero
-    }
-}
-
-/// Renders clickable creator links (when present on the header) and, for
-/// user-editable playlists (`header.editable`), secondary `"Rename"` and
-/// `"Delete playlist"` ghost buttons cleanly beneath the header action bar.
-fn build_header_utility_strip<'a>(
-    state: &'a UiState,
-    header: &'a Header,
-    browse_id: &'a str,
-) -> Option<Element<'a, UiMessage>> {
-    let palette = state.palette;
-
-    let show_creators = !header.by.is_empty()
-        && (header.by.iter().any(|link| link.browse.is_some())
-            || header.subtitle.as_deref().is_none_or(|sub| {
-                header
-                    .by
-                    .first()
-                    .is_some_and(|first| !sub.contains(&first.text))
-            }));
-
-    if !header.editable && !show_creators {
-        return None;
-    }
-
-    let mut strip = Row::new()
-        .spacing(12.0)
+    let mut action_row = Row::new()
+        .spacing(10.0)
         .align_y(Vertical::Center)
         .width(Length::Fill);
 
-    if show_creators {
-        let mut by_row = Row::new().spacing(8.0).align_y(Vertical::Center);
-
-        if let Some(avatar_url) = best_thumbnail(&header.by_thumbs, 64) {
-            by_row = by_row.push(cover(
-                Some(avatar_url),
-                24.0,
-                12.0,
-                true,
-                &state.images,
+    if can_play || can_shuffle {
+        action_row = action_row.push(
+            container(play_disc_button(
+                is_playing,
+                PLAY_DISC_SIZE,
                 palette,
-            ));
+                on_play,
+            ))
+            .padding(Padding {
+                top: 0.0,
+                right: 10.0,
+                bottom: 0.0,
+                left: 0.0,
+            }),
+        );
+    }
+
+    if can_shuffle {
+        action_row = action_row.push(big_icon_button(
+            icons::shuffle(22.0, palette.ink2).into(),
+            false,
+            palette,
+            Some(UiMessage::PlayCollection { shuffle: true }),
+        ));
+    }
+
+    if let Some(h) = header
+        && let Some(saved) = h.saved
+        && !h.editable
+    {
+        let icon = if saved {
+            icons::bookmark_check(22.0, palette.accent)
         } else {
-            by_row = by_row.push(icons::user(13.0, palette.ink3));
+            icons::bookmark(22.0, palette.ink2)
+        };
+        action_row = action_row.push(big_icon_button(
+            icon.into(),
+            saved,
+            palette,
+            Some(UiMessage::ToggleSaveCollection),
+        ));
+    }
+
+    if let Some(dl_action) =
+        collection_download_action(download_progress, browse_id, !track_ids.is_empty())
+    {
+        action_row = action_row.push(build_download_action_control(
+            download_progress,
+            palette,
+            dl_action,
+        ));
+    }
+
+    let is_pinned = state.is_pinned(browse_id);
+    action_row = action_row.push(big_icon_button(
+        icons::pin(
+            20.0,
+            if is_pinned {
+                palette.accent
+            } else {
+                palette.ink2
+            },
+        )
+        .into(),
+        is_pinned,
+        palette,
+        Some(UiMessage::TogglePinCurrentHeader),
+    ));
+
+    if let Some(h) = header {
+        action_row = action_row.push(big_icon_button(
+            icons::more(24.0, palette.ink2).into(),
+            false,
+            palette,
+            Some(UiMessage::OpenItemContextMenu {
+                item: collection_header_item(h, browse_id, kind),
+                anchor_x: 0.0,
+                anchor_y: 0.0,
+            }),
+        ));
+
+        if h.editable {
+            let playlist_id = h
+                .playlist_id
+                .clone()
+                .filter(|id| !id.trim().is_empty())
+                .unwrap_or_else(|| normalize_playlist_id(browse_id).to_owned());
+
+            let rename_btn = button(
+                row![
+                    icons::pencil(14.0, palette.ink2),
+                    text("Rename")
+                        .size(13.5)
+                        .font(theme::FONT_MEDIUM)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(6.0)
+                .align_y(Vertical::Center),
+            )
+            .padding([7.0_f32, 12.0_f32])
+            .style(theme::ghost_button_style(palette))
+            .on_press(UiMessage::OpenRenamePlaylistModal {
+                playlist_id: playlist_id.clone(),
+                title: h.title.clone(),
+                description: h.description.clone().unwrap_or_default(),
+            });
+
+            let delete_btn = button(
+                row![
+                    icons::trash(14.0, palette.ink2),
+                    text("Delete playlist")
+                        .size(13.5)
+                        .font(theme::FONT_MEDIUM)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(6.0)
+                .align_y(Vertical::Center),
+            )
+            .padding([7.0_f32, 12.0_f32])
+            .style(theme::ghost_button_style(palette))
+            .on_press(UiMessage::RequestDeletePlaylist {
+                playlist_id,
+                title: h.title.clone(),
+            });
+
+            action_row = action_row.push(rename_btn).push(delete_btn);
+        }
+    }
+
+    if has_track_list {
+        action_row = action_row.push(space::horizontal());
+
+        if let Some(count) = count_label
+            && pane_w >= 860.0
+        {
+            action_row = action_row.push(
+                text(count)
+                    .size(13.0)
+                    .font(theme::FONT_MEDIUM)
+                    .color(palette.ink3)
+                    .shaping(text::Shaping::Auto)
+                    .wrapping(text::Wrapping::None),
+            );
         }
 
+        let filter_w = (pane_w * 0.42).clamp(168.0, 232.0).round();
+        action_row = action_row.push(build_inline_filter_pill(
+            &state.collection.filter,
+            filter_w,
+            palette,
+        ));
+    }
+
+    let actions_bar = container(action_row.wrap().vertical_spacing(10.0))
+        .width(Length::Fill)
+        .padding(Padding {
+            top: 26.0,
+            right: 0.0,
+            bottom: 20.0,
+            left: 0.0,
+        });
+
+    column![hero_padded, actions_bar]
+        .spacing(0.0)
+        .width(Length::Fill)
+        .into()
+}
+
+fn build_by_metadata_row<'a>(
+    state: &'a UiState,
+    header: Option<&'a Header>,
+    palette: Palette,
+) -> Option<Element<'a, UiMessage>> {
+    let header = header?;
+
+    let facts_text = header
+        .facts
+        .iter()
+        .map(|f| f.trim())
+        .filter(|f| !f.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let subtitle_fallback = header
+        .subtitle
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if header.by.is_empty() && facts_text.is_empty() && subtitle_fallback.is_none() {
+        return None;
+    }
+
+    let mut by_row = Row::new().spacing(10.0).align_y(Vertical::Center);
+
+    if let Some(avatar_url) = best_thumbnail(&header.by_thumbs, 64) {
+        by_row = by_row.push(cover(
+            Some(avatar_url),
+            28.0,
+            14.0,
+            true,
+            &state.images,
+            palette,
+        ));
+    }
+
+    if !header.by.is_empty() {
         let mut links_row = Row::new().spacing(0.0).align_y(Vertical::Center);
         for (idx, creator) in header.by.iter().enumerate() {
             if idx > 0 {
                 links_row = links_row.push(
                     text(", ")
-                        .size(13.0)
-                        .color(palette.ink3)
+                        .size(15.0)
+                        .font(theme::FONT_BOLD)
+                        .color(palette.ink)
+                        .shaping(text::Shaping::Auto)
                         .wrapping(text::Wrapping::None),
                 );
             }
 
             if let Some(target) = creator.browse.as_ref() {
-                let link_btn = button(
-                    text(creator.text.as_str())
-                        .size(13.0)
-                        .font(theme::FONT_MEDIUM)
-                        .wrapping(text::Wrapping::None),
-                )
-                .padding([3.0_f32, 6.0_f32])
-                .style(theme::ghost_button_style(palette))
-                .on_press(UiMessage::OpenBrowse(target.clone()));
-                links_row = links_row.push(link_btn);
+                links_row = links_row.push(
+                    button(
+                        text(creator.text.as_str())
+                            .size(15.0)
+                            .font(theme::FONT_BOLD)
+                            .shaping(text::Shaping::Auto)
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .padding([1.0_f32, 0.0_f32])
+                    .style(creator_link_style(palette))
+                    .on_press(UiMessage::OpenBrowse(target.clone())),
+                );
             } else {
                 links_row = links_row.push(
                     text(creator.text.as_str())
-                        .size(13.0)
-                        .font(theme::FONT_MEDIUM)
-                        .color(palette.ink2)
+                        .size(15.0)
+                        .font(theme::FONT_BOLD)
+                        .color(palette.ink)
+                        .shaping(text::Shaping::Auto)
                         .wrapping(text::Wrapping::None),
                 );
             }
         }
-
         by_row = by_row.push(links_row);
-        strip = strip.push(by_row);
     }
 
-    if header.editable {
-        if show_creators {
-            strip = strip.push(space::horizontal());
-        }
+    let meta_detail = if !facts_text.is_empty() {
+        Some(facts_text)
+    } else {
+        subtitle_fallback.map(str::to_owned)
+    };
 
-        let playlist_id = header
-            .playlist_id
-            .clone()
-            .filter(|id| !id.trim().is_empty())
-            .unwrap_or_else(|| normalize_playlist_id(browse_id).to_owned());
-
-        let rename_btn = button(
-            row![
-                icons::pencil(14.0, palette.ink2),
-                text("Rename")
-                    .size(13.5)
-                    .font(theme::FONT_MEDIUM)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(7.0)
-            .align_y(Vertical::Center),
-        )
-        .padding([7.0_f32, 12.0_f32])
-        .style(theme::ghost_button_style(palette))
-        .on_press(UiMessage::OpenRenamePlaylistModal {
-            playlist_id: playlist_id.clone(),
-            title: header.title.clone(),
-            description: header.description.clone().unwrap_or_default(),
-        });
-
-        let delete_btn = button(
-            row![
-                icons::trash(14.0, palette.ink2),
-                text("Delete playlist")
-                    .size(13.5)
-                    .font(theme::FONT_MEDIUM)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(7.0)
-            .align_y(Vertical::Center),
-        )
-        .padding([7.0_f32, 12.0_f32])
-        .style(theme::ghost_button_style(palette))
-        .on_press(UiMessage::RequestDeletePlaylist {
-            playlist_id,
-            title: header.title.clone(),
-        });
-
-        strip = strip.push(
-            row![rename_btn, delete_btn]
-                .spacing(6.0)
-                .align_y(Vertical::Center),
+    if let Some(meta) = meta_detail {
+        by_row = by_row.push(
+            text(meta)
+                .size(14.0)
+                .color(palette.ink.scale_alpha(0.78))
+                .shaping(text::Shaping::Auto),
         );
     }
 
-    Some(container(strip).width(Length::Fill).into())
+    Some(by_row.wrap().vertical_spacing(4.0).into())
+}
+
+fn creator_link_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| button::Style {
+        background: None,
+        text_color: match status {
+            button::Status::Hovered | button::Status::Pressed => p.ink.scale_alpha(0.78),
+            _ => p.ink,
+        },
+        border: Border::default(),
+        ..button::Style::default()
+    }
+}
+
+fn big_icon_button<'a>(
+    icon: Element<'a, UiMessage>,
+    active: bool,
+    palette: Palette,
+    on_press: Option<UiMessage>,
+) -> Element<'a, UiMessage> {
+    button(container(icon).center(Length::Fill))
+        .width(Length::Fixed(BIG_ICON_SIZE))
+        .height(Length::Fixed(BIG_ICON_SIZE))
+        .padding(Padding::ZERO)
+        .on_press_maybe(on_press)
+        .style(move |_theme: &Theme, status| {
+            let border = Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 999.0.into(),
+            };
+            let rest_color = if active { palette.accent } else { palette.ink2 };
+            match status {
+                button::Status::Active => button::Style {
+                    background: None,
+                    text_color: rest_color,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Hovered => button::Style {
+                    background: Some(Background::Color(palette.ink.scale_alpha(0.09))),
+                    text_color: if active { palette.accent } else { palette.ink },
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Pressed => button::Style {
+                    background: Some(Background::Color(palette.ink.scale_alpha(0.15))),
+                    text_color: if active { palette.accent } else { palette.ink },
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Disabled => button::Style {
+                    background: None,
+                    text_color: palette.ink3.scale_alpha(0.32),
+                    border,
+                    ..button::Style::default()
+                },
+            }
+        })
+        .into()
+}
+
+fn build_download_action_control<'a>(
+    progress: CollectionDownloadProgress,
+    palette: Palette,
+    on_press: UiMessage,
+) -> Element<'a, UiMessage> {
+    match progress.state {
+        CollectionDownloadState::Downloading => button(
+            row![
+                icons::download(16.0, palette.accent),
+                text(format!("{}%", progress.percent.min(100)))
+                    .size(13.0)
+                    .font(theme::FONT_SEMIBOLD)
+                    .color(palette.accent)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(6.0)
+            .align_y(Vertical::Center)
+            .height(Length::Fill),
+        )
+        .height(Length::Fixed(38.0))
+        .padding([0.0_f32, 14.0_f32])
+        .style(move |_theme: &Theme, status| {
+            let alpha = match status {
+                button::Status::Hovered => 0.22,
+                button::Status::Pressed => 0.28,
+                _ => 0.14,
+            };
+            button::Style {
+                background: Some(Background::Color(palette.accent.scale_alpha(alpha))),
+                text_color: palette.accent,
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 19.0.into(),
+                },
+                ..button::Style::default()
+            }
+        })
+        .on_press(on_press)
+        .into(),
+        CollectionDownloadState::Done => big_icon_button(
+            icons::check_circle(22.0, palette.accent).into(),
+            true,
+            palette,
+            Some(on_press),
+        ),
+        CollectionDownloadState::Partial => big_icon_button(
+            icons::circle_arrow_down(22.0, palette.accent).into(),
+            true,
+            palette,
+            Some(on_press),
+        ),
+        CollectionDownloadState::None => big_icon_button(
+            icons::circle_arrow_down(22.0, palette.ink2).into(),
+            false,
+            palette,
+            Some(on_press),
+        ),
+    }
 }
 
 // ---------------------------------------------------------------------------
-// Local Borderless Filter Field & Muted Track Count Bar
+// Inline Borderless Filter Pill (`height: 38px`, `10px` radius, `ink @ 0.09`, zero border)
 // ---------------------------------------------------------------------------
 
-fn build_filter_bar(filter: &str, count_label: String, palette: Palette) -> Element<'_, UiMessage> {
+fn build_inline_filter_pill(filter: &str, width: f32, palette: Palette) -> Element<'_, UiMessage> {
     let has_filter = !filter.is_empty();
 
     let mut search_row = Row::new()
@@ -561,7 +911,7 @@ fn build_filter_bar(filter: &str, count_label: String, palette: Palette) -> Elem
             },
         ))
         .push(
-            text_input("Filter tracks…", filter)
+            text_input("Filter these tracks", filter)
                 .id(COLLECTION_FILTER_INPUT_ID)
                 .padding([8.0_f32, 2.0_f32])
                 .size(14.0)
@@ -588,9 +938,9 @@ fn build_filter_bar(filter: &str, count_label: String, palette: Palette) -> Elem
     let field_fill = palette
         .ink
         .scale_alpha(if has_filter { 0.13 } else { 0.09 });
-    let search_box = container(search_row)
-        .width(Length::Fill)
-        .max_width(260.0)
+
+    container(search_row)
+        .width(Length::Fixed(width))
         .height(Length::Fixed(FILTER_FIELD_HEIGHT))
         .align_y(Vertical::Center)
         .padding(Padding {
@@ -607,18 +957,7 @@ fn build_filter_bar(filter: &str, count_label: String, palette: Palette) -> Elem
                 radius: 10.0.into(),
             },
             ..container::Style::default()
-        });
-
-    let count_el = text(count_label)
-        .size(13.0)
-        .font(theme::FONT_MEDIUM)
-        .color(palette.ink3)
-        .wrapping(text::Wrapping::None);
-
-    row![search_box, space::horizontal(), count_el]
-        .spacing(12.0)
-        .align_y(Vertical::Center)
-        .width(Length::Fill)
+        })
         .into()
 }
 
@@ -638,14 +977,14 @@ fn build_multi_section_track_table<'a>(
 ) -> Element<'a, UiMessage> {
     let mut rows = Column::with_capacity(indices.len() + 2)
         .width(Length::Fill)
-        .spacing(2.0);
+        .spacing(0.0);
 
     rows = rows.push(track_table_header(
         config,
         palette,
         UiMessage::CollectionSortClicked,
     ));
-    rows = rows.push(Space::new().height(Length::Fixed(2.0)));
+    rows = rows.push(Space::new().height(Length::Fixed(4.0)));
 
     for &orig_idx in indices {
         let Some(&item) = track_refs.get(orig_idx) else {
@@ -682,7 +1021,7 @@ fn build_multi_section_track_table<'a>(
 
 fn load_more_button<'a>(loading_more: bool, palette: Palette) -> Element<'a, UiMessage> {
     let label = if loading_more {
-        "Loading more…"
+        "Loading more tracks…"
     } else {
         "Load more"
     };
@@ -710,7 +1049,7 @@ fn load_more_button<'a>(loading_more: bool, palette: Palette) -> Element<'a, UiM
     container(btn)
         .width(Length::Fill)
         .padding(Padding {
-            top: 8.0,
+            top: 12.0,
             right: 0.0,
             bottom: 4.0,
             left: 0.0,
@@ -720,7 +1059,7 @@ fn load_more_button<'a>(loading_more: bool, palette: Palette) -> Element<'a, UiM
 }
 
 fn empty_filter_results<'a>(filter: &str, palette: Palette) -> Element<'a, UiMessage> {
-    let subtitle = format!("No tracks match \"{}\".", filter.trim());
+    let subtitle = format!("No track matches “{}”.", filter.trim());
 
     let clear_btn = button(
         container(
@@ -738,68 +1077,48 @@ fn empty_filter_results<'a>(filter: &str, palette: Palette) -> Element<'a, UiMes
     .on_press(UiMessage::CollectionFilterChanged(String::new()));
 
     let body = column![
-        icons::search(22.0, palette.ink3),
-        text("No matching tracks")
-            .size(15.0)
-            .font(theme::FONT_SEMIBOLD)
-            .color(palette.ink),
         text(subtitle)
-            .size(13.5)
+            .size(14.5)
             .color(palette.ink2)
             .wrapping(text::Wrapping::WordOrGlyph),
         clear_btn,
     ]
-    .spacing(10.0)
-    .align_x(Alignment::Center);
+    .spacing(12.0)
+    .align_x(Alignment::Start);
 
     container(body)
         .width(Length::Fill)
-        .padding([32.0_f32, 16.0_f32])
-        .align_x(Horizontal::Center)
+        .padding([24.0_f32, 0.0_f32])
         .into()
 }
 
-fn empty_tracks_placeholder<'a>(kind: ItemKind, palette: Palette) -> Element<'a, UiMessage> {
-    let (heading, body) = match kind {
-        ItemKind::Playlist => (
-            "No tracks in this playlist yet",
-            "Add songs or episodes from anywhere in your library to see them here.",
-        ),
-        ItemKind::Podcast => (
-            "No episodes available",
-            "Episodes for this podcast will appear here once published.",
-        ),
-        _ => (
-            "No tracks available",
-            "This collection does not currently list any playable tracks.",
-        ),
+fn empty_tracks_placeholder<'a>(
+    kind: ItemKind,
+    editable: bool,
+    palette: Palette,
+) -> Element<'a, UiMessage> {
+    let copy = if editable {
+        "There is nothing in here yet. Right click any track and choose Add to playlist."
+    } else if kind == ItemKind::Podcast {
+        "No episodes here yet."
+    } else {
+        "No tracks here yet."
     };
 
-    let inner = column![
-        icons::list_music(24.0, palette.ink3),
-        text(heading)
-            .size(15.0)
-            .font(theme::FONT_SEMIBOLD)
-            .color(palette.ink),
-        text(body)
-            .size(13.5)
+    container(
+        text(copy)
+            .size(14.5)
             .color(palette.ink2)
-            .align_x(Horizontal::Center)
+            .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::WordOrGlyph),
-    ]
-    .spacing(8.0)
-    .max_width(400.0)
-    .align_x(Alignment::Center);
-
-    container(inner)
-        .width(Length::Fill)
-        .padding([36.0_f32, 20.0_f32])
-        .align_x(Horizontal::Center)
-        .into()
+    )
+    .width(Length::Fill)
+    .padding([24.0_f32, 0.0_f32])
+    .into()
 }
 
 // ---------------------------------------------------------------------------
-// Extra Related / More-by-Artist Card Sections
+// Extra Related / More-by-Artist Card Sections (`Sections.vue` parity)
 // ---------------------------------------------------------------------------
 
 fn build_extra_section<'a>(
@@ -807,32 +1126,20 @@ fn build_extra_section<'a>(
     section: &'a Section,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
-    let mut col = Column::new().spacing(14.0).width(Length::Fill);
+    let mut col = Column::new().spacing(12.0).width(Length::Fill);
 
-    let has_header = section
-        .title
-        .as_deref()
-        .is_some_and(|t| !t.trim().is_empty())
-        || section
-            .strapline
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty())
-        || section.more.is_some();
+    let (title, strap) = calm_section_title_and_strap(section);
+    let on_more = section
+        .more
+        .as_ref()
+        .map(|target| UiMessage::OpenBrowse(target.clone()));
 
-    if has_header {
-        let heading = section
-            .title
-            .as_deref()
-            .filter(|t| !t.trim().is_empty())
-            .unwrap_or("More like this");
-        col = col.push(section_header(
-            section.strapline.as_deref(),
-            heading,
+    if title.is_some() || strap.is_some() || on_more.is_some() {
+        col = col.push(shelf_header(
+            title.unwrap_or_else(|| "More like this".to_owned()),
+            strap,
             Some("Show all"),
-            section
-                .more
-                .as_ref()
-                .map(|target| UiMessage::OpenBrowse(target.clone())),
+            on_more,
             palette,
         ));
     }
@@ -842,125 +1149,66 @@ fn build_extra_section<'a>(
     {
         let note = container(
             text(msg)
-                .size(14.0)
-                .line_height(1.55)
+                .size(15.0)
+                .line_height(1.6_f32)
                 .color(palette.ink2)
+                .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::WordOrGlyph)
                 .width(Length::Fill),
         )
         .width(Length::Fill)
-        .max_width(720.0);
+        .max_width(700.0);
         col = col.push(note);
     }
 
     if !section.items.is_empty() {
-        let cards: Vec<Element<'a, UiMessage>> = section
-            .items
-            .iter()
-            .map(|item| build_shelf_card(state, item, palette))
-            .collect();
-        col = col.push(card_shelf(cards, CARD_SHELF_SPACING));
+        let wide = is_wide_video_items(&section.items);
+        col = col.push(render_cards_shelf_items(
+            state,
+            &section.items,
+            wide,
+            palette,
+        ));
     }
 
     col.into()
-}
-
-fn build_shelf_card<'a>(
-    state: &'a UiState,
-    item: &'a Item,
-    palette: Palette,
-) -> Element<'a, UiMessage> {
-    let is_current = is_item_current(state, item);
-    let is_playing = is_current && state.is_playing();
-    let is_downloaded = is_item_downloaded(state, item);
-
-    let on_open = if let Some(target) = item.browse.as_ref() {
-        UiMessage::OpenBrowse(target.clone())
-    } else if let Some(ep) = item.play.as_ref() {
-        UiMessage::PlayWatchEndpoint(ep.clone())
-    } else if item.kind.is_playable_track() && item_video_id(item).is_some() {
-        UiMessage::PlayItem {
-            item: item.clone(),
-            context_items: vec![item.clone()],
-            playlist_id: item.playlist_id.clone(),
-        }
-    } else {
-        UiMessage::Noop
-    };
-
-    let on_play = if is_playing {
-        Some(UiMessage::TogglePlayPause)
-    } else if let Some(ep) = item.play.as_ref() {
-        Some(UiMessage::PlayWatchEndpoint(ep.clone()))
-    } else if let Some(ep) = item.shuffle.as_ref() {
-        Some(UiMessage::PlayWatchEndpoint(ep.clone()))
-    } else if item.kind.is_playable_track() && item_video_id(item).is_some() {
-        Some(UiMessage::PlayItem {
-            item: item.clone(),
-            context_items: vec![item.clone()],
-            playlist_id: item.playlist_id.clone(),
-        })
-    } else {
-        None
-    };
-
-    let actions = CardActions {
-        on_open,
-        on_play,
-        on_menu: Some(UiMessage::OpenItemContextMenu {
-            item: item.clone(),
-            anchor_x: 0.0,
-            anchor_y: 0.0,
-        }),
-    };
-
-    card(
-        item,
-        CARD_SHELF_WIDTH,
-        is_current,
-        is_playing,
-        is_downloaded,
-        &state.images,
-        palette,
-        actions,
-    )
 }
 
 // ---------------------------------------------------------------------------
 // Loading & Error States
 // ---------------------------------------------------------------------------
 
-fn loading_view<'a>(palette: Palette) -> Element<'a, UiMessage> {
+fn loading_view<'a>(pad_x: f32, palette: Palette) -> Element<'a, UiMessage> {
     let cover_ph = skeleton_block(
         Length::Fixed(220.0),
         220.0,
-        10.0,
+        14.0,
         palette.ink.scale_alpha(0.09),
     );
 
     let actions_ph = row![
         skeleton_block(
-            Length::Fixed(58.0),
-            58.0,
-            29.0,
+            Length::Fixed(PLAY_DISC_SIZE),
+            PLAY_DISC_SIZE,
+            PLAY_DISC_SIZE * 0.5,
             palette.ink.scale_alpha(0.12)
         ),
         skeleton_block(
-            Length::Fixed(46.0),
-            46.0,
-            23.0,
+            Length::Fixed(BIG_ICON_SIZE),
+            BIG_ICON_SIZE,
+            BIG_ICON_SIZE * 0.5,
             palette.ink.scale_alpha(0.08)
         ),
         skeleton_block(
-            Length::Fixed(46.0),
-            46.0,
-            23.0,
+            Length::Fixed(BIG_ICON_SIZE),
+            BIG_ICON_SIZE,
+            BIG_ICON_SIZE * 0.5,
             palette.ink.scale_alpha(0.08)
         ),
         skeleton_block(
-            Length::Fixed(46.0),
-            46.0,
-            23.0,
+            Length::Fixed(BIG_ICON_SIZE),
+            BIG_ICON_SIZE,
+            BIG_ICON_SIZE * 0.5,
             palette.ink.scale_alpha(0.08)
         ),
     ]
@@ -975,8 +1223,8 @@ fn loading_view<'a>(palette: Palette) -> Element<'a, UiMessage> {
             palette.ink.scale_alpha(0.08)
         ),
         skeleton_block(
-            Length::Fixed(280.0),
-            34.0,
+            Length::Fixed(300.0),
+            44.0,
             8.0,
             palette.ink.scale_alpha(0.12)
         ),
@@ -986,28 +1234,28 @@ fn loading_view<'a>(palette: Palette) -> Element<'a, UiMessage> {
             6.0,
             palette.ink.scale_alpha(0.08)
         ),
-        skeleton_block(
-            Length::Fixed(150.0),
-            13.0,
-            5.0,
-            palette.ink.scale_alpha(0.06)
-        ),
-        Space::new().height(Length::Fixed(8.0)),
-        actions_ph,
     ]
-    .spacing(10.0)
+    .spacing(12.0)
     .width(Length::Fill);
 
-    let header_ph = row![cover_ph, info_ph]
-        .spacing(28.0)
-        .align_y(Vertical::Bottom)
-        .width(Length::Fill);
+    let header_ph = container(
+        row![cover_ph, info_ph]
+            .spacing(28.0)
+            .align_y(Vertical::Bottom)
+            .width(Length::Fill),
+    )
+    .padding(Padding {
+        top: 44.0,
+        right: 0.0,
+        bottom: 0.0,
+        left: 0.0,
+    });
 
-    let body = column![header_ph, skeleton_rows(10, palette)]
+    let body = column![header_ph, actions_ph, skeleton_rows(10, palette)]
         .spacing(24.0)
         .width(Length::Fill);
 
-    wrap_in_page_scroll(body.into(), palette)
+    wrap_in_page_scroll(body.into(), pad_x, palette)
 }
 
 fn full_error_view(error: &str, palette: Palette) -> Element<'_, UiMessage> {
@@ -1111,8 +1359,17 @@ fn refreshing_strip<'a>(palette: Palette) -> Element<'a, UiMessage> {
 // Pure Helpers & Widget Styles
 // ---------------------------------------------------------------------------
 
-fn wrap_in_page_scroll(body: Element<'_, UiMessage>, palette: Palette) -> Element<'_, UiMessage> {
-    let padded = container(body).width(Length::Fill).padding(PAGE_PADDING);
+fn wrap_in_page_scroll(
+    body: Element<'_, UiMessage>,
+    pad_x: f32,
+    palette: Palette,
+) -> Element<'_, UiMessage> {
+    let padded = container(body).width(Length::Fill).padding(Padding {
+        top: 0.0,
+        right: pad_x,
+        bottom: PAGE_PAD_BOTTOM,
+        left: pad_x,
+    });
 
     scrollable(padded)
         .width(Length::Fill)
@@ -1166,6 +1423,28 @@ fn filter_input_style(p: Palette) -> impl Fn(&Theme, text_input::Status) -> text
         },
         selection,
     }
+}
+
+fn truncate_description(input: &str, max_chars: usize) -> String {
+    let trimmed = input.trim();
+    if max_chars == 0 || trimmed.chars().count() <= max_chars {
+        return trimmed.to_owned();
+    }
+    let mut cut = trimmed.len();
+    for (count, (idx, _)) in trimmed.char_indices().enumerate() {
+        if count == max_chars {
+            cut = idx;
+            break;
+        }
+    }
+    let slice = &trimmed[..cut];
+    let clean = slice
+        .rfind(char::is_whitespace)
+        .filter(|&pos| pos >= cut / 2)
+        .unwrap_or(cut);
+    let mut out = trimmed[..clean].trim_end().to_owned();
+    out.push('…');
+    out
 }
 
 fn partition_sections(sections: &[Section]) -> (Vec<&Section>, Vec<&Section>) {
@@ -1275,51 +1554,6 @@ fn is_collection_current(
     }
 
     false
-}
-
-fn is_item_current(state: &UiState, item: &Item) -> bool {
-    if let Some(vid) = item_video_id(item)
-        && state.is_track_current(vid)
-    {
-        return true;
-    }
-
-    let active_pid = state
-        .player
-        .playlist_id
-        .as_deref()
-        .or_else(|| {
-            state
-                .player
-                .track
-                .as_ref()
-                .and_then(|track| track.playlist_id.as_deref())
-        })
-        .map(normalize_playlist_id)
-        .filter(|id| !id.is_empty());
-
-    let Some(playing_pid) = active_pid else {
-        return false;
-    };
-
-    let item_pid = item
-        .playlist_id
-        .as_deref()
-        .or_else(|| item.play.as_ref().and_then(|ep| ep.playlist_id.as_deref()))
-        .or_else(|| item.browse.as_ref().map(|b| b.id.as_str()))
-        .map(normalize_playlist_id)
-        .filter(|id| !id.is_empty());
-
-    item_pid == Some(playing_pid)
-}
-
-fn is_item_downloaded(state: &UiState, item: &Item) -> bool {
-    if let Some(vid) = item_video_id(item) {
-        return state.is_track_downloaded(vid);
-    }
-    item.browse
-        .as_ref()
-        .is_some_and(|b| state.downloads.collections.contains_key(&b.id))
 }
 
 fn collection_download_action(

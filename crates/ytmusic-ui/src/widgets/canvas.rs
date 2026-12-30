@@ -1,32 +1,38 @@
 //! Interactive GPU-accelerated `iced::widget::canvas` visual widgets for `ytmusic-ui`:
 //!
-//! 1. [`BarChart`] / [`bar_chart`] — Open-canvas, borderless Listening Stats bar chart with
-//!    fixed-height single-line top caption (zero layout wrap jitter), right-gutter Y-axis
-//!    labels, solid accent bars capped at `26px` with `4px` rounded tops, hover spotlighting
-//!    that never dims non-zero bars on empty columns, and overlap-free X-axis label thinning.
-//! 2. [`RecordPlayer`] / [`record_player`] — Matte dark vinyl platter (`80.8%` diameter) with
-//!    concentric microgrooves, `5px` center label collar, stationary diagonal specular sheen,
-//!    spindle pin, and a bilaterally mirrored 144-spoke radial accent spectrum halo.
-//! 3. [`EqCurve`] / [`eq_curve`] — Borderless interactive 10-band parametric EQ spline
-//!    (`32 Hz .. 16 kHz`, `-12 ..= +12 dB`) with left-button-only drag lock, `3px` Catmull-Rom
-//!    curve, `20%` translucent fill to `0 dB`, `7px` circular accent handles, top-edge dB
-//!    readout flip, and double-click reset to `0.0 dB`.
+//! 1. [`BarChart`] / [`bar_chart`] — Open-canvas, borderless Listening Stats bar chart matching
+//!    `BarChart.vue`: clean empty top strip when idle, crisp hover tooltip readout above hovered
+//!    bar, `9%` horizontal grid hairlines, `22%` bottom baseline, left-aligned Y-axis labels at
+//!    `plot_right + 10px` inside a `72px` right gutter, translucent vertical-gradient accent bars
+//!    capped at `26px` with `4px` rounded tops, `0.42` sibling dimming only on non-zero hovers,
+//!    and overlap-free X-axis label thinning.
+//! 2. [`RecordPlayer`] / [`record_player`] — Glossy dark pressed-vinyl platter (`80.8%` diameter)
+//!    with fine concentric microgrooves and track-gap bands, smooth 20-layer raised-cosine
+//!    stationary diagonal specular reflections, `5px` dark collar around the `47%` center label
+//!    with soft drop shadow and realistic recessed spindle hole, and a gossamer bilaterally
+//!    mirrored 144-spoke radial accent spectrum halo with feathered tips and soft ambient bloom.
+//! 3. [`EqCurve`] / [`eq_curve`] — Sleek borderless edge-to-edge 10-band parametric EQ spline
+//!    (`32 Hz .. 16 kHz` log-spaced across `22 Hz .. 20 kHz`, `-12 ..= +12 dB`) matching
+//!    `SoundPanel.vue`: subtle `±12 dB` (`8%`) and `0 dB` (`20%`) hairlines, smooth edge-to-edge
+//!    Catmull-Rom cubic Bézier curve in `palette.accent`, soft vertical-gradient translucent area
+//!    fill fading toward `0 dB`, clean understated band handles that grow and accent on
+//!    hover/drag, top-edge dB readout flip above `+8 dB`, left-button drag lock, and double-click
+//!    reset to `0.0 dB`.
 
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::marker::PhantomData;
 use std::time::{Duration, Instant};
 
 use iced::alignment;
 use iced::border;
-use iced::font;
 use iced::mouse;
 use iced::widget::{canvas, text};
 use iced::window;
-use iced::{Color, Element, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Theme};
+use iced::{Color, Element, Length, Pixels, Point, Rectangle, Renderer, Size, Theme};
 use ytmusic_audio::SpectrumFrame;
 use ytmusic_core::{BarPoint, EQ_FREQUENCIES, LEVEL_BANDS, duration_text};
 
-use crate::theme::Palette;
+use crate::theme::{FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD, Palette};
 
 // ============================================================================
 // Shared Color & Math Utilities
@@ -74,22 +80,6 @@ fn lerp_color(a: Color, b: Color, t: f32) -> Color {
     )
 }
 
-#[inline]
-fn medium_font() -> Font {
-    Font {
-        weight: font::Weight::Medium,
-        ..Font::DEFAULT
-    }
-}
-
-#[inline]
-fn semibold_font() -> Font {
-    Font {
-        weight: font::Weight::Semibold,
-        ..Font::DEFAULT
-    }
-}
-
 fn truncate_single_line(input: &str, max_chars: usize) -> String {
     if max_chars == 0 {
         return String::new();
@@ -110,10 +100,11 @@ fn truncate_single_line(input: &str, max_chars: usize) -> String {
 // 1. BarChart — Open-Canvas Listening Stats Interactive Bar Chart
 // ============================================================================
 
-const BAR_CAPTION_HEIGHT: f32 = 24.0;
-const BAR_PAD_TOP: f32 = BAR_CAPTION_HEIGHT + 12.0;
+const BAR_CAPTION_HEIGHT: f32 = 22.0;
+const BAR_PAD_TOP: f32 = BAR_CAPTION_HEIGHT + 6.0;
 const BAR_PAD_BOTTOM: f32 = 28.0;
 const BAR_RIGHT_GUTTER: f32 = 72.0;
+const BAR_Y_LABEL_GAP: f32 = 10.0;
 const BAR_MAX_WIDTH: f32 = 26.0;
 const BAR_TOP_RADIUS: f32 = 4.0;
 const BAR_MIN_HEIGHT: f32 = 3.0;
@@ -122,14 +113,15 @@ const BAR_SIBLING_DIM_ALPHA: f32 = 0.42;
 /// Interactive Listening Stats bar chart element.
 ///
 /// Renders directly on a transparent, borderless canvas with subtle `9%` horizontal hairlines,
-/// a `22%` bottom baseline hairline, right-aligned Y-axis labels in a `72px` right gutter,
-/// solid accent bars capped at `26px` width with `4px` top corners, sibling dimming (`0.42`)
-/// only when hovering a non-zero bar, and a fixed-height single-line top caption row.
+/// a `22%` bottom baseline hairline, left-aligned Y-axis labels `10px` outside the plot inside
+/// a `72px` right gutter, translucent vertical-gradient accent bars capped at `26px` width with
+/// `4px` top corners, sibling dimming (`0.42`) only when hovering a non-zero bar, and a crisp
+/// hover tooltip readout that stays completely quiet at rest.
 pub fn bar_chart<'a, M: 'a>(bars: &'a [BarPoint], palette: Palette, height: f32) -> Element<'a, M> {
     let safe_height = if height.is_finite() {
         height.max(1.0)
     } else {
-        180.0
+        190.0
     };
     canvas(BarChart::new(bars, palette))
         .width(Length::Fill)
@@ -229,7 +221,7 @@ impl BarChartLayout {
         let right_gutter = (size.width * 0.28).min(BAR_RIGHT_GUTTER);
         let plot_left = 0.0;
         let plot_right = size.width - right_gutter;
-        let plot_top = BAR_PAD_TOP.min(size.height * 0.45);
+        let plot_top = BAR_PAD_TOP.min(size.height * 0.36);
         let plot_bottom = size.height - BAR_PAD_BOTTOM;
 
         if plot_right - plot_left < 8.0 || plot_bottom - plot_top < 8.0 {
@@ -352,6 +344,24 @@ impl<M> canvas::Program<M> for BarChart<'_> {
         None
     }
 
+    fn mouse_interaction(
+        &self,
+        _state: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        let hovering = cursor.position_in(bounds).is_some_and(|local| {
+            BarChartLayout::compute(bounds.size())
+                .and_then(|layout| layout.hit_test(local, self.bars.len()))
+                .is_some()
+        });
+        if hovering {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::None
+        }
+    }
+
     fn draw(
         &self,
         state: &Self::State,
@@ -372,68 +382,13 @@ impl<M> canvas::Program<M> for BarChart<'_> {
         let total_secs: u64 = self.bars.iter().map(|b| b.seconds).sum();
         let (top_secs, grid_values) = nice_bar_scale(max_secs);
 
-        // 1. Clean single-line caption above the plot (fixed height -> zero layout jitter).
-        let caption_y = BAR_CAPTION_HEIGHT * 0.5;
-        let max_caption_chars = (((layout.width - 4.0) / 7.2).floor() as usize).max(12);
-
-        let (caption_text, caption_color, caption_font, caption_size) = match hovered {
-            Some(idx) => {
-                let bar = &self.bars[idx];
-                let heading = if bar.tooltip.trim().is_empty() {
-                    bar.label.trim()
-                } else {
-                    bar.tooltip.trim()
-                };
-                let dur = duration_text(bar.seconds);
-                let full = if heading.is_empty() {
-                    dur
-                } else {
-                    format!("{heading}  ·  {dur}")
-                };
-                let color = if bar.seconds > 0 { p.ink } else { p.ink2 };
-                (
-                    truncate_single_line(&full, max_caption_chars),
-                    color,
-                    semibold_font(),
-                    Pixels(12.5),
-                )
-            }
-            None => {
-                let full = if self.bars.is_empty() || total_secs == 0 {
-                    "No listening activity in this period".to_string()
-                } else {
-                    format!(
-                        "Hover a bar for details  ·  {} total",
-                        duration_text(total_secs)
-                    )
-                };
-                (
-                    truncate_single_line(&full, max_caption_chars),
-                    p.ink3,
-                    Font::DEFAULT,
-                    Pixels(12.0),
-                )
-            }
-        };
-
-        frame.fill_text(canvas::Text {
-            content: caption_text,
-            position: Point::new(layout.plot_left, caption_y),
-            max_width: layout.width.max(24.0),
-            color: caption_color,
-            size: caption_size,
-            font: caption_font,
-            align_x: text::Alignment::Left,
-            align_y: alignment::Vertical::Center,
-            shaping: text::Shaping::Auto,
-            ..canvas::Text::default()
-        });
-
-        // 2. Subtle 9% ink horizontal hairlines + right-aligned Y-axis labels in the 72px gutter.
+        // 1. Subtle 9% ink horizontal hairlines + left-aligned Y-axis labels at `plot_right + 10px`
+        //    matching `BarChart.vue` (`left: 100%; padding-left: 10px; font-size: 12px; color: var(--ink-3)`).
         let grid_stroke = canvas::Stroke::default()
             .with_color(with_alpha(p.ink, 0.09))
             .with_width(1.0);
-        let right_gutter_max_w = (layout.width - layout.plot_right - 8.0).max(20.0);
+        let y_label_x = layout.plot_right + BAR_Y_LABEL_GAP;
+        let y_label_max_w = (layout.width - y_label_x).max(20.0);
 
         for val_secs in grid_values {
             let frac = (val_secs as f32 / top_secs.max(1) as f32).clamp(0.0, 1.0);
@@ -449,19 +404,19 @@ impl<M> canvas::Program<M> for BarChart<'_> {
 
             frame.fill_text(canvas::Text {
                 content: duration_text(val_secs),
-                position: Point::new(layout.width, y),
-                max_width: right_gutter_max_w,
+                position: Point::new(y_label_x, y),
+                max_width: y_label_max_w,
                 color: p.ink3,
-                size: Pixels(11.5),
-                font: Font::DEFAULT,
-                align_x: text::Alignment::Right,
+                size: Pixels(12.0),
+                font: FONT_REGULAR,
+                align_x: text::Alignment::Left,
                 align_y: alignment::Vertical::Center,
                 shaping: text::Shaping::Auto,
                 ..canvas::Text::default()
             });
         }
 
-        // Bottom X-axis hairline ONLY (22% ink).
+        // Bottom X-axis baseline hairline ONLY (`22%` ink, exact `BarChart.vue` baseline).
         frame.stroke(
             &canvas::Path::line(
                 Point::new(layout.plot_left, layout.plot_bottom),
@@ -472,12 +427,29 @@ impl<M> canvas::Program<M> for BarChart<'_> {
                 .with_width(1.0),
         );
 
+        // 2. Clean top strip: completely uncluttered at rest (matching `BarChart.vue`),
+        //    showing only a quiet notice if empty or a crisp floating hover tooltip pill.
+        if self.bars.is_empty() || total_secs == 0 {
+            frame.fill_text(canvas::Text {
+                content: "No listening activity in this period".to_string(),
+                position: Point::new(layout.plot_left, BAR_CAPTION_HEIGHT * 0.5),
+                max_width: layout.plot_width().max(24.0),
+                color: p.ink3,
+                size: Pixels(12.0),
+                font: FONT_REGULAR,
+                align_x: text::Alignment::Left,
+                align_y: alignment::Vertical::Center,
+                shaping: text::Shaping::Auto,
+                ..canvas::Text::default()
+            });
+        }
+
         if self.bars.is_empty() {
             return vec![frame.into_geometry()];
         }
 
-        // 3. Crisp solid accent bars capped at 26px width with 4px top radius & flat bottom.
-        // CRITICAL: hovering a 0-second column must NEVER dim non-zero bars!
+        // 3. Refined translucent vertical-gradient accent bars capped at 26px width with
+        //    4px top corners & flat bottom. Hovering a 0-second column NEVER dims non-zero bars.
         let hovered_has_value =
             hovered.is_some_and(|idx| self.bars.get(idx).is_some_and(|b| b.seconds > 0));
 
@@ -511,16 +483,107 @@ impl<M> canvas::Program<M> for BarChart<'_> {
                 },
             );
 
-            let fill_color = if hovered_has_value && !is_hovered {
-                with_alpha(p.accent, BAR_SIBLING_DIM_ALPHA)
+            let dim_scale = if hovered_has_value && !is_hovered {
+                BAR_SIBLING_DIM_ALPHA
+            } else {
+                1.0
+            };
+
+            let (top_alpha, mid_alpha, bot_alpha) = if is_hovered {
+                if p.dark {
+                    (0.95, 0.82, 0.56)
+                } else {
+                    (0.96, 0.86, 0.64)
+                }
+            } else if p.dark {
+                (0.76, 0.62, 0.36)
+            } else {
+                (0.84, 0.72, 0.48)
+            };
+
+            let top_tint = if is_hovered && p.dark {
+                lerp_color(p.accent, Color::WHITE, 0.10)
             } else {
                 p.accent
             };
-            frame.fill(&bar_path, fill_color);
+
+            if bar_h >= 4.0 {
+                let grad = canvas::gradient::Linear::new(
+                    Point::new(bar_x, bar_top),
+                    Point::new(bar_x, layout.plot_bottom),
+                )
+                .add_stop(0.0, with_alpha(top_tint, top_alpha * dim_scale))
+                .add_stop(0.55, with_alpha(p.accent, mid_alpha * dim_scale))
+                .add_stop(1.0, with_alpha(p.accent, bot_alpha * dim_scale));
+                frame.fill(&bar_path, grad);
+            } else {
+                frame.fill(&bar_path, with_alpha(top_tint, top_alpha * dim_scale));
+            }
         }
 
-        // 4. Intelligently thinned X-axis labels (first flush-left, rest centered with guard).
-        let label_y = layout.plot_bottom + 14.0;
+        // 4. Crisp floating hover tooltip readout positioned above the hovered bar
+        //    (clamped cleanly within plot bounds so it never clips or jitters layout).
+        if let Some(idx) = hovered {
+            let bar = &self.bars[idx];
+            let heading = if bar.tooltip.trim().is_empty() {
+                bar.label.trim()
+            } else {
+                bar.tooltip.trim()
+            };
+            let dur = duration_text(bar.seconds);
+            let raw_readout = if heading.is_empty() {
+                dur
+            } else {
+                format!("{heading}  ·  {dur}")
+            };
+
+            let max_chars = (((layout.plot_width() - 20.0) / 7.2).floor() as usize).max(10);
+            let readout = truncate_single_line(&raw_readout, max_chars);
+            let pill_h = 20.0;
+            let pill_w = (readout.chars().count() as f32 * 7.1 + 18.0)
+                .clamp(64.0, layout.plot_width().max(64.0));
+            let cx = layout.bar_center_x(idx, count);
+            let pill_left = (cx - pill_w * 0.5).clamp(
+                layout.plot_left,
+                (layout.plot_right - pill_w).max(layout.plot_left),
+            );
+            let pill_top = ((BAR_CAPTION_HEIGHT - pill_h) * 0.5).max(0.0);
+
+            let pill_path = canvas::Path::rounded_rectangle(
+                Point::new(pill_left, pill_top),
+                Size::new(pill_w, pill_h),
+                border::Radius::new(6.0),
+            );
+            let pill_bg = if p.dark {
+                with_alpha(p.raise, 0.92)
+            } else {
+                with_alpha(p.surface, 0.96)
+            };
+            frame.fill(&pill_path, pill_bg);
+            frame.stroke(
+                &pill_path,
+                canvas::Stroke::default()
+                    .with_color(p.border_strong)
+                    .with_width(1.0),
+            );
+
+            frame.fill_text(canvas::Text {
+                content: readout,
+                position: Point::new(pill_left + pill_w * 0.5, pill_top + pill_h * 0.5),
+                max_width: (pill_w - 8.0).max(24.0),
+                color: if bar.seconds > 0 { p.ink } else { p.ink2 },
+                size: Pixels(11.5),
+                font: FONT_SEMIBOLD,
+                align_x: text::Alignment::Center,
+                align_y: alignment::Vertical::Center,
+                shaping: text::Shaping::Auto,
+                ..canvas::Text::default()
+            });
+        }
+
+        // 5. Clean, overlap-free X-axis labels (`top: calc(100% + 8px)`, `12px`, `var(--ink-3)`,
+        //    brightening to `var(--ink)` on hover).
+        let label_y = layout.plot_bottom + 8.0;
         let label_indices = layout.x_label_indices(self.bars);
 
         for idx in label_indices {
@@ -529,14 +592,12 @@ impl<M> canvas::Program<M> for BarChart<'_> {
                 continue;
             }
             let cx = layout.bar_center_x(idx, count);
-            let est_half_w = label.chars().count() as f32 * 3.6;
+            let est_half_w = label.chars().count() as f32 * 3.7;
 
-            let (pos_x, align_x) = if idx == 0 {
+            let (pos_x, align_x) = if cx - est_half_w < layout.plot_left {
                 (layout.plot_left, text::Alignment::Left)
-            } else if cx + est_half_w > layout.plot_right + 16.0 {
+            } else if cx + est_half_w > layout.plot_right + 14.0 {
                 (layout.plot_right, text::Alignment::Right)
-            } else if cx - est_half_w < layout.plot_left {
-                (layout.plot_left, text::Alignment::Left)
             } else {
                 (cx, text::Alignment::Center)
             };
@@ -547,14 +608,14 @@ impl<M> canvas::Program<M> for BarChart<'_> {
                 position: Point::new(pos_x, label_y),
                 max_width: 96.0,
                 color: if is_hovered { p.ink } else { p.ink3 },
-                size: Pixels(11.5),
+                size: Pixels(12.0),
                 font: if is_hovered {
-                    medium_font()
+                    FONT_MEDIUM
                 } else {
-                    Font::DEFAULT
+                    FONT_REGULAR
                 },
                 align_x,
-                align_y: alignment::Vertical::Center,
+                align_y: alignment::Vertical::Top,
                 shaping: text::Shaping::Auto,
                 ..canvas::Text::default()
             });
@@ -565,25 +626,23 @@ impl<M> canvas::Program<M> for BarChart<'_> {
 }
 
 // ============================================================================
-// 2. RecordPlayer — Matte Vinyl Platter + 144-Spoke Mirrored Accent Halo
+// 2. RecordPlayer — Glossy Vinyl Platter + Gossamer 144-Spoke Accent Halo
 // ============================================================================
 
 const RECORD_SPOKES: usize = 144;
-const RECORD_PLATTER_RADIUS_FRAC: f32 = 0.404; // 80.8% diameter
-const RECORD_INNER_RING_FRAC: f32 = 0.418; // 1.4% tight breathing gap outside platter
-const RECORD_REACH_FRAC: f32 = 0.068; // max outward bloom reach
-const RECORD_SPOKE_WIDTH_FRAC: f32 = 0.0062;
-const RECORD_REST_DOT_LEN: f32 = 1.2;
-const RECORD_SPOKE_EXPONENT: f32 = 1.7;
-const RECORD_REST_ALPHA: f32 = 0.42;
-const RECORD_PEAK_ALPHA: f32 = 0.92;
-const RECORD_LABEL_DIAMETER_FRAC: f32 = 0.47;
-const RECORD_COLLAR_PX: f32 = 5.0;
-const RECORD_GROOVE_PITCH: f32 = 4.0;
+const RECORD_PLATTER_RADIUS_FRAC: f32 = 0.404; // 80.8% diameter (`inset: 9.6%`)
+const RECORD_INNER_RING_FRAC: f32 = 0.418; // exact `RecordPlayer.vue` inner radius
+const RECORD_REACH_FRAC: f32 = 0.068; // exact `RecordPlayer.vue` reach
+const RECORD_SPOKE_CORE_FRAC: f32 = 0.0033; // gossamer-fine core filament width
+const RECORD_SPOKE_EXPONENT: f32 = 1.7; // exact `level ** 1.7` dynamics
+const RECORD_LABEL_DIAMETER_FRAC: f32 = 0.47; // exact `width: 47%` label sleeve
+const RECORD_COLLAR_PX: f32 = 5.0; // exact `box-shadow: 0 0 0 5px #0c0a0a`
+const RECORD_GROOVE_PITCH: f32 = 3.2;
 
-const VINYL_BASE: Color = rgb8(0x14, 0x12, 0x12);
+const VINYL_BASE: Color = rgb8(0x13, 0x11, 0x11);
+const VINYL_RUNOUT: Color = rgb8(0x0f, 0x0d, 0x0d);
+const VINYL_RIM_BEVEL: Color = rgb8(0x09, 0x08, 0x08);
 const VINYL_GROOVE_RIDGE: Color = rgb8(0x1f, 0x1c, 0x1c);
-const VINYL_GROOVE_TROUGH: Color = rgb8(0x12, 0x10, 0x10);
 const LABEL_COLLAR: Color = rgb8(0x0c, 0x0a, 0x0a);
 const SPINDLE_CORE: Color = rgb8(0x0a, 0x09, 0x09);
 
@@ -597,12 +656,13 @@ pub struct RecordPlayerProps {
     pub size: f32,
 }
 
-/// Matte dark vinyl platter surrounded by a restrained, bilaterally mirrored 144-spoke
-/// radial accent spectrum halo.
+/// Glossy dark vinyl platter surrounded by a delicate, gossamer bilaterally mirrored
+/// 144-spoke radial accent spectrum halo with soft audiophile bloom.
 ///
 /// Layers cleanly behind circular center cover artwork in Stage / Now Playing while
-/// remaining visually complete standalone with concentric microgrooves, `5px` center
-/// label collar, stationary diagonal specular sheen wedges, and a crisp spindle pin.
+/// remaining visually complete standalone with concentric microgrooves, smooth diagonal
+/// specular light reflections, `5px` dark center collar with soft shadow, and a realistic
+/// recessed spindle hole.
 pub fn record_player<'a, M: 'a>(props: RecordPlayerProps) -> Element<'a, M> {
     let side = if props.size.is_finite() {
         props.size.max(1.0)
@@ -670,8 +730,30 @@ fn annular_wedge_path(
     })
 }
 
-/// Draws a soft feathered stationary specular sheen lobe spanning `[start_rad, end_rad]`,
-/// peaking smoothly at `peak_rad` with exact combined peak opacity `peak_alpha`.
+/// Computes exact per-layer opacities for a smooth raised-cosine nested sheen stack so the
+/// outermost wedge fades to near-zero (eliminating hard pie-slice boundaries) while the
+/// stacked peak reaches `peak_alpha` exactly.
+fn raised_cosine_layer_alphas<const N: usize>(peak_alpha: f32) -> [f32; N] {
+    let peak = peak_alpha.clamp(0.0, 0.95);
+    if peak <= 1e-5 || N == 0 {
+        return [0.0; N];
+    }
+
+    let mut weights = [0.0_f32; N];
+    let mut sum_w = 0.0_f32;
+    for (k, slot) in weights.iter_mut().enumerate() {
+        let u = (k as f32 + 0.5) / N as f32;
+        let w = (PI * u).sin().max(0.0);
+        *slot = w;
+        sum_w += w;
+    }
+
+    let scale = -((1.0 - peak).ln()) / sum_w.max(1e-6);
+    std::array::from_fn(|k| (1.0 - (-scale * weights[k]).exp()).clamp(0.0, 0.95))
+}
+
+/// Draws a butter-smooth feathered stationary specular sheen lobe spanning `[start_rad, end_rad]`,
+/// peaking smoothly at `peak_rad` with exact combined peak opacity `peak_alpha` and zero hard edge.
 #[allow(clippy::too_many_arguments)]
 fn draw_specular_sheen_lobe(
     frame: &mut canvas::Frame,
@@ -683,18 +765,18 @@ fn draw_specular_sheen_lobe(
     end_rad: f32,
     peak_alpha: f32,
 ) {
-    const LAYERS: usize = 8;
-    let peak = peak_alpha.clamp(0.0, 0.95);
-    let layer_alpha = 1.0 - (1.0 - peak).powf(1.0 / LAYERS as f32);
-    let color = Color::from_rgba(1.0, 1.0, 1.0, layer_alpha);
+    const LAYERS: usize = 20;
+    let alphas = raised_cosine_layer_alphas::<LAYERS>(peak_alpha);
 
-    for layer in 0..LAYERS {
-        let t = (layer as f32 + 0.5) / LAYERS as f32;
-        let shrink = 1.0 - t * t * 0.86;
-        let a0 = peak_rad - (peak_rad - start_rad) * shrink;
-        let a1 = peak_rad + (end_rad - peak_rad) * shrink;
-        let wedge = annular_wedge_path(center, inner_r, outer_r, a0, a1, 14);
-        frame.fill(&wedge, color);
+    for (k, &alpha) in alphas.iter().enumerate().rev() {
+        if alpha <= 1e-5 {
+            continue;
+        }
+        let u = (k as f32 + 0.5) / LAYERS as f32;
+        let a0 = peak_rad - (peak_rad - start_rad) * u;
+        let a1 = peak_rad + (end_rad - peak_rad) * u;
+        let wedge = annular_wedge_path(center, inner_r, outer_r, a0, a1, 16);
+        frame.fill(&wedge, Color::from_rgba(1.0, 1.0, 1.0, alpha));
     }
 }
 
@@ -719,6 +801,14 @@ fn spoke_band_level(bands: &[f32; LEVEL_BANDS], spoke: usize, spoke_count: usize
     let v0 = sanitize_unit(bands[lo]);
     let v1 = sanitize_unit(bands[hi]);
     (v0 + (v1 - v0) * frac).clamp(0.0, 1.0)
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct SpokeSample {
+    sin_t: f32,
+    cos_t: f32,
+    shaped: f32,
+    far_r: f32,
 }
 
 impl<M> canvas::Program<M> for RecordPlayer {
@@ -746,22 +836,19 @@ impl<M> canvas::Program<M> for RecordPlayer {
         let collar_w = RECORD_COLLAR_PX.min((platter_r - label_r) * 0.25).max(1.5);
         let collar_outer_r = label_r + collar_w;
 
-        // 1. Soft floating platter drop shadow beneath the vinyl disc.
-        let shadow_offset_y = (side * 0.022).clamp(3.0, 16.0);
-        let max_spread = (side * 0.052).min((r_max - platter_r - 1.0).max(0.0));
+        // 1. Soft feathered floating platter drop shadow (`0 34px 90px rgb(0 0 0 / 0.55)`).
+        let shadow_offset_y = (side * 0.030).clamp(4.0, 22.0);
+        let max_spread = (side * 0.062).min((r_max - platter_r - 1.0).max(0.0));
         if max_spread > 0.5 {
-            const SHADOW_STEPS: usize = 5;
-            for step in (0..SHADOW_STEPS).rev() {
-                let t = (step + 1) as f32 / SHADOW_STEPS as f32;
+            const SHADOW_LAYERS: usize = 10;
+            for step in (0..SHADOW_LAYERS).rev() {
+                let t = (step + 1) as f32 / SHADOW_LAYERS as f32;
                 let sr = platter_r + max_spread * t;
                 let sy = (center.y + shadow_offset_y * t)
                     .min(bounds.height - sr - 0.5)
                     .max(center.y);
-                let alpha = if p.dark {
-                    0.11 * (1.0 - t * 0.65)
-                } else {
-                    0.07 * (1.0 - t * 0.65)
-                };
+                let falloff = (1.0 - t * 0.78).powi(2);
+                let alpha = (if p.dark { 0.095 } else { 0.055 }) * falloff;
                 frame.fill(
                     &canvas::Path::circle(Point::new(center.x, sy), sr),
                     Color::from_rgba(0.0, 0.0, 0.0, alpha),
@@ -769,93 +856,255 @@ impl<M> canvas::Program<M> for RecordPlayer {
             }
         }
 
-        // 2. 144 ultra-fine bilaterally mirrored rounded `--accent` radial spokes.
-        //    Start at 41.8% radius (1.4% tight breathing gap outside the 40.4% platter),
-        //    expanding gently up to 6.8% reach with a nonlinear `level^1.7` curve.
+        // 2. Delicate gossamer bilaterally mirrored 144-spoke halo with soft audiophile bloom.
+        //    Exact `RecordPlayer.vue` radii (`inner = 0.418`, `reach = 0.068`, `level^1.7`).
         let inner_r = side * RECORD_INNER_RING_FRAC;
         let reach = side * RECORD_REACH_FRAC;
-        let line_width = (side * RECORD_SPOKE_WIDTH_FRAC).max(2.0);
-        let max_tip_r = (r_max - line_width * 0.5 - 0.5).max(inner_r + RECORD_REST_DOT_LEN);
+        let core_w = (side * RECORD_SPOKE_CORE_FRAC).clamp(1.1, 2.0);
+        let outer_bloom_w = (core_w * 3.0).clamp(3.2, 5.8);
+        let mid_bloom_w = (core_w * 1.85).clamp(2.0, 3.6);
+        let rest_len = (side * 0.0022).clamp(0.7, 1.1);
+        let max_tip_r = (r_max - outer_bloom_w * 0.5 - 0.5).max(inner_r + rest_len);
 
-        for spoke in 0..RECORD_SPOKES {
+        let mut samples = [SpokeSample::default(); RECORD_SPOKES];
+        let mut shaped_sum = 0.0_f32;
+        for (spoke, slot) in samples.iter_mut().enumerate() {
             let level = if self.props.playing {
                 spoke_band_level(&self.props.spectrum.bands, spoke, RECORD_SPOKES)
             } else {
                 0.0
             };
             let shaped = level.powf(RECORD_SPOKE_EXPONENT);
-            let far_r = (inner_r + RECORD_REST_DOT_LEN + reach * shaped).min(max_tip_r);
+            shaped_sum += shaped;
 
             // Spoke 0 starts at 6 o'clock (+PI/2): bass blooms at bottom, treble at top.
             let theta = FRAC_PI_2 + (spoke as f32 / RECORD_SPOKES as f32) * TAU;
             let (sin_t, cos_t) = theta.sin_cos();
+            let far_r = (inner_r + rest_len + reach * shaped).min(max_tip_r);
+            *slot = SpokeSample {
+                sin_t,
+                cos_t,
+                shaped,
+                far_r,
+            };
+        }
+        let avg_shaped = shaped_sum / RECORD_SPOKES as f32;
 
-            let p0 = Point::new(center.x + inner_r * cos_t, center.y + inner_r * sin_t);
-            let p1 = Point::new(center.x + far_r * cos_t, center.y + far_r * sin_t);
+        // 2a. Whisper-soft backlit ambient halo rings behind the vinyl rim (solid batch).
+        let ambient_strength = if self.props.playing {
+            (0.26 + avg_shaped * 1.35).clamp(0.26, 1.0)
+        } else {
+            0.14
+        };
+        let halo_span = ((inner_r + reach * 0.85).min(r_max - 1.5) - platter_r).max(2.0);
+        const HALO_RINGS: usize = 7;
+        for ring in 0..HALO_RINGS {
+            let t = (ring as f32 + 0.5) / HALO_RINGS as f32;
+            let ring_r = platter_r + halo_span * t;
+            let ring_w = (halo_span / HALO_RINGS as f32) * 1.9;
+            let ring_alpha = 0.032 * (1.0 - t).powi(2) * ambient_strength;
+            frame.stroke(
+                &canvas::Path::circle(center, ring_r),
+                canvas::Stroke::default()
+                    .with_color(with_alpha(p.accent, ring_alpha))
+                    .with_width(ring_w),
+            );
+        }
 
-            let alpha = RECORD_REST_ALPHA + (RECORD_PEAK_ALPHA - RECORD_REST_ALPHA) * shaped;
+        // Delicate continuous gossamer inner anchor hairline unifying the 144 filaments.
+        frame.stroke(
+            &canvas::Path::circle(center, inner_r),
+            canvas::Stroke::default()
+                .with_color(with_alpha(p.accent, 0.11 * ambient_strength))
+                .with_width(0.75),
+        );
+
+        // 2b. Soft outer & mid bloom passes for active spokes (single gradient GPU batch).
+        let bloom_inner_r = (inner_r - 1.0).max(platter_r);
+        for s in &samples {
+            if s.shaped <= 0.015 {
+                continue;
+            }
+            let bloom_far_r = (s.far_r + 1.5).min(r_max - 1.0);
+            if bloom_far_r - bloom_inner_r < 1.8 {
+                continue;
+            }
+            let p0 = Point::new(
+                center.x + bloom_inner_r * s.cos_t,
+                center.y + bloom_inner_r * s.sin_t,
+            );
+            let p1 = Point::new(
+                center.x + bloom_far_r * s.cos_t,
+                center.y + bloom_far_r * s.sin_t,
+            );
+            let grad = canvas::gradient::Linear::new(p0, p1)
+                .add_stop(0.0, with_alpha(p.accent, 0.055 * s.shaped))
+                .add_stop(0.45, with_alpha(p.accent, 0.125 * s.shaped))
+                .add_stop(1.0, with_alpha(p.accent, 0.0));
+            frame.stroke(
+                &canvas::Path::line(p0, p1),
+                canvas::Stroke {
+                    style: canvas::Style::Gradient(canvas::Gradient::Linear(grad)),
+                    width: outer_bloom_w,
+                    line_cap: canvas::LineCap::Round,
+                    ..canvas::Stroke::default()
+                },
+            );
+        }
+
+        for s in &samples {
+            if s.shaped <= 0.015 || s.far_r - inner_r < 1.8 {
+                continue;
+            }
+            let p0 = Point::new(center.x + inner_r * s.cos_t, center.y + inner_r * s.sin_t);
+            let p1 = Point::new(center.x + s.far_r * s.cos_t, center.y + s.far_r * s.sin_t);
+            let grad = canvas::gradient::Linear::new(p0, p1)
+                .add_stop(0.0, with_alpha(p.accent, 0.13 * s.shaped))
+                .add_stop(0.50, with_alpha(p.accent, 0.21 * s.shaped))
+                .add_stop(1.0, with_alpha(p.accent, 0.03 * s.shaped));
+            frame.stroke(
+                &canvas::Path::line(p0, p1),
+                canvas::Stroke {
+                    style: canvas::Style::Gradient(canvas::Gradient::Linear(grad)),
+                    width: mid_bloom_w,
+                    line_cap: canvas::LineCap::Round,
+                    ..canvas::Stroke::default()
+                },
+            );
+        }
+
+        // 2c. Crisp gossamer core filaments with tapered translucent tips (gradient batch).
+        for s in &samples {
+            if s.far_r - inner_r < 1.8 {
+                continue;
+            }
+            let p0 = Point::new(center.x + inner_r * s.cos_t, center.y + inner_r * s.sin_t);
+            let p1 = Point::new(center.x + s.far_r * s.cos_t, center.y + s.far_r * s.sin_t);
+            let alpha = (0.16 + 0.72 * s.shaped.powf(0.72)).clamp(0.16, 0.88);
+            let heart = lerp_color(p.accent, Color::WHITE, 0.20 * s.shaped);
+            let grad = canvas::gradient::Linear::new(p0, p1)
+                .add_stop(0.0, with_alpha(p.accent, alpha * 0.78))
+                .add_stop(0.40, with_alpha(heart, alpha))
+                .add_stop(0.78, with_alpha(p.accent, alpha * 0.62))
+                .add_stop(1.0, with_alpha(p.accent, alpha * 0.24));
+            frame.stroke(
+                &canvas::Path::line(p0, p1),
+                canvas::Stroke {
+                    style: canvas::Style::Gradient(canvas::Gradient::Linear(grad)),
+                    width: core_w,
+                    line_cap: canvas::LineCap::Round,
+                    ..canvas::Stroke::default()
+                },
+            );
+        }
+
+        // 2d. Quiet/resting micro-filament beads (solid batch so tiny spokes never degenerate).
+        let rest_w = (core_w * 0.90).max(1.0);
+        for s in &samples {
+            if s.far_r - inner_r >= 1.8 {
+                continue;
+            }
+            let p0 = Point::new(center.x + inner_r * s.cos_t, center.y + inner_r * s.sin_t);
+            let p1 = Point::new(center.x + s.far_r * s.cos_t, center.y + s.far_r * s.sin_t);
+            let alpha = (0.15 + 0.30 * s.shaped).clamp(0.15, 0.45);
             frame.stroke(
                 &canvas::Path::line(p0, p1),
                 canvas::Stroke::default()
                     .with_color(with_alpha(p.accent, alpha))
-                    .with_width(line_width)
+                    .with_width(rest_w)
                     .with_line_cap(canvas::LineCap::Round),
             );
         }
 
-        // 3. Deep dark matte vinyl platter (`#141212`) + fine concentric microgrooves.
+        // 3. Glossy dark pressed-vinyl platter (`#131111`), fine microgrooves, run-out band,
+        //    and realistic LP track-divider gaps.
         frame.fill(&canvas::Path::circle(center, platter_r), VINYL_BASE);
 
-        let groove_start = collar_outer_r + 1.5;
-        let groove_end = platter_r - 1.5;
-        if groove_end > groove_start + 2.0 {
-            let groove_span = groove_end - groove_start;
-            let pitch = RECORD_GROOVE_PITCH.max(groove_span / 68.0);
-            let mut r = groove_start;
+        // Outer beveled physical vinyl lip.
+        frame.stroke(
+            &canvas::Path::circle(center, (platter_r - 0.6).max(1.0)),
+            canvas::Stroke::default()
+                .with_color(VINYL_RIM_BEVEL)
+                .with_width(1.2),
+        );
+
+        let groove_start = collar_outer_r + 2.0;
+        let groove_end = platter_r - 2.0;
+        if groove_end > groove_start + 3.0 {
+            let total_band = groove_end - groove_start;
+            let runout_end = groove_start + total_band * 0.13;
+
+            // Smooth matte inner run-out zone surrounding the center label collar.
+            let runout_w = (runout_end - collar_outer_r).max(1.0);
+            frame.stroke(
+                &canvas::Path::circle(center, collar_outer_r + runout_w * 0.5),
+                canvas::Stroke::default()
+                    .with_color(VINYL_RUNOUT)
+                    .with_width(runout_w),
+            );
+
+            let playable_start = runout_end + 1.0;
+            let playable_span = (groove_end - playable_start).max(1.0);
+            let track_gap_1 = playable_start + playable_span * 0.37;
+            let track_gap_2 = playable_start + playable_span * 0.69;
+
+            let pitch = RECORD_GROOVE_PITCH.max(playable_span / 76.0);
+            let ridge_stroke = canvas::Stroke::default()
+                .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.044))
+                .with_width(0.65);
+            let trough_stroke = canvas::Stroke::default()
+                .with_color(Color::from_rgba(0.0, 0.0, 0.0, 0.22))
+                .with_width(0.70);
+
+            let mut r = playable_start;
             while r < groove_end {
-                let ridge_r = r + pitch * 0.55;
-                if ridge_r < groove_end {
-                    frame.stroke(
-                        &canvas::Path::circle(center, ridge_r),
-                        canvas::Stroke::default()
-                            .with_color(VINYL_GROOVE_RIDGE)
-                            .with_width(0.85),
-                    );
+                let in_track_gap = (r - track_gap_1).abs() < 1.8 || (r - track_gap_2).abs() < 1.8;
+                let ridge_r = r + pitch * 0.50;
+                if !in_track_gap && ridge_r < groove_end {
+                    frame.stroke(&canvas::Path::circle(center, ridge_r), ridge_stroke);
                 }
-                let trough_r = r + pitch * 0.88;
+                let trough_r = r + pitch * 0.85;
                 if trough_r < groove_end {
-                    frame.stroke(
-                        &canvas::Path::circle(center, trough_r),
-                        canvas::Stroke::default()
-                            .with_color(VINYL_GROOVE_TROUGH)
-                            .with_width(0.95),
-                    );
+                    frame.stroke(&canvas::Path::circle(center, trough_r), trough_stroke);
                 }
                 r += pitch;
             }
+
+            // Whisper-subtle dark gloss rings at the two LP track-divider gaps.
+            let gap_stroke = canvas::Stroke::default()
+                .with_color(Color::from_rgba(0.0, 0.0, 0.0, 0.26))
+                .with_width(1.6);
+            frame.stroke(&canvas::Path::circle(center, track_gap_1), gap_stroke);
+            frame.stroke(&canvas::Path::circle(center, track_gap_2), gap_stroke);
         }
 
-        // Subtle outer lead-in rim glint (`rgb(255 255 255 / 0.09)`).
+        // Exact `RecordPlayer.vue` outer lead-in rim glint (`rgb(255 255 255 / 0.09)`).
         frame.stroke(
             &canvas::Path::circle(center, (platter_r * 0.987).max(1.0)),
             canvas::Stroke::default()
                 .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.09))
                 .with_width(1.0),
         );
+        frame.stroke(
+            &canvas::Path::circle(center, (platter_r * 0.979).max(1.0)),
+            canvas::Stroke::default()
+                .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.03))
+                .with_width(1.0),
+        );
 
-        // 4. Soft stationary diagonal specular sheen wedges across the groove band
-        //    (masked off the center label & collar).
+        // 4. Butter-smooth stationary angled light specular reflections across the vinyl
+        //    grooves (masked cleanly off the center label & collar, zero hard pie-slice edges).
         let sheen_inner = collar_outer_r.max(platter_r * 0.481);
-        let sheen_outer = platter_r - 0.5;
+        let sheen_outer = platter_r - 0.8;
         if sheen_outer > sheen_inner + 2.0 {
             draw_specular_sheen_lobe(
                 &mut frame,
                 center,
                 sheen_inner,
                 sheen_outer,
-                sheen_conic_rad(0.05),
-                sheen_conic_rad(0.10),
-                sheen_conic_rad(0.16),
+                sheen_conic_rad(0.038),
+                sheen_conic_rad(0.100),
+                sheen_conic_rad(0.172),
                 0.17,
             );
             draw_specular_sheen_lobe(
@@ -863,18 +1112,42 @@ impl<M> canvas::Program<M> for RecordPlayer {
                 center,
                 sheen_inner,
                 sheen_outer,
-                sheen_conic_rad(0.49),
-                sheen_conic_rad(0.57),
-                sheen_conic_rad(0.64),
+                sheen_conic_rad(0.478),
+                sheen_conic_rad(0.570),
+                sheen_conic_rad(0.652),
                 0.13,
             );
         }
 
-        // 5. Subtle 5px `#0c0a0a` center label collar around the 47% center artwork area.
+        // 5. Soft shadow + exact `5px` `#0c0a0a` center label collar around the 47% cover area.
+        for ring in 0..3 {
+            let t = (ring as f32 + 1.0) / 3.0;
+            let sr = collar_outer_r + t * 4.5;
+            if sr < platter_r - 1.0 {
+                frame.stroke(
+                    &canvas::Path::circle(center, sr),
+                    canvas::Stroke::default()
+                        .with_color(Color::from_rgba(0.0, 0.0, 0.0, 0.24 * (1.0 - t * 0.7)))
+                        .with_width(2.0),
+                );
+            }
+        }
+
         frame.fill(&canvas::Path::circle(center, collar_outer_r), LABEL_COLLAR);
 
-        let label_bg = lerp_color(VINYL_GROOVE_RIDGE, p.accent, 0.12);
-        frame.fill(&canvas::Path::circle(center, label_r), label_bg);
+        let label_hi = lerp_color(VINYL_GROOVE_RIDGE, p.accent, 0.15);
+        let label_lo = lerp_color(VINYL_BASE, p.accent, 0.06);
+        if label_r >= 4.0 {
+            let label_grad = canvas::gradient::Linear::new(
+                Point::new(center.x - label_r, center.y - label_r),
+                Point::new(center.x + label_r, center.y + label_r),
+            )
+            .add_stop(0.0, label_hi)
+            .add_stop(1.0, label_lo);
+            frame.fill(&canvas::Path::circle(center, label_r), label_grad);
+        } else {
+            frame.fill(&canvas::Path::circle(center, label_r), label_hi);
+        }
 
         if label_r > 12.0 {
             frame.stroke(
@@ -883,24 +1156,34 @@ impl<M> canvas::Program<M> for RecordPlayer {
                     .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.08))
                     .with_width(0.8),
             );
+            frame.stroke(
+                &canvas::Path::circle(center, label_r * 0.34),
+                canvas::Stroke::default()
+                    .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.05))
+                    .with_width(0.75),
+            );
             let angle = sanitize_angle(self.props.angle_rad);
             let marker_r = label_r * 0.68;
             let (sin_a, cos_a) = angle.sin_cos();
             let marker_pt = Point::new(center.x + marker_r * cos_a, center.y + marker_r * sin_a);
             frame.fill(
-                &canvas::Path::circle(marker_pt, (platter_r * 0.015).clamp(1.5, 2.8)),
-                with_alpha(p.accent, 0.50),
+                &canvas::Path::circle(marker_pt, (platter_r * 0.014).clamp(1.4, 2.5)),
+                with_alpha(p.accent, 0.45),
             );
         }
 
-        // 6. Center spindle pin (`2.2%` of platter, `#0a0909` with `2px` `22%` white ring).
-        let pin_r = (platter_r * 0.022).clamp(2.0, 6.0).min(label_r * 0.4);
+        // 6. Realistic recessed center spindle hole (`2.2%` of platter, `#0a0909` + `22%` rim).
+        let pin_r = (platter_r * 0.022).clamp(2.4, 5.5).min(label_r * 0.4);
+        frame.fill(
+            &canvas::Path::circle(center, pin_r + 2.2),
+            Color::from_rgba(0.0, 0.0, 0.0, 0.38),
+        );
         frame.fill(&canvas::Path::circle(center, pin_r), SPINDLE_CORE);
         frame.stroke(
-            &canvas::Path::circle(center, pin_r + 1.0),
+            &canvas::Path::circle(center, pin_r + 0.9),
             canvas::Stroke::default()
                 .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.22))
-                .with_width(2.0),
+                .with_width(1.8),
         );
 
         vec![frame.into_geometry()]
@@ -908,18 +1191,23 @@ impl<M> canvas::Program<M> for RecordPlayer {
 }
 
 // ============================================================================
-// 3. EqCurve — Borderless Interactive 10-Band Parametric EQ Spline Canvas
+// 3. EqCurve — Sleek Borderless Interactive 10-Band Parametric EQ Spline Canvas
 // ============================================================================
 
 const EQ_BANDS: usize = 10;
 const EQ_MIN_DB: f32 = -12.0;
 const EQ_MAX_DB: f32 = 12.0;
+const EQ_VERTICAL_HEADROOM_DB: f32 = 2.5; // exact `SoundPanel.vue` `REACH + 2.5`
+const EQ_MIN_HZ: f32 = 22.0; // exact `SoundPanel.vue` `FROM = Math.log(22)`
+const EQ_MAX_HZ: f32 = 20_000.0; // exact `SoundPanel.vue` `TO = Math.log(20000)`
 const EQ_CANVAS_HEIGHT: f32 = 192.0;
 const EQ_FLIP_THRESHOLD_DB: f32 = 8.0;
 const EQ_DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(350);
 const EQ_DOUBLE_CLICK_MAX_DIST: f32 = 10.0;
-const EQ_HANDLE_RADIUS: f32 = 7.0;
-const EQ_HANDLE_DIRECT_HIT_RADIUS: f32 = 8.5;
+const EQ_HANDLE_REST_RADIUS: f32 = 4.5;
+const EQ_HANDLE_HOVER_RADIUS: f32 = 6.0;
+const EQ_HANDLE_DRAG_RADIUS: f32 = 7.0;
+const EQ_HANDLE_DIRECT_HIT_RADIUS: f32 = 10.0;
 
 /// Visual and DSP parameters for [`eq_curve`].
 #[derive(Debug, Clone)]
@@ -933,6 +1221,7 @@ pub struct EqCurveProps {
 
 /// Interactive 10-band parametric EQ spline canvas (`32 Hz .. 16 kHz`, `-12 ..= +12 dB`).
 ///
+/// - Completely borderless edge-to-edge canvas matching `SoundPanel.vue`.
 /// - Dragging is restricted to the primary left mouse button (`mouse::Button::Left`).
 /// - Tracks `dragging_band` in canvas state so dragging vertically outside the band column
 ///   or outside the canvas bounds keeps the band & floating dB readout locked smoothly until
@@ -1027,6 +1316,9 @@ struct EqLayout {
     plot_right: f32,
     plot_top: f32,
     plot_bottom: f32,
+    inset_x: f32,
+    log_from: f32,
+    log_span: f32,
     first_band_x: f32,
     last_band_x: f32,
 }
@@ -1040,31 +1332,40 @@ impl EqLayout {
         {
             return None;
         }
-        let pad_left = 34.0_f32.min(size.width * 0.18);
-        let pad_right = 14.0_f32.min(size.width * 0.08);
-        let pad_top = 18.0_f32.min(size.height * 0.18);
-        let pad_bottom = 26.0_f32.min(size.height * 0.24);
 
-        let plot_left = pad_left;
-        let plot_right = size.width - pad_right;
-        let plot_top = pad_top;
-        let plot_bottom = size.height - pad_bottom;
+        // Borderless edge-to-edge layout matching `SoundPanel.vue` (`0..WIDTH`, `HEIGHT + 24`).
+        let pad_bottom = 24.0_f32.min(size.height * 0.24);
+        let plot_area_h = size.height - pad_bottom;
+        let headroom =
+            plot_area_h * (EQ_VERTICAL_HEADROOM_DB / (EQ_MAX_DB + EQ_VERTICAL_HEADROOM_DB)) * 0.5;
+        let plot_top = headroom.clamp(8.0, plot_area_h * 0.22);
+        let plot_bottom = plot_area_h - plot_top;
 
-        if plot_right - plot_left < 36.0 || plot_bottom - plot_top < 24.0 {
+        if plot_bottom - plot_top < 24.0 {
             return None;
         }
 
-        let inner_inset = ((plot_right - plot_left) * 0.03).clamp(8.0, 14.0);
-        let first_band_x = plot_left + inner_inset;
-        let last_band_x = plot_right - inner_inset;
+        let inset_x = (size.width * (14.0 / 520.0)).clamp(10.0, 18.0);
+        let log_from = EQ_MIN_HZ.ln();
+        let log_span = (EQ_MAX_HZ.ln() - log_from).max(1e-4);
+
+        let x_of = |hz: f32| {
+            let t = ((hz.max(1.0).ln() - log_from) / log_span).clamp(0.0, 1.0);
+            inset_x + t * (size.width - inset_x * 2.0)
+        };
+        let first_band_x = x_of(EQ_FREQUENCIES[0]);
+        let last_band_x = x_of(EQ_FREQUENCIES[EQ_BANDS - 1]);
 
         Some(Self {
             width: size.width,
             height: size.height,
-            plot_left,
-            plot_right,
+            plot_left: 0.0,
+            plot_right: size.width,
             plot_top,
             plot_bottom,
+            inset_x,
+            log_from,
+            log_span,
             first_band_x,
             last_band_x,
         })
@@ -1077,8 +1378,9 @@ impl EqLayout {
 
     #[inline]
     fn band_x(self, index: usize) -> f32 {
-        let frac = index.min(EQ_BANDS - 1) as f32 / (EQ_BANDS - 1) as f32;
-        self.first_band_x + frac * (self.last_band_x - self.first_band_x)
+        let hz = EQ_FREQUENCIES[index.min(EQ_BANDS - 1)];
+        let t = ((hz.max(1.0).ln() - self.log_from) / self.log_span).clamp(0.0, 1.0);
+        self.inset_x + t * (self.width - self.inset_x * 2.0)
     }
 
     #[inline]
@@ -1106,11 +1408,10 @@ impl EqLayout {
 
     /// Resolves which EQ band column or handle a local cursor coordinate targets.
     fn hit_test_band(self, local: Point, gains: &[f32; EQ_BANDS]) -> Option<usize> {
-        let col_half = self.band_step_x() * 0.5;
-        if local.x < self.first_band_x - col_half
-            || local.x > self.last_band_x + col_half
-            || local.y < self.plot_top - 14.0
-            || local.y > self.plot_bottom + 14.0
+        if local.x < self.plot_left
+            || local.x > self.plot_right
+            || local.y < self.plot_top - 16.0
+            || local.y > self.plot_bottom + 16.0
         {
             return None;
         }
@@ -1127,18 +1428,25 @@ impl EqLayout {
             return Some(idx);
         }
 
-        // Otherwise select the nearest band column across the plot area.
-        let step = self.band_step_x().max(1.0);
-        let raw = ((local.x - self.first_band_x) / step).round();
-        Some(raw.clamp(0.0, (EQ_BANDS - 1) as f32) as usize)
+        // Otherwise select the nearest log-spaced band column across the plot area.
+        let mut nearest = 0;
+        let mut best_dx = f32::INFINITY;
+        for i in 0..EQ_BANDS {
+            let dx = (local.x - self.band_x(i)).abs();
+            if dx < best_dx {
+                best_dx = dx;
+                nearest = i;
+            }
+        }
+        Some(nearest)
     }
 
     /// Computes the pill rectangle `(top_left, size)` for a band's floating dB readout,
     /// flipping below the handle whenever `gain > 8.0 dB` so it never clips off the top edge.
     fn readout_pill_rect(self, node: Point, gain: f32) -> (Point, Size) {
-        let pill_w = 56.0;
+        let pill_w = 54.0;
         let pill_h = 20.0;
-        let gap = 13.0;
+        let gap = 12.0;
 
         let pill_left = (node.x - pill_w * 0.5).clamp(4.0, (self.width - pill_w - 4.0).max(4.0));
         let raw_top = if gain > EQ_FLIP_THRESHOLD_DB {
@@ -1217,15 +1525,72 @@ fn catmull_rom_segments(
     })
 }
 
-/// Samples the Catmull-Rom spline and splits it at every `0 dB` crossing into strictly simple
-/// (non-self-intersecting) closed polygons bounded by the curve and the `y_zero` line.
-fn build_zero_bounded_fill_lobes(
-    segments: &[CubicSegment; EQ_BANDS - 1],
+/// Builds C1-continuous left and right edge tail cubic segments extending the EQ curve
+/// smoothly from `plot_left` into `pts[0]` and from `pts[9]` out to `plot_right`.
+fn build_full_eq_segments(
+    pts: &[Point; EQ_BANDS],
+    interior: &[CubicSegment; EQ_BANDS - 1],
+    layout: EqLayout,
     y_zero: f32,
-) -> Vec<canvas::Path> {
-    const SAMPLES_PER_SEG: usize = 12;
+) -> [CubicSegment; EQ_BANDS + 1] {
+    let step_x = layout.band_step_x().max(1.0);
 
-    let mut samples = Vec::with_capacity((EQ_BANDS - 1) * SAMPLES_PER_SEG + 1);
+    // Smooth acoustic roll-off at sub-bass (`22 Hz`) and ultra-treble (`20 kHz`).
+    let left_end = Point::new(layout.plot_left, y_zero + (pts[0].y - y_zero) * 0.72);
+    let dx_l = (pts[0].x - left_end.x).max(1.0);
+    let scale_l = (dx_l / step_x).clamp(0.25, 1.5);
+    let left_seg = CubicSegment {
+        from: left_end,
+        c1: Point::new(left_end.x + dx_l * 0.35, left_end.y),
+        c2: Point::new(
+            pts[0].x - dx_l * 0.35,
+            (pts[0].y - (interior[0].c1.y - pts[0].y) * scale_l)
+                .clamp(layout.plot_top, layout.plot_bottom),
+        ),
+        to: pts[0],
+    };
+
+    let last_pt = pts[EQ_BANDS - 1];
+    let last_seg = interior[EQ_BANDS - 2];
+    let right_end = Point::new(layout.plot_right, y_zero + (last_pt.y - y_zero) * 0.72);
+    let dx_r = (right_end.x - last_pt.x).max(1.0);
+    let scale_r = (dx_r / step_x).clamp(0.25, 1.5);
+    let right_seg = CubicSegment {
+        from: last_pt,
+        c1: Point::new(
+            last_pt.x + dx_r * 0.35,
+            (last_pt.y + (last_pt.y - last_seg.c2.y) * scale_r)
+                .clamp(layout.plot_top, layout.plot_bottom),
+        ),
+        c2: Point::new(right_end.x - dx_r * 0.35, right_end.y),
+        to: right_end,
+    };
+
+    std::array::from_fn(|idx| {
+        if idx == 0 {
+            left_seg
+        } else if idx == EQ_BANDS {
+            right_seg
+        } else {
+            interior[idx - 1]
+        }
+    })
+}
+
+/// Samples the Catmull-Rom spline and splits it at every `0 dB` crossing into strictly simple
+/// (non-self-intersecting) closed polygons bounded by the curve and the `y_zero` line, paired
+/// with each lobe's peak/trough `y` coordinate for accurate vertical gradient shading.
+fn build_zero_bounded_fill_lobes(
+    segments: &[CubicSegment],
+    y_zero: f32,
+) -> Vec<(canvas::Path, f32)> {
+    const SAMPLES_PER_SEG: usize = 16;
+
+    if segments.is_empty() {
+        return Vec::new();
+    }
+
+    let mut samples = Vec::with_capacity(segments.len() * SAMPLES_PER_SEG + 1);
     samples.push(segments[0].from);
     for seg in segments {
         for s in 1..=SAMPLES_PER_SEG {
@@ -1237,10 +1602,18 @@ fn build_zero_bounded_fill_lobes(
     let mut lobes = Vec::new();
     let mut current: Vec<Point> = Vec::new();
 
-    let flush_lobe = |pts: &mut Vec<Point>, out: &mut Vec<canvas::Path>| {
+    let flush_lobe = |pts: &mut Vec<Point>, out: &mut Vec<(canvas::Path, f32)>| {
         if pts.len() >= 2 {
-            let has_area = pts.iter().any(|pt| (pt.y - y_zero).abs() > 0.35);
-            if has_area {
+            let mut extreme_y = y_zero;
+            let mut max_dev = 0.0_f32;
+            for pt in pts.iter() {
+                let dev = (pt.y - y_zero).abs();
+                if dev > max_dev {
+                    max_dev = dev;
+                    extreme_y = pt.y;
+                }
+            }
+            if max_dev > 0.35 {
                 let first_x = pts[0].x;
                 let last_x = pts[pts.len() - 1].x;
                 let path = canvas::Path::new(|b| {
@@ -1251,7 +1624,7 @@ fn build_zero_bounded_fill_lobes(
                     b.line_to(Point::new(last_x, y_zero));
                     b.close();
                 });
-                out.push(path);
+                out.push((path, extreme_y));
             }
         }
         pts.clear();
@@ -1474,7 +1847,7 @@ where
             return mouse::Interaction::None;
         }
         if state.dragging_band.is_some() {
-            return mouse::Interaction::Grabbing;
+            return mouse::Interaction::ResizingVertically;
         }
         let hovering = cursor.position_in(bounds).is_some_and(|local| {
             EqLayout::compute(bounds.size())
@@ -1482,7 +1855,7 @@ where
                 .is_some()
         });
         if hovering {
-            mouse::Interaction::Grab
+            mouse::Interaction::ResizingVertically
         } else {
             mouse::Interaction::None
         }
@@ -1522,21 +1895,16 @@ where
         };
         let is_dragging = enabled && state.dragging_band.is_some();
 
-        // 1. Ultra-subtle 9% horizontal ±12 / ±6 / 0 dB hairlines (0 dB at 18%), zero box border.
-        let ref_stroke = canvas::Stroke::default()
-            .with_color(with_alpha(p.ink, 0.09 * dim))
+        // 1. Sleek borderless `SoundPanel.vue` reference hairlines ONLY (`+12`, `0`, `-12` dB):
+        //    8% outer rules and 20% `0 dB` center hairline, edge-to-edge with zero box border.
+        let outer_rule = canvas::Stroke::default()
+            .with_color(with_alpha(p.ink, 0.08 * dim))
             .with_width(1.0);
-        let zero_stroke = canvas::Stroke::default()
-            .with_color(with_alpha(p.ink, 0.18 * dim))
+        let zero_rule = canvas::Stroke::default()
+            .with_color(with_alpha(p.ink, 0.20 * dim))
             .with_width(1.0);
 
-        for (db, label) in [
-            (12.0_f32, "+12"),
-            (6.0, "+6"),
-            (0.0, "0"),
-            (-6.0, "-6"),
-            (-12.0, "-12"),
-        ] {
+        for db in [EQ_MAX_DB, 0.0, EQ_MIN_DB] {
             let y = layout.y_for_gain(db);
             let is_zero = db.abs() < f32::EPSILON;
             frame.stroke(
@@ -1544,29 +1912,12 @@ where
                     Point::new(layout.plot_left, y),
                     Point::new(layout.plot_right, y),
                 ),
-                if is_zero { zero_stroke } else { ref_stroke },
+                if is_zero { zero_rule } else { outer_rule },
             );
-
-            frame.fill_text(canvas::Text {
-                content: label.to_string(),
-                position: Point::new(layout.plot_left - 8.0, y),
-                max_width: (layout.plot_left - 2.0).max(16.0),
-                color: if is_zero {
-                    p.ink2.scale_alpha(dim)
-                } else {
-                    p.ink3.scale_alpha(0.85 * dim)
-                },
-                size: Pixels(10.0),
-                font: Font::DEFAULT,
-                align_x: text::Alignment::Right,
-                align_y: alignment::Vertical::Center,
-                shaping: text::Shaping::Auto,
-                ..canvas::Text::default()
-            });
         }
 
-        // 2. Bottom frequency labels (32 .. 16k) + subtle active-band vertical guide only.
-        let freq_label_y = layout.plot_bottom + 15.0;
+        // 2. Minimal bottom frequency labels (`32`..`16k`) + whisper active-band vertical guide.
+        let freq_label_y = layout.height - 9.0;
         for (i, &hz) in EQ_FREQUENCIES.iter().enumerate() {
             let x = layout.band_x(i);
             let is_active = active_band == Some(i);
@@ -1578,7 +1929,7 @@ where
                         Point::new(x, layout.plot_bottom),
                     ),
                     canvas::Stroke::default()
-                        .with_color(with_alpha(p.accent, if is_dragging { 0.28 } else { 0.16 }))
+                        .with_color(with_alpha(p.accent, if is_dragging { 0.24 } else { 0.12 }))
                         .with_width(1.0),
                 );
             }
@@ -1592,12 +1943,8 @@ where
                 } else {
                     p.ink3.scale_alpha(dim)
                 },
-                size: Pixels(10.5),
-                font: if is_active {
-                    medium_font()
-                } else {
-                    Font::DEFAULT
-                },
+                size: Pixels(11.5),
+                font: if is_active { FONT_MEDIUM } else { FONT_REGULAR },
                 align_x: text::Alignment::Center,
                 align_y: alignment::Vertical::Center,
                 shaping: text::Shaping::Auto,
@@ -1605,86 +1952,120 @@ where
             });
         }
 
-        // 3. Sleek 3px `--accent` Catmull-Rom curve + soft 20% `--accent` fill to 0 dB.
+        // 3. Smooth edge-to-edge Catmull-Rom cubic Bézier curve in `palette.accent` +
+        //    soft vertical-gradient translucent area fill fading seamlessly toward `0 dB`.
         let pts: [Point; EQ_BANDS] = std::array::from_fn(|i| layout.node_point(i, gains[i]));
-        let segments = catmull_rom_segments(
+        let interior = catmull_rom_segments(
             &pts,
             layout.band_step_x(),
             layout.plot_top,
             layout.plot_bottom,
         );
         let y_zero = layout.y_for_gain(0.0);
+        let full_segments = build_full_eq_segments(&pts, &interior, layout, y_zero);
 
         let curve_color = if enabled {
             p.accent
         } else {
             with_alpha(p.ink3, 0.48)
         };
-        let fill_color = if enabled {
-            with_alpha(p.accent, 0.20)
+        let fill_base = if enabled { p.accent } else { p.ink3 };
+        let fill_peak_alpha = if enabled {
+            if p.dark { 0.24 } else { 0.22 }
         } else {
-            with_alpha(p.ink3, 0.08)
+            0.08
         };
 
-        for lobe in build_zero_bounded_fill_lobes(&segments, y_zero) {
-            frame.fill(&lobe, fill_color);
+        for (lobe, extreme_y) in build_zero_bounded_fill_lobes(&full_segments, y_zero) {
+            if (extreme_y - y_zero).abs() >= 2.0 {
+                let grad = canvas::gradient::Linear::new(
+                    Point::new(0.0, extreme_y),
+                    Point::new(0.0, y_zero),
+                )
+                .add_stop(0.0, with_alpha(fill_base, fill_peak_alpha))
+                .add_stop(0.62, with_alpha(fill_base, fill_peak_alpha * 0.42))
+                .add_stop(1.0, with_alpha(fill_base, 0.015));
+                frame.fill(&lobe, grad);
+            } else {
+                frame.fill(&lobe, with_alpha(fill_base, fill_peak_alpha * 0.30));
+            }
         }
 
         let spline_path = canvas::Path::new(|b| {
-            b.move_to(pts[0]);
-            for seg in &segments {
+            b.move_to(full_segments[0].from);
+            for seg in &full_segments {
                 b.bezier_curve_to(seg.c1, seg.c2, seg.to);
             }
         });
+
+        if enabled {
+            // Whisper-soft luminous glow backing the active curve.
+            frame.stroke(
+                &spline_path,
+                canvas::Stroke::default()
+                    .with_color(with_alpha(p.accent, 0.11))
+                    .with_width(6.5)
+                    .with_line_cap(canvas::LineCap::Round)
+                    .with_line_join(canvas::LineJoin::Round),
+            );
+        }
 
         frame.stroke(
             &spline_path,
             canvas::Stroke::default()
                 .with_color(curve_color)
-                .with_width(3.0)
+                .with_width(if enabled { 2.65 } else { 2.4 })
                 .with_line_cap(canvas::LineCap::Round)
                 .with_line_join(canvas::LineJoin::Round),
         );
 
-        // 4. Crisp 7px circular `--accent` handles with subtle 2px dark/ground ring.
+        // 4. Clean, understated band handles (`SoundPanel.vue`: crisp `var(--ink)` dots knocked
+        //    out by `var(--raise)` ring at rest, growing smoothly and lighting up in `var(--accent)`
+        //    on hover/drag).
         for (i, &node) in pts.iter().enumerate() {
             let is_active = active_band == Some(i);
             let is_band_dragging = enabled && state.dragging_band == Some(i);
 
             if is_active {
-                let halo_r = if is_band_dragging { 12.5 } else { 10.5 };
+                let halo_r = if is_band_dragging { 13.5 } else { 11.0 };
                 frame.fill(
                     &canvas::Path::circle(node, halo_r),
-                    with_alpha(p.accent, if is_band_dragging { 0.22 } else { 0.13 }),
+                    with_alpha(p.accent, if is_band_dragging { 0.22 } else { 0.14 }),
                 );
             }
 
             let radius = if !enabled {
-                5.5
+                3.5
             } else if is_band_dragging {
-                EQ_HANDLE_RADIUS + 0.5
+                EQ_HANDLE_DRAG_RADIUS
+            } else if is_active {
+                EQ_HANDLE_HOVER_RADIUS
             } else {
-                EQ_HANDLE_RADIUS
+                EQ_HANDLE_REST_RADIUS
             };
 
             let fill_color = if !enabled {
-                with_alpha(p.ink3, 0.55)
+                with_alpha(p.ink3, 0.50)
             } else if is_active {
-                p.accent_hover
-            } else {
                 p.accent
+            } else {
+                with_alpha(p.ink, 0.92)
             };
 
+            let ring_w = if !enabled {
+                1.8
+            } else if is_band_dragging {
+                2.4
+            } else {
+                2.2
+            };
+
+            // Knockout outer ring drawn behind the dot so the curve parts cleanly around it.
+            frame.fill(&canvas::Path::circle(node, radius + ring_w * 0.75), p.raise);
             frame.fill(&canvas::Path::circle(node, radius), fill_color);
-            frame.stroke(
-                &canvas::Path::circle(node, radius),
-                canvas::Stroke::default()
-                    .with_color(p.ground)
-                    .with_width(2.0),
-            );
         }
 
-        // 5. Borderless floating dB readout for hovered/dragged band (flips below > +8 dB).
+        // 5. Sleek floating dB readout for hovered/dragged band (flips below > +8 dB).
         if let Some(band) = active_band {
             let gain = gains[band];
             let node = pts[band];
@@ -1693,11 +2074,17 @@ where
             let pill_path =
                 canvas::Path::rounded_rectangle(pill_pos, pill_size, border::Radius::new(6.0));
             let pill_bg = if p.dark {
-                with_alpha(p.ground, 0.90)
+                with_alpha(p.ground, 0.88)
             } else {
                 with_alpha(p.surface, 0.95)
             };
             frame.fill(&pill_path, pill_bg);
+            frame.stroke(
+                &pill_path,
+                canvas::Stroke::default()
+                    .with_color(p.border)
+                    .with_width(1.0),
+            );
 
             frame.fill_text(canvas::Text {
                 content: format_db_readout(gain),
@@ -1708,7 +2095,7 @@ where
                 max_width: pill_size.width,
                 color: p.ink,
                 size: Pixels(11.0),
-                font: semibold_font(),
+                font: FONT_SEMIBOLD,
                 align_x: text::Alignment::Center,
                 align_y: alignment::Vertical::Center,
                 shaping: text::Shaping::Auto,
@@ -1814,6 +2201,22 @@ mod tests {
     }
 
     #[test]
+    fn record_player_specular_sheen_accumulates_smoothly_to_exact_peak_alpha() {
+        let alphas = raised_cosine_layer_alphas::<20>(0.17);
+        assert!(
+            alphas[19] < 0.003,
+            "outermost sheen skirt should be whisper-faint, got {}",
+            alphas[19]
+        );
+        let transmittance: f32 = alphas.iter().map(|&a| 1.0 - a).product();
+        let combined = 1.0 - transmittance;
+        assert!(
+            (combined - 0.17).abs() < 1e-4,
+            "expected combined peak 0.17, got {combined}"
+        );
+    }
+
+    #[test]
     fn eq_gain_coordinate_roundtrip_and_clamp() {
         let layout = EqLayout::compute(Size::new(360.0, EQ_CANVAS_HEIGHT)).expect("valid layout");
         for db in [-12.0_f32, -6.0, 0.0, 6.0, 12.0] {
@@ -1879,6 +2282,19 @@ mod tests {
         for seg in &segs {
             assert!(seg.c1.y >= layout.plot_top && seg.c1.y <= layout.plot_bottom);
             assert!(seg.c2.y >= layout.plot_top && seg.c2.y <= layout.plot_bottom);
+        }
+    }
+
+    #[test]
+    fn eq_bands_span_edge_to_edge_in_monotonic_log_frequency_order() {
+        let layout = EqLayout::compute(Size::new(460.0, EQ_CANVAS_HEIGHT)).expect("valid layout");
+        assert_eq!(layout.plot_left, 0.0);
+        assert_eq!(layout.plot_right, 460.0);
+        for i in 1..EQ_BANDS {
+            assert!(
+                layout.band_x(i) > layout.band_x(i - 1),
+                "band {i} not strictly right of previous"
+            );
         }
     }
 }

@@ -1,56 +1,82 @@
 //! Search view for `ytmusic-ui`.
 //!
-//! Renders an open borderless search canvas with a 34px ExtraBold header,
-//! recent search history pills, graceful offline banners, borderless filter
-//! chips, all parsed catalog sections via [`render_sections`], and `"Load more"`
-//! pagination.
+//! Mirrors Electron's `SearchView.vue` and `PageFrame.vue`:
+//! - Prepended `"Everything"` filter chip alongside search filter chips (`margin-bottom: 26px`)
+//! - Always-dark 18px-radius Top Result spotlight card paired side-by-side with
+//!   the top 6 `"Songs"` table (2fr / 3fr split above `760px`, `44px` bottom gap)
+//! - Grouped horizontal shelves in Electron's exact order: Artists, Albums,
+//!   Videos (16:9 wide), Playlists, and Podcasts and episodes (`46px` rhythm)
+//! - Filtered mode rendering either a full-width `TrackTable` (Songs/Videos/Episodes)
+//!   or a responsive wrapping card grid (Artists/Albums/Playlists/Podcasts)
+//! - Generous `132px` bottom clearance above `PlayerDock`.
 
-use iced::alignment;
-use iced::widget::{Column, Row, button, container, row, scrollable, space, text};
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Theme};
-use ytmusic_core::Route;
+use std::collections::HashSet;
+
+use iced::alignment::{self, Vertical};
+use iced::widget::{
+    Column, Row, Space, button, container, mouse_area, row, scrollable, space, text,
+};
+use iced::{
+    Alignment, Background, Border, Color, Element, Gradient, Length, Padding, Radians, Shadow,
+    Theme, Vector, gradient,
+};
+use ytmusic_core::{
+    BrowseTarget, Chip, Item, ItemKind, LikeStatus, Page, Route, Section, SectionLayout,
+    best_thumbnail,
+};
 
 use crate::icons;
 use crate::state::{UiMessage, UiState};
-use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
-use crate::views::home_browse::render_sections;
-use crate::widgets::media::{chips_bar, empty_state, skeleton_cards, skeleton_rows};
-
-const PAGE_PADDING: Padding = Padding {
-    top: 28.0,
-    right: 32.0,
-    bottom: 72.0,
-    left: 32.0,
+use crate::theme::{
+    self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette, oklch_to_color,
+};
+use crate::views::home_browse::{
+    is_item_current, is_wide_video_item_refs, item_video_id, main_pane_width,
+    open_message_for_item, page_pad_x, play_action_for_item, render_cards_grid_refs,
+    render_cards_shelf_refs, shelf_header,
+};
+use crate::widgets::media::{cover, empty_state, fit_title, skeleton_cards, skeleton_rows};
+use crate::widgets::track_table::{
+    SortDir, TrackRowState, TrackSort, TrackTableConfig, track_row, track_table_header,
 };
 
+const PAGE_PAD_TOP: f32 = 24.0;
+const PAGE_PAD_BOTTOM: f32 = 132.0;
 const MAX_HISTORY_CHIP_CHARS: usize = 42;
+const MAX_BEST_SONGS: usize = 6;
 
 /// Renders the Search page for the active `query`.
 ///
-/// - When `query.trim().is_empty()`, shows clickable recent search history
-///   chips (with per-item removal and a `"Clear"` control) followed by the
+/// - When `query.trim().is_empty()`, shows the `"Search"` heading, clickable
+///   recent search history pills (with per-item removal and `"Clear"`), and the
 ///   Search empty state.
 /// - When offline with no cached page, shows an offline banner linking straight
 ///   to Downloads.
-/// - When a search [`ytmusic_core::Page`] is loaded, renders filter chips via
-///   [`chips_bar`], all parsed sections via [`render_sections`], and a
-///   `"Load more"` continuation control when available.
+/// - When a search [`Page`] is loaded, renders the `"Everything"` + category
+///   filter chips, either the filtered `TrackTable`/`Grid` or the unfiltered
+///   Top Result spotlight + Songs 2-column hero and grouped Artists / Albums /
+///   Videos / Playlists / Podcasts shelves, plus `"Load more"` pagination.
 pub fn search_view<'a>(state: &'a UiState, query: &'a str) -> Element<'a, UiMessage> {
     let p = state.palette;
+    let pad_x = page_pad_x(state);
     let trimmed = query.trim();
     let offline = state.config.downloads.offline_mode;
 
-    let mut content: Column<'a, UiMessage> = Column::new().spacing(24.0).width(Length::Fill);
-
-    content = content.push(header_row(
-        trimmed,
-        state.page_loading && !trimmed.is_empty() && state.current_page.is_some(),
-        p,
-    ));
+    let mut content: Column<'a, UiMessage> = Column::new().spacing(0.0).width(Length::Fill);
 
     if trimmed.is_empty() {
+        let mut landing = Column::new().spacing(24.0).width(Length::Fill);
+        landing = landing.push(
+            text("Search")
+                .size(34.0)
+                .font(FONT_EXTRABOLD)
+                .line_height(1.04_f32)
+                .color(p.ink)
+                .shaping(text::Shaping::Auto),
+        );
+
         if offline {
-            content = content.push(offline_compact_banner(
+            landing = landing.push(offline_compact_banner(
                 "Offline mode is active — search needs an internet connection.",
                 p,
             ));
@@ -65,24 +91,41 @@ pub fn search_view<'a>(state: &'a UiState, query: &'a str) -> Element<'a, UiMess
             .collect();
 
         if !history_terms.is_empty() {
-            content = content.push(recent_history_section(&history_terms, p));
+            landing = landing.push(recent_history_section(&history_terms, p));
         }
 
-        content = content.push(empty_state(
+        landing = landing.push(empty_state(
             icons::search(26.0, p.ink2),
             "Search YouTube Music",
             "Find songs, albums, artists, playlists, and podcasts.",
             None,
             p,
         ));
+
+        content = content.push(landing);
     } else if offline && state.current_page.is_none() {
         content = content.push(offline_full_banner(p));
     } else if let Some(page) = state.current_page.as_ref() {
+        let active_params = match &state.route {
+            Route::Search { params, .. } => params.as_deref().filter(|s| !s.is_empty()),
+            _ => None,
+        };
+        let is_filtered = active_params.is_some() || page.chips.iter().any(|c| c.selected);
+
         if offline {
-            content = content.push(offline_compact_banner(
-                "Offline mode — showing cached search results.",
-                p,
-            ));
+            content = content.push(
+                container(offline_compact_banner(
+                    "Offline mode — showing cached search results.",
+                    p,
+                ))
+                .width(Length::Fill)
+                .padding(Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 20.0,
+                    left: 0.0,
+                }),
+            );
         }
 
         if let Some(err) = state
@@ -91,34 +134,96 @@ pub fn search_view<'a>(state: &'a UiState, query: &'a str) -> Element<'a, UiMess
             .map(str::trim)
             .filter(|msg| !msg.is_empty())
         {
-            content = content.push(inline_error_banner(err, p));
+            content = content.push(
+                container(inline_error_banner(err, p))
+                    .width(Length::Fill)
+                    .padding(Padding {
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 20.0,
+                        left: 0.0,
+                    }),
+            );
         }
 
+        // Filter chips bar with prepended "Everything" chip (SearchView.vue: `.chips { margin-bottom: 26px }`).
         if !page.chips.is_empty() {
-            content = content.push(chips_bar(&page.chips, p, |_idx, chip| {
-                UiMessage::SelectChip(chip.browse.clone())
-            }));
+            content = content.push(
+                container(build_search_chips_bar(
+                    trimmed,
+                    &page.chips,
+                    !is_filtered,
+                    p,
+                ))
+                .width(Length::Fill)
+                .padding(Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 26.0,
+                    left: 0.0,
+                }),
+            );
         }
 
-        if page.sections.is_empty() {
+        let messages: Vec<&'a Section> = page
+            .sections
+            .iter()
+            .filter(|s| {
+                s.layout == SectionLayout::Message
+                    && s.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+            })
+            .collect();
+
+        let nothing = page.sections.iter().all(|s| s.items.is_empty()) && messages.is_empty();
+
+        if nothing {
             if state.page_loading {
                 content = content.push(search_loading_skeleton(p));
             } else {
-                content = content.push(empty_state(
-                    icons::search(26.0, p.ink2),
-                    "No results found",
-                    "Try different keywords, check your spelling, or switch filter tabs.",
-                    None,
-                    p,
-                ));
+                content = content.push(nothing_found_block(trimmed, p));
             }
+        } else if is_filtered {
+            if !messages.is_empty() {
+                content = content.push(
+                    container(render_message_sections(&messages, p))
+                        .width(Length::Fill)
+                        .padding(Padding {
+                            top: 0.0,
+                            right: 0.0,
+                            bottom: 24.0,
+                            left: 0.0,
+                        }),
+                );
+            }
+            content = content.push(render_filtered_results(state, page, p));
         } else {
-            content = content.push(render_sections(state, &page.sections, false));
+            if !messages.is_empty() {
+                content = content.push(
+                    container(render_message_sections(&messages, p))
+                        .width(Length::Fill)
+                        .padding(Padding {
+                            top: 0.0,
+                            right: 0.0,
+                            bottom: 28.0,
+                            left: 0.0,
+                        }),
+                );
+            }
+            content = content.push(render_everything_results(state, page, p));
         }
 
         if page.continuation.is_some() {
             let loading_more = state.collection.loading_more || state.page_loading;
-            content = content.push(load_more_footer(loading_more, offline, p));
+            content = content.push(
+                container(load_more_footer(loading_more, offline, p))
+                    .width(Length::Fill)
+                    .padding(Padding {
+                        top: 24.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    }),
+            );
         }
     } else if state.page_loading {
         content = content.push(search_loading_skeleton(p));
@@ -145,7 +250,12 @@ pub fn search_view<'a>(state: &'a UiState, query: &'a str) -> Element<'a, UiMess
         ));
     }
 
-    let body = container(content).width(Length::Fill).padding(PAGE_PADDING);
+    let body = container(content).width(Length::Fill).padding(Padding {
+        top: PAGE_PAD_TOP,
+        right: pad_x,
+        bottom: PAGE_PAD_BOTTOM,
+        left: pad_x,
+    });
 
     scrollable(body)
         .width(Length::Fill)
@@ -160,45 +270,879 @@ pub fn search_view<'a>(state: &'a UiState, query: &'a str) -> Element<'a, UiMess
         .into()
 }
 
-fn header_row<'a>(trimmed_query: &'a str, updating: bool, p: Palette) -> Element<'a, UiMessage> {
-    let headline: Element<'a, UiMessage> = if trimmed_query.is_empty() {
-        text("Search")
-            .size(34.0)
-            .font(FONT_EXTRABOLD)
-            .line_height(1.04_f32)
-            .color(p.ink)
-            .shaping(text::Shaping::Auto)
-            .into()
-    } else {
-        text(format!("Results for \"{trimmed_query}\""))
-            .size(34.0)
-            .font(FONT_EXTRABOLD)
-            .line_height(1.08_f32)
-            .color(p.ink)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::WordOrGlyph)
-            .into()
-    };
+// ---------------------------------------------------------------------------
+// Search Filter Chips Strip (Prepends "Everything" matching SearchView.vue)
+// ---------------------------------------------------------------------------
 
-    let mut row_el: Row<'a, UiMessage> = Row::new()
-        .spacing(12.0)
+fn build_search_chips_bar<'a>(
+    query: &'a str,
+    chips: &'a [Chip],
+    everything_selected: bool,
+    p: Palette,
+) -> Element<'a, UiMessage> {
+    let mut strip: Row<'a, UiMessage> = Row::with_capacity(chips.len() + 1)
+        .spacing(8.0)
         .align_y(Alignment::Center)
-        .width(Length::Fill)
-        .push(container(headline).width(Length::Fill));
+        .padding(Padding {
+            top: 2.0,
+            right: 2.0,
+            bottom: 6.0,
+            left: 2.0,
+        });
 
-    if updating {
-        row_el = row_el.push(
-            text("Updating…")
-                .size(13.0)
-                .font(FONT_MEDIUM)
-                .color(p.ink3)
+    let all_chip = button(
+        container(
+            text("Everything")
+                .size(13.5)
+                .font(FONT_SEMIBOLD)
                 .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::None),
+        )
+        .height(Length::Fill)
+        .align_y(Vertical::Center),
+    )
+    .height(Length::Fixed(36.0))
+    .padding([0.0_f32, 15.0_f32])
+    .style(theme::pill_button_style(p, everything_selected))
+    .on_press(UiMessage::Navigate(Route::Search {
+        query: query.to_owned(),
+        params: None,
+    }));
+
+    strip = strip.push(all_chip);
+
+    for chip in chips {
+        let pill = button(
+            container(
+                text(chip.text.as_str())
+                    .size(13.5)
+                    .font(FONT_SEMIBOLD)
+                    .shaping(text::Shaping::Auto)
+                    .wrapping(text::Wrapping::None),
+            )
+            .height(Length::Fill)
+            .align_y(Vertical::Center),
+        )
+        .height(Length::Fixed(36.0))
+        .padding([0.0_f32, 15.0_f32])
+        .style(theme::pill_button_style(p, chip.selected))
+        .on_press(UiMessage::SelectChip(chip.browse.clone()));
+
+        strip = strip.push(pill);
+    }
+
+    scrollable(strip)
+        .direction(scrollable::Direction::Horizontal(
+            scrollable::Scrollbar::new()
+                .width(4.0)
+                .scroller_width(4.0)
+                .margin(0.0),
+        ))
+        .width(Length::Fill)
+        .style(theme::subtle_scrollable_style(p))
+        .into()
+}
+
+// ---------------------------------------------------------------------------
+// Unfiltered "Everything" Layout (SearchView.vue: Top Result + Songs + Grouped Shelves)
+// ---------------------------------------------------------------------------
+
+struct EverythingGroups<'a> {
+    lead: Option<&'a Item>,
+    songs: Vec<&'a Item>,
+    shelves: Vec<GroupedShelf<'a>>,
+}
+
+struct GroupedShelf<'a> {
+    title: &'static str,
+    items: Vec<&'a Item>,
+    more_chip: Option<&'a Chip>,
+}
+
+fn partition_everything<'a>(page: &'a Page) -> EverythingGroups<'a> {
+    let top_idx = page
+        .sections
+        .iter()
+        .position(|s| s.layout == SectionLayout::Feature && !s.items.is_empty());
+
+    let lead = top_idx.and_then(|idx| page.sections[idx].items.first());
+
+    let mut seen: HashSet<&'a str> = HashSet::new();
+    if let Some(lead_item) = lead {
+        seen.insert(lead_item.key.as_str());
+    }
+
+    let mut rest: Vec<&'a Item> = Vec::new();
+    if let Some(idx) = top_idx {
+        for item in page.sections[idx].items.iter().skip(1) {
+            if seen.insert(item.key.as_str()) {
+                rest.push(item);
+            }
+        }
+    }
+    for (idx, section) in page.sections.iter().enumerate() {
+        if Some(idx) == top_idx || section.layout == SectionLayout::Message {
+            continue;
+        }
+        for item in &section.items {
+            if seen.insert(item.key.as_str()) {
+                rest.push(item);
+            }
+        }
+    }
+
+    let songs: Vec<&'a Item> = rest
+        .iter()
+        .copied()
+        .filter(|item| item.kind == ItemKind::Song)
+        .collect();
+
+    const GROUP_SPECS: &[(&str, &[ItemKind], &[&str])] = &[
+        ("Artists", &[ItemKind::Artist], &["artists"]),
+        ("Albums", &[ItemKind::Album], &["albums"]),
+        ("Videos", &[ItemKind::Video], &["videos"]),
+        ("Playlists", &[ItemKind::Playlist], &["playlists"]),
+        (
+            "Podcasts and episodes",
+            &[ItemKind::Podcast, ItemKind::Episode],
+            &["podcasts", "episodes"],
+        ),
+    ];
+
+    let mut shelves: Vec<GroupedShelf<'a>> = Vec::new();
+    for &(title, kinds, chip_needles) in GROUP_SPECS {
+        let items: Vec<&'a Item> = rest
+            .iter()
+            .copied()
+            .filter(|item| kinds.contains(&item.kind))
+            .collect();
+        if items.is_empty() {
+            continue;
+        }
+        let more_chip = find_chip_matching(&page.chips, chip_needles);
+        shelves.push(GroupedShelf {
+            title,
+            items,
+            more_chip,
+        });
+    }
+
+    let leftover: Vec<&'a Item> = rest
+        .iter()
+        .copied()
+        .filter(|item| matches!(item.kind, ItemKind::Other | ItemKind::Mood))
+        .collect();
+    if !leftover.is_empty() {
+        shelves.push(GroupedShelf {
+            title: "More results",
+            items: leftover,
+            more_chip: None,
+        });
+    }
+
+    EverythingGroups {
+        lead,
+        songs,
+        shelves,
+    }
+}
+
+fn find_chip_matching<'a>(chips: &'a [Chip], needles: &[&str]) -> Option<&'a Chip> {
+    chips.iter().find(|chip| {
+        let lower = chip.text.trim().to_ascii_lowercase();
+        needles
+            .iter()
+            .any(|needle| lower.starts_with(needle) || lower.contains(needle))
+    })
+}
+
+fn render_everything_results<'a>(
+    state: &'a UiState,
+    page: &'a Page,
+    p: Palette,
+) -> Element<'a, UiMessage> {
+    let groups = partition_everything(page);
+    let song_chip = find_chip_matching(&page.chips, &["songs"]);
+    let mut blocks = Column::new().spacing(0.0).width(Length::Fill);
+
+    // 1. `.best`: Top Result Spotlight Card + Top 6 Songs side-by-side (`margin-bottom: 44px`).
+    if groups.lead.is_some() || !groups.songs.is_empty() {
+        let best_section: Element<'a, UiMessage> = match (groups.lead, groups.songs.is_empty()) {
+            (Some(lead), false) => {
+                let lead_card = build_lead_spotlight_card(state, lead, p);
+                let songs_block = build_best_songs_block(state, &groups.songs, song_chip, p);
+                if main_pane_width(state) > 760.0 {
+                    Row::new()
+                        .spacing(28.0)
+                        .align_y(Vertical::Top)
+                        .width(Length::Fill)
+                        .push(container(lead_card).width(Length::FillPortion(2)))
+                        .push(container(songs_block).width(Length::FillPortion(3)))
+                        .into()
+                } else {
+                    Column::new()
+                        .spacing(28.0)
+                        .width(Length::Fill)
+                        .push(lead_card)
+                        .push(songs_block)
+                        .into()
+                }
+            }
+            (Some(lead), true) => container(build_lead_spotlight_card(state, lead, p))
+                .width(Length::Fill)
+                .max_width(520.0)
+                .into(),
+            (None, false) => build_best_songs_block(state, &groups.songs, song_chip, p),
+            (None, true) => space().height(Length::Fixed(0.0)).into(),
+        };
+
+        blocks = blocks.push(
+            container(best_section)
+                .width(Length::Fill)
+                .padding(Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: if groups.shelves.is_empty() { 0.0 } else { 44.0 },
+                    left: 0.0,
+                }),
         );
     }
 
-    row_el.into()
+    // 2. Grouped horizontal shelves (Artists, Albums, Videos, Playlists, Podcasts & episodes).
+    if !groups.shelves.is_empty() {
+        let mut shelf_blocks: Vec<Element<'a, UiMessage>> =
+            Vec::with_capacity(groups.shelves.len());
+
+        for shelf in groups.shelves {
+            let on_more = shelf
+                .more_chip
+                .map(|chip| UiMessage::SelectChip(chip.browse.clone()));
+            let wide = is_wide_video_item_refs(&shelf.items);
+            let carousel = render_cards_shelf_refs(state, &shelf.items, wide, p);
+
+            let block = Column::new()
+                .spacing(12.0)
+                .width(Length::Fill)
+                .push(shelf_header(
+                    shelf.title,
+                    None,
+                    Some("Show all"),
+                    on_more,
+                    p,
+                ))
+                .push(carousel);
+
+            shelf_blocks.push(block.into());
+        }
+
+        blocks = blocks.push(
+            Column::with_children(shelf_blocks)
+                .spacing(46.0)
+                .width(Length::Fill),
+        );
+    }
+
+    blocks.into()
 }
+
+/// Spotlight Top Result card matching `SearchView.vue` `.lead`:
+/// always dark `18px`-radius tinted gradient card (`padding: 24px`), `150×150`
+/// cover (circular for Artist, `12px` radius otherwise), adaptive white ExtraBold
+/// headline, kind + artist links, white `Play`/`Shuffle` primary pill + `"More"` pill.
+fn build_lead_spotlight_card<'a>(
+    state: &'a UiState,
+    lead: &'a Item,
+    p: Palette,
+) -> Element<'a, UiMessage> {
+    let dark = Palette::forced_dark(p.seed);
+    let is_artist = lead.kind == ItemKind::Artist;
+    let is_current = is_item_current(state, lead);
+    let is_playing = is_current && state.is_playing();
+
+    let cover_url = best_thumbnail(&lead.thumbs, 300);
+    let art_radius = if is_artist { 75.0 } else { 12.0 };
+    let art = container(cover(
+        cover_url,
+        150.0,
+        art_radius,
+        is_artist,
+        &state.images,
+        dark,
+    ))
+    .width(Length::Fixed(150.0))
+    .height(Length::Fixed(150.0))
+    .style(move |_theme: &Theme| container::Style {
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: art_radius.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
+            offset: Vector::new(0.0, 12.0),
+            blur_radius: 32.0,
+        },
+        ..container::Style::default()
+    });
+
+    let title_el = container(fit_title(&lead.title, 40.0, 24.0, Color::WHITE))
+        .width(Length::Fill)
+        .padding(Padding {
+            top: 28.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        });
+
+    // Subtitle: `<Kind>` + optional `by <Artist links>`
+    let kind_str = search_kind_label(lead.kind);
+    let mut sub_row = Row::new().spacing(0.0).align_y(Vertical::Center).push(
+        text(kind_str)
+            .size(15.0)
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.82))
+            .shaping(text::Shaping::Auto)
+            .wrapping(text::Wrapping::None),
+    );
+
+    let non_empty_artists: Vec<&ytmusic_core::Link> = lead
+        .artists
+        .iter()
+        .filter(|a| !a.text.trim().is_empty())
+        .collect();
+    if !non_empty_artists.is_empty() {
+        sub_row = sub_row.push(
+            text(" by ")
+                .size(15.0)
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.82))
+                .shaping(text::Shaping::Auto)
+                .wrapping(text::Wrapping::None),
+        );
+        for (idx, artist) in non_empty_artists.iter().enumerate() {
+            if idx > 0 {
+                sub_row = sub_row.push(
+                    text(", ")
+                        .size(15.0)
+                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.82))
+                        .shaping(text::Shaping::Auto)
+                        .wrapping(text::Wrapping::None),
+                );
+            }
+            if let Some(target) = artist.browse.as_ref() {
+                sub_row = sub_row.push(
+                    button(
+                        text(artist.text.as_str())
+                            .size(15.0)
+                            .font(FONT_MEDIUM)
+                            .shaping(text::Shaping::Auto)
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .padding([1.0_f32, 0.0_f32])
+                    .style(lead_artist_link_style)
+                    .on_press(UiMessage::OpenBrowse(target.clone())),
+                );
+            } else {
+                sub_row = sub_row.push(
+                    text(artist.text.as_str())
+                        .size(15.0)
+                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.90))
+                        .shaping(text::Shaping::Auto)
+                        .wrapping(text::Wrapping::None),
+                );
+            }
+        }
+    }
+
+    let subtitle_box = container(sub_row.wrap().vertical_spacing(2.0))
+        .width(Length::Fill)
+        .padding(Padding {
+            top: 8.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        });
+
+    // Actions row: white primary Play/Shuffle pill + translucent dark-glass More pill
+    let context = vec![lead.clone()];
+    let play_action = play_action_for_item(lead, &context, None, is_current);
+    let menu_msg = UiMessage::OpenItemContextMenu {
+        item: lead.clone(),
+        anchor_x: 0.0,
+        anchor_y: 0.0,
+    };
+
+    let mut actions = Row::new().spacing(8.0).align_y(Vertical::Center);
+
+    if let Some(play_msg) = play_action {
+        let is_shuffle_only = lead.play.is_none()
+            && lead.video_id.is_none()
+            && lead.playlist_id.is_none()
+            && lead.shuffle.is_some();
+
+        let primary_content: Element<'a, UiMessage> = if is_current && is_playing {
+            row![
+                icons::pause(15.0, Color::BLACK),
+                text("Pause")
+                    .size(14.0)
+                    .font(FONT_SEMIBOLD)
+                    .shaping(text::Shaping::Auto)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(8.0)
+            .align_y(Vertical::Center)
+            .into()
+        } else if is_shuffle_only {
+            row![
+                icons::shuffle(15.0, Color::BLACK),
+                text("Shuffle")
+                    .size(14.0)
+                    .font(FONT_SEMIBOLD)
+                    .shaping(text::Shaping::Auto)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(8.0)
+            .align_y(Vertical::Center)
+            .into()
+        } else {
+            row![
+                icons::play(15.0, Color::BLACK),
+                text("Play")
+                    .size(14.0)
+                    .font(FONT_SEMIBOLD)
+                    .shaping(text::Shaping::Auto)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(8.0)
+            .align_y(Vertical::Center)
+            .into()
+        };
+
+        let primary_btn = button(container(primary_content).center_y(Length::Fill))
+            .height(Length::Fixed(38.0))
+            .padding(Padding::from([0.0_f32, 18.0_f32]))
+            .style(lead_primary_button_style)
+            .on_press(play_msg);
+
+        actions = actions.push(primary_btn);
+    }
+
+    let more_btn = button(
+        container(
+            text("More")
+                .size(14.0)
+                .font(FONT_SEMIBOLD)
+                .shaping(text::Shaping::Auto)
+                .wrapping(text::Wrapping::None),
+        )
+        .center_y(Length::Fill),
+    )
+    .height(Length::Fixed(38.0))
+    .padding(Padding::from([0.0_f32, 18.0_f32]))
+    .style(lead_secondary_button_style)
+    .on_press(menu_msg.clone());
+
+    actions = actions.push(more_btn);
+
+    let actions_box = container(actions).padding(Padding {
+        top: 18.0,
+        right: 0.0,
+        bottom: 0.0,
+        left: 0.0,
+    });
+
+    let inner = Column::new()
+        .spacing(0.0)
+        .width(Length::Fill)
+        .push(art)
+        .push(title_el)
+        .push(subtitle_box)
+        .push(actions_box);
+
+    let open_msg = open_message_for_item(lead, &context, None, is_current);
+
+    let card_btn = button(inner)
+        .width(Length::Fill)
+        .padding(24.0)
+        .clip(true)
+        .style(lead_spotlight_card_style(dark))
+        .on_press(open_msg);
+
+    mouse_area(card_btn).on_right_press(menu_msg).into()
+}
+
+fn lead_spotlight_card_style(dark: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let tint_chroma = if dark.seed.vivid {
+        dark.seed.chroma.clamp(0.06, 0.12)
+    } else {
+        (dark.seed.chroma * 0.9).clamp(0.025, 0.055)
+    };
+    let hue = dark.seed.hue;
+    let angle = Radians(160.0_f32.to_radians());
+
+    let rest_grad = gradient::Linear::new(angle)
+        .add_stop(0.0, oklch_to_color(0.29, tint_chroma, hue, 1.0))
+        .add_stop(0.55, oklch_to_color(0.19, tint_chroma * 0.65, hue, 1.0))
+        .add_stop(1.0, Color::from_rgb8(0x14, 0x12, 0x13));
+
+    let hover_grad = gradient::Linear::new(angle)
+        .add_stop(0.0, oklch_to_color(0.33, tint_chroma * 1.08, hue, 1.0))
+        .add_stop(0.55, oklch_to_color(0.22, tint_chroma * 0.72, hue, 1.0))
+        .add_stop(1.0, Color::from_rgb8(0x19, 0x16, 0x17));
+
+    let shadow = Shadow {
+        color: Color::from_rgba(0.0, 0.0, 0.0, 0.36),
+        offset: Vector::new(0.0, 10.0),
+        blur_radius: 28.0,
+    };
+
+    move |_theme, status| {
+        let border = Border {
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.07),
+            width: 1.0,
+            radius: 18.0.into(),
+        };
+        let bg = match status {
+            button::Status::Hovered | button::Status::Pressed => hover_grad,
+            _ => rest_grad,
+        };
+        button::Style {
+            background: Some(Background::Gradient(Gradient::Linear(bg))),
+            text_color: Color::WHITE,
+            border,
+            shadow,
+            ..button::Style::default()
+        }
+    }
+}
+
+fn lead_primary_button_style(_theme: &Theme, status: button::Status) -> button::Style {
+    let bg = match status {
+        button::Status::Active => Color::WHITE,
+        button::Status::Hovered => Color::from_rgba(1.0, 1.0, 1.0, 0.88),
+        button::Status::Pressed => Color::from_rgba(1.0, 1.0, 1.0, 0.78),
+        button::Status::Disabled => Color::from_rgba(1.0, 1.0, 1.0, 0.40),
+    };
+    button::Style {
+        background: Some(Background::Color(bg)),
+        text_color: Color::BLACK,
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 19.0.into(),
+        },
+        ..button::Style::default()
+    }
+}
+
+fn lead_secondary_button_style(_theme: &Theme, status: button::Status) -> button::Style {
+    let bg = match status {
+        button::Status::Active => Color::from_rgba(1.0, 1.0, 1.0, 0.16),
+        button::Status::Hovered => Color::from_rgba(1.0, 1.0, 1.0, 0.26),
+        button::Status::Pressed => Color::from_rgba(1.0, 1.0, 1.0, 0.34),
+        button::Status::Disabled => Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+    };
+    button::Style {
+        background: Some(Background::Color(bg)),
+        text_color: Color::WHITE,
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 19.0.into(),
+        },
+        ..button::Style::default()
+    }
+}
+
+fn lead_artist_link_style(_theme: &Theme, status: button::Status) -> button::Style {
+    button::Style {
+        background: None,
+        text_color: match status {
+            button::Status::Hovered | button::Status::Pressed => Color::WHITE,
+            _ => Color::from_rgba(1.0, 1.0, 1.0, 0.88),
+        },
+        border: Border::default(),
+        ..button::Style::default()
+    }
+}
+
+fn search_kind_label(kind: ItemKind) -> &'static str {
+    match kind {
+        ItemKind::Song => "Song",
+        ItemKind::Video => "Video",
+        ItemKind::Episode => "Episode",
+        ItemKind::Album => "Album",
+        ItemKind::Playlist => "Playlist",
+        ItemKind::Artist => "Artist",
+        ItemKind::Podcast => "Podcast",
+        ItemKind::Mood => "Mood",
+        ItemKind::Other => "Result",
+    }
+}
+
+fn build_best_songs_block<'a>(
+    state: &'a UiState,
+    songs: &[&'a Item],
+    song_chip: Option<&'a Chip>,
+    p: Palette,
+) -> Element<'a, UiMessage> {
+    let on_more = song_chip.map(|chip| UiMessage::SelectChip(chip.browse.clone()));
+    let heading = shelf_header("Songs", None, Some("Show all"), on_more, p);
+    let shown = &songs[..songs.len().min(MAX_BEST_SONGS)];
+    let table = render_search_track_table(state, shown, false);
+
+    Column::new()
+        .spacing(6.0)
+        .width(Length::Fill)
+        .push(heading)
+        .push(table)
+        .into()
+}
+
+// ---------------------------------------------------------------------------
+// Filtered Search Results (`SearchView.vue` lines 88-93 & 134-149)
+// ---------------------------------------------------------------------------
+
+fn render_filtered_results<'a>(
+    state: &'a UiState,
+    page: &'a Page,
+    p: Palette,
+) -> Element<'a, UiMessage> {
+    let mut seen: HashSet<&'a str> = HashSet::new();
+    let mut items: Vec<&'a Item> = Vec::new();
+    for section in &page.sections {
+        if section.layout == SectionLayout::Message {
+            continue;
+        }
+        for item in &section.items {
+            if seen.insert(item.key.as_str()) {
+                items.push(item);
+            }
+        }
+    }
+
+    if items.is_empty() {
+        return space().height(Length::Fixed(0.0)).into();
+    }
+
+    let all_tracks = items.iter().all(|item| {
+        matches!(
+            item.kind,
+            ItemKind::Song | ItemKind::Video | ItemKind::Episode
+        )
+    });
+
+    if all_tracks {
+        render_search_track_table(state, &items, true)
+    } else {
+        let wide = is_wide_video_item_refs(&items);
+        render_cards_grid_refs(state, &items, wide, p)
+    }
+}
+
+/// Renders track rows from borrowed `&[&'a Item]` without allocating a temporary
+/// owning slice, matching `TrackTable.vue` (`art: true`, `numbered: false`).
+fn render_search_track_table<'a>(
+    state: &'a UiState,
+    items: &[&'a Item],
+    show_header: bool,
+) -> Element<'a, UiMessage> {
+    let palette = state.palette;
+    let show_album = items
+        .iter()
+        .any(|i| i.album.as_ref().is_some_and(|a| !a.text.trim().is_empty()));
+    let show_plays = items
+        .iter()
+        .any(|i| i.plays.as_deref().is_some_and(|s| !s.trim().is_empty()));
+
+    let config = TrackTableConfig {
+        numbered: false,
+        show_cover: true,
+        show_album,
+        show_plays,
+        sortable: false,
+        sort: TrackSort::Default,
+        dir: SortDir::Asc,
+    };
+
+    let context_items: Vec<Item> = items
+        .iter()
+        .filter(|i| !i.unavailable && (i.kind.is_playable_track() || i.video_id.is_some()))
+        .map(|i| (*i).clone())
+        .collect();
+
+    let mut rows = Column::with_capacity(items.len() + 2)
+        .width(Length::Fill)
+        .spacing(0.0);
+
+    if show_header {
+        rows = rows.push(track_table_header(
+            config,
+            palette,
+            UiMessage::CollectionSortClicked,
+        ));
+        rows = rows.push(Space::new().height(Length::Fixed(4.0)));
+    }
+
+    for &item in items {
+        let vid = item_video_id(item);
+        let is_current = vid.is_some_and(|id| state.is_track_current(id));
+        let is_downloaded = vid.is_some_and(|id| state.is_track_downloaded(id));
+        let download_progress = vid.and_then(|id| state.track_download_progress(id));
+        let fallback_like = item.like_status.unwrap_or(LikeStatus::Unknown);
+        let effective_like = vid
+            .map(|id| state.effective_like(id, fallback_like))
+            .unwrap_or(fallback_like);
+
+        let row_state = TrackRowState {
+            is_current,
+            is_playing: is_current && state.is_playing(),
+            is_downloaded,
+            is_downloading: download_progress.is_some(),
+            download_progress,
+            is_liked: effective_like == LikeStatus::Like,
+            is_selected: false,
+            phase: state.anim_time,
+        };
+        let opts = row_state.into_options(None, config);
+
+        let play_msg = if is_current {
+            UiMessage::TogglePlayPause
+        } else if item.unavailable {
+            UiMessage::Noop
+        } else {
+            UiMessage::PlayItem {
+                item: item.clone(),
+                context_items: context_items.clone(),
+                playlist_id: item.playlist_id.clone(),
+            }
+        };
+
+        let like_msg = if item.unavailable {
+            None
+        } else {
+            vid.map(|id| {
+                let next = if effective_like == LikeStatus::Like {
+                    LikeStatus::Indifferent
+                } else {
+                    LikeStatus::Like
+                };
+                UiMessage::ToggleLikeVideo(id.to_owned(), next)
+            })
+        };
+
+        let menu_msg = UiMessage::OpenItemContextMenu {
+            item: item.clone(),
+            anchor_x: 0.0,
+            anchor_y: 0.0,
+        };
+
+        rows = rows.push(track_row(
+            item,
+            opts,
+            &state.images,
+            palette,
+            play_msg,
+            like_msg,
+            |target: &BrowseTarget| UiMessage::OpenBrowse(target.clone()),
+            |target: &BrowseTarget| UiMessage::OpenBrowse(target.clone()),
+            menu_msg,
+        ));
+    }
+
+    rows.into()
+}
+
+fn render_message_sections<'a>(messages: &[&'a Section], p: Palette) -> Element<'a, UiMessage> {
+    let mut col = Column::new().spacing(12.0).width(Length::Fill);
+
+    for &section in messages {
+        let Some(body) = section
+            .text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+
+        let copy = Column::new().spacing(4.0).width(Length::Fill);
+        let copy = if let Some(title) = section
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            copy.push(
+                text(title)
+                    .size(16.0)
+                    .font(FONT_BOLD)
+                    .color(p.ink)
+                    .shaping(text::Shaping::Auto),
+            )
+            .push(
+                text(body)
+                    .size(14.0)
+                    .color(p.ink2)
+                    .shaping(text::Shaping::Auto)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            )
+        } else {
+            copy.push(
+                text(body)
+                    .size(14.5)
+                    .color(p.ink2)
+                    .shaping(text::Shaping::Auto)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            )
+        };
+
+        if let Some(target) = section.more.as_ref() {
+            let btn = button(
+                row![copy, icons::chevron_right(16.0, p.accent)]
+                    .spacing(12.0)
+                    .align_y(Vertical::Center)
+                    .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding(Padding::from([12.0_f32, 16.0_f32]))
+            .style(theme::secondary_button_style(p))
+            .on_press(UiMessage::OpenBrowse(target.clone()));
+            col = col.push(btn);
+        } else {
+            col = col.push(copy);
+        }
+    }
+
+    col.into()
+}
+
+fn nothing_found_block<'a>(query: &'a str, p: Palette) -> Element<'a, UiMessage> {
+    container(
+        Column::new()
+            .spacing(8.0)
+            .width(Length::Fill)
+            .push(
+                text(format!("Nothing found for “{query}”"))
+                    .size(25.0)
+                    .font(FONT_BOLD)
+                    .color(p.ink)
+                    .shaping(text::Shaping::Auto)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            )
+            .push(
+                text("Check the spelling, or search for fewer words.")
+                    .size(14.5)
+                    .color(p.ink2)
+                    .shaping(text::Shaping::Auto),
+            ),
+    )
+    .width(Length::Fill)
+    .padding(Padding::from([72.0_f32, 0.0_f32]))
+    .into()
+}
+
+// ---------------------------------------------------------------------------
+// Recent Search History, Offline Banners, Loading & Footer Helpers
+// ---------------------------------------------------------------------------
 
 fn recent_history_section<'a>(history: &[&'a str], p: Palette) -> Element<'a, UiMessage> {
     let title_row = row![
@@ -591,7 +1535,7 @@ fn retry_button<'a>(p: Palette) -> Element<'a, UiMessage> {
 
 fn search_loading_skeleton<'a>(p: Palette) -> Element<'a, UiMessage> {
     Column::new()
-        .spacing(24.0)
+        .spacing(28.0)
         .width(Length::Fill)
         .push(skeleton_rows(4, p))
         .push(skeleton_cards(4, p))
@@ -655,6 +1599,66 @@ fn truncate_chip_label(input: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
     use crate::theme::Seed;
+    use ytmusic_core::{Link, Thumbnail, WatchEndpoint};
+
+    fn sample_item(key: &str, kind: ItemKind, title: &str) -> Item {
+        Item {
+            key: key.to_owned(),
+            kind,
+            title: title.to_owned(),
+            artists: vec![Link {
+                text: "Daft Punk".to_owned(),
+                browse: Some(BrowseTarget {
+                    id: "UC_daft".to_owned(),
+                    params: None,
+                    kind: Some(ItemKind::Artist),
+                }),
+            }],
+            album: Some(Link {
+                text: "Discovery".to_owned(),
+                browse: Some(BrowseTarget {
+                    id: "MPREb_disc".to_owned(),
+                    params: None,
+                    kind: Some(ItemKind::Album),
+                }),
+            }),
+            details: Vec::new(),
+            thumbs: vec![Thumbnail {
+                url: "https://example.invalid/art.jpg".to_owned(),
+                width: if kind == ItemKind::Video { 320 } else { 226 },
+                height: if kind == ItemKind::Video { 180 } else { 226 },
+            }],
+            duration: (kind == ItemKind::Song).then(|| "3:44".to_owned()),
+            plays: (kind == ItemKind::Song).then(|| "120M plays".to_owned()),
+            explicit: false,
+            unavailable: false,
+            video_id: (kind == ItemKind::Song || kind == ItemKind::Video)
+                .then(|| format!("vid_{key}")),
+            playlist_id: (kind == ItemKind::Playlist).then(|| format!("PL_{key}")),
+            set_video_id: None,
+            play: Some(WatchEndpoint {
+                video_id: (kind == ItemKind::Song).then(|| format!("vid_{key}")),
+                playlist_id: (kind == ItemKind::Playlist).then(|| format!("PL_{key}")),
+                params: None,
+                index: None,
+            }),
+            shuffle: (kind == ItemKind::Artist).then(|| WatchEndpoint {
+                video_id: None,
+                playlist_id: Some("OLAK5uy_daft".to_owned()),
+                params: None,
+                index: None,
+            }),
+            radio: None,
+            browse: Some(BrowseTarget {
+                id: format!("id_{key}"),
+                params: None,
+                kind: Some(kind),
+            }),
+            like_status: None,
+            in_library: None,
+            library_tokens: None,
+        }
+    }
 
     #[test]
     fn truncate_chip_label_respects_unicode_char_bounds() {
@@ -685,6 +1689,105 @@ mod tests {
 
             state.page_loading = false;
             state.page_error = Some("Network unreachable".to_owned());
+            drop(search_view(&state, "Daft Punk"));
+        }
+    }
+
+    #[test]
+    fn search_view_groups_everything_and_filtered_results() {
+        let chips = ["Songs", "Albums", "Artists", "Videos", "Playlists"]
+            .into_iter()
+            .map(|label| Chip {
+                text: label.to_owned(),
+                selected: false,
+                browse: BrowseTarget {
+                    id: "Daft Punk".to_owned(),
+                    params: Some(label.to_lowercase()),
+                    kind: None,
+                },
+            })
+            .collect();
+
+        let page = Page {
+            header: None,
+            chips,
+            sections: vec![
+                Section {
+                    key: "top".to_owned(),
+                    title: Some("Top result".to_owned()),
+                    strapline: None,
+                    text: None,
+                    layout: SectionLayout::Feature,
+                    items: vec![
+                        sample_item("top_artist", ItemKind::Artist, "Daft Punk"),
+                        sample_item("s1", ItemKind::Song, "One More Time"),
+                    ],
+                    more: None,
+                    continuation: None,
+                },
+                Section {
+                    key: "songs".to_owned(),
+                    title: Some("Songs".to_owned()),
+                    strapline: None,
+                    text: None,
+                    layout: SectionLayout::Tracks,
+                    items: vec![
+                        sample_item("s2", ItemKind::Song, "Digital Love"),
+                        sample_item("s3", ItemKind::Song, "Harder, Better, Faster, Stronger"),
+                    ],
+                    more: None,
+                    continuation: None,
+                },
+                Section {
+                    key: "mixed".to_owned(),
+                    title: Some("More".to_owned()),
+                    strapline: None,
+                    text: None,
+                    layout: SectionLayout::Cards,
+                    items: vec![
+                        sample_item("al1", ItemKind::Album, "Discovery"),
+                        sample_item("v1", ItemKind::Video, "Around the World"),
+                        sample_item("pl1", ItemKind::Playlist, "French House Classics"),
+                        sample_item("pod1", ItemKind::Podcast, "Electronic Stories"),
+                    ],
+                    more: None,
+                    continuation: None,
+                },
+            ],
+            continuation: Some("cont_1".to_owned()),
+        };
+
+        let groups = partition_everything(&page);
+        assert_eq!(groups.lead.map(|i| i.title.as_str()), Some("Daft Punk"));
+        assert_eq!(groups.songs.len(), 3);
+        assert_eq!(groups.shelves.len(), 4);
+        assert_eq!(groups.shelves[0].title, "Albums");
+        assert_eq!(groups.shelves[1].title, "Videos");
+        assert_eq!(groups.shelves[2].title, "Playlists");
+        assert_eq!(groups.shelves[3].title, "Podcasts and episodes");
+
+        for dark in [true, false] {
+            let mut state = UiState {
+                palette: Palette::build(Seed::DEFAULT, dark),
+                route: Route::Search {
+                    query: "Daft Punk".to_owned(),
+                    params: None,
+                },
+                current_page: Some(page.clone()),
+                ..UiState::default()
+            };
+            drop(search_view(&state, "Daft Punk"));
+
+            // Narrow viewport stack
+            state.viewport_w = 720.0;
+            drop(search_view(&state, "Daft Punk"));
+
+            // Filtered songs mode
+            state.viewport_w = 1380.0;
+            state.route = Route::Search {
+                query: "Daft Punk".to_owned(),
+                params: Some("songs".to_owned()),
+            };
             drop(search_view(&state, "Daft Punk"));
         }
     }

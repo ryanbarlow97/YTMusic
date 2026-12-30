@@ -12,11 +12,11 @@ use crate::widgets::overlays::{
     modal_dialog_overlay, shortcut_sheet_overlay,
 };
 use iced::alignment::Vertical;
-use iced::widget::{column, container, mouse_area, opaque, row, scrollable, space, stack};
-use iced::{Background, Element, Length, Padding, mouse, window};
+use iced::widget::{column, container, image, mouse_area, opaque, row, scrollable, space, stack};
+use iced::{Background, ContentFit, Element, Length, Padding, mouse, window};
 use ytmusic_core::{
     AppearanceScheme, ItemKind, LibraryTab, LikeStatus, PanelTab, Route, SettingsTab,
-    kind_of_browse,
+    best_thumbnail, kind_of_browse,
 };
 
 pub const MAIN_SCROLLABLE_ID: &str = "ytmusic-main-content-scroll";
@@ -35,53 +35,120 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     let base: Element<'a, UiMessage> = if state.stage.open {
         stage::stage_view(state)
     } else {
-        // Layer 0: Full-window ambient artwork wash over the deep well canvas
-        let backdrop = container(glow_widget::<UiMessage>(GlowShader {
-            well: color_to_f32(p.well),
-            colors: [
-                color_to_f32(p.glow[0]),
-                color_to_f32(p.glow[1]),
-                color_to_f32(p.glow[2]),
-            ],
-            intensity: glow_intensity,
-            dark: p.dark,
-            time: state.anim_time,
-        }))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(p.well)),
-            ..container::Style::default()
-        });
+        // Layer 0: Real blurred-artwork room ambient backdrop (Electron App.vue `.room`),
+        // falling back to GlowShader before artwork finishes decoding.
+        let room_ambient_handle = if state.config.appearance.colour_from_artwork {
+            let ambient_url = state
+                .current_ambient_url
+                .as_deref()
+                .or_else(|| {
+                    state.player.track.as_ref().and_then(|t| {
+                        t.local_cover_path
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| best_thumbnail(&t.thumbnails, 600))
+                            .or_else(|| best_thumbnail(&t.thumbnails, 320))
+                    })
+                })
+                .or(state.page_ambient_url.as_deref());
+            ambient_url.and_then(|url| state.images.ambient_room(url, p.dark))
+        } else {
+            None
+        };
+
+        let backdrop_layer: Element<'a, UiMessage> = if let Some(handle) = room_ambient_handle {
+            image(handle)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(ContentFit::Cover)
+                .opacity(if p.dark { 0.60_f32 } else { 0.40_f32 })
+                .into()
+        } else {
+            glow_widget::<UiMessage>(GlowShader {
+                well: color_to_f32(p.well),
+                colors: [
+                    color_to_f32(p.glow[0]),
+                    color_to_f32(p.glow[1]),
+                    color_to_f32(p.glow[2]),
+                ],
+                intensity: glow_intensity,
+                dark: p.dark,
+                time: state.anim_time,
+            })
+        };
+
+        let backdrop = container(backdrop_layer)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.well)),
+                ..container::Style::default()
+            });
 
         // Layer 1: Unified 60px TopBar over 3 floating 16px-rounded glass panes
-        let main_scrollable = scrollable(
-            container(active_route_view(state))
+        let main_scrollable = scrollable(container(active_route_view(state)).width(Length::Fill))
+            .id(MAIN_SCROLLABLE_ID)
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new()
+                    .width(6.0)
+                    .scroller_width(6.0)
+                    .margin(2.0),
+            ))
+            .style(subtle_scrollable_style(p))
+            .width(Length::Fill)
+            .height(Length::Fill);
+
+        // Top-of-page blurred artwork wash inside the center pane (Electron PageFrame.vue `.light`)
+        let page_ambient_handle = if state.config.appearance.colour_from_artwork
+            && matches!(
+                state.route,
+                Route::Home
+                    | Route::Explore
+                    | Route::NewReleases
+                    | Route::Charts
+                    | Route::Moods
+                    | Route::History
+                    | Route::Browse { .. }
+                    | Route::Listening
+                    | Route::Downloads {
+                        collection_id: Some(_)
+                    }
+            ) {
+            state
+                .page_ambient_url
+                .as_deref()
+                .or(state.current_ambient_url.as_deref())
+                .and_then(|url| state.images.ambient_page_fade(url, p.dark))
+        } else {
+            None
+        };
+
+        let center_content: Element<'a, UiMessage> = if let Some(handle) = page_ambient_handle {
+            let top_wash = container(
+                image(handle)
+                    .width(Length::Fill)
+                    .height(Length::Fixed(640.0))
+                    .content_fit(ContentFit::Cover)
+                    .opacity(if p.dark { 0.62_f32 } else { 0.24_f32 }),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Vertical::Top);
+
+            stack![top_wash, main_scrollable]
                 .width(Length::Fill)
-                .padding(Padding {
-                    top: 0.0,
-                    right: 0.0,
-                    bottom: 136.0,
-                    left: 0.0,
-                }),
-        )
-        .id(MAIN_SCROLLABLE_ID)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new()
-                .width(6.0)
-                .scroller_width(6.0)
-                .margin(2.0),
-        ))
-        .style(subtle_scrollable_style(p))
-        .width(Length::Fill)
-        .height(Length::Fill);
+                .height(Length::Fill)
+                .into()
+        } else {
+            main_scrollable.into()
+        };
 
         let left_pane = container(sidebar::sidebar(state))
             .height(Length::Fill)
             .style(move |_| theme::pane_style(p, 0.72))
             .clip(true);
 
-        let center_pane = container(main_scrollable)
+        let center_pane = container(center_content)
             .width(Length::Fill)
             .height(Length::Fill)
             .style(move |_| theme::pane_style(p, 0.84))

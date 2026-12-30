@@ -2803,6 +2803,7 @@ impl YtMusicApp {
 
         if !matches!(route, Route::Browse { .. }) {
             self.ui.page_seed = Seed::DEFAULT;
+            self.ui.page_ambient_url = None;
             self.rebuild_palette();
         }
 
@@ -3003,16 +3004,56 @@ impl YtMusicApp {
         }
         let url = trimmed.to_owned();
 
-        // Reuse cached bytes immediately for seed extraction when switching tracks/pages
-        if let Some(cached_bytes) = self.artwork_bytes_cache.get(&url).cloned()
-            && let Some(seed) = seed_from_image_bytes(&cached_bytes)
-        {
-            if is_track_cover {
-                self.apply_track_seed(seed);
+        // Reuse cached bytes immediately for seed & ambient extraction when switching tracks/pages
+        if let Some(cached_bytes) = self.artwork_bytes_cache.get(&url).cloned() {
+            if (is_track_cover || is_page_cover) && !self.ui.images.has_ambient(&url) {
+                self.ui
+                    .images
+                    .insert_ambient_from_bytes(&url, &cached_bytes);
             }
-            if is_page_cover {
-                self.ui.page_seed = seed;
-                self.rebuild_palette();
+            if is_track_cover {
+                self.ui.current_ambient_url = Some(url.clone());
+                self.apply_track_flow_grid(&url);
+            }
+            if is_page_cover && matches!(self.ui.route, Route::Browse { .. }) {
+                self.ui.page_ambient_url = Some(url.clone());
+            }
+            if let Some(seed) = seed_from_image_bytes(&cached_bytes) {
+                if is_track_cover {
+                    self.apply_track_seed(seed);
+                }
+                if is_page_cover {
+                    self.ui.page_seed = seed;
+                    self.rebuild_palette();
+                }
+            }
+        }
+
+        let is_remote = url.starts_with("http://") || url.starts_with("https://");
+        if !is_remote && (is_track_cover || is_page_cover) {
+            let local_path = Path::new(&url);
+            if local_path.is_file() {
+                if !self.ui.images.has_ambient(&url) {
+                    self.ui.images.insert_ambient_from_path(&url, local_path);
+                }
+                if is_track_cover {
+                    self.ui.current_ambient_url = Some(url.clone());
+                    self.apply_track_flow_grid(&url);
+                }
+                if is_page_cover && matches!(self.ui.route, Route::Browse { .. }) {
+                    self.ui.page_ambient_url = Some(url.clone());
+                }
+                if let Ok(bytes) = std::fs::read(local_path)
+                    && let Some(seed) = seed_from_image_bytes(&bytes)
+                {
+                    if is_track_cover {
+                        self.apply_track_seed(seed);
+                    }
+                    if is_page_cover {
+                        self.ui.page_seed = seed;
+                        self.rebuild_palette();
+                    }
+                }
             }
         }
 
@@ -3020,7 +3061,6 @@ impl YtMusicApp {
             return;
         }
 
-        let is_remote = url.starts_with("http://") || url.starts_with("https://");
         if is_remote && self.ui.config.downloads.offline_mode {
             return;
         }
@@ -3163,6 +3203,22 @@ impl YtMusicApp {
                 self.artwork_bytes_cache.remove(&evict);
             }
             self.artwork_bytes_cache.insert(url.clone(), bytes.clone());
+            self.ui.images.insert_ambient_from_bytes(&url, &bytes);
+            if matches_current_track && let Some(track) = self.ui.player.track.as_ref() {
+                for thumb in &track.thumbnails {
+                    if !thumb.url.is_empty() && thumb.url != url {
+                        self.ui.images.alias_ambient(&url, &thumb.url);
+                    }
+                }
+            }
+
+            if is_track_cover && matches_current_track {
+                self.ui.current_ambient_url = Some(url.clone());
+                self.apply_track_flow_grid(&url);
+            }
+            if is_page_cover && matches!(self.ui.route, Route::Browse { .. }) {
+                self.ui.page_ambient_url = Some(url.clone());
+            }
 
             if let Some(seed) = seed_from_image_bytes(&bytes) {
                 if is_track_cover && matches_current_track {
@@ -3251,6 +3307,30 @@ impl YtMusicApp {
             self.ui.system_dark,
             self.ui.config.appearance.colour_from_artwork,
         );
+    }
+
+    fn apply_track_flow_grid(&mut self, url: &str) {
+        let Some(&next_grid) = self.ui.images.flow_grid(url) else {
+            return;
+        };
+        if let Some(prev_target) = self.ui.stage.target_flow_grid {
+            let blend = self.ui.stage.glow_blend.clamp(0.0, 1.0);
+            if let Some(prev_start) = self.ui.stage.prev_flow_grid {
+                let mut blended = [[0.0_f32; 4]; 64];
+                for i in 0..64 {
+                    for ch in 0..4 {
+                        blended[i][ch] =
+                            prev_start[i][ch] + (prev_target[i][ch] - prev_start[i][ch]) * blend;
+                    }
+                }
+                self.ui.stage.prev_flow_grid = Some(blended);
+            } else {
+                self.ui.stage.prev_flow_grid = Some(prev_target);
+            }
+        } else {
+            self.ui.stage.prev_flow_grid = Some(next_grid);
+        }
+        self.ui.stage.target_flow_grid = Some(next_grid);
     }
 
     fn apply_track_seed(&mut self, new_seed: Seed) {
@@ -5524,10 +5604,9 @@ impl YtMusicApp {
             if idx == 0 {
                 primary_seed = seed_from_rgba(&rgba, 160, 160);
             }
-            self.ui.images.insert(
-                (*key).to_owned(),
-                iced_image::Handle::from_rgba(160, 160, rgba),
-            );
+            self.ui
+                .images
+                .insert_rgba_with_ambient((*key).to_owned(), rgba, 160, 160);
         }
 
         // 2. Account, pins & appearance
@@ -5732,8 +5811,10 @@ impl YtMusicApp {
         // 7. Downloads (2 albums + 4 tracks + active progress bar)
         self.ui.downloads = build_verify_downloads_snapshot();
 
-        // 8. Vivid adaptive palette & Stage glow
+        // 8. Vivid adaptive palette, blurred Ambient textures & Stage flow grid
         self.ui.track_seed = primary_seed;
+        self.ui.current_ambient_url = Some("verify://cover_1".to_owned());
+        self.ui.page_ambient_url = Some("verify://cover_1".to_owned());
         let dark_glow = Palette::forced_dark(primary_seed).glow;
         let glow_arr = [
             color_to_f32(dark_glow[0]),
@@ -5742,6 +5823,8 @@ impl YtMusicApp {
         ];
         self.ui.stage.prev_glow = glow_arr;
         self.ui.stage.target_glow = glow_arr;
+        self.ui.stage.prev_flow_grid = self.ui.images.flow_grid("verify://cover_1").copied();
+        self.ui.stage.target_flow_grid = self.ui.stage.prev_flow_grid;
         self.ui.stage.glow_blend = 1.0;
         self.ui.stage.vinyl_angle_rad = 0.72;
         self.ui.stage.show_lyrics = true;

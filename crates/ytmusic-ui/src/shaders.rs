@@ -1,6 +1,6 @@
 //! Native `wgpu` WGSL fragment shaders for the fullscreen Stage living light
-//! (`FlowShader`) and the main-window / miniplayer ambient artwork wash
-//! (`GlowShader`).
+//! (`FlowShader` / `FlowGridShader`) and the main-window / miniplayer ambient
+//! artwork wash (`GlowShader`).
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
@@ -11,6 +11,9 @@ use iced::widget::shader;
 use iced::{Color, Element, Length, Rectangle, mouse, wgpu};
 
 const INITIAL_UNIFORM_SLOTS: usize = 8;
+
+/// Default brightness scalar for `FlowShader` matching Electron `LivingLight.vue` (`dim = 0.62`).
+pub const DEFAULT_FLOW_DIM: f32 = 0.62;
 
 static NEXT_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -32,6 +35,21 @@ pub fn flow_widget<Message: 'static>(shader_state: FlowShader) -> Element<'stati
         .into()
 }
 
+/// Creates a full-bleed `FlowShader` element driven by actual `8x8` blurred album-sleeve
+/// color grids (`grid_a` -> `grid_b` crossfaded by `shader_state.blend`), falling back
+/// smoothly to a rich 3-color field synthesized from `colors_a` / `colors_b` whenever
+/// either grid is `None`.
+pub fn flow_widget_with_grids<Message: 'static>(
+    shader_state: FlowShader,
+    grid_a: Option<[[f32; 4]; 64]>,
+    grid_b: Option<[[f32; 4]; 64]>,
+) -> Element<'static, Message> {
+    shader(shader_state.with_grids(grid_a, grid_b))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
 /// Creates a full-bleed `GlowShader` element for the ambient window/miniplayer backdrop.
 pub fn glow_widget<Message: 'static>(shader_state: GlowShader) -> Element<'static, Message> {
     shader(shader_state)
@@ -46,6 +64,15 @@ fn sanitize_unit(v: f32) -> f32 {
         v.clamp(0.0, 1.0)
     } else {
         0.0
+    }
+}
+
+#[inline]
+fn sanitize_dim(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 2.0)
+    } else {
+        DEFAULT_FLOW_DIM
     }
 }
 
@@ -71,6 +98,71 @@ fn sanitize_palette(colors: [[f32; 4]; 3]) -> [[f32; 4]; 3] {
         sanitize_color(colors[1]),
         sanitize_color(colors[2]),
     ]
+}
+
+fn sanitize_grid(grid: [[f32; 4]; 64]) -> [[f32; 4]; 64] {
+    std::array::from_fn(|i| sanitize_color(grid[i]))
+}
+
+/// Synthesizes a rich `8x8` multi-tonal color grid from a 3-color palette so `FLOW_WGSL`
+/// produces velvety ink-in-water folds even before a real album-sleeve grid is decoded.
+pub fn synthesize_flow_grid(colors: [[f32; 4]; 3]) -> [[f32; 4]; 64] {
+    let p = sanitize_palette(colors);
+    let c0 = p[0];
+    let c1 = p[1];
+    let c2 = p[2];
+
+    // Deep tonal shadow pocket and lifted warm highlight for natural sleeve contrast.
+    let shadow = [
+        (c0[0] * 0.36).clamp(0.0, 1.0),
+        (c0[1] * 0.36).clamp(0.0, 1.0),
+        (c0[2] * 0.36).clamp(0.0, 1.0),
+    ];
+    let lift = [
+        ((c0[0] * 0.65 + c1[0] * 0.35) * 1.28).clamp(0.0, 1.0),
+        ((c0[1] * 0.65 + c1[1] * 0.35) * 1.28).clamp(0.0, 1.0),
+        ((c0[2] * 0.65 + c1[2] * 0.35) * 1.28).clamp(0.0, 1.0),
+    ];
+
+    let mut grid = [[0.0_f32; 4]; 64];
+    for gy in 0..8 {
+        let v = (gy as f32 + 0.5) / 8.0;
+        for gx in 0..8 {
+            let u = (gx as f32 + 0.5) / 8.0;
+
+            let d0 = (u - 0.30).powi(2) + (v - 0.32).powi(2);
+            let d1 = (u - 0.76).powi(2) + (v - 0.28).powi(2);
+            let d2 = (u - 0.64).powi(2) + (v - 0.76).powi(2);
+            let d3 = (u - 0.20).powi(2) + (v - 0.78).powi(2);
+            let d4 = (u - 0.50).powi(2) + (v - 0.48).powi(2);
+
+            let w0 = (-d0 * 5.0).exp() * 1.15;
+            let w1 = (-d1 * 5.4).exp() * 1.05;
+            let w2 = (-d2 * 5.2).exp() * 1.00;
+            let w3 = (-d3 * 4.8).exp() * 0.95;
+            let w4 = (-d4 * 6.5).exp() * 0.75;
+            let inv_sum = 1.0 / (w0 + w1 + w2 + w3 + w4).max(0.0001);
+
+            let mut rgb = [0.0_f32; 3];
+            for (ch, dst) in rgb.iter_mut().enumerate() {
+                *dst =
+                    ((c0[ch] * w0 + c1[ch] * w1 + c2[ch] * w2 + shadow[ch] * w3 + lift[ch] * w4)
+                        * inv_sum)
+                        .clamp(0.0, 1.0);
+            }
+
+            // Gentle luma-preserving saturation boost matching glow.ts's vivid sleeve feel
+            // while keeping neutral grey fallback seeds calm.
+            let luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+            grid[gy * 8 + gx] = [
+                (luma + (rgb[0] - luma) * 1.35).clamp(0.0, 1.0),
+                (luma + (rgb[1] - luma) * 1.35).clamp(0.0, 1.0),
+                (luma + (rgb[2] - luma) * 1.35).clamp(0.0, 1.0),
+                1.0,
+            ];
+        }
+    }
+    grid
 }
 
 #[inline]
@@ -279,16 +371,16 @@ fn build_fullscreen_pipeline(
 }
 
 // ============================================================================
-// FlowShader — Fullscreen Stage Living Light
+// FlowShader — Fullscreen Stage Living Light (exact `flow.ts` ink-in-water port)
 // ============================================================================
 
 /// Fullscreen Stage living-light shader program.
 ///
-/// Renders a true 4-octave domain-warped organic liquid-light field over a deep
-/// `#0a0909` outer room base, breathing warmly in the center with bass/kick and
-/// RMS energy, crossfading smoothly across track changes via `smoothstep`, and
-/// honoring a C1-smooth Rec.709 luminance shoulder (`<= 0.30`) so pure white
-/// Stage titles and lyrics pop with cinema-grade contrast.
+/// Ports Electron `flow.ts` verbatim into WGSL: 4-iteration domain-warped ink-in-water
+/// flow sampling a smooth bicubic `8x8` blurred album-sleeve color grid (or a rich
+/// synthesized field from `colors_a`/`colors_b` when grids aren't supplied), swelling
+/// from the center with `bass`, glowing with `folds` and `energy`, dimming white sleeves
+/// for lyric legibility, and finishing with subtle vignette and `1/160` film grain.
 #[derive(Debug, Clone)]
 pub struct FlowShader {
     pub colors_a: [[f32; 4]; 3],
@@ -319,35 +411,75 @@ impl Default for FlowShader {
     }
 }
 
-/// GPU primitive produced per frame by [`FlowShader`].
+impl FlowShader {
+    /// Attaches optional `8x8` blurred album-sleeve color grids (`grid_a` -> `grid_b`)
+    /// for direct ink-in-water sleeve texture sampling while sharing the same GPU pipeline.
+    pub fn with_grids(
+        self,
+        grid_a: Option<[[f32; 4]; 64]>,
+        grid_b: Option<[[f32; 4]; 64]>,
+    ) -> FlowGridShader {
+        FlowGridShader {
+            flow: self,
+            grid_a,
+            grid_b,
+            dim: None,
+        }
+    }
+}
+
+/// Sleeve-grid-backed variant of [`FlowShader`] sharing the exact same [`FlowPipeline`].
+#[derive(Debug, Clone, Default)]
+pub struct FlowGridShader {
+    pub flow: FlowShader,
+    pub grid_a: Option<[[f32; 4]; 64]>,
+    pub grid_b: Option<[[f32; 4]; 64]>,
+    /// Optional override for `flow.ts`'s `dim` uniform (defaults to [`DEFAULT_FLOW_DIM`] = `0.62`).
+    pub dim: Option<f32>,
+}
+
+/// GPU primitive produced per frame by [`FlowShader`] and [`FlowGridShader`].
 #[derive(Debug, Clone)]
 pub struct FlowPrimitive {
     instance_id: u64,
     colors_a: [[f32; 4]; 3],
     colors_b: [[f32; 4]; 3],
+    grid_a: Option<[[f32; 4]; 64]>,
+    grid_b: Option<[[f32; 4]; 64]>,
     blend: f32,
     time: f32,
     bass: f32,
     energy: f32,
     dark: bool,
+    dim: f32,
 }
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct FlowUniforms {
-    colors_a: [[f32; 4]; 3],
-    colors_b: [[f32; 4]; 3],
+    grid_a: [[f32; 4]; 64],
+    grid_b: [[f32; 4]; 64],
     // [blend, time, bass, energy]
     params: [f32; 4],
     // [width, height, dark (1.0/0.0), is_srgb (1.0/0.0)]
     viewport: [f32; 4],
+    // [dim, 0.0, 0.0, 0.0]
+    extra: [f32; 4],
 }
 
 impl FlowUniforms {
     fn from_primitive(primitive: &FlowPrimitive, dimensions: [f32; 2], is_srgb: bool) -> Self {
+        let grid_a = match primitive.grid_a {
+            Some(grid) => sanitize_grid(grid),
+            None => synthesize_flow_grid(primitive.colors_a),
+        };
+        let grid_b = match primitive.grid_b {
+            Some(grid) => sanitize_grid(grid),
+            None => synthesize_flow_grid(primitive.colors_b),
+        };
         Self {
-            colors_a: sanitize_palette(primitive.colors_a),
-            colors_b: sanitize_palette(primitive.colors_b),
+            grid_a,
+            grid_b,
             params: [
                 sanitize_unit(primitive.blend),
                 sanitize_time(primitive.time),
@@ -360,6 +492,7 @@ impl FlowUniforms {
                 if primitive.dark { 1.0 } else { 0.0 },
                 if is_srgb { 1.0 } else { 0.0 },
             ],
+            extra: [sanitize_dim(primitive.dim), 0.0, 0.0, 0.0],
         }
     }
 }
@@ -373,12 +506,14 @@ pub struct FlowPipeline {
 
 const FLOW_WGSL: &str = r#"
 struct FlowUniforms {
-    colors_a: array<vec4<f32>, 3>,
-    colors_b: array<vec4<f32>, 3>,
+    grid_a: array<vec4<f32>, 64>,
+    grid_b: array<vec4<f32>, 64>,
     // x = blend (0..1), y = time (s), z = bass (0..1), w = energy (0..1)
     params: vec4<f32>,
     // x = width (px), y = height (px), z = dark (1.0/0.0), w = is_srgb (1.0/0.0)
     viewport: vec4<f32>,
+    // x = dim (default 0.62), y/z/w = reserved
+    extra: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -423,58 +558,77 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     );
 }
 
-fn ign(pixel: vec2<f32>) -> f32 {
-    let magic = vec3<f32>(0.06711056, 0.00583715, 52.9829189);
-    return fract(magic.z * fract(dot(pixel, magic.xy)));
+fn grain(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453);
 }
 
-fn hash22(p: vec2<f32>) -> vec2<f32> {
-    let h = vec2<f32>(
-        dot(p, vec2<f32>(127.1, 311.7)),
-        dot(p, vec2<f32>(269.5, 183.3)),
+// Non-negative C2-smooth cubic B-spline weights (never rings or overshoots).
+fn bspline_weights(t: f32) -> vec4<f32> {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let omt = 1.0 - t;
+    return vec4<f32>(
+        (omt * omt * omt) / 6.0,
+        (3.0 * t3 - 6.0 * t2 + 4.0) / 6.0,
+        (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) / 6.0,
+        t3 / 6.0,
     );
-    return fract(sin(h) * 43758.5453123) * 2.0 - vec2<f32>(1.0);
 }
 
-fn organic_noise(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u_s = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-
-    let a = dot(hash22(i + vec2<f32>(0.0, 0.0)), f - vec2<f32>(0.0, 0.0));
-    let b = dot(hash22(i + vec2<f32>(1.0, 0.0)), f - vec2<f32>(1.0, 0.0));
-    let c = dot(hash22(i + vec2<f32>(0.0, 1.0)), f - vec2<f32>(0.0, 1.0));
-    let d = dot(hash22(i + vec2<f32>(1.0, 1.0)), f - vec2<f32>(1.0, 1.0));
-
-    return mix(mix(a, b, u_s.x), mix(c, d, u_s.x), u_s.y);
-}
-
-fn sample_liquid_palette(
-    s: vec2<f32>,
-    c0: vec3<f32>,
-    c1: vec3<f32>,
-    c2: vec3<f32>,
-    shadow: vec3<f32>,
+fn sample_sleeve_row(
+    y: i32,
+    x0: i32,
+    x1: i32,
+    x2: i32,
+    x3: i32,
+    wx: vec4<f32>,
+    blend: f32,
 ) -> vec3<f32> {
-    let d0 = s - vec2<f32>(0.34, 0.36);
-    let d1 = s - vec2<f32>(0.74, 0.32);
-    let d2 = s - vec2<f32>(0.62, 0.74);
-    let d3 = s - vec2<f32>(0.22, 0.76);
+    let row = u32(y) * 8u;
+    let i0 = row + u32(x0);
+    let i1 = row + u32(x1);
+    let i2 = row + u32(x2);
+    let i3 = row + u32(x3);
+    let c0 = mix(u.grid_a[i0].rgb, u.grid_b[i0].rgb, blend);
+    let c1 = mix(u.grid_a[i1].rgb, u.grid_b[i1].rgb, blend);
+    let c2 = mix(u.grid_a[i2].rgb, u.grid_b[i2].rgb, blend);
+    let c3 = mix(u.grid_a[i3].rgb, u.grid_b[i3].rgb, blend);
+    return c0 * wx.x + c1 * wx.y + c2 * wx.z + c3 * wx.w;
+}
 
-    let w0 = exp(-dot(d0, d0) * 5.2) * 1.18;
-    let w1 = exp(-dot(d1, d1) * 5.6) * 0.96;
-    let w2 = exp(-dot(d2, d2) * 5.6) * 0.94;
-    let w3 = exp(-dot(d3, d3) * 5.0) * 1.25;
+fn sample_sleeve_grid(uv: vec2<f32>, blend: f32) -> vec3<f32> {
+    let coord = clamp(uv, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0)) * 8.0 - vec2<f32>(0.5, 0.5);
+    let base_f = floor(coord);
+    let frac = coord - base_f;
+    let bx = i32(base_f.x);
+    let by = i32(base_f.y);
 
-    let w_sum = max(w0 + w1 + w2 + w3, 0.0001);
-    let deep_trough = mix(shadow, c0 * 0.30, 0.32);
-    return (c0 * w0 + c1 * w1 + c2 * w2 + deep_trough * w3) / w_sum;
+    let wx = bspline_weights(frac.x);
+    let wy = bspline_weights(frac.y);
+
+    let x0 = clamp(bx - 1, 0, 7);
+    let x1 = clamp(bx, 0, 7);
+    let x2 = clamp(bx + 1, 0, 7);
+    let x3 = clamp(bx + 2, 0, 7);
+
+    let y0 = clamp(by - 1, 0, 7);
+    let y1 = clamp(by, 0, 7);
+    let y2 = clamp(by + 1, 0, 7);
+    let y3 = clamp(by + 2, 0, 7);
+
+    let r0 = sample_sleeve_row(y0, x0, x1, x2, x3, wx, blend);
+    let r1 = sample_sleeve_row(y1, x0, x1, x2, x3, wx, blend);
+    let r2 = sample_sleeve_row(y2, x0, x1, x2, x3, wx, blend);
+    let r3 = sample_sleeve_row(y3, x0, x1, x2, x3, wx, blend);
+
+    return r0 * wy.x + r1 * wy.y + r2 * wy.z + r3 * wy.w;
 }
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let blend = smoothstep(0.0, 1.0, clamp(u.params.x, 0.0, 1.0));
-    let t = u.params.y;
+    let mixed = smoothstep(0.0, 1.0, clamp(u.params.x, 0.0, 1.0));
+    // Match LivingLight.vue time integration rate (~0.28x real seconds during playback).
+    let time = u.params.y * 0.28;
     let bass = clamp(u.params.z, 0.0, 1.0);
     let energy = clamp(u.params.w, 0.0, 1.0);
 
@@ -483,106 +637,41 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let aspect = width / height;
     let is_dark = u.viewport.z > 0.5;
     let is_srgb = u.viewport.w > 0.5;
+    let dim = max(u.extra.x, 0.0);
 
-    let c0 = clamp(mix(u.colors_a[0].rgb, u.colors_b[0].rgb, blend), vec3<f32>(0.0), vec3<f32>(1.0));
-    let c1 = clamp(mix(u.colors_a[1].rgb, u.colors_b[1].rgb, blend), vec3<f32>(0.0), vec3<f32>(1.0));
-    let c2 = clamp(mix(u.colors_a[2].rgb, u.colors_b[2].rgb, blend), vec3<f32>(0.0), vec3<f32>(1.0));
-
+    // Exact flow.ts ink-in-water fragment shader:
     var p = (in.uv - vec2<f32>(0.5, 0.5)) * vec2<f32>(aspect, 1.0);
-    let dist = length(p);
-    let center_mask = 1.0 - smoothstep(0.04, 1.08, dist);
-    let breath = 1.0 - bass * 0.095 * center_mask;
-    p = p * breath;
+    let away = length(p);
+    // WGSL requires low < high for smoothstep; (1.0 - smoothstep(0.0, 1.1, away)) == GLSL smoothstep(1.1, 0.0, away).
+    p = p * (1.0 - bass * 0.10 * (1.0 - smoothstep(0.0, 1.1, away)));
 
-    // Lazy 4-octave iterative domain warp for velvety, slow-shifting fluid clouds.
-    let flow_t = t * 0.24;
-    var q = p * 1.12;
-    for (var i: i32 = 1; i <= 4; i = i + 1) {
+    var q = p * 1.15;
+    for (var i: i32 = 1; i < 5; i = i + 1) {
         let n = f32(i);
-        let amp = 0.40 / n;
-        let q_prev = q;
-        q = q + amp * vec2<f32>(
-            sin(n * 1.52 * q_prev.y + flow_t * (0.86 + 0.16 * n) + n * 1.87),
-            cos(n * 1.34 * q_prev.x - flow_t * (0.68 + 0.20 * n) + n * 2.63),
+        q = q + (0.42 / n) * vec2<f32>(
+            sin(n * 1.55 * q.y + time * (0.9 + 0.17 * n) + n * 1.9),
+            cos(n * 1.35 * q.x - time * (0.7 + 0.21 * n) + n * 2.7),
         );
     }
 
-    let n_shift = vec2<f32>(
-        organic_noise(q * 0.62 + vec2<f32>(flow_t * 0.12, -flow_t * 0.09)),
-        organic_noise(q * 0.62 + vec2<f32>(-flow_t * 0.10 + 5.7, flow_t * 0.13 + 2.3)),
-    );
-    let q_org = q + n_shift * 0.22;
+    let s = vec2<f32>(0.5, 0.5) + 0.44 * sin(q * 1.05);
+    var c = sample_sleeve_grid(s, mixed);
 
-    let s = vec2<f32>(0.5, 0.5) + 0.44 * sin(q_org * 1.02);
+    let folds = 0.5 + 0.5 * sin(q.x * 1.9 + q.y * 2.3);
+    // (1.0 - smoothstep(0.05, 1.0, away)) == GLSL smoothstep(1.0, 0.05, away).
+    var light = dim * (0.72 + 0.34 * folds + 0.16 * energy + 0.62 * bass * (1.0 - smoothstep(0.05, 1.0, away)));
+    // White sleeves would leave white lyrics unreadable.
+    light = light * mix(1.0, 0.58, smoothstep(0.3, 0.85, dot(c, vec3<f32>(0.2126, 0.7152, 0.0722))));
+    c = c * light * mix(1.0, 0.62, smoothstep(0.35, 1.25, away));
 
-    let folds = 0.5 + 0.5 * sin(q_org.x * 1.85 + q_org.y * 2.25);
-    let silk = 0.5 + 0.5 * cos(q_org.y * 1.45 - q_org.x * 1.65 + flow_t * 0.20);
-    let fold_sculpt = mix(0.66, 1.12, folds * 0.72 + silk * 0.28);
-
-    let warm_tint = vec3<f32>(
-        1.0 + bass * 0.09 * center_mask,
-        1.0 + bass * 0.03 * center_mask,
-        1.0 - bass * 0.04 * center_mask,
-    );
-    let bass_bloom = bass * 0.46 * center_mask;
-
-    var color: vec3<f32>;
-    if (is_dark) {
-        // Deep #0a0909 Stage outer room base.
-        let room_base = vec3<f32>(0.0392, 0.0353, 0.0353);
-        let cloud_raw = sample_liquid_palette(s, c0, c1, c2, room_base);
-
-        let raw_lum = dot(cloud_raw, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let white_damp = mix(1.0, 0.56, smoothstep(0.30, 0.85, raw_lum));
-
-        let light_gain = 0.68 * white_damp * (fold_sculpt + 0.18 * energy + bass_bloom);
-        let vignette = mix(1.0, 0.22, smoothstep(0.26, 1.16, dist));
-
-        let cloud_excess = max(cloud_raw - room_base, vec3<f32>(0.0));
-        let c0_peak = max(c0.r, max(c0.g, c0.b));
-        let warm_center = mix(c0, vec3<f32>(1.0, 0.92, 0.84), 0.18)
-            * (bass * 0.045 * center_mask * smoothstep(0.0, 0.08, c0_peak));
-        color = room_base + cloud_excess * warm_tint * light_gain * vignette + warm_center;
-
-        // Soft per-channel shoulder tames ultra-saturated blue/violet peaks.
-        let max_ch = max(color.r, max(color.g, color.b));
-        let ch_knee = 0.62;
-        let ch_ceil = 0.82;
-        if (max_ch > ch_knee) {
-            let ch_span = ch_ceil - ch_knee;
-            let ch_excess = max_ch - ch_knee;
-            let target_ch = ch_knee + ch_span * (ch_excess / (ch_excess + ch_span));
-            color = color * (target_ch / max_ch);
-        }
-
-        // C1-smooth Rec.709 luminance shoulder keeps peak luminance strictly <= 0.30
-        // (<= 0.295 pre-dither) so pure white Stage titles and lyrics pop cleanly.
-        let lum = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let knee = 0.17;
-        let ceiling = 0.295;
-        if (lum > knee) {
-            let span = ceiling - knee;
-            let excess = lum - knee;
-            let target_lum = knee + span * (excess / (excess + span));
-            color = color * (target_lum / lum);
-        }
-        color = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
-    } else {
+    if (!is_dark) {
         let base_light = vec3<f32>(0.955, 0.952, 0.960);
-        let cloud_raw = sample_liquid_palette(s, c0, c1, c2, base_light);
-        let pastel = mix(cloud_raw * warm_tint, vec3<f32>(1.0), 0.46);
-        let tint_strength = clamp(
-            0.16 + 0.12 * fold_sculpt + 0.05 * energy + bass_bloom * 0.22,
-            0.0,
-            0.36,
-        );
-        let edge_fade = mix(1.0, 0.72, smoothstep(0.35, 1.32, dist));
-        color = mix(base_light, pastel, tint_strength * edge_fade);
-        color = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+        c = mix(base_light, clamp(c * 1.25 + vec3<f32>(0.18), vec3<f32>(0.0), vec3<f32>(1.0)), 0.38);
     }
 
-    let dither = (ign(in.clip_position.xy) + ign(in.clip_position.xy + vec2<f32>(17.0, 31.0)) - 1.0) / 255.0;
-    color = clamp(color + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0));
+    let t_frac = fract(time);
+    let g = (grain(in.clip_position.xy + vec2<f32>(t_frac, t_frac)) - 0.5) / 160.0;
+    var color = clamp(c + vec3<f32>(g), vec3<f32>(0.0), vec3<f32>(1.0));
 
     if (is_srgb) {
         color = srgb_to_linear(color);
@@ -658,11 +747,40 @@ impl<Message> shader::Program<Message> for FlowShader {
             instance_id: next_instance_id(),
             colors_a: self.colors_a,
             colors_b: self.colors_b,
+            grid_a: None,
+            grid_b: None,
             blend: self.blend,
             time: self.time,
             bass: self.bass,
             energy: self.energy,
             dark: self.dark,
+            dim: DEFAULT_FLOW_DIM,
+        }
+    }
+}
+
+impl<Message> shader::Program<Message> for FlowGridShader {
+    type State = ();
+    type Primitive = FlowPrimitive;
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        _cursor: mouse::Cursor,
+        _bounds: Rectangle,
+    ) -> Self::Primitive {
+        FlowPrimitive {
+            instance_id: next_instance_id(),
+            colors_a: self.flow.colors_a,
+            colors_b: self.flow.colors_b,
+            grid_a: self.grid_a,
+            grid_b: self.grid_b,
+            blend: self.flow.blend,
+            time: self.flow.time,
+            bass: self.flow.bass,
+            energy: self.flow.energy,
+            dark: self.flow.dark,
+            dim: self.dim.unwrap_or(DEFAULT_FLOW_DIM),
         }
     }
 }
@@ -673,11 +791,11 @@ impl<Message> shader::Program<Message> for FlowShader {
 
 /// Main-window and miniplayer ambient backdrop shader program.
 ///
-/// Keeps `well` deep and rich while washing the upper ~55% of the window with a
-/// wide, ultra-soft, low-contrast diffused bloom anchored by `colors[0]` with
-/// subtle `colors[1]`/`colors[2]` drift, fading organically into `well` toward
-/// the bottom and outer edges with triangular-PDF 1/255 dithering to prevent
-/// banding.
+/// Serves both as a lush standalone ambient glow and as a seamless fallback before
+/// a blurred artwork `Ambient` texture is cached: washes the room with a warm,
+/// full-bleed multi-lobe bloom anchored by `colors[0..3]` at Electron `.room`
+/// luminance (`opacity: 0.6` dark / `0.4` light) while keeping idle neutral-seed
+/// obsidian crisp and adding triangular-PDF `1/255` dithering against banding.
 #[derive(Debug, Clone)]
 pub struct GlowShader {
     pub well: [f32; 4],
@@ -823,33 +941,33 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let aspect = clamp(width / height, 0.65, 2.4);
 
         let uv = in.uv;
-        let drift = t * 0.08;
+        let drift = t * 0.06;
 
-        // Wide overhead bloom anchored by colors[0] with gentle warm/cool drift.
+        // Full-room blurred-sleeve color lobes mirroring Electron's `.room { opacity: 0.6 }`.
         let p0 = vec2<f32>(
-            0.50 + 0.055 * sin(drift * 0.65),
-            0.06 + 0.025 * cos(drift * 0.50),
+            0.34 + 0.055 * sin(drift * 0.65),
+            0.22 + 0.035 * cos(drift * 0.50),
         );
         let p1 = vec2<f32>(
-            0.26 + 0.065 * cos(drift * 0.52 + 1.1),
-            0.14 + 0.035 * sin(drift * 0.44 + 0.7),
+            0.76 + 0.060 * cos(drift * 0.52 + 1.1),
+            0.28 + 0.045 * sin(drift * 0.44 + 0.7),
         );
         let p2 = vec2<f32>(
-            0.74 + 0.065 * sin(drift * 0.48 + 2.4),
-            0.16 + 0.035 * cos(drift * 0.56 + 1.9),
+            0.54 + 0.065 * sin(drift * 0.48 + 2.4),
+            0.74 + 0.040 * cos(drift * 0.56 + 1.9),
         );
 
-        let d0 = (uv - p0) / vec2<f32>(0.78, 0.52);
-        let d1 = (uv - p1) / vec2<f32>(0.66, 0.46);
-        let d2 = (uv - p2) / vec2<f32>(0.66, 0.46);
+        let d0 = (uv - p0) / vec2<f32>(0.76, 0.64);
+        let d1 = (uv - p1) / vec2<f32>(0.72, 0.60);
+        let d2 = (uv - p2) / vec2<f32>(0.82, 0.62);
 
-        let g0 = exp(-dot(d0, d0) * 1.10);
+        let g0 = exp(-dot(d0, d0) * 1.15);
         let g1 = exp(-dot(d1, d1) * 1.25);
-        let g2 = exp(-dot(d2, d2) * 1.25);
+        let g2 = exp(-dot(d2, d2) * 1.20);
 
-        let w0 = g0 * 1.25 + 0.25;
-        let w1 = g1 * 0.48;
-        let w2 = g2 * 0.46;
+        let w0 = g0 * 1.30 + 0.28;
+        let w1 = g1 * 0.85;
+        let w2 = g2 * 0.78;
 
         let c0 = clamp(u.colors[0].rgb, vec3<f32>(0.0), vec3<f32>(1.0));
         let c1 = clamp(u.colors[1].rgb, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -857,34 +975,42 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
         let wash_raw = (c0 * w0 + c1 * w1 + c2 * w2) / max(w0 + w1 + w2, 0.0001);
 
-        // Wash upper ~55% and dissolve smoothly into `well` toward bottom and edges.
-        let y_bell = exp(-uv.y * uv.y * 2.85);
-        let y_tail = 1.0 - smoothstep(0.0, 0.90, uv.y);
-        let vertical_env = y_bell * y_tail;
-
+        // Full-window room envelope: rich overhead canopy tapering gracefully into
+        // warm atmospheric presence behind the sidebar, main pane, and player dock.
+        let y_env = mix(1.0, 0.58, smoothstep(0.05, 1.0, uv.y));
         let dx = (uv.x - 0.5) * 2.0;
         let wide = smoothstep(0.8, 2.0, aspect);
-        let edge_strength = mix(0.56, 0.70, wide);
-        let edge_env = (1.0 - edge_strength) + edge_strength * exp(-dx * dx * 1.35);
+        let edge_drop = mix(0.20, 0.30, wide);
+        let x_env = (1.0 - edge_drop) + edge_drop * exp(-dx * dx * 1.10);
 
-        let g_blend = g0 * 0.60 + g1 * 0.20 + g2 * 0.20;
-        let canopy = mix(0.76, 1.0, g_blend);
-        let bloom = vertical_env * edge_env * canopy * intensity;
+        let lobe_presence = clamp(g0 * 0.50 + g1 * 0.28 + g2 * 0.22, 0.0, 1.0);
+        let canopy = mix(0.76, 1.04, lobe_presence);
+        let room_env = clamp(y_env * x_env * canopy, 0.0, 1.0);
 
         let wash_lum = dot(wash_raw, vec3<f32>(0.2126, 0.7152, 0.0722));
         let max_ch = max(wash_raw.r, max(wash_raw.g, wash_raw.b));
+        let min_ch = min(wash_raw.r, min(wash_raw.g, wash_raw.b));
+        let chroma = max_ch - min_ch;
+        // Keep idle/neutral grey seeds subtle while unleashing full color for real artwork.
+        let chroma_presence = smoothstep(0.0, 0.08, chroma);
+
+        // Luma-preserving saturation boost echoing glow.ts's saturate(1.75).
+        let saturated = clamp(
+            vec3<f32>(wash_lum) + (wash_raw - vec3<f32>(wash_lum)) * 1.45,
+            vec3<f32>(0.0),
+            vec3<f32>(1.0),
+        );
 
         if (is_dark) {
-            let softened = mix(vec3<f32>(wash_lum), wash_raw, 0.88);
-            let energy_ref = max(wash_lum, max_ch * 0.55);
-            let glare_damp = mix(1.0, 0.52, smoothstep(0.26, 0.72, energy_ref));
-            let ambient_wash = softened * (0.58 * glare_damp);
-            let mix_amt = clamp(bloom * 0.48, 0.0, 0.48);
+            let glare_damp = mix(1.0, 0.62, smoothstep(0.42, 0.88, wash_lum));
+            let ambient_wash = saturated * (0.90 * glare_damp);
+            let strength = mix(0.14, 0.60, chroma_presence);
+            let mix_amt = clamp(room_env * strength * intensity, 0.0, 0.62);
             color = mix(well, ambient_wash, mix_amt);
         } else {
-            let pastel = mix(wash_raw, vec3<f32>(1.0), 0.24);
-            let dark_damp = mix(0.72, 1.0, smoothstep(0.10, 0.48, wash_lum));
-            let mix_amt = clamp(bloom * 0.30 * dark_damp, 0.0, 0.30);
+            let pastel = mix(saturated, vec3<f32>(1.0), 0.18);
+            let strength = mix(0.10, 0.40, chroma_presence);
+            let mix_amt = clamp(room_env * strength * intensity, 0.0, 0.40);
             color = mix(well, pastel, mix_amt);
         }
 
@@ -980,12 +1106,13 @@ mod tests {
 
     #[test]
     fn flow_uniforms_wgsl_layout_is_16_byte_aligned() {
-        assert_eq!(size_of::<FlowUniforms>(), 128);
+        assert_eq!(size_of::<FlowUniforms>(), 2096);
         assert_eq!(size_of::<FlowUniforms>() % 16, 0);
-        assert_eq!(offset_of!(FlowUniforms, colors_a), 0);
-        assert_eq!(offset_of!(FlowUniforms, colors_b), 48);
-        assert_eq!(offset_of!(FlowUniforms, params), 96);
-        assert_eq!(offset_of!(FlowUniforms, viewport), 112);
+        assert_eq!(offset_of!(FlowUniforms, grid_a), 0);
+        assert_eq!(offset_of!(FlowUniforms, grid_b), 1024);
+        assert_eq!(offset_of!(FlowUniforms, params), 2048);
+        assert_eq!(offset_of!(FlowUniforms, viewport), 2064);
+        assert_eq!(offset_of!(FlowUniforms, extra), 2080);
         assert!(align_of::<FlowUniforms>() <= 16);
     }
 
@@ -1008,21 +1135,30 @@ mod tests {
 
     #[test]
     fn uniform_sanitization_clamps_non_finite_and_out_of_range_values() {
+        let mut bad_grid = [[0.25, 0.5, 0.75, 1.0]; 64];
+        bad_grid[0] = [f32::NAN, -0.5, 2.0, 1.0];
+        let mut bad_grid_b = [[0.5, 0.25, 0.25, 1.0]; 64];
+        bad_grid_b[0] = [0.5, f32::INFINITY, 0.25, f32::NEG_INFINITY];
+
         let flow = FlowPrimitive {
             instance_id: 1,
             colors_a: [[f32::NAN, -0.5, 2.0, 1.0]; 3],
             colors_b: [[0.5, f32::INFINITY, 0.25, f32::NEG_INFINITY]; 3],
+            grid_a: Some(bad_grid),
+            grid_b: Some(bad_grid_b),
             blend: 1.5,
             time: f32::NAN,
             bass: -0.2,
             energy: f32::INFINITY,
             dark: true,
+            dim: f32::NAN,
         };
         let fu = FlowUniforms::from_primitive(&flow, [1920.0, 1080.0], true);
-        assert_eq!(fu.colors_a[0], [0.0, 0.0, 1.0, 1.0]);
-        assert_eq!(fu.colors_b[0], [0.5, 0.0, 0.25, 0.0]);
+        assert_eq!(fu.grid_a[0], [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(fu.grid_b[0], [0.5, 0.0, 0.25, 0.0]);
         assert_eq!(fu.params, [1.0, 0.0, 0.0, 0.0]);
         assert_eq!(fu.viewport, [1920.0, 1080.0, 1.0, 1.0]);
+        assert_eq!(fu.extra, [DEFAULT_FLOW_DIM, 0.0, 0.0, 0.0]);
 
         let glow = GlowPrimitive {
             instance_id: 2,
@@ -1039,11 +1175,30 @@ mod tests {
     }
 
     #[test]
+    fn synthesize_flow_grid_produces_bounded_spatial_variation() {
+        let grid = synthesize_flow_grid([
+            [0.8, 0.2, 0.2, 1.0],
+            [0.2, 0.7, 0.3, 1.0],
+            [0.2, 0.3, 0.8, 1.0],
+        ]);
+        for cell in grid {
+            assert_eq!(cell[3], 1.0);
+            for ch in cell {
+                assert!(ch.is_finite() && (0.0..=1.0).contains(&ch));
+            }
+        }
+        // Top-left lobe favors colors[0] (red), top-right favors colors[1] (green)
+        assert!(grid[8 + 2][0] > grid[8 + 2][1]);
+        assert!(grid[8 + 6][1] > grid[8 + 6][0]);
+    }
+
+    #[test]
     fn align_up_rounds_to_uniform_offset_boundaries() {
         assert_eq!(align_up(96, 256), 256);
         assert_eq!(align_up(128, 256), 256);
         assert_eq!(align_up(256, 256), 256);
         assert_eq!(align_up(257, 256), 512);
+        assert_eq!(align_up(2096, 256), 2304);
         assert_eq!(align_up(128, 64), 128);
         assert_eq!(align_up(96, 32), 96);
     }
@@ -1051,6 +1206,11 @@ mod tests {
     #[test]
     fn widget_constructors_build_elements() {
         let _flow: Element<'static, ()> = flow_widget(FlowShader::default());
+        let _flow_grid: Element<'static, ()> = flow_widget_with_grids(
+            FlowShader::default(),
+            None,
+            Some([[0.2, 0.3, 0.4, 1.0]; 64]),
+        );
         let _glow: Element<'static, ()> = glow_widget(GlowShader::default());
     }
 }

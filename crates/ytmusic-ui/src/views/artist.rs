@@ -1,44 +1,50 @@
 //! Artist profile view for `ytmusic-ui`.
 //!
-//! Renders a strictly clipped 280px rounded hero banner with a deep bottom-up
-//! dark scrim and crisp white ExtraBold display typography, followed cleanly
-//! below by an open borderless action bar (58px accent play disc and borderless
-//! translucent action pills), all catalog sections via
-//! [`crate::views::home_browse::render_sections`], and an open borderless About
-//! biography section.
+//! Mirrors Electron's `ArtistView.vue` and `PageFrame.vue`: full-bleed wide
+//! clipped hero banner (`260px`–`320px`) with a forced-dark bottom-up overlay
+//! scrim, crisp white ExtraBold artist name and subscriber metadata, cleanly
+//! separated open action bar below (58px accent play disc, borderless Shuffle /
+//! Subscribe / Radio pills, and 36px circular ghost Pin & Copy link icons with
+//! zero banner overlap), Top Songs table with `"Show all"`, Discography shelves
+//! with `46px` rhythm, borderless About section, and `132px` bottom clearance.
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     Column, Row, Stack, button, column, container, image, row, scrollable, space, stack, text,
 };
 use iced::{
-    Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Radians, Shadow,
-    Theme, Vector, border, gradient,
+    Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Radians, Theme,
+    border, gradient,
 };
 use ytmusic_core::{Header, Item, Page, Route, Section, SectionLayout, best_thumbnail};
 
 use crate::icons;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette, oklch_to_color};
-use crate::views::home_browse::render_sections;
-use crate::widgets::cards::section_header;
+use crate::views::home_browse::{
+    main_pane_width, page_pad_x, render_sections, render_track_table, shelf_header,
+};
 use crate::widgets::controls::play_disc_button;
 use crate::widgets::media::{chips_bar, empty_state, skeleton_cards, skeleton_rows};
 
-const HERO_HEIGHT: f32 = 280.0;
-const HERO_RADIUS: f32 = 16.0;
+const HERO_MIN_HEIGHT: f32 = 260.0;
+const HERO_MAX_HEIGHT: f32 = 320.0;
 const PLAY_DISC_SIZE: f32 = 58.0;
 const ACTION_PILL_HEIGHT: f32 = 38.0;
+const ICON_BUTTON_SIZE: f32 = 36.0;
 const ABOUT_MAX_WIDTH: f32 = 720.0;
+const PAGE_PAD_BOTTOM: f32 = 132.0;
 
 /// Renders the full Artist view for `browse_id`.
 ///
-/// The hero banner is strictly clipped inside its own 280px rounded container
-/// with crisp white display text over a deep bottom-up dark scrim, and the open
-/// borderless action bar is placed cleanly below so no banner layer or scrim
-/// can ever overlap or intercept clicks.
+/// The wide hero banner spans edge-to-edge and is strictly clipped inside its
+/// `260px`–`320px` bounds with crisp white display typography over a forced-dark
+/// scrim, while the open action bar sits cleanly below so no banner layer or
+/// scrim can ever overlap or intercept clicks.
 pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, UiMessage> {
     let palette = state.palette;
+    let pad_x = page_pad_x(state);
+    let hero_h = hero_height(state);
 
     let Some(page) = state.current_page.as_ref() else {
         if state.config.downloads.offline_mode {
@@ -60,7 +66,7 @@ pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, Ui
         }
 
         if state.page_loading {
-            return wrap_scrollable(artist_loading_skeleton(palette), palette);
+            return wrap_scrollable(artist_loading_skeleton(hero_h, pad_x, palette), palette);
         }
 
         if let Some(err) = state.page_error.as_deref() {
@@ -100,42 +106,83 @@ pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, Ui
     };
 
     if state.page_loading && page.header.is_none() && page.sections.is_empty() {
-        return wrap_scrollable(artist_loading_skeleton(palette), palette);
+        return wrap_scrollable(artist_loading_skeleton(hero_h, pad_x, palette), palette);
     }
 
     let header = page.header.as_ref();
-    let mut body: Column<'a, UiMessage> = Column::new().spacing(28.0).width(Length::Fill);
 
-    // 1. Clipped 280px hero banner + cleanly separated open borderless action bar below it.
-    let hero_block = Column::new()
-        .spacing(20.0)
+    // 1. Edge-to-edge clipped hero banner (`260px`–`320px`) + separated action bar below.
+    let hero_banner = artist_hero_banner(state, header, hero_h, pad_x);
+    let actions = container(artist_action_bar(state, page, header, browse_id))
         .width(Length::Fill)
-        .push(artist_hero_card(state, header))
-        .push(artist_action_bar(state, page, header, browse_id));
-    body = body.push(hero_block);
+        .padding(Padding {
+            top: 24.0,
+            right: pad_x,
+            bottom: 0.0,
+            left: pad_x,
+        });
 
-    // Optional inline error notice when refreshing stale data failed.
+    // 2. `.rest`: Top Songs table + Discography shelves + optional About biography.
+    let mut rest: Column<'a, UiMessage> = Column::new().spacing(46.0).width(Length::Fill);
+
     if let Some(err) = state
         .page_error
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        body = body.push(inline_error_banner(err, palette));
+        rest = rest.push(inline_error_banner(err, palette));
     }
 
-    // Optional filter chips if the artist page exposes any.
     if !page.chips.is_empty() {
-        body = body.push(chips_bar(&page.chips, palette, |_idx, chip| {
+        rest = rest.push(chips_bar(&page.chips, palette, |_idx, chip| {
             UiMessage::SelectChip(chip.browse.clone())
         }));
     }
 
-    // 2. All artist catalog sections (Top Songs, Albums, Singles, Videos, Featured On, Fans Might Also Like).
-    if !page.sections.is_empty() {
-        body = body.push(render_sections(state, &page.sections, false));
-    } else if header.is_none() {
-        body = body.push(
+    // Match ArtistView.vue: first section as Top Songs table when `layout == Tracks`.
+    let has_leading_top = page
+        .sections
+        .first()
+        .is_some_and(|s| s.layout == SectionLayout::Tracks && !s.items.is_empty());
+
+    let (top_section, discography_sections): (Option<&'a Section>, &'a [Section]) =
+        if has_leading_top {
+            (Some(&page.sections[0]), &page.sections[1..])
+        } else {
+            (None, &page.sections[..])
+        };
+
+    if let Some(top) = top_section {
+        let heading = top
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Top songs");
+        let on_more = top
+            .more
+            .as_ref()
+            .map(|target| UiMessage::OpenBrowse(target.clone()));
+
+        let top_block = Column::new()
+            .spacing(10.0)
+            .width(Length::Fill)
+            .push(shelf_header(
+                heading,
+                None,
+                Some("Show all"),
+                on_more,
+                palette,
+            ))
+            .push(render_track_table(state, &top.items, false));
+        rest = rest.push(top_block);
+    }
+
+    if !discography_sections.is_empty() {
+        rest = rest.push(render_sections(state, discography_sections, false));
+    } else if top_section.is_none() && header.is_none() {
+        rest = rest.push(
             container(
                 text("No releases or tracks are available for this artist yet.")
                     .size(14.0)
@@ -147,7 +194,6 @@ pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, Ui
         );
     }
 
-    // Optional continuation loader if more shelves/items are available.
     if page.continuation.is_some() {
         let loading_more = state.page_loading || state.collection.loading_more;
         let label = if loading_more {
@@ -171,27 +217,59 @@ pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, Ui
         .style(theme::secondary_button_style(palette))
         .on_press_maybe((!loading_more).then_some(UiMessage::LoadMorePage));
 
-        body = body.push(
+        rest = rest.push(
             container(load_more_btn)
                 .width(Length::Fill)
                 .align_x(Horizontal::Center),
         );
     }
 
-    // 3. Open borderless About biography section — rendered ONLY when `header.description` is non-empty.
-    if let Some(description) = extract_about_description(header) {
-        body = body.push(about_section(description, palette));
+    // Open borderless About section — rendered ONLY when `header.description` is non-empty
+    // and not already duplicated by a parsed About message section.
+    let has_about_section = discography_sections.iter().any(|s| {
+        s.layout == SectionLayout::Message
+            && s.title
+                .as_deref()
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("about"))
+            && s.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+    });
+    if !has_about_section && let Some(description) = extract_about_description(header) {
+        rest = rest.push(about_section(description, palette));
     }
 
-    wrap_scrollable(body.into(), palette)
+    let rest_padded = container(rest).width(Length::Fill).padding(Padding {
+        top: 30.0,
+        right: pad_x,
+        bottom: PAGE_PAD_BOTTOM,
+        left: pad_x,
+    });
+
+    let root = Column::new()
+        .spacing(0.0)
+        .width(Length::Fill)
+        .push(hero_banner)
+        .push(actions)
+        .push(rest_padded);
+
+    wrap_scrollable(root.into(), palette)
+}
+
+fn hero_height(state: &UiState) -> f32 {
+    (main_pane_width(state) * 0.30)
+        .clamp(HERO_MIN_HEIGHT, HERO_MAX_HEIGHT)
+        .round()
 }
 
 // ---------------------------------------------------------------------------
-// Hero Banner (280px Clipped Rounded Banner with Deep Bottom-Up Dark Scrim)
+// Wide Clipped Hero Banner (`260px`–`320px`, Forced Dark Scrim, White Display Type)
 // ---------------------------------------------------------------------------
 
-fn artist_hero_card<'a>(state: &'a UiState, header: Option<&'a Header>) -> Element<'a, UiMessage> {
-    let palette = state.palette;
+fn artist_hero_banner<'a>(
+    state: &'a UiState,
+    header: Option<&'a Header>,
+    hero_h: f32,
+    pad_x: f32,
+) -> Element<'a, UiMessage> {
     let hero_dark = Palette::forced_dark(state.page_seed);
 
     let banner_url = header.and_then(|h| {
@@ -199,116 +277,113 @@ fn artist_hero_card<'a>(state: &'a UiState, header: Option<&'a Header>) -> Eleme
     });
     let banner_handle = banner_url.and_then(|url| state.images.get(url)).cloned();
 
-    // Layer 0: Background hero photograph (strictly clipped to 280px) or forced-dark artwork gradient.
+    // Layer 0: Wide full-bleed cover banner photograph (strictly clipped to `hero_h`)
+    // or forced-dark artwork gradient fallback.
     let backdrop: Element<'a, UiMessage> = if let Some(handle) = banner_handle {
         container(
             image(handle)
                 .width(Length::Fill)
-                .height(Length::Fixed(HERO_HEIGHT))
-                .content_fit(ContentFit::Cover)
-                .border_radius(border::radius(HERO_RADIUS)),
+                .height(Length::Fixed(hero_h))
+                .content_fit(ContentFit::Cover),
         )
         .width(Length::Fill)
-        .height(Length::Fixed(HERO_HEIGHT))
+        .height(Length::Fixed(hero_h))
         .clip(true)
         .into()
     } else {
-        container(
-            space()
-                .width(Length::Fill)
-                .height(Length::Fixed(HERO_HEIGHT)),
-        )
-        .width(Length::Fill)
-        .height(Length::Fixed(HERO_HEIGHT))
-        .style(hero_fallback_backdrop_style(hero_dark))
-        .into()
+        container(space().width(Length::Fill).height(Length::Fixed(hero_h)))
+            .width(Length::Fill)
+            .height(Length::Fixed(hero_h))
+            .style(hero_fallback_backdrop_style(hero_dark))
+            .into()
     };
 
-    // Layer 1: Deep bottom-up dark vertical scrim strictly UNDER foreground text so
-    // artist name and subscriber count remain crisp white in both Dark & Light modes.
-    let scrim = container(
-        space()
-            .width(Length::Fill)
-            .height(Length::Fixed(HERO_HEIGHT)),
-    )
-    .width(Length::Fill)
-    .height(Length::Fixed(HERO_HEIGHT))
-    .style(hero_scrim_style(hero_dark));
+    // Layer 1: Forced-dark bottom-up scrim strictly under foreground text so
+    // artist name and subscriber count remain crisp white in both Dark & Light schemes.
+    let scrim = container(space().width(Length::Fill).height(Length::Fixed(hero_h)))
+        .width(Length::Fill)
+        .height(Length::Fixed(hero_h))
+        .style(hero_scrim_style(hero_dark));
 
-    // Layer 2: Giant tight white ExtraBold display title + subscriber count inside hero.
+    // Layer 2: Crisp white ExtraBold display artist name + subscriber metadata.
     let title = header
         .map(|h| h.title.trim())
         .filter(|s| !s.is_empty())
         .unwrap_or("Artist");
 
     let mut text_col = Column::new()
-        .spacing(8.0)
+        .spacing(10.0)
         .width(Length::Fill)
-        .push(artist_hero_title(title));
+        .push(artist_hero_title(title, main_pane_width(state)));
 
     let metadata_line = format_hero_metadata(header);
     if !metadata_line.is_empty() {
         text_col = text_col.push(
             text(metadata_line)
-                .size(15.0)
+                .size(16.0)
                 .font(theme::FONT_MEDIUM)
-                .line_height(1.3)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.84))
+                .line_height(1.25_f32)
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.88))
                 .shaping(text::Shaping::Auto),
         );
     }
 
     let foreground = container(text_col)
         .width(Length::Fill)
-        .height(Length::Fixed(HERO_HEIGHT))
+        .height(Length::Fixed(hero_h))
         .align_x(Horizontal::Left)
         .align_y(Vertical::Bottom)
         .padding(Padding {
             top: 24.0,
-            right: 32.0,
+            right: pad_x,
             bottom: 26.0,
-            left: 32.0,
+            left: pad_x,
         })
         .clip(true);
 
     let hero_stack: Stack<'a, UiMessage> = stack![backdrop, scrim, foreground]
         .width(Length::Fill)
-        .height(Length::Fixed(HERO_HEIGHT));
+        .height(Length::Fixed(hero_h));
 
     container(hero_stack)
         .width(Length::Fill)
-        .height(Length::Fixed(HERO_HEIGHT))
+        .height(Length::Fixed(hero_h))
         .clip(true)
-        .style(hero_card_frame_style(palette, hero_dark))
+        .style(move |_theme: &Theme| container::Style {
+            text_color: Some(Color::WHITE),
+            background: Some(Background::Color(hero_dark.well)),
+            border: Border::default(),
+            ..container::Style::default()
+        })
         .into()
 }
 
-fn artist_hero_title<'a>(title: &'a str) -> Element<'a, UiMessage> {
-    let font_size = artist_hero_title_size(title);
+fn artist_hero_title<'a>(title: &'a str, pane_w: f32) -> Element<'a, UiMessage> {
+    let font_size = artist_hero_title_size(title, pane_w);
 
     text(title)
         .size(font_size)
         .font(theme::FONT_EXTRABOLD)
-        .line_height(1.02_f32)
+        .line_height(1.0_f32)
         .color(Color::WHITE)
         .shaping(text::Shaping::Auto)
         .wrapping(text::Wrapping::WordOrGlyph)
         .into()
 }
 
-fn artist_hero_title_size(title: &str) -> f32 {
-    const MAX_SIZE: f32 = 44.0;
+fn artist_hero_title_size(title: &str, pane_w: f32) -> f32 {
+    let max_size: f32 = if pane_w >= 960.0 { 56.0 } else { 44.0 };
     const MIN_SIZE: f32 = 28.0;
 
     let chars = title.trim().chars().count();
-    if chars <= 18 {
-        return MAX_SIZE;
+    if chars <= 16 {
+        return max_size;
     }
 
-    let t = ((chars - 18) as f32 / 42.0).clamp(0.0, 1.0);
+    let t = ((chars - 16) as f32 / 44.0).clamp(0.0, 1.0);
     let eased = 1.0 - (1.0 - t).powf(1.35);
-    let raw = MAX_SIZE - (MAX_SIZE - MIN_SIZE) * eased;
-    ((raw * 2.0).round() * 0.5).clamp(MIN_SIZE, MAX_SIZE)
+    let raw = max_size - (max_size - MIN_SIZE) * eased;
+    ((raw * 2.0).round() * 0.5).clamp(MIN_SIZE, max_size)
 }
 
 // ---------------------------------------------------------------------------
@@ -330,18 +405,23 @@ fn artist_action_bar<'a>(
         resolve_artist_play_action(page, header)
     };
 
-    let mut action_row: Row<'a, UiMessage> = Row::new()
-        .spacing(12.0)
-        .align_y(Vertical::Center)
-        .push(play_disc_button(
-            is_artist_playing,
-            PLAY_DISC_SIZE,
-            palette,
-            play_msg,
-        ))
-        .push(space().width(Length::Fixed(4.0)));
+    let mut action_row: Row<'a, UiMessage> =
+        Row::new().spacing(12.0).align_y(Vertical::Center).push(
+            container(play_disc_button(
+                is_artist_playing,
+                PLAY_DISC_SIZE,
+                palette,
+                play_msg,
+            ))
+            .padding(Padding {
+                top: 0.0,
+                right: 8.0,
+                bottom: 0.0,
+                left: 0.0,
+            }),
+        );
 
-    // "Shuffle" borderless pill (only when `header.shuffle` is present)
+    // "Shuffle" borderless pill (when `header.shuffle` is present)
     if let Some(shuffle_ep) = header.and_then(|h| h.shuffle.clone()) {
         let shuffle_btn = action_pill_button(
             icons::shuffle(16.0, palette.ink).into(),
@@ -353,19 +433,7 @@ fn artist_action_bar<'a>(
         action_row = action_row.push(shuffle_btn);
     }
 
-    // "Radio" borderless pill (only when `header.radio` is present)
-    if let Some(radio_ep) = header.and_then(|h| h.radio.clone()) {
-        let radio_btn = action_pill_button(
-            icons::radio(16.0, palette.ink).into(),
-            "Radio",
-            false,
-            palette,
-            UiMessage::StartRadio(radio_ep),
-        );
-        action_row = action_row.push(radio_btn);
-    }
-
-    // "Subscribe" / "Subscribed" borderless pill with subscriber count (`header.channel`)
+    // "Subscribe" / "Subscribed" borderless pill (`accent` + `on_accent` when subscribed)
     if let Some(channel) = header.and_then(|h| h.channel.as_ref()) {
         let subscribed = channel.subscribed;
         let icon_color = if subscribed {
@@ -398,38 +466,102 @@ fn artist_action_bar<'a>(
         action_row = action_row.push(subscribe_btn);
     }
 
-    // "Pin" / "Pinned" borderless toggle pill
+    // "Radio" borderless pill (when `header.radio` is present)
+    if let Some(radio_ep) = header.and_then(|h| h.radio.clone()) {
+        let radio_btn = action_pill_button(
+            icons::radio(17.0, palette.ink).into(),
+            "Radio",
+            false,
+            palette,
+            UiMessage::StartRadio(radio_ep),
+        );
+        action_row = action_row.push(radio_btn);
+    }
+
+    // 36×36 circular ghost icon button for Pin (`ArtistView.vue`)
     let is_pinned = state.is_pinned(browse_id)
         || header
             .and_then(|h| h.channel.as_ref())
             .is_some_and(|ch| state.is_pinned(&ch.id));
-    let pin_icon_color = if is_pinned {
-        palette.on_accent
-    } else {
-        palette.ink
-    };
-    let pin_label = if is_pinned { "Pinned" } else { "Pin" };
-    let pin_btn = action_pill_button(
-        icons::pin(16.0, pin_icon_color).into(),
-        pin_label,
+    action_row = action_row.push(ghost_icon_button(
+        icons::pin(
+            18.0,
+            if is_pinned {
+                palette.accent
+            } else {
+                palette.ink2
+            },
+        )
+        .into(),
         is_pinned,
         palette,
         UiMessage::TogglePinCurrentHeader,
-    );
-    action_row = action_row.push(pin_btn);
+    ));
 
-    // "Copy link" borderless pill
-    let copy_link_btn = action_pill_button(
-        icons::copy(15.0, palette.ink).into(),
-        "Copy link",
+    // 36×36 circular ghost icon button for Copy link (`ArtistView.vue`)
+    let share_channel_id = header
+        .and_then(|h| h.channel.as_ref())
+        .map(|c| c.id.as_str())
+        .unwrap_or(browse_id);
+    action_row = action_row.push(ghost_icon_button(
+        icons::copy(17.0, palette.ink2).into(),
         false,
         palette,
-        UiMessage::CopyText(format!("https://music.youtube.com/channel/{browse_id}")),
-    );
-    action_row = action_row.push(copy_link_btn);
+        UiMessage::CopyText(format!(
+            "https://music.youtube.com/channel/{share_channel_id}"
+        )),
+    ));
 
     container(action_row.wrap().vertical_spacing(10.0))
         .width(Length::Fill)
+        .into()
+}
+
+fn ghost_icon_button<'a>(
+    icon: Element<'a, UiMessage>,
+    active: bool,
+    palette: Palette,
+    on_press: UiMessage,
+) -> Element<'a, UiMessage> {
+    button(container(icon).center(Length::Fill))
+        .width(Length::Fixed(ICON_BUTTON_SIZE))
+        .height(Length::Fixed(ICON_BUTTON_SIZE))
+        .padding(Padding::ZERO)
+        .on_press(on_press)
+        .style(move |_theme: &Theme, status| {
+            let border = Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 999.0.into(),
+            };
+            let rest_color = if active { palette.accent } else { palette.ink2 };
+            match status {
+                button::Status::Active => button::Style {
+                    background: None,
+                    text_color: rest_color,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Hovered => button::Style {
+                    background: Some(Background::Color(palette.ink.scale_alpha(0.09))),
+                    text_color: if active { palette.accent } else { palette.ink },
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Pressed => button::Style {
+                    background: Some(Background::Color(palette.ink.scale_alpha(0.15))),
+                    text_color: if active { palette.accent } else { palette.ink },
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Disabled => button::Style {
+                    background: None,
+                    text_color: palette.ink3.scale_alpha(0.32),
+                    border,
+                    ..button::Style::default()
+                },
+            }
+        })
         .into()
 }
 
@@ -506,7 +638,7 @@ fn action_pill_style(p: Palette, active: bool) -> impl Fn(&Theme, button::Status
 // ---------------------------------------------------------------------------
 
 fn about_section(description: &str, palette: Palette) -> Element<'_, UiMessage> {
-    let heading = section_header(None, "About", None, None::<UiMessage>, palette);
+    let heading = shelf_header("About", None, None, None, palette);
 
     let body_text = text(description)
         .size(15.0)
@@ -530,18 +662,22 @@ fn about_section(description: &str, palette: Palette) -> Element<'_, UiMessage> 
 // Loading Skeleton & Supporting Widgets
 // ---------------------------------------------------------------------------
 
-fn artist_loading_skeleton<'a>(palette: Palette) -> Element<'a, UiMessage> {
+fn artist_loading_skeleton<'a>(
+    hero_h: f32,
+    pad_x: f32,
+    palette: Palette,
+) -> Element<'a, UiMessage> {
     let hero_placeholder = container(
         column![
             skeleton_bar(
-                Length::Fixed(280.0),
-                38.0,
+                Length::Fixed(300.0),
+                44.0,
                 8.0,
                 palette.ink.scale_alpha(0.14)
             ),
             skeleton_bar(
                 Length::Fixed(180.0),
-                15.0,
+                16.0,
                 6.0,
                 palette.ink.scale_alpha(0.09)
             ),
@@ -549,64 +685,74 @@ fn artist_loading_skeleton<'a>(palette: Palette) -> Element<'a, UiMessage> {
         .spacing(10.0),
     )
     .width(Length::Fill)
-    .height(Length::Fixed(HERO_HEIGHT))
+    .height(Length::Fixed(hero_h))
     .align_x(Horizontal::Left)
     .align_y(Vertical::Bottom)
     .padding(Padding {
         top: 24.0,
-        right: 32.0,
+        right: pad_x,
         bottom: 26.0,
-        left: 32.0,
+        left: pad_x,
     })
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(palette.ink.scale_alpha(0.08))),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: border::radius(HERO_RADIUS),
-        },
+        border: Border::default(),
         ..container::Style::default()
     });
 
-    let actions_placeholder = row![
-        skeleton_bar(
-            Length::Fixed(PLAY_DISC_SIZE),
-            PLAY_DISC_SIZE,
-            PLAY_DISC_SIZE * 0.5,
-            palette.ink.scale_alpha(0.12)
-        ),
-        skeleton_bar(
-            Length::Fixed(108.0),
-            ACTION_PILL_HEIGHT,
-            19.0,
-            palette.ink.scale_alpha(0.09)
-        ),
-        skeleton_bar(
-            Length::Fixed(96.0),
-            ACTION_PILL_HEIGHT,
-            19.0,
-            palette.ink.scale_alpha(0.09)
-        ),
-        skeleton_bar(
-            Length::Fixed(148.0),
-            ACTION_PILL_HEIGHT,
-            19.0,
-            palette.ink.scale_alpha(0.09)
-        ),
-    ]
-    .spacing(12.0)
-    .align_y(Vertical::Center);
+    let actions_placeholder = container(
+        row![
+            skeleton_bar(
+                Length::Fixed(PLAY_DISC_SIZE),
+                PLAY_DISC_SIZE,
+                PLAY_DISC_SIZE * 0.5,
+                palette.ink.scale_alpha(0.12)
+            ),
+            skeleton_bar(
+                Length::Fixed(112.0),
+                ACTION_PILL_HEIGHT,
+                19.0,
+                palette.ink.scale_alpha(0.09)
+            ),
+            skeleton_bar(
+                Length::Fixed(132.0),
+                ACTION_PILL_HEIGHT,
+                19.0,
+                palette.ink.scale_alpha(0.09)
+            ),
+            skeleton_bar(
+                Length::Fixed(96.0),
+                ACTION_PILL_HEIGHT,
+                19.0,
+                palette.ink.scale_alpha(0.09)
+            ),
+        ]
+        .spacing(12.0)
+        .align_y(Vertical::Center),
+    )
+    .padding(Padding {
+        top: 24.0,
+        right: pad_x,
+        bottom: 0.0,
+        left: pad_x,
+    });
 
-    column![
-        column![hero_placeholder, actions_placeholder]
-            .spacing(20.0)
+    let body_placeholder = container(
+        column![skeleton_rows(5, palette), skeleton_cards(6, palette)]
+            .spacing(46.0)
             .width(Length::Fill),
-        skeleton_rows(5, palette),
-        skeleton_cards(6, palette),
-    ]
-    .spacing(28.0)
-    .width(Length::Fill)
-    .into()
+    )
+    .padding(Padding {
+        top: 30.0,
+        right: pad_x,
+        bottom: PAGE_PAD_BOTTOM,
+        left: pad_x,
+    });
+
+    column![hero_placeholder, actions_placeholder, body_placeholder]
+        .spacing(0.0)
+        .width(Length::Fill)
+        .into()
 }
 
 fn skeleton_bar<'a>(
@@ -707,14 +853,7 @@ fn action_accent_button<'a>(
 }
 
 fn wrap_scrollable(content: Element<'_, UiMessage>, palette: Palette) -> Element<'_, UiMessage> {
-    let padded = container(content).width(Length::Fill).padding(Padding {
-        top: 28.0,
-        right: 32.0,
-        bottom: 72.0,
-        left: 32.0,
-    });
-
-    scrollable(padded)
+    scrollable(container(content).width(Length::Fill))
         .width(Length::Fill)
         .height(Length::Fill)
         .direction(scrollable::Direction::Vertical(
@@ -728,7 +867,7 @@ fn wrap_scrollable(content: Element<'_, UiMessage>, palette: Palette) -> Element
 }
 
 // ---------------------------------------------------------------------------
-// Hero Styles
+// Hero Styles (Always Forced-Dark Contrast Scrim)
 // ---------------------------------------------------------------------------
 
 fn hero_fallback_backdrop_style(hero_dark: Palette) -> impl Fn(&Theme) -> container::Style {
@@ -750,11 +889,7 @@ fn hero_fallback_backdrop_style(hero_dark: Palette) -> impl Fn(&Theme) -> contai
 
     move |_theme| container::Style {
         background: Some(Background::Gradient(Gradient::Linear(grad))),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: border::radius(HERO_RADIUS),
-        },
+        border: Border::default(),
         ..container::Style::default()
     }
 }
@@ -763,40 +898,13 @@ fn hero_scrim_style(hero_dark: Palette) -> impl Fn(&Theme) -> container::Style {
     let dark_base = hero_dark.well;
     let grad = gradient::Linear::new(Radians(std::f32::consts::PI))
         .add_stop(0.0, Color::TRANSPARENT)
-        .add_stop(0.34, dark_base.scale_alpha(0.20))
-        .add_stop(0.68, dark_base.scale_alpha(0.72))
-        .add_stop(1.0, dark_base.scale_alpha(0.94));
+        .add_stop(0.32, dark_base.scale_alpha(0.18))
+        .add_stop(0.68, dark_base.scale_alpha(0.68))
+        .add_stop(1.0, dark_base.scale_alpha(0.92));
 
     move |_theme| container::Style {
         background: Some(Background::Gradient(Gradient::Linear(grad))),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: border::radius(HERO_RADIUS),
-        },
-        ..container::Style::default()
-    }
-}
-
-fn hero_card_frame_style(
-    palette: Palette,
-    hero_dark: Palette,
-) -> impl Fn(&Theme) -> container::Style {
-    let shadow = Shadow {
-        color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.38 } else { 0.16 }),
-        offset: Vector::new(0.0, 10.0),
-        blur_radius: 28.0,
-    };
-
-    move |_theme| container::Style {
-        text_color: Some(Color::WHITE),
-        background: Some(Background::Color(hero_dark.well)),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: border::radius(HERO_RADIUS),
-        },
-        shadow,
+        border: Border::default(),
         ..container::Style::default()
     }
 }

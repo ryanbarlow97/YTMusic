@@ -70,6 +70,10 @@ pub struct StageState {
     pub prev_glow: [[f32; 4]; 3],
     pub target_glow: [[f32; 4]; 3],
     pub glow_blend: f32,
+    /// Previous track's `8x8` blurred sleeve color grid for `FlowShader` crossfades.
+    pub prev_flow_grid: Option<[[f32; 4]; 64]>,
+    /// Active track's `8x8` blurred sleeve color grid for `FlowShader` ink-in-water sampling.
+    pub target_flow_grid: Option<[[f32; 4]; 64]>,
 }
 
 impl Default for StageState {
@@ -85,6 +89,8 @@ impl Default for StageState {
             prev_glow: [[0.12, 0.10, 0.10, 1.0]; 3],
             target_glow: [[0.12, 0.10, 0.10, 1.0]; 3],
             glow_blend: 1.0,
+            prev_flow_grid: None,
+            target_flow_grid: None,
         }
     }
 }
@@ -198,6 +204,10 @@ pub struct UiState {
     pub related_loading: bool,
     pub pins: Vec<PinnedItem>,
     pub images: ImageCache,
+    /// Cover URL currently lighting the main-window / miniplayer room ambient backdrop.
+    pub current_ambient_url: Option<String>,
+    /// Cover URL currently lighting the top 640px faded wash of the active browse/collection page.
+    pub page_ambient_url: Option<String>,
 
     // Live playback & audio state
     pub player: PlayerSnapshot,
@@ -257,6 +267,8 @@ impl Default for UiState {
             related_loading: false,
             pins: Vec::new(),
             images: ImageCache::new(),
+            current_ambient_url: None,
+            page_ambient_url: None,
             player: PlayerSnapshot::default(),
             scrub_preview_secs: None,
             volume_popover_open: false,

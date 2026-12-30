@@ -23,7 +23,7 @@ use ytmusic_core::{BrowseTarget, Item, best_thumbnail, fold_search, parse_durati
 
 use crate::icons;
 use crate::image_cache::ImageCache;
-use crate::theme::{FONT_BOLD, FONT_MEDIUM, Palette};
+use crate::theme::{FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::widgets::media::{cover, playing_bars};
 
 // ---------------------------------------------------------------------------
@@ -50,10 +50,10 @@ const COL_INDEX_W: f32 = 36.0;
 const COL_TITLE_PORTION: u16 = 5;
 const COL_ALBUM_PORTION: u16 = 3;
 const COL_PLAYS_W: f32 = 96.0;
-const COL_DURATION_W: f32 = 56.0;
+const COL_DURATION_W: f32 = 52.0;
 const ACTION_BTN_SIZE: f32 = 36.0;
 
-const COVER_SIZE: f32 = 44.0;
+const COVER_SIZE: f32 = 42.0;
 const COVER_RADIUS: f32 = 6.0;
 
 // ---------------------------------------------------------------------------
@@ -557,7 +557,12 @@ fn build_table_header<'a, M: Clone + 'a>(
             config.sortable && config.sort == TrackSort::Default && config.dir == SortDir::Desc;
         let index_cell: Element<'a, M> = if config.sortable {
             let mut inner = Row::new().spacing(3.0).align_y(Vertical::Center);
-            inner = inner.push(text("#").size(12.0).wrapping(text::Wrapping::None));
+            inner = inner.push(
+                text("#")
+                    .size(12.0)
+                    .font(FONT_MEDIUM)
+                    .wrapping(text::Wrapping::None),
+            );
             if is_default_desc {
                 inner = inner.push(lc::icon_chevron_down().size(11.0));
             }
@@ -595,6 +600,7 @@ fn build_table_header<'a, M: Clone + 'a>(
             TrackSort::Title,
             config.sort,
             config.dir,
+            false,
             palette,
             on_sort,
         );
@@ -624,6 +630,7 @@ fn build_table_header<'a, M: Clone + 'a>(
                 TrackSort::Album,
                 config.sort,
                 config.dir,
+                false,
                 palette,
                 on_sort,
             );
@@ -665,6 +672,7 @@ fn build_table_header<'a, M: Clone + 'a>(
             TrackSort::Duration,
             config.sort,
             config.dir,
+            true,
             palette,
             on_sort,
         );
@@ -698,7 +706,7 @@ fn build_table_header<'a, M: Clone + 'a>(
     header_row = header_row.push(end_cluster);
 
     let hairline = rule::horizontal(1.0).style(move |_theme: &Theme| rule::Style {
-        color: palette.ink.scale_alpha(0.12),
+        color: palette.ink.scale_alpha(0.10),
         radius: 0.0.into(),
         fill_mode: rule::FillMode::Full,
         snap: true,
@@ -714,6 +722,7 @@ fn build_table_header<'a, M: Clone + 'a>(
 fn header_label<'a>(label: &'a str, color: Color) -> text::Text<'a, Theme, iced::Renderer> {
     text(label)
         .size(12.0)
+        .font(FONT_MEDIUM)
         .color(color)
         .wrapping(text::Wrapping::None)
 }
@@ -723,20 +732,33 @@ fn sort_header_button<'a, M: Clone + 'a>(
     column: TrackSort,
     active_sort: TrackSort,
     active_dir: SortDir,
+    caret_leading: bool,
     palette: Palette,
     on_sort: &dyn Fn(TrackSort) -> M,
 ) -> Element<'a, M> {
     let is_active = active_sort == column;
 
     let mut content = Row::new().spacing(5.0).align_y(Vertical::Center);
-    content = content.push(text(label).size(12.0).wrapping(text::Wrapping::None));
+    let label_el = text(label)
+        .size(12.0)
+        .font(FONT_MEDIUM)
+        .wrapping(text::Wrapping::None);
 
-    if is_active {
+    if is_active && caret_leading {
         let chevron = match active_dir {
             SortDir::Asc => lc::icon_chevron_up().size(12.0),
             SortDir::Desc => lc::icon_chevron_down().size(12.0),
         };
-        content = content.push(chevron);
+        content = content.push(chevron).push(label_el);
+    } else {
+        content = content.push(label_el);
+        if is_active {
+            let chevron = match active_dir {
+                SortDir::Asc => lc::icon_chevron_up().size(12.0),
+                SortDir::Desc => lc::icon_chevron_down().size(12.0),
+            };
+            content = content.push(chevron);
+        }
     }
 
     button(
@@ -835,7 +857,7 @@ fn build_row_content<'a, M: Clone + 'a>(
                 palette.ink3
             };
             text(track_num.to_string())
-                .size(14.0)
+                .size(14.5)
                 .color(num_color)
                 .wrapping(text::Wrapping::None)
                 .into()
@@ -850,7 +872,7 @@ fn build_row_content<'a, M: Clone + 'a>(
         );
     }
 
-    // 2. Title column (optional 44x44 6px-radius cover + title/badges + clickable artist links)
+    // 2. Title column (optional 42x42 6px-radius cover + title/badges + clickable artist links)
     let mut title_col = Row::new()
         .spacing(12.0)
         .align_y(Vertical::Center)
@@ -873,9 +895,9 @@ fn build_row_content<'a, M: Clone + 'a>(
     // 4. Optional Plays column
     if opts.show_plays {
         let plays_color = if item.unavailable {
-            palette.ink3.scale_alpha(0.45)
+            palette.ink2.scale_alpha(0.45)
         } else {
-            palette.ink3
+            palette.ink2
         };
         let plays_text = text(item.plays.as_deref().unwrap_or(""))
             .size(13.0)
@@ -894,9 +916,9 @@ fn build_row_content<'a, M: Clone + 'a>(
 
     // 5. End cluster: Like (hidden at rest unless liked) + Duration + More (hidden at rest)
     let dur_color = if item.unavailable {
-        palette.ink3.scale_alpha(0.45)
+        palette.ink2.scale_alpha(0.45)
     } else {
-        palette.ink3
+        palette.ink2
     };
     let dur_text = text(item.duration.as_deref().unwrap_or(""))
         .size(13.0)
@@ -965,9 +987,9 @@ fn build_cover_slot<'a, M: 'a>(
     if opts.index.is_none() {
         if show_hover {
             let overlay_icon: Element<'a, M> = if opts.is_current && opts.is_playing {
-                icons::pause(16.0, Color::WHITE).into()
+                icons::pause(18.0, Color::WHITE).into()
             } else {
-                icons::play_optical(16.0, Color::WHITE)
+                icons::play_optical(18.0, Color::WHITE)
             };
             let scrim = cover_scrim(overlay_icon, 0.55);
             return Stack::new()
@@ -1018,7 +1040,7 @@ fn build_title_and_artists<'a, M: Clone + 'a>(
     on_artist: &dyn Fn(&BrowseTarget) -> M,
 ) -> Element<'a, M> {
     let title_color = if item.unavailable {
-        palette.ink3.scale_alpha(0.55)
+        palette.ink.scale_alpha(0.45)
     } else if opts.is_current {
         palette.accent
     } else {
@@ -1027,7 +1049,7 @@ fn build_title_and_artists<'a, M: Clone + 'a>(
 
     let has_artists = !item.artists.is_empty();
 
-    // Line 1: 15px Medium track title (+ trailing downloading indicator, and inline
+    // Line 1: 14.5px Semibold track title (+ trailing downloading indicator, and inline
     // downloaded/E badges when no artist subtitle line is rendered).
     let mut title_line = Row::new()
         .spacing(6.0)
@@ -1036,8 +1058,8 @@ fn build_title_and_artists<'a, M: Clone + 'a>(
         .clip(true);
 
     let title_text = text(&item.title)
-        .size(15.0)
-        .font(FONT_MEDIUM)
+        .size(14.5)
+        .font(FONT_SEMIBOLD)
         .color(title_color)
         .shaping(text::Shaping::Auto)
         .wrapping(text::Wrapping::None);
@@ -1085,7 +1107,7 @@ fn build_title_and_artists<'a, M: Clone + 'a>(
         }
 
         let artist_base_color = if item.unavailable {
-            palette.ink3.scale_alpha(0.45)
+            palette.ink2.scale_alpha(0.45)
         } else {
             palette.ink2
         };
@@ -1145,17 +1167,17 @@ fn build_title_and_artists<'a, M: Clone + 'a>(
 
 fn explicit_badge<'a, M: 'a>(palette: Palette, unavailable: bool) -> Element<'a, M> {
     let text_color = if unavailable {
-        palette.ink3.scale_alpha(0.45)
+        palette.ink.scale_alpha(0.45)
     } else {
         palette.ink
     };
     let bg = palette
         .ink
-        .scale_alpha(if unavailable { 0.11 } else { 0.24 });
+        .scale_alpha(if unavailable { 0.12 } else { 0.26 });
 
     container(
         text("E")
-            .size(9.5)
+            .size(10.0)
             .font(FONT_BOLD)
             .line_height(1.0_f32)
             .color(text_color)
@@ -1179,11 +1201,11 @@ fn explicit_badge<'a, M: 'a>(palette: Palette, unavailable: bool) -> Element<'a,
 
 fn downloaded_badge<'a, M: 'a>(palette: Palette, unavailable: bool) -> Element<'a, M> {
     let color = if unavailable {
-        palette.success.scale_alpha(0.45)
+        palette.accent.scale_alpha(0.45)
     } else {
-        palette.success
+        palette.accent
     };
-    container(icons::circle_arrow_down(13.0, color))
+    container(icons::circle_arrow_down(14.0, color))
         .align_y(Vertical::Center)
         .into()
 }
@@ -1243,7 +1265,7 @@ fn build_album_cell<'a, M: Clone + 'a>(
                 .into()
             } else {
                 let color = if item.unavailable {
-                    palette.ink3.scale_alpha(0.45)
+                    palette.ink2.scale_alpha(0.45)
                 } else {
                     palette.ink2
                 };
@@ -1281,7 +1303,7 @@ fn build_like_cell<'a, M: Clone + 'a>(
         if !item.unavailable
             && let Some(msg) = on_toggle_like
         {
-            let glyph = container(lc::icon_heart().size(16.0))
+            let glyph = container(lc::icon_heart().size(18.0))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .align_x(Horizontal::Center)
@@ -1300,7 +1322,7 @@ fn build_like_cell<'a, M: Clone + 'a>(
             } else {
                 palette.accent
             };
-            container(icons::heart(16.0, color))
+            container(icons::heart(18.0, color))
                 .width(Length::Fixed(ACTION_BTN_SIZE))
                 .height(Length::Fixed(ACTION_BTN_SIZE))
                 .align_x(Horizontal::Center)
@@ -1311,7 +1333,7 @@ fn build_like_cell<'a, M: Clone + 'a>(
         && !item.unavailable
         && let Some(msg) = on_toggle_like
     {
-        let glyph = container(lc::icon_heart().size(16.0))
+        let glyph = container(lc::icon_heart().size(18.0))
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(Horizontal::Center)
@@ -1345,7 +1367,7 @@ fn build_menu_cell<'a, M: Clone + 'a>(
     show_hover: bool,
 ) -> Element<'a, M> {
     let inner: Element<'a, M> = if show_hover {
-        let glyph = container(lc::icon_ellipsis().size(18.0))
+        let glyph = container(lc::icon_ellipsis().size(20.0))
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(Horizontal::Center)

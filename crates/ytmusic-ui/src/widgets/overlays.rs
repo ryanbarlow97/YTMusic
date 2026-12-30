@@ -39,10 +39,10 @@ pub const MODAL_SIGN_IN_COOKIE_INPUT_ID: &str = "ytmusic-modal-sign-in-cookie-in
 
 const MODAL_SCRIM: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.50);
 const COMMAND_PALETTE_SCRIM: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.48);
-const MENU_WIDTH: f32 = 256.0;
-const MENU_VIEWPORT_MARGIN: f32 = 12.0;
+const MENU_WIDTH: f32 = 244.0;
+const MENU_VIEWPORT_MARGIN: f32 = 8.0;
 const ADD_TO_PLAYLIST_MAX_HEIGHT: f32 = 340.0;
-const COMMAND_PALETTE_MAX_HEIGHT: f32 = 380.0;
+const COMMAND_PALETTE_MAX_HEIGHT: f32 = 428.0;
 
 const FONT_MONO_BOLD: Font = FONT_BOLD;
 
@@ -129,11 +129,11 @@ pub fn context_menu_overlay<'a, M: Clone + 'a>(
             .into(),
         );
         header_items.push(
-            container(divider_alpha(palette, 0.08))
+            container(divider_alpha(palette, 0.14))
                 .padding(Padding {
-                    top: 0.0,
+                    top: 2.0,
                     right: 4.0,
-                    bottom: 4.0,
+                    bottom: 6.0,
                     left: 4.0,
                 })
                 .into(),
@@ -160,11 +160,11 @@ pub fn context_menu_overlay<'a, M: Clone + 'a>(
             } => {
                 if pending_separator {
                     rows.push(
-                        container(divider_alpha(palette, 0.08))
+                        container(divider_alpha(palette, 0.14))
                             .padding(Padding {
-                                top: 5.0,
+                                top: 6.0,
                                 right: 4.0,
-                                bottom: 5.0,
+                                bottom: 6.0,
                                 left: 4.0,
                             })
                             .into(),
@@ -203,10 +203,10 @@ pub fn context_menu_overlay<'a, M: Clone + 'a>(
                     );
                 }
 
-                let mut item_row = row![].spacing(10.0).align_y(Alignment::Center);
+                let mut item_row = row![].spacing(11.0).align_y(Alignment::Center);
                 if any_checked {
                     let check_slot: Element<'a, M> = if checked {
-                        container(icons::check(15.0, check_color))
+                        container(icons::check(16.0, check_color))
                             .width(Length::Fixed(16.0))
                             .align_x(Alignment::Center)
                             .into()
@@ -231,7 +231,7 @@ pub fn context_menu_overlay<'a, M: Clone + 'a>(
                             .align_y(Alignment::Center),
                     )
                     .width(Length::Fill)
-                    .height(Length::Fixed(36.0))
+                    .height(Length::Fixed(34.0))
                     .padding([0.0, 10.0])
                     .style(menu_item_button_style(palette, danger))
                     .on_press(on_press)
@@ -251,7 +251,7 @@ pub fn context_menu_overlay<'a, M: Clone + 'a>(
         );
     }
 
-    let entries_list = column(rows).spacing(2.0).width(Length::Fill);
+    let entries_list = column(rows).spacing(0.0).width(Length::Fill);
     let entries_body: Element<'a, M> = if estimated_height > max_menu_height {
         let header_h = if clean_title.is_some() { 34.0 } else { 0.0 };
         let list_max = (max_menu_height - header_h - 14.0).max(80.0);
@@ -406,7 +406,7 @@ pub fn modal_dialog_overlay<'a, M: Clone + 'a>(
             error,
         } => playlist_form_modal(
             "New playlist",
-            "Create",
+            "Create playlist",
             "Creating…",
             title,
             description,
@@ -426,7 +426,7 @@ pub fn modal_dialog_overlay<'a, M: Clone + 'a>(
             error,
         } => playlist_form_modal(
             "Edit playlist",
-            "Save",
+            "Save changes",
             "Saving…",
             title,
             description,
@@ -529,20 +529,20 @@ fn confirm_modal<'a, M: Clone + 'a>(
     let cancel_btn = button(pill_label("Cancel"))
         .height(Length::Fixed(38.0))
         .padding([0.0, 18.0])
-        .style(secondary_button_style(palette))
+        .style(quiet_button_style(palette))
         .on_press(on_close);
 
     let confirm_btn: Element<'a, M> = if danger {
         button(pill_label(confirm_label))
             .height(Length::Fixed(38.0))
-            .padding([0.0, 20.0])
+            .padding([0.0, 18.0])
             .style(danger_pill_button_style(palette))
             .on_press(on_confirm)
             .into()
     } else {
         button(pill_label(confirm_label))
             .height(Length::Fixed(38.0))
-            .padding([0.0, 20.0])
+            .padding([0.0, 18.0])
             .style(primary_button_style(palette))
             .on_press(on_confirm)
             .into()
@@ -553,7 +553,7 @@ fn confirm_modal<'a, M: Clone + 'a>(
         .align_y(Alignment::Center);
 
     let content = column![header, body_text, footer]
-        .spacing(18.0)
+        .spacing(16.0)
         .width(Length::Fill);
 
     container(content)
@@ -583,11 +583,11 @@ fn playlist_form_modal<'a, M: Clone + 'a>(
     let header = modal_header(heading, None, None, palette, on_close.clone());
 
     let title_field = column![
-        text("Title")
-            .size(13.0)
-            .font(FONT_SEMIBOLD)
+        text("Name")
+            .size(13.5)
+            .font(FONT_MEDIUM)
             .color(palette.ink2),
-        text_input("Playlist title", title)
+        text_input("Playlist name", title)
             .id(MODAL_PLAYLIST_TITLE_INPUT_ID)
             .padding([10.0, 14.0])
             .size(14.0)
@@ -599,9 +599,9 @@ fn playlist_form_modal<'a, M: Clone + 'a>(
     .width(Length::Fill);
 
     let desc_field = column![
-        text("Description (optional)")
-            .size(13.0)
-            .font(FONT_SEMIBOLD)
+        text("Description")
+            .size(13.5)
+            .font(FONT_MEDIUM)
             .color(palette.ink2),
         text_input("Add a short note about this playlist…", description)
             .padding([10.0, 14.0])
@@ -624,13 +624,13 @@ fn playlist_form_modal<'a, M: Clone + 'a>(
     let cancel_btn = button(pill_label("Cancel"))
         .height(Length::Fixed(38.0))
         .padding([0.0, 18.0])
-        .style(secondary_button_style(palette))
+        .style(quiet_button_style(palette))
         .on_press(on_close);
 
     let primary_label = if busy { busy_label } else { submit_label };
     let submit_btn = button(pill_label(primary_label))
         .height(Length::Fixed(38.0))
-        .padding([0.0, 22.0])
+        .padding([0.0, 18.0])
         .style(primary_button_style(palette))
         .on_press_maybe(can_submit.then_some(on_submit));
 
@@ -641,7 +641,7 @@ fn playlist_form_modal<'a, M: Clone + 'a>(
     form = form.push(footer);
 
     container(form)
-        .width(Length::Fixed(448.0))
+        .width(Length::Fixed(440.0))
         .padding(24.0)
         .style(move |_| opaque_modal_card_style(palette))
         .into()
@@ -663,12 +663,18 @@ fn add_to_playlist_modal<'a, M: Clone + 'a>(
     on_new_playlist: Option<M>,
 ) -> Element<'a, M> {
     let subtitle = (!track_title.trim().is_empty()).then_some(track_title);
-    let header = modal_header("Add to playlist", subtitle, None, palette, on_close.clone());
+    let header = modal_header(
+        "Add to a playlist",
+        subtitle,
+        None,
+        palette,
+        on_close.clone(),
+    );
 
     let filter_box = container(
         row![
             icons::search(15.0, palette.ink3),
-            text_input("Filter playlists…", filter)
+            text_input("Find a playlist", filter)
                 .id(MODAL_PLAYLIST_FILTER_INPUT_ID)
                 .padding([8.0, 4.0])
                 .size(14.0)
@@ -682,7 +688,7 @@ fn add_to_playlist_modal<'a, M: Clone + 'a>(
     .align_y(Alignment::Center)
     .padding(Padding {
         top: 0.0,
-        right: 12.0,
+        right: 14.0,
         bottom: 0.0,
         left: 14.0,
     })
@@ -699,98 +705,106 @@ fn add_to_playlist_modal<'a, M: Clone + 'a>(
 
     let filtered = filter_playlist_options(options, filter);
 
-    let list_body: Element<'a, M> = if loading && options.is_empty() {
-        container(
-            column![
-                icons::list_music(22.0, palette.ink3),
-                text("Loading playlists…").size(13.5).color(palette.ink3),
-            ]
-            .spacing(8.0)
-            .align_x(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([36.0, 16.0])
-        .align_x(Alignment::Center)
-        .into()
-    } else if filtered.is_empty() {
-        let hint = if filter.trim().is_empty() {
-            "Create a playlist to save tracks here."
-        } else {
-            "Try a different filter or create a new playlist."
-        };
-        container(
-            column![
-                icons::list_music(22.0, palette.ink3),
-                text("No matching playlists")
-                    .size(14.0)
-                    .font(FONT_SEMIBOLD)
-                    .color(palette.ink2),
-                text(hint).size(12.5).color(palette.ink3),
-            ]
-            .spacing(6.0)
-            .align_x(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([32.0, 16.0])
-        .align_x(Alignment::Center)
-        .into()
-    } else {
-        let mut rows: Vec<Element<'a, M>> = Vec::with_capacity(filtered.len());
-        for opt in filtered {
-            let thumb = playlist_thumbnail(opt, images, palette);
+    let mut rows: Vec<Element<'a, M>> = Vec::with_capacity(filtered.len() + 2);
+    if let Some(new_msg) = on_new_playlist {
+        let new_tile = container(icons::plus(18.0, palette.ink))
+            .width(Length::Fixed(40.0))
+            .height(Length::Fixed(40.0))
+            .center(Length::Fixed(40.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(palette.raise2)),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 8.0.into(),
+                },
+                ..container::Style::default()
+            });
 
-            let mut meta = column![
-                text(opt.title.as_str())
+        let new_row = button(
+            row![
+                new_tile,
+                text("New playlist")
                     .size(14.0)
                     .font(FONT_MEDIUM)
                     .color(palette.ink)
-                    .wrapping(text::Wrapping::WordOrGlyph),
+                    .wrapping(text::Wrapping::None),
             ]
-            .spacing(2.0)
-            .width(Length::Fill);
+            .spacing(12.0)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([6.0, 8.0])
+        .style(playlist_row_button_style(palette, false))
+        .on_press(new_msg);
+
+        rows.push(new_row.into());
+    }
+
+    if loading && options.is_empty() {
+        rows.push(
+            container(
+                text("Loading your playlists")
+                    .size(13.5)
+                    .color(palette.ink2),
+            )
+            .padding([12.0, 8.0])
+            .width(Length::Fill)
+            .into(),
+        );
+    } else if filtered.is_empty() {
+        rows.push(
+            container(text("No matching playlists").size(13.5).color(palette.ink2))
+                .padding([12.0, 8.0])
+                .width(Length::Fill)
+                .into(),
+        );
+    } else {
+        for opt in filtered {
+            let thumb = playlist_thumbnail(opt, images, palette);
+
+            let label = text(opt.title.as_str())
+                .size(14.0)
+                .font(FONT_MEDIUM)
+                .color(palette.ink)
+                .width(Length::Fill)
+                .wrapping(text::Wrapping::WordOrGlyph);
+
+            let mut row_items = row![thumb, label].spacing(12.0).align_y(Alignment::Center);
 
             if opt.contains {
-                meta = meta.push(text("In playlist").size(12.0).color(palette.ink2));
+                row_items = row_items.push(
+                    container(icons::check(16.0, palette.accent))
+                        .width(Length::Fixed(20.0))
+                        .align_x(Alignment::Center),
+                );
             }
-
-            let indicator: Element<'a, M> = if opt.contains {
-                container(icons::check(16.0, palette.accent))
-                    .width(Length::Fixed(24.0))
-                    .align_x(Alignment::Center)
-                    .into()
-            } else {
-                space().width(Length::Fixed(24.0)).into()
-            };
 
             let toggle_msg = on_toggle_playlist(video_id.to_owned(), opt.id.clone(), !opt.contains);
 
-            let row_btn = button(
-                row![thumb, meta, indicator]
-                    .spacing(12.0)
-                    .align_y(Alignment::Center),
-            )
-            .width(Length::Fill)
-            .padding([6.0, 8.0])
-            .style(playlist_row_button_style(palette, opt.contains))
-            .on_press(toggle_msg);
+            let row_btn = button(row_items)
+                .width(Length::Fill)
+                .padding([6.0, 8.0])
+                .style(playlist_row_button_style(palette, opt.contains))
+                .on_press(toggle_msg);
 
             rows.push(row_btn.into());
         }
+    }
 
-        container(
-            scrollable(column(rows).spacing(2.0).width(Length::Fill))
-                .width(Length::Fill)
-                .height(Length::Shrink)
-                .direction(thin_scrollbar())
-                .style(subtle_scrollable_style(palette)),
-        )
-        .max_height(ADD_TO_PLAYLIST_MAX_HEIGHT)
-        .width(Length::Fill)
-        .into()
-    };
+    let list_body: Element<'a, M> = container(
+        scrollable(column(rows).spacing(0.0).width(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Shrink)
+            .direction(thin_scrollbar())
+            .style(subtle_scrollable_style(palette)),
+    )
+    .max_height(ADD_TO_PLAYLIST_MAX_HEIGHT)
+    .width(Length::Fill)
+    .into();
 
     let mut content = column![header, filter_box]
-        .spacing(14.0)
+        .spacing(16.0)
         .width(Length::Fill);
 
     if let Some(err) = error.filter(|s| !s.trim().is_empty()) {
@@ -798,43 +812,20 @@ fn add_to_playlist_modal<'a, M: Clone + 'a>(
     }
 
     content = content.push(list_body);
-    content = content.push(divider_alpha(palette, 0.08));
-
-    let mut footer = row![].spacing(8.0).align_y(Alignment::Center);
-    if let Some(new_msg) = on_new_playlist {
-        let new_btn = button(
-            container(
-                row![
-                    icons::plus(15.0, palette.ink),
-                    text("New playlist")
-                        .size(13.5)
-                        .font(FONT_SEMIBOLD)
-                        .wrapping(text::Wrapping::None),
-                ]
-                .spacing(6.0)
-                .align_y(Alignment::Center),
-            )
-            .height(Length::Fill)
-            .align_y(Alignment::Center),
-        )
-        .height(Length::Fixed(38.0))
-        .padding([0.0, 16.0])
-        .style(secondary_button_style(palette))
-        .on_press(new_msg);
-        footer = footer.push(new_btn);
-    }
 
     let done_btn = button(pill_label("Done"))
         .height(Length::Fixed(38.0))
-        .padding([0.0, 22.0])
+        .padding([0.0, 18.0])
         .style(primary_button_style(palette))
         .on_press(on_close);
 
-    footer = footer.push(space::horizontal()).push(done_btn);
+    let footer = row![space::horizontal(), done_btn]
+        .spacing(8.0)
+        .align_y(Alignment::Center);
     content = content.push(footer);
 
     container(content)
-        .width(Length::Fixed(460.0))
+        .width(Length::Fixed(440.0))
         .padding(24.0)
         .style(move |_| opaque_modal_card_style(palette))
         .into()
@@ -988,7 +979,7 @@ fn sign_in_modal<'a, M: Clone + 'a>(
     let cancel_btn = button(pill_label("Cancel"))
         .height(Length::Fixed(38.0))
         .padding([0.0, 18.0])
-        .style(secondary_button_style(palette))
+        .style(quiet_button_style(palette))
         .on_press(on_close);
 
     let submit_label = if busy { "Signing in…" } else { "Sign in" };
@@ -1151,7 +1142,7 @@ fn companion_pairing_modal<'a, M: Clone + 'a>(
         .width(Length::Fill);
 
     container(content)
-        .width(Length::Fixed(444.0))
+        .width(Length::Fixed(440.0))
         .padding(24.0)
         .style(move |_| opaque_modal_card_style(palette))
         .into()
@@ -1203,7 +1194,7 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
     let search_bar = container(
         row![
             icons::search(18.0, palette.ink2),
-            text_input("Type a command or search…", query)
+            text_input("Jump to a page, preset, playlist or action…", query)
                 .id(COMMAND_PALETTE_INPUT_ID)
                 .padding([12.0, 4.0])
                 .size(16.0)
@@ -1227,69 +1218,38 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
     .width(Length::Fill);
 
     let results_body: Element<'a, M> = if commands.is_empty() {
+        let empty_msg = if query.trim().is_empty() {
+            "No matching commands.".to_owned()
+        } else {
+            format!("Nothing matches “{}”.", query.trim())
+        };
         container(
-            column![
-                icons::search(24.0, palette.ink3),
-                text("No matching commands")
-                    .size(14.5)
-                    .font(FONT_SEMIBOLD)
-                    .color(palette.ink2),
-                text("Try another keyword or clear the search input.")
-                    .size(12.5)
-                    .color(palette.ink3),
-            ]
-            .spacing(6.0)
-            .align_x(Alignment::Center),
+            text(empty_msg)
+                .size(14.0)
+                .color(palette.ink2)
+                .wrapping(text::Wrapping::WordOrGlyph),
         )
         .width(Length::Fill)
-        .padding([40.0, 20.0])
+        .padding([24.0, 12.0])
         .align_x(Alignment::Center)
         .into()
     } else {
-        let mut items: Vec<Element<'a, M>> = Vec::with_capacity(commands.len() + 8);
-        let mut current_group: Option<String> = None;
+        let mut items: Vec<Element<'a, M>> = Vec::with_capacity(commands.len());
 
         for cmd in commands {
-            let group_clean = cmd.group.trim();
-            if !group_clean.is_empty() && current_group.as_deref() != Some(group_clean) {
-                let top_pad = if current_group.is_some() { 10.0 } else { 4.0 };
-                items.push(
-                    container(
-                        text(group_clean.to_owned())
-                            .size(12.0)
-                            .font(FONT_MEDIUM)
-                            .color(palette.ink3),
-                    )
-                    .padding(Padding {
-                        top: top_pad,
-                        right: 12.0,
-                        bottom: 4.0,
-                        left: 12.0,
-                    })
-                    .width(Length::Fill)
-                    .into(),
-                );
-                current_group = Some(group_clean.to_owned());
-            }
-
             let is_selected = resolved_selected.as_deref() == Some(cmd.id.as_str());
+            let icon_color = if is_selected {
+                palette.accent
+            } else {
+                palette.ink2
+            };
 
-            let indicator = container(space())
-                .width(Length::Fixed(6.0))
-                .height(Length::Fixed(6.0))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(if is_selected {
-                        palette.accent
-                    } else {
-                        Color::TRANSPARENT
-                    })),
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: 3.0.into(),
-                    },
-                    ..container::Style::default()
-                });
+            let icon_el = container(command_palette_icon(&cmd.id, &cmd.group, icon_color))
+                .width(Length::Fixed(18.0))
+                .align_x(Alignment::Center);
+
+            let clean_detail = cmd.detail.filter(|d| !d.trim().is_empty());
+            let has_detail = clean_detail.is_some();
 
             let mut text_col = column![
                 text(cmd.label)
@@ -1301,7 +1261,7 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
             .spacing(2.0)
             .width(Length::Fill);
 
-            if let Some(detail) = cmd.detail.filter(|d| !d.trim().is_empty()) {
+            if let Some(detail) = clean_detail {
                 text_col = text_col.push(
                     text(detail)
                         .size(12.5)
@@ -1310,19 +1270,44 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
                 );
             }
 
-            let mut row_content = row![indicator, text_col]
-                .spacing(10.0)
+            let mut row_content = row![icon_el, text_col]
+                .spacing(12.0)
                 .align_y(Alignment::Center);
 
-            if let Some(shortcut) = cmd.shortcut.filter(|s| !s.trim().is_empty()) {
-                row_content = row_content.push(shortcut_badges_owned(&shortcut, palette));
+            let group_clean = cmd.group.trim();
+            if !group_clean.is_empty() {
+                row_content = row_content.push(
+                    text(group_clean.to_owned())
+                        .size(12.0)
+                        .font(FONT_MEDIUM)
+                        .color(palette.ink3)
+                        .wrapping(text::Wrapping::None),
+                );
             }
 
-            let row_btn = button(row_content)
+            if let Some(shortcut) = cmd.shortcut.filter(|s| !s.trim().is_empty()) {
+                row_content = row_content.push(palette_shortcut_badges_owned(&shortcut, palette));
+            }
+
+            let row_btn = if has_detail {
+                button(row_content)
+                    .width(Length::Fill)
+                    .padding([6.0, 12.0])
+                    .style(palette_row_button_style(palette, is_selected))
+                    .on_press(cmd.action)
+            } else {
+                button(
+                    container(row_content)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_y(Alignment::Center),
+                )
                 .width(Length::Fill)
-                .padding([8.0, 12.0])
+                .height(Length::Fixed(44.0))
+                .padding([0.0, 12.0])
                 .style(palette_row_button_style(palette, is_selected))
-                .on_press(cmd.action);
+                .on_press(cmd.action)
+            };
 
             let interactive_row: Element<'a, M> = if is_selected {
                 row_btn.into()
@@ -1337,13 +1322,8 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
         container(
             scrollable(
                 column(items)
-                    .spacing(2.0)
-                    .padding(Padding {
-                        top: 8.0,
-                        right: 8.0,
-                        bottom: 8.0,
-                        left: 8.0,
-                    })
+                    .spacing(0.0)
+                    .padding(Padding::from(8.0))
                     .width(Length::Fill),
             )
             .width(Length::Fill)
@@ -1358,11 +1338,11 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
 
     let effective_total = total_matches.max(shown_count);
     let summary_text = if shown_count < effective_total {
-        format!("Showing {shown_count} of {effective_total} commands")
+        format!("Showing {shown_count} of {effective_total} actions — type to search")
     } else if effective_total == 1 {
-        "1 command".to_owned()
+        "1 action".to_owned()
     } else {
-        format!("{effective_total} commands")
+        format!("{effective_total} actions")
     };
 
     let footer = container(
@@ -1370,11 +1350,11 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
             text(summary_text).size(12.0).color(palette.ink3),
             space::horizontal(),
             row![
-                key_cap("↑↓", palette),
+                palette_key_cap("↑↓", palette),
                 text("Navigate").size(12.0).color(palette.ink3),
-                key_cap("↵", palette),
+                palette_key_cap("↵", palette),
                 text("Run").size(12.0).color(palette.ink3),
-                key_cap("Esc", palette),
+                palette_key_cap("Esc", palette),
                 text("Close").size(12.0).color(palette.ink3),
             ]
             .spacing(6.0)
@@ -1383,7 +1363,7 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
         .spacing(12.0)
         .align_y(Alignment::Center),
     )
-    .padding([9.0, 16.0])
+    .padding([8.0, 16.0])
     .width(Length::Fill);
 
     let card = container(
@@ -1398,6 +1378,7 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
         .width(Length::Fill),
     )
     .width(Length::Fixed(620.0))
+    .clip(true)
     .style(move |_| command_palette_card_style(palette));
 
     let backdrop = dimmed_backdrop_color(COMMAND_PALETTE_SCRIM, on_close);
@@ -1407,7 +1388,7 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
         .align_x(Alignment::Center)
         .align_y(Alignment::Start)
         .padding(Padding {
-            top: 96.0,
+            top: 108.0,
             right: 24.0,
             bottom: 24.0,
             left: 24.0,
@@ -1417,6 +1398,55 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
+}
+
+fn command_palette_icon<'a>(id: &str, group: &str, color: Color) -> iced::widget::Text<'a, Theme> {
+    match id {
+        "playback.toggle" => icons::play(18.0, color),
+        "playback.next" => icons::skip_forward(18.0, color),
+        "playback.prev" => icons::skip_back(18.0, color),
+        "playback.shuffle" => icons::shuffle(18.0, color),
+        "playback.repeat" => icons::repeat(18.0, color),
+        "playback.mute" => icons::volume_mute(18.0, color),
+        "playback.like" => icons::heart(18.0, color),
+        "view.stage" => icons::maximize(18.0, color),
+        "view.miniplayer" => icons::pip(18.0, color),
+        "view.sound" => icons::sliders(18.0, color),
+        "view.lyrics" => icons::lyrics(18.0, color),
+        "view.queue" => icons::list_music(18.0, color),
+        "view.shortcuts" => icons::keyboard(18.0, color),
+        "nav.home" => icons::home(18.0, color),
+        "nav.explore" | "nav.moods" => icons::compass(18.0, color),
+        "nav.new_releases" => icons::sparkles(18.0, color),
+        "nav.charts" => icons::flame(18.0, color),
+        "nav.library" => icons::library(18.0, color),
+        "nav.listening" => icons::chart(18.0, color),
+        "nav.downloads" => icons::download(18.0, color),
+        "nav.history" => icons::clock(18.0, color),
+        "nav.settings" => icons::settings(18.0, color),
+        "theme.dark" => icons::moon(18.0, color),
+        "theme.light" => icons::sun(18.0, color),
+        "theme.system" => icons::monitor(18.0, color),
+        "downloads.offline" => icons::wifi_off(18.0, color),
+        "playlist.create" => icons::plus(18.0, color),
+        "account.signin" => icons::log_in(18.0, color),
+        _ if id.starts_with("pin.") => icons::pin(18.0, color),
+        _ if id.starts_with("dl.") || id.starts_with("downloads.") => icons::download(18.0, color),
+        _ if id.starts_with("eq.") || id.starts_with("sound.") => icons::sliders(18.0, color),
+        _ if id.starts_with("sleep.") => icons::moon(18.0, color),
+        _ if id.starts_with("lib.") => icons::library(18.0, color),
+        _ => match group.trim() {
+            "Playback" => icons::play(18.0, color),
+            "Downloads" => icons::download(18.0, color),
+            "Sound" => icons::sliders(18.0, color),
+            "Pinned" => icons::pin(18.0, color),
+            "Library" => icons::library(18.0, color),
+            "Navigate" | "Go to" => icons::compass(18.0, color),
+            "Appearance" => icons::sparkles(18.0, color),
+            "Help" => icons::keyboard(18.0, color),
+            _ => icons::chevron_right(18.0, color),
+        },
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1558,7 +1588,7 @@ const VOLUME_AND_SOUND_SHORTCUTS: &[ShortcutItem] = &[
 pub fn shortcut_sheet_overlay<'a, M: Clone + 'a>(palette: Palette, on_close: M) -> Element<'a, M> {
     let header = container(modal_header_sized(
         "Keyboard shortcuts",
-        Some("Quick controls available throughout the player."),
+        None,
         None,
         24.0,
         palette,
@@ -1586,11 +1616,11 @@ pub fn shortcut_sheet_overlay<'a, M: Clone + 'a>(palette: Palette, on_close: M) 
     .spacing(24.0)
     .width(Length::FillPortion(1));
 
-    let grid = container(row![left_col, right_col].spacing(34.0).width(Length::Fill))
+    let grid = container(row![left_col, right_col].spacing(36.0).width(Length::Fill))
         .padding(Padding {
             top: 20.0,
             right: 28.0,
-            bottom: 24.0,
+            bottom: 28.0,
             left: 28.0,
         })
         .width(Length::Fill);
@@ -1602,50 +1632,16 @@ pub fn shortcut_sheet_overlay<'a, M: Clone + 'a>(palette: Palette, on_close: M) 
             .direction(thin_scrollbar())
             .style(subtle_scrollable_style(palette)),
     )
-    .max_height(520.0)
-    .width(Length::Fill);
-
-    let footer = container(
-        row![
-            row![
-                text("Press").size(12.5).color(palette.ink3),
-                key_cap("?", palette),
-                text("anytime to toggle this sheet")
-                    .size(12.5)
-                    .color(palette.ink3),
-            ]
-            .spacing(6.0)
-            .align_y(Alignment::Center),
-            space::horizontal(),
-            button(pill_label("Close"))
-                .height(Length::Fixed(38.0))
-                .padding([0.0, 20.0])
-                .style(secondary_button_style(palette))
-                .on_press(on_close.clone()),
-        ]
-        .spacing(12.0)
-        .align_y(Alignment::Center),
-    )
-    .padding(Padding {
-        top: 14.0,
-        right: 28.0,
-        bottom: 20.0,
-        left: 28.0,
-    })
+    .max_height(560.0)
     .width(Length::Fill);
 
     let card = container(
-        column![
-            header,
-            divider_alpha(palette, 0.08),
-            scrollable_grid,
-            divider_alpha(palette, 0.08),
-            footer,
-        ]
-        .spacing(0.0)
-        .width(Length::Fill),
+        column![header, divider_alpha(palette, 0.08), scrollable_grid]
+            .spacing(0.0)
+            .width(Length::Fill),
     )
-    .width(Length::Fixed(760.0))
+    .width(Length::Fixed(820.0))
+    .clip(true)
     .style(move |_| opaque_modal_card_style(palette));
 
     let backdrop = dimmed_backdrop(on_close);
@@ -1662,37 +1658,44 @@ fn shortcut_section<'a, M: 'a>(
     items: &'static [ShortcutItem],
     palette: Palette,
 ) -> Element<'a, M> {
-    let mut rows: Vec<Element<'a, M>> = Vec::with_capacity(items.len() + 1);
-    rows.push(
-        text(title)
-            .size(15.0)
-            .font(FONT_SEMIBOLD)
-            .color(palette.ink)
-            .into(),
-    );
+    let mut rows: Vec<Element<'a, M>> = Vec::with_capacity(items.len());
 
     for item in items {
         let mut caps: Vec<Element<'a, M>> = Vec::with_capacity(item.keys.len());
         for &key in item.keys {
-            caps.push(key_cap(key, palette));
+            caps.push(sheet_key_cap(key, palette));
         }
 
-        let line = row![
-            text(item.description)
-                .size(13.5)
-                .color(palette.ink2)
-                .width(Length::Fill)
-                .wrapping(text::Wrapping::WordOrGlyph),
-            row(caps).spacing(4.0).align_y(Alignment::Center),
-        ]
-        .spacing(12.0)
+        let line = container(
+            row![
+                text(item.description)
+                    .size(14.0)
+                    .color(palette.ink2)
+                    .width(Length::Fill)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+                row(caps).spacing(4.0).align_y(Alignment::Center),
+            ]
+            .spacing(12.0)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        )
+        .height(Length::Fixed(32.0))
         .align_y(Alignment::Center)
         .width(Length::Fill);
 
         rows.push(line.into());
     }
 
-    column(rows).spacing(10.0).width(Length::Fill).into()
+    column![
+        text(title)
+            .size(15.0)
+            .font(FONT_SEMIBOLD)
+            .color(palette.ink),
+        column(rows).spacing(0.0).width(Length::Fill),
+    ]
+    .spacing(8.0)
+    .width(Length::Fill)
+    .into()
 }
 
 // ---------------------------------------------------------------------------
@@ -1708,8 +1711,63 @@ pub fn key_cap<'a, M: 'a>(label: impl text::IntoFragment<'a>, palette: Palette) 
             .color(palette.ink2)
             .wrapping(text::Wrapping::None),
     )
-    .padding([2.5, 7.0])
+    .align_x(Alignment::Center)
+    .padding([2.0, 7.0])
     .style(move |_| key_cap_style(palette))
+    .into()
+}
+
+fn palette_key_cap<'a, M: 'a>(
+    label: impl text::IntoFragment<'a>,
+    palette: Palette,
+) -> Element<'a, M> {
+    container(
+        text(label)
+            .size(11.5)
+            .font(FONT_SEMIBOLD)
+            .color(palette.ink2)
+            .wrapping(text::Wrapping::None),
+    )
+    .align_x(Alignment::Center)
+    .padding([1.5, 6.0])
+    .style(move |_| container::Style {
+        text_color: Some(palette.ink2),
+        background: Some(Background::Color(palette.ink.scale_alpha(0.15))),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 5.0.into(),
+        },
+        shadow: Shadow::default(),
+        ..container::Style::default()
+    })
+    .into()
+}
+
+fn sheet_key_cap<'a, M: 'a>(
+    label: impl text::IntoFragment<'a>,
+    palette: Palette,
+) -> Element<'a, M> {
+    container(
+        text(label)
+            .size(12.0)
+            .font(FONT_SEMIBOLD)
+            .color(palette.ink)
+            .wrapping(text::Wrapping::None),
+    )
+    .align_x(Alignment::Center)
+    .padding([2.0, 7.0])
+    .style(move |_| container::Style {
+        text_color: Some(palette.ink),
+        background: Some(Background::Color(palette.raise2)),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 4.0.into(),
+        },
+        shadow: Shadow::default(),
+        ..container::Style::default()
+    })
     .into()
 }
 
@@ -1724,11 +1782,11 @@ pub fn shortcut_badges<'a, M: 'a>(shortcut: &'a str, palette: Palette) -> Elemen
     row(caps).spacing(4.0).align_y(Alignment::Center).into()
 }
 
-fn shortcut_badges_owned<'a, M: 'a>(shortcut: &str, palette: Palette) -> Element<'a, M> {
+fn palette_shortcut_badges_owned<'a, M: 'a>(shortcut: &str, palette: Palette) -> Element<'a, M> {
     let parts = split_shortcut_keys(shortcut);
     let mut caps: Vec<Element<'a, M>> = Vec::with_capacity(parts.len());
     for part in parts {
-        caps.push(key_cap(part.to_owned(), palette));
+        caps.push(palette_key_cap(part.to_owned(), palette));
     }
     row(caps).spacing(4.0).align_y(Alignment::Center).into()
 }
@@ -1775,7 +1833,7 @@ fn modal_header_sized<'a, M: Clone + 'a>(
             .wrapping(text::Wrapping::WordOrGlyph),
     );
 
-    let mut left_col = column![title_row].spacing(4.0).width(Length::Fill);
+    let mut left_col = column![title_row].spacing(2.0).width(Length::Fill);
     if let Some(sub) = subtitle.filter(|s| !s.trim().is_empty()) {
         left_col = left_col.push(
             text(sub)
@@ -1950,7 +2008,7 @@ fn estimate_menu_height<M>(has_title: bool, entries: &[MenuEntry<M>]) -> f32 {
             }
             MenuEntry::Action { subtitle, .. } => {
                 if pending_separator {
-                    h += 11.0;
+                    h += 13.0;
                     pending_separator = false;
                 }
                 has_action = true;
@@ -1960,14 +2018,14 @@ fn estimate_menu_height<M>(has_title: bool, entries: &[MenuEntry<M>]) -> f32 {
                 {
                     50.0
                 } else {
-                    36.0
+                    34.0
                 };
             }
         }
     }
 
     if !has_action {
-        h += 36.0;
+        h += 34.0;
     }
 
     h
@@ -2092,15 +2150,15 @@ fn split_shortcut_keys(raw: &str) -> Vec<&str> {
 fn floating_shadow(p: Palette) -> Shadow {
     if p.dark {
         Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.52),
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.54),
             offset: Vector::new(0.0, 18.0),
-            blur_radius: 46.0,
+            blur_radius: 50.0,
         }
     } else {
         Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.20),
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.22),
             offset: Vector::new(0.0, 16.0),
-            blur_radius: 40.0,
+            blur_radius: 44.0,
         }
     }
 }
@@ -2198,23 +2256,15 @@ fn menu_item_button_style(
     p: Palette,
     danger: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hover_bg = if danger {
-        p.danger.scale_alpha(0.12)
-    } else {
-        p.ink.scale_alpha(0.09)
-    };
-    let press_bg = if danger {
-        p.danger.scale_alpha(0.20)
-    } else {
-        p.ink.scale_alpha(0.15)
-    };
+    let hover_bg = p.ink.scale_alpha(0.13);
+    let press_bg = p.ink.scale_alpha(0.19);
     let fg = if danger { p.danger } else { p.ink };
 
     move |_theme, status| {
         let border = Border {
             color: Color::TRANSPARENT,
             width: 0.0,
-            radius: 8.0.into(),
+            radius: 9.0.into(),
         };
 
         match status {
@@ -2238,7 +2288,7 @@ fn menu_item_button_style(
             },
             button::Status::Disabled => button::Style {
                 background: None,
-                text_color: fg.scale_alpha(0.45),
+                text_color: if danger { fg.scale_alpha(0.45) } else { p.ink3 },
                 border,
                 ..button::Style::default()
             },
@@ -2252,7 +2302,6 @@ fn palette_row_button_style(
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     let selected_bg = p.ink.scale_alpha(0.13);
     let selected_press = p.ink.scale_alpha(0.19);
-    let hover_bg = p.ink.scale_alpha(0.08);
 
     move |_theme, status| {
         let border = Border {
@@ -2285,13 +2334,13 @@ fn palette_row_button_style(
                     ..button::Style::default()
                 },
                 button::Status::Hovered => button::Style {
-                    background: Some(Background::Color(hover_bg)),
+                    background: Some(Background::Color(selected_bg)),
                     text_color: p.ink,
                     border,
                     ..button::Style::default()
                 },
                 button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(selected_bg)),
+                    background: Some(Background::Color(selected_press)),
                     text_color: p.ink,
                     border,
                     ..button::Style::default()
@@ -2309,13 +2358,8 @@ fn palette_row_button_style(
 
 fn playlist_row_button_style(
     p: Palette,
-    contains: bool,
+    _contains: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let active_bg = if contains {
-        Some(Background::Color(p.ink.scale_alpha(0.06)))
-    } else {
-        None
-    };
     let hover_bg = p.ink.scale_alpha(0.09);
     let press_bg = p.ink.scale_alpha(0.15);
 
@@ -2328,7 +2372,7 @@ fn playlist_row_button_style(
 
         match status {
             button::Status::Active => button::Style {
-                background: active_bg,
+                background: None,
                 text_color: p.ink,
                 border,
                 ..button::Style::default()
@@ -2388,6 +2432,43 @@ fn primary_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button
             button::Status::Disabled => button::Style {
                 background: Some(Background::Color(p.ink.scale_alpha(0.45))),
                 text_color: p.well.scale_alpha(0.65),
+                border,
+                ..button::Style::default()
+            },
+        }
+    }
+}
+
+fn quiet_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 19.0.into(),
+        };
+
+        match status {
+            button::Status::Active => button::Style {
+                background: None,
+                text_color: p.ink2,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Hovered => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.09))),
+                text_color: p.ink,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Pressed => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.15))),
+                text_color: p.ink,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Disabled => button::Style {
+                background: None,
+                text_color: p.ink3.scale_alpha(0.45),
                 border,
                 ..button::Style::default()
             },
@@ -2691,7 +2772,7 @@ mod tests {
             },
             MenuEntry::Separator, // Trailing separator ignored
         ];
-        // 12 (outer) + 34 (title) + 50 (subtitle action) + 11 (one separator) + 36 (plain action)
+        // 12 (outer) + 34 (title) + 50 (subtitle action) + 13 (one separator) + 34 (plain action)
         assert_eq!(estimate_menu_height(true, &entries), 143.0);
         assert_eq!(estimate_menu_height(false, &entries), 109.0);
     }
@@ -2909,10 +2990,10 @@ mod tests {
             let menu_row = menu_item_button_style(p, false);
             let hovered_row = menu_row(&iced_theme, button::Status::Hovered);
             assert_eq!(hovered_row.border.width, 0.0);
-            assert_eq!(hovered_row.border.radius.top_left, 8.0);
+            assert_eq!(hovered_row.border.radius.top_left, 9.0);
             assert_eq!(
                 hovered_row.background,
-                Some(Background::Color(p.ink.scale_alpha(0.09)))
+                Some(Background::Color(p.ink.scale_alpha(0.13)))
             );
 
             let palette_card = command_palette_card_style(p);

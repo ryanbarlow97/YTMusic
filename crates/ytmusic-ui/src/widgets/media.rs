@@ -1,7 +1,7 @@
 //! Core media, typography, loading placeholder, and feedback widgets for `ytmusic-ui`.
 
 use iced::widget::{
-    Column, Row, button, canvas, container, image, opaque, scrollable, space, text,
+    Column, Row, button, canvas, container, image, opaque, rich_text, scrollable, space, span, text,
 };
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Point, Rectangle,
@@ -121,17 +121,12 @@ pub fn chips_bar<'a, M: Clone + 'a>(
     let mut strip: Row<'a, M> = Row::with_capacity(chips.len())
         .spacing(8.0)
         .align_y(Alignment::Center)
-        .padding(Padding {
-            top: 2.0,
-            right: 2.0,
-            bottom: 8.0,
-            left: 2.0,
-        });
+        .padding(Padding::ZERO);
 
     for (idx, chip) in chips.iter().enumerate() {
         let label = container(
             text(chip.text.as_str())
-                .size(13.5)
+                .size(14.0)
                 .font(theme::FONT_SEMIBOLD)
                 .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::None),
@@ -150,27 +145,26 @@ pub fn chips_bar<'a, M: Clone + 'a>(
 
     scrollable(strip)
         .direction(scrollable::Direction::Horizontal(
-            scrollable::Scrollbar::new()
-                .width(4.0)
-                .scroller_width(4.0)
-                .margin(0.0),
+            scrollable::Scrollbar::hidden(),
         ))
         .width(Length::Fill)
-        .style(theme::subtle_scrollable_style(palette))
+        .style(hidden_scrollable_style)
         .into()
 }
 
 /// Draws a crisp 3-bar animated audio equalizer indicator via `iced::widget::canvas`.
 ///
-/// Bars smoothly oscillate with independent sine harmonics when `playing` is `true`,
-/// and rest calmly at low heights when paused.
+/// Matches `PlayingBars.vue` 13×14 proportions (3 equal bars with 2px gaps), oscillating
+/// between `0.25` and `1.0` at staggered periods when `playing` is `true`, and resting at
+/// `[0.45, 0.85, 0.60]` when paused.
 pub fn playing_bars<'a, M: 'a>(
     phase: f32,
     playing: bool,
     color: Color,
     size: f32,
 ) -> Element<'a, M> {
-    let side = sanitize_dim(size, 16.0);
+    let h = sanitize_dim(size, 14.0);
+    let w = (h * (13.0 / 14.0)).round().max(3.0);
     let safe_phase = if phase.is_finite() { phase } else { 0.0 };
 
     canvas(PlayingBarsProgram {
@@ -178,8 +172,8 @@ pub fn playing_bars<'a, M: 'a>(
         playing,
         color,
     })
-    .width(Length::Fixed(side))
-    .height(Length::Fixed(side))
+    .width(Length::Fixed(w))
+    .height(Length::Fixed(h))
     .into()
 }
 
@@ -327,38 +321,49 @@ pub fn toast_stack<'a, M: Clone + 'a>(
         let msg = text(toast.message.as_str())
             .size(14.0)
             .font(theme::FONT_MEDIUM)
-            .line_height(1.35_f32)
+            .line_height(1.4_f32)
             .color(palette.well)
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::WordOrGlyph);
 
-        let mut content_row = Row::new().spacing(12.0).align_y(Alignment::Center);
+        let lead: Element<'a, M> = if toast.is_error {
+            Row::new()
+                .spacing(8.0)
+                .align_y(Alignment::Center)
+                .push(icons::alert(15.0, error_icon_color))
+                .push(msg)
+                .into()
+        } else {
+            msg.into()
+        };
 
-        if toast.is_error {
-            content_row = content_row.push(icons::alert(15.0, error_icon_color));
-        }
-
-        content_row = content_row.push(msg);
+        let mut content_row = Row::new()
+            .spacing(16.0)
+            .align_y(Alignment::Center)
+            .push(lead);
 
         if let Some(action_label) = toast.action_label.as_deref().filter(|s| !s.is_empty()) {
-            let action_btn = button(
-                text(action_label)
-                    .size(13.5)
-                    .font(theme::FONT_BOLD)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            )
-            .padding([4.0_f32, 10.0_f32])
-            .on_press(on_action(toast.id))
-            .style(toast_action_button_style(palette));
+            let action_text: Element<'a, M> =
+                rich_text::<(), M, Theme, Renderer>([
+                    span::<(), iced::Font>(action_label).underline(true)
+                ])
+                .size(14.0)
+                .font(theme::FONT_BOLD)
+                .wrapping(text::Wrapping::None)
+                .into();
+
+            let action_btn = button(action_text)
+                .padding([2.0_f32, 4.0_f32])
+                .on_press(on_action(toast.id))
+                .style(toast_action_button_style(palette));
 
             content_row = content_row.push(action_btn);
         }
 
         let dismiss_btn = button(
             container(icons::close(13.0, palette.well.scale_alpha(0.70)))
-                .center_x(Length::Fixed(24.0))
-                .center_y(Length::Fixed(24.0)),
+                .center_x(Length::Fixed(22.0))
+                .center_y(Length::Fixed(22.0)),
         )
         .padding(0.0_f32)
         .on_press(on_dismiss(toast.id))
@@ -367,7 +372,7 @@ pub fn toast_stack<'a, M: Clone + 'a>(
         content_row = content_row.push(dismiss_btn);
 
         let pill = container(content_row)
-            .max_width(540.0)
+            .max_width(560.0)
             .padding(Padding {
                 top: 10.0,
                 right: 12.0,
@@ -387,7 +392,7 @@ pub fn toast_stack<'a, M: Clone + 'a>(
         .padding(Padding {
             top: 16.0,
             right: 24.0,
-            bottom: 108.0,
+            bottom: 116.0,
             left: 24.0,
         })
         .into()
@@ -534,7 +539,7 @@ fn cover_box<'a, M: 'a>(
             .center_y(Length::Fixed(height))
             .clip(true)
             .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(palette.ink.scale_alpha(0.06))),
+                background: Some(Background::Color(palette.ink.scale_alpha(0.08))),
                 border: Border {
                     color: Color::TRANSPARENT,
                     width: 0.0,
@@ -609,6 +614,30 @@ fn chip_button_style(
     }
 }
 
+fn hidden_scrollable_style(_theme: &Theme, _status: scrollable::Status) -> scrollable::Style {
+    let transparent_rail = scrollable::Rail {
+        background: None,
+        border: Border::default(),
+        scroller: scrollable::Scroller {
+            background: Background::Color(Color::TRANSPARENT),
+            border: Border::default(),
+        },
+    };
+
+    scrollable::Style {
+        container: container::Style::default(),
+        vertical_rail: transparent_rail,
+        horizontal_rail: transparent_rail,
+        gap: None,
+        auto_scroll: scrollable::AutoScroll {
+            background: Background::Color(Color::TRANSPARENT),
+            border: Border::default(),
+            shadow: Shadow::default(),
+            icon: Color::TRANSPARENT,
+        },
+    }
+}
+
 fn toast_card_style(p: Palette) -> container::Style {
     container::Style {
         text_color: Some(p.well),
@@ -618,10 +647,18 @@ fn toast_card_style(p: Palette) -> container::Style {
             width: 0.0,
             radius: border::radius(14.0),
         },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.34 } else { 0.22 }),
-            offset: Vector::new(0.0, 8.0),
-            blur_radius: 30.0,
+        shadow: if p.dark {
+            Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.50),
+                offset: Vector::new(0.0, 18.0),
+                blur_radius: 50.0,
+            }
+        } else {
+            Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.20),
+                offset: Vector::new(0.0, 16.0),
+                blur_radius: 44.0,
+            }
         },
         ..container::Style::default()
     }
@@ -632,7 +669,7 @@ fn toast_action_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> b
         let border = Border {
             color: Color::TRANSPARENT,
             width: 0.0,
-            radius: border::radius(7.0),
+            radius: border::radius(4.0),
         };
 
         match status {
@@ -643,14 +680,14 @@ fn toast_action_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> b
                 ..button::Style::default()
             },
             button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.well.scale_alpha(0.12))),
-                text_color: p.well.scale_alpha(0.84),
+                background: None,
+                text_color: p.well.scale_alpha(0.78),
                 border,
                 ..button::Style::default()
             },
             button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.well.scale_alpha(0.20))),
-                text_color: p.well,
+                background: Some(Background::Color(p.well.scale_alpha(0.14))),
+                text_color: p.well.scale_alpha(0.70),
                 border,
                 ..button::Style::default()
             },
@@ -743,15 +780,18 @@ fn skeleton_box<'a, M: 'a>(width: Length, height: f32, radius: f32, fill: Color)
 
 fn playing_bar_ratios(phase: f32, playing: bool) -> [f32; 3] {
     if !playing {
-        return [0.24, 0.36, 0.20];
+        // Exact PlayingBars.vue `.still` resting heights
+        return [0.45, 0.85, 0.60];
     }
 
     let p = if phase.is_finite() { phase } else { 0.0 };
-    let b0 = 0.5 + 0.5 * (p * 1.00).sin();
-    let b1 = 0.5 + 0.5 * (p * 1.37 + 2.09).sin();
-    let b2 = 0.5 + 0.5 * (p * 0.83 + 4.19).sin();
+    // Matches PlayingBars.vue relative periods (0.90s, 0.62s, 1.10s) and staggered phases
+    // oscillating across scaleY(0.25)..=scaleY(1.0).
+    let b0 = 0.5 - 0.5 * (p * (1.0 / 0.90) + 0.70).cos();
+    let b1 = 0.5 - 0.5 * (p * (1.0 / 0.62) + 2.53).cos();
+    let b2 = 0.5 - 0.5 * (p * (1.0 / 1.10) + 2.28).cos();
 
-    [0.22 + 0.72 * b0, 0.28 + 0.72 * b1, 0.20 + 0.70 * b2]
+    [0.25 + 0.75 * b0, 0.25 + 0.75 * b1, 0.25 + 0.75 * b2]
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -780,20 +820,16 @@ impl<M> canvas::Program<M> for PlayingBarsProgram {
         }
 
         let ratios = playing_bar_ratios(self.phase, self.playing);
-        let bar_w = (w * 0.22).max(1.5);
-        let gap = (w * 0.11).max(1.0);
+        let gap = (h * (2.0 / 14.0)).max(1.0);
+        let bar_w = ((w - gap * 2.0) / 3.0).max(1.0);
         let total_w = bar_w * 3.0 + gap * 2.0;
         let start_x = ((w - total_w) * 0.5).max(0.0);
-        let max_h = (h * 0.86).max(2.0);
-        let bottom_y = h - (h - max_h) * 0.5;
-        let radius = border::radius(bar_w * 0.5);
 
         for (i, &ratio) in ratios.iter().enumerate() {
-            let bar_h = (max_h * ratio).max(bar_w.min(max_h));
+            let bar_h = (h * ratio).max(1.0);
             let x = start_x + (i as f32) * (bar_w + gap);
-            let y = bottom_y - bar_h;
-            let bar_path =
-                canvas::Path::rounded_rectangle(Point::new(x, y), Size::new(bar_w, bar_h), radius);
+            let y = h - bar_h;
+            let bar_path = canvas::Path::rectangle(Point::new(x, y), Size::new(bar_w, bar_h));
             frame.fill(&bar_path, self.color);
         }
 
@@ -851,9 +887,7 @@ mod tests {
         let paused_a = playing_bar_ratios(0.0, false);
         let paused_b = playing_bar_ratios(5.5, false);
         assert_eq!(paused_a, paused_b);
-        for &r in &paused_a {
-            assert!((0.15..=0.40).contains(&r));
-        }
+        assert_eq!(paused_a, [0.45, 0.85, 0.60]);
 
         let r0 = playing_bar_ratios(0.0, true);
         let r1 = playing_bar_ratios(1.5, true);
@@ -861,12 +895,12 @@ mod tests {
         for step in 0..40 {
             let phase = step as f32 * 0.25;
             for &r in &playing_bar_ratios(phase, true) {
-                assert!((0.18..=1.0).contains(&r), "ratio out of range: {r}");
+                assert!((0.25..=1.0).contains(&r), "ratio out of range: {r}");
             }
         }
 
         for &r in &playing_bar_ratios(f32::NAN, true) {
-            assert!(r.is_finite() && (0.18..=1.0).contains(&r));
+            assert!(r.is_finite() && (0.25..=1.0).contains(&r));
         }
     }
 

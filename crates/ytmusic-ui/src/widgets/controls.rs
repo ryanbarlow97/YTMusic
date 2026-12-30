@@ -1,55 +1,73 @@
 //! Interactive precision controls for `ytmusic-ui`:
 //!
-//! - [`styled_slider`]: Minimal custom-styled `iced::widget::slider` with a 4px
-//!   track (`palette.ink` at rest transitioning to `palette.accent` on
-//!   hover/drag), crisp 12px circular white handle, zero layout shift, and a
+//! - [`styled_slider`]: Precision custom slider widget matching `Slider.vue`:
+//!   seamless 4px→6px rounded track (`palette.ink @ 0.18` unfilled, `palette.ink`
+//!   filled at rest transitioning to `palette.accent` on hover/drag), handle
+//!   completely hidden at rest and revealed as a crisp 12px circular white knob
+//!   with soft drop shadow only on hover/drag, zero layout shift, and a dimmed,
 //!   strictly inert disabled mode.
 //! - [`SeekBar`] / [`seek_bar`]: Precision `iced::widget::canvas` scrubbing bar
-//!   with 4px→6px hover track expansion (zero outer layout shift), hover-only
-//!   13px white circular knob, A–B loop overlay band and 2px tick markers,
-//!   floating hover preview timestamp pill, and immediate mid-drag disable
-//!   abort.
-//! - [`toggle_switch`]: Borderless pill-shaped toggle switch (`size(24.0)`)
-//!   with high-contrast circular knob across Dark and Light palettes.
-//! - [`icon_button`]: Borderless circular ghost icon button with transparent
-//!   rest state, subtle `palette.ink` hover/press washes, and accent active
-//!   coloring without rings or fills.
-//! - [`play_disc_button`]: Bold circular accent play/pause button with soft
-//!   drop shadow using [`crate::icons::play_optical`] and
-//!   [`crate::icons::pause`].
-//! - [`dock_play_button`]: Crisp `palette.ink` circular play/pause button with
-//!   `palette.well` icon for transport docks, stage controls, and miniplayer.
-//! - [`keybind_chip`] & [`format_keybind`]: Settings shortcut keycap row with
-//!   live `"Press keys…"` recording outline and inline clear control.
+//!   matching `SeekBar.vue` + `Slider.vue`: 4px→6px hover track expansion (zero
+//!   outer layout shift), hover-only 13px white circular knob, A–B loop overlay
+//!   band with neatly flush 2px tick markers (`track_h + 3px`), floating hover
+//!   preview timestamp pill, and immediate mid-drag disable abort.
+//! - [`toggle_switch`]: Borderless `44×26` pill toggle switch matching
+//!   `Toggle.vue` (`3px` padding, `20×20` circular knob, `18px` travel,
+//!   `palette.ink @ 0.24`→`palette.accent` track, `palette.ink`→`palette.on_accent`
+//!   knob with whisper drop shadow, zero outer or knob border, `0.96` active
+//!   press compression, and `0.4` opacity disabled state).
+//! - [`icon_button`]: Borderless circular ghost icon button matching
+//!   `tokens.css` `.icon-button` (`36px` default, transparent rest state,
+//!   `palette.ink @ 0.09` hover, `palette.ink @ 0.15` press, `palette.accent`
+//!   when active, zero rings or borders).
+//! - [`play_disc_button`]: Bold circular accent play/pause button matching
+//!   `tokens.css` `.play-disc` (`58px` default, `palette.accent` fill,
+//!   `palette.on_accent` icon, soft `0 10px 26px rgba(0,0,0,0.35)` elevation
+//!   shadow) using [`crate::icons::play_optical`] and [`crate::icons::pause`].
+//! - [`dock_play_button`]: Crisp `palette.ink` circular play/pause button
+//!   matching `PlayerDock.vue` `.play` (`38px` default, `palette.well` icon,
+//!   optical play alignment, `--press` disabled disc) for transport docks, stage
+//!   controls, and miniplayer.
+//! - [`keybind_chip`] & [`format_keybind`]: Settings shortcut row matching
+//!   `KeybindInput.vue` (borderless `10px`-radius `palette.ink @ 0.09` field with
+//!   split `<kbd>` keycap pills, `palette.accent` tint + `2px` outline while
+//!   recording, and aligned `36px` clear icon button).
 
 use std::ops::RangeInclusive;
 
+use iced::advanced::renderer::{self, Renderer as _};
 use iced::advanced::widget::tree::{self, Tree};
-use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, renderer};
+use iced::advanced::{Clipboard, Layout, Shell, Widget, layout};
 use iced::alignment;
 use iced::border;
-use iced::keyboard::{Key, Modifiers, key::Named};
+use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::mouse;
 use iced::touch;
-use iced::widget::{Row, button, canvas, container, slider, space, text, toggler};
+use iced::widget::{Row, button, canvas, container, slider, space, text};
 use iced::{
-    Alignment, Background, Border, Color, Element, Event, Font, Length, Padding, Pixels, Point,
-    Rectangle, Renderer, Shadow, Size, Theme,
+    Alignment, Background, Border, Color, Element, Event, Length, Padding, Pixels, Point,
+    Rectangle, Renderer, Shadow, Size, Theme, Vector,
 };
 use ytmusic_core::clock;
 
 use crate::icons;
-use crate::theme::Palette;
+use crate::theme::{FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD, Palette};
 
-/// Fixed outer height for [`styled_slider`] so thumb hover/drag growth never
-/// shifts surrounding layouts.
-const SLIDER_HEIGHT: f32 = 18.0;
+/// Fixed outer height for [`styled_slider`] matching `Slider.vue` (`20px`) so
+/// track and thumb hover/drag growth never shifts surrounding layouts.
+const SLIDER_HEIGHT: f32 = 20.0;
 
-/// Track thickness of [`styled_slider`].
-const SLIDER_RAIL_WIDTH: f32 = 4.0;
+/// Track thickness of [`styled_slider`] at rest (`4px`).
+const SLIDER_RAIL_REST_HEIGHT: f32 = 4.0;
 
-/// Pill height for [`toggle_switch`] (`size(24.0)` yields a ~48×24 pill).
-const TOGGLE_HEIGHT: f32 = 24.0;
+/// Track thickness of [`styled_slider`] while hovered or dragged (`6px`).
+const SLIDER_RAIL_ACTIVE_HEIGHT: f32 = 6.0;
+
+/// Pill dimensions for [`toggle_switch`] matching `Toggle.vue` (`44×26`, `3px`
+/// padding, `20×20` circular knob, `18px` travel).
+const TOGGLE_WIDTH: f32 = 44.0;
+const TOGGLE_HEIGHT: f32 = 26.0;
+const TOGGLE_PADDING: f32 = 3.0;
 
 /// Default fallback height for [`seek_bar`] when `SeekBarProps::height` is
 /// non-positive or non-finite.
@@ -59,15 +77,25 @@ const DEFAULT_SEEK_BAR_HEIGHT: f32 = 20.0;
 /// clips at `0%` or `100%`.
 const SEEK_TRACK_INSET: f32 = 7.0;
 
+/// Default dimensions for [`keybind_chip`] field matching `KeybindInput.vue`
+/// and `tokens.css` `.field`.
+const KEYBIND_FIELD_WIDTH: f32 = 216.0;
+const KEYBIND_FIELD_HEIGHT: f32 = 38.0;
+const KEYBIND_FIELD_RADIUS: f32 = 10.0;
+
 // ---------------------------------------------------------------------------
 // 1. styled_slider
 // ---------------------------------------------------------------------------
 
-/// Minimal custom-styled `iced::widget::slider` with a thin 4px rounded track
-/// (`palette.ink` fill at rest transitioning to `palette.accent` on hover/drag),
-/// crisp 12px circular white handle without harsh borders, zero layout shift,
-/// and a dimmed, strictly non-interactive disabled state that never emits
-/// `on_change` or `on_release`.
+/// Precision minimal slider matching `Slider.vue`:
+///
+/// - Seamless `4px` rounded track (`palette.ink @ 0.18` unfilled, `palette.ink`
+///   filled) expanding to `6px` with `palette.accent` fill on hover/drag inside
+///   fixed `20px` height bounds (zero layout shift).
+/// - Handle strictly hidden at rest and when disabled (`radius: 0.0`,
+///   `Color::TRANSPARENT`), revealed as a crisp `12px` circular white handle
+///   with soft drop shadow only on `Hovered` / `Dragged`.
+/// - Strictly inert disabled mode that never emits `on_change` or `on_release`.
 pub fn styled_slider<'a, M: Clone + 'a>(
     range: RangeInclusive<f32>,
     value: f32,
@@ -96,35 +124,23 @@ pub fn styled_slider<'a, M: Clone + 'a>(
         ((hi - lo) / 100.0).max(1e-4)
     };
 
-    let mut widget = slider(lo..=hi, safe_value, on_change)
-        .step(safe_step)
-        .width(Length::Fill)
-        .height(SLIDER_HEIGHT)
-        .style(slider_style(palette, disabled));
-
-    if !disabled && let Some(release_msg) = on_release {
-        widget = widget.on_release(release_msg);
+    PrecisionSlider {
+        lo,
+        hi,
+        value: safe_value,
+        step: safe_step,
+        disabled,
+        palette,
+        on_change: Box::new(on_change),
+        on_release: (!disabled).then_some(on_release).flatten(),
     }
-
-    if disabled {
-        InertWrapper {
-            content: widget.into(),
-        }
-        .into()
-    } else {
-        widget.into()
-    }
+    .into()
 }
 
 fn slider_style(
     palette: Palette,
     disabled: bool,
 ) -> impl Fn(&Theme, slider::Status) -> slider::Style {
-    let rail_border = Border {
-        color: Color::TRANSPARENT,
-        width: 0.0,
-        radius: (SLIDER_RAIL_WIDTH * 0.5).into(),
-    };
     let handle_border_width = if palette.dark { 0.0 } else { 0.75 };
     let handle_border_color = if palette.dark {
         Color::TRANSPARENT
@@ -140,82 +156,302 @@ fn slider_style(
                         palette.ink.scale_alpha(0.24).into(),
                         palette.ink.scale_alpha(0.10).into(),
                     ),
-                    width: SLIDER_RAIL_WIDTH,
-                    border: rail_border,
+                    width: SLIDER_RAIL_REST_HEIGHT,
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: (SLIDER_RAIL_REST_HEIGHT * 0.5).into(),
+                    },
                 },
                 handle: slider::Handle {
-                    shape: slider::HandleShape::Circle { radius: 6.0 },
-                    background: palette.ink3.scale_alpha(0.42).into(),
+                    shape: slider::HandleShape::Circle { radius: 0.0 },
+                    background: Color::TRANSPARENT.into(),
                     border_width: 0.0,
                     border_color: Color::TRANSPARENT,
                 },
             };
         }
 
-        let (filled, unfilled, radius) = match status {
-            slider::Status::Active => (palette.ink, palette.ink.scale_alpha(0.16), 6.0),
-            slider::Status::Hovered => (palette.accent, palette.ink.scale_alpha(0.22), 7.0),
-            slider::Status::Dragged => (palette.accent, palette.ink.scale_alpha(0.22), 7.5),
-        };
-
-        slider::Style {
-            rail: slider::Rail {
-                backgrounds: (filled.into(), unfilled.into()),
-                width: SLIDER_RAIL_WIDTH,
-                border: rail_border,
+        match status {
+            slider::Status::Active => slider::Style {
+                rail: slider::Rail {
+                    backgrounds: (palette.ink.into(), palette.ink.scale_alpha(0.18).into()),
+                    width: SLIDER_RAIL_REST_HEIGHT,
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: (SLIDER_RAIL_REST_HEIGHT * 0.5).into(),
+                    },
+                },
+                handle: slider::Handle {
+                    shape: slider::HandleShape::Circle { radius: 0.0 },
+                    background: Color::TRANSPARENT.into(),
+                    border_width: 0.0,
+                    border_color: Color::TRANSPARENT,
+                },
             },
-            handle: slider::Handle {
-                shape: slider::HandleShape::Circle { radius },
-                background: Color::WHITE.into(),
-                border_width: handle_border_width,
-                border_color: handle_border_color,
+            slider::Status::Hovered => slider::Style {
+                rail: slider::Rail {
+                    backgrounds: (palette.accent.into(), palette.ink.scale_alpha(0.22).into()),
+                    width: SLIDER_RAIL_ACTIVE_HEIGHT,
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: (SLIDER_RAIL_ACTIVE_HEIGHT * 0.5).into(),
+                    },
+                },
+                handle: slider::Handle {
+                    shape: slider::HandleShape::Circle { radius: 6.0 },
+                    background: Color::WHITE.into(),
+                    border_width: handle_border_width,
+                    border_color: handle_border_color,
+                },
+            },
+            slider::Status::Dragged => slider::Style {
+                rail: slider::Rail {
+                    backgrounds: (palette.accent.into(), palette.ink.scale_alpha(0.22).into()),
+                    width: SLIDER_RAIL_ACTIVE_HEIGHT,
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: (SLIDER_RAIL_ACTIVE_HEIGHT * 0.5).into(),
+                    },
+                },
+                handle: slider::Handle {
+                    shape: slider::HandleShape::Circle { radius: 6.5 },
+                    background: Color::WHITE.into(),
+                    border_width: handle_border_width,
+                    border_color: handle_border_color,
+                },
             },
         }
     }
 }
 
-/// Thin widget wrapper that renders its child identically at the same layout
-/// bounds while blocking all input events so disabled sliders cannot emit
-/// `on_change` or `on_release`.
-struct InertWrapper<'a, M> {
-    content: Element<'a, M>,
+#[derive(Debug, Clone, Copy, Default)]
+struct PrecisionSliderState {
+    is_dragging: bool,
+    is_hovered: bool,
+    modifiers: Modifiers,
 }
 
-impl<M> Widget<M, Theme, Renderer> for InertWrapper<'_, M> {
+/// Custom single-pass slider widget matching `Slider.vue` with a continuous
+/// full-width unfilled track (zero midpoint seam notch when the handle is
+/// hidden at rest), hover-only circular white handle with soft drop shadow,
+/// and strictly inert disabled handling.
+struct PrecisionSlider<'a, M> {
+    lo: f32,
+    hi: f32,
+    value: f32,
+    step: f32,
+    disabled: bool,
+    palette: Palette,
+    on_change: Box<dyn Fn(f32) -> M + 'a>,
+    on_release: Option<M>,
+}
+
+impl<M> PrecisionSlider<'_, M> {
+    fn locate(&self, cursor_x: f32, bounds: Rectangle) -> f32 {
+        slider_locate(cursor_x, bounds, self.lo, self.hi, self.step)
+    }
+
+    fn stepped(&self, delta_steps: f64) -> f32 {
+        slider_stepped(self.value, delta_steps, self.lo, self.hi, self.step)
+    }
+
+    fn publish_if_changed(&mut self, new_value: f32, shell: &mut Shell<'_, M>) {
+        if (self.value - new_value).abs() > f32::EPSILON {
+            shell.publish((self.on_change)(new_value));
+            self.value = new_value;
+        }
+    }
+}
+
+fn slider_locate(cursor_x: f32, bounds: Rectangle, lo: f32, hi: f32, step: f32) -> f32 {
+    if bounds.width <= 0.0 || hi <= lo {
+        return lo;
+    }
+    if cursor_x <= bounds.x {
+        lo
+    } else if cursor_x >= bounds.x + bounds.width {
+        hi
+    } else {
+        let percent = f64::from(cursor_x - bounds.x) / f64::from(bounds.width);
+        let start = f64::from(lo);
+        let end = f64::from(hi);
+        let step_f = f64::from(step);
+        let steps = (percent * (end - start) / step_f).round();
+        (steps * step_f + start).clamp(start, end) as f32
+    }
+}
+
+fn slider_stepped(value: f32, delta_steps: f64, lo: f32, hi: f32, step: f32) -> f32 {
+    if hi <= lo {
+        return lo;
+    }
+    let start = f64::from(lo);
+    let end = f64::from(hi);
+    let step_f = f64::from(step);
+    let current_steps = ((f64::from(value) - start) / step_f).round();
+    ((current_steps + delta_steps) * step_f + start).clamp(start, end) as f32
+}
+
+impl<M: Clone> Widget<M, Theme, Renderer> for PrecisionSlider<'_, M> {
     fn tag(&self) -> tree::Tag {
-        struct InertTag;
-        tree::Tag::of::<InertTag>()
+        tree::Tag::of::<PrecisionSliderState>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::None
-    }
-
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.content)]
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(std::slice::from_ref(&self.content));
+        tree::State::new(PrecisionSliderState::default())
     }
 
     fn size(&self) -> Size<Length> {
-        self.content.as_widget().size()
-    }
-
-    fn size_hint(&self) -> Size<Length> {
-        self.content.as_widget().size_hint()
+        Size::new(Length::Fill, Length::Fixed(SLIDER_HEIGHT))
     }
 
     fn layout(
         &mut self,
-        tree: &mut Tree,
-        renderer: &Renderer,
+        _tree: &mut Tree,
+        _renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        self.content
-            .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, limits)
+        layout::atomic(limits, Length::Fill, Length::Fixed(SLIDER_HEIGHT))
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        _viewport: &Rectangle,
+    ) {
+        let state = tree.state.downcast_mut::<PrecisionSliderState>();
+
+        if self.disabled {
+            if state.is_dragging || state.is_hovered {
+                state.is_dragging = false;
+                state.is_hovered = false;
+                shell.request_redraw();
+            }
+            return;
+        }
+
+        let bounds = layout.bounds();
+
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if let Some(pos) = cursor.position_over(bounds) {
+                    state.is_dragging = true;
+                    state.is_hovered = true;
+                    let next = self.locate(pos.x, bounds);
+                    self.publish_if_changed(next, shell);
+                    shell.capture_event();
+                    shell.request_redraw();
+                }
+            }
+            Event::Touch(touch::Event::FingerPressed { position, .. }) => {
+                if bounds.contains(*position) {
+                    state.is_dragging = true;
+                    state.is_hovered = true;
+                    let next = self.locate(position.x, bounds);
+                    self.publish_if_changed(next, shell);
+                    shell.capture_event();
+                    shell.request_redraw();
+                }
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                if state.is_dragging {
+                    let pos = cursor.land().position().unwrap_or(*position);
+                    state.is_hovered = cursor.is_over(bounds);
+                    let next = self.locate(pos.x, bounds);
+                    self.publish_if_changed(next, shell);
+                    shell.capture_event();
+                    shell.request_redraw();
+                } else {
+                    let hovered = cursor.is_over(bounds);
+                    if hovered != state.is_hovered {
+                        state.is_hovered = hovered;
+                        shell.request_redraw();
+                    }
+                }
+            }
+            Event::Touch(touch::Event::FingerMoved { position, .. }) => {
+                if state.is_dragging {
+                    let next = self.locate(position.x, bounds);
+                    self.publish_if_changed(next, shell);
+                    shell.capture_event();
+                    shell.request_redraw();
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if state.is_dragging {
+                    state.is_dragging = false;
+                    state.is_hovered = cursor.is_over(bounds);
+                    if let Some(release) = self.on_release.clone() {
+                        shell.publish(release);
+                    }
+                    shell.capture_event();
+                    shell.request_redraw();
+                }
+            }
+            Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }) => {
+                if state.is_dragging {
+                    state.is_dragging = false;
+                    state.is_hovered = false;
+                    if let Some(release) = self.on_release.clone() {
+                        shell.publish(release);
+                    }
+                    shell.capture_event();
+                    shell.request_redraw();
+                }
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => {
+                if !state.is_dragging && state.is_hovered {
+                    state.is_hovered = false;
+                    shell.request_redraw();
+                }
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta })
+                if state.modifiers.control() && cursor.is_over(bounds) =>
+            {
+                let y = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. } => {
+                        *y
+                    }
+                };
+                if y != 0.0 {
+                    let next = self.stepped(if y > 0.0 { 1.0 } else { -1.0 });
+                    self.publish_if_changed(next, shell);
+                    if let Some(release) = self.on_release.clone() {
+                        shell.publish(release);
+                    }
+                    shell.capture_event();
+                }
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) if cursor.is_over(bounds) => {
+                let delta_steps = match key.as_ref() {
+                    Key::Named(Named::ArrowUp | Named::ArrowRight) => Some(1.0),
+                    Key::Named(Named::ArrowDown | Named::ArrowLeft) => Some(-1.0),
+                    _ => None,
+                };
+                if let Some(delta) = delta_steps {
+                    let next = self.stepped(delta);
+                    self.publish_if_changed(next, shell);
+                    if let Some(release) = self.on_release.clone() {
+                        shell.publish(release);
+                    }
+                    shell.capture_event();
+                }
+            }
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                state.modifiers = *modifiers;
+            }
+            _ => {}
+        }
     }
 
     fn draw(
@@ -223,55 +459,153 @@ impl<M> Widget<M, Theme, Renderer> for InertWrapper<'_, M> {
         tree: &Tree,
         renderer: &mut Renderer,
         theme: &Theme,
-        style: &renderer::Style,
+        _style: &renderer::Style,
         layout: Layout<'_>,
-        _cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
-        self.content.as_widget().draw(
-            &tree.children[0],
-            renderer,
-            theme,
-            style,
-            layout,
-            mouse::Cursor::Unavailable,
-            viewport,
-        );
-    }
-
-    fn update(
-        &mut self,
-        _tree: &mut Tree,
-        _event: &Event,
-        _layout: Layout<'_>,
-        _cursor: mouse::Cursor,
-        _renderer: &Renderer,
-        _clipboard: &mut dyn Clipboard,
-        _shell: &mut Shell<'_, M>,
+        cursor: mouse::Cursor,
         _viewport: &Rectangle,
     ) {
-        // Intentionally inert: never forwards events or emits messages.
+        let bounds = layout.bounds();
+        let state = tree.state.downcast_ref::<PrecisionSliderState>();
+        let status = if self.disabled {
+            slider::Status::Active
+        } else if state.is_dragging {
+            slider::Status::Dragged
+        } else if state.is_hovered || cursor.is_over(bounds) {
+            slider::Status::Hovered
+        } else {
+            slider::Status::Active
+        };
+
+        let style = slider_style(self.palette, self.disabled)(theme, status);
+        let rail_h = style.rail.width;
+        let rail_y = bounds.y + (bounds.height - rail_h) * 0.5;
+
+        // 1. Continuous full-width unfilled track (zero seam notch at the fill edge).
+        if bounds.width > 0.5 {
+            let track_radius = (rail_h * 0.5).min(bounds.width * 0.5).max(0.0);
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds: Rectangle {
+                        x: bounds.x,
+                        y: rail_y,
+                        width: bounds.width,
+                        height: rail_h,
+                    },
+                    border: Border {
+                        color: style.rail.border.color,
+                        width: style.rail.border.width,
+                        radius: track_radius.into(),
+                    },
+                    ..renderer::Quad::default()
+                },
+                style.rail.backgrounds.1,
+            );
+        }
+
+        // 2. Filled value portion overlaid cleanly on the track.
+        let ratio = if self.hi > self.lo {
+            ((self.value - self.lo) / (self.hi - self.lo)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let fill_w = ratio * bounds.width;
+        if fill_w > 0.5 {
+            let fill_radius = (rail_h * 0.5).min(fill_w * 0.5).max(0.0);
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds: Rectangle {
+                        x: bounds.x,
+                        y: rail_y,
+                        width: fill_w,
+                        height: rail_h,
+                    },
+                    border: Border {
+                        color: style.rail.border.color,
+                        width: style.rail.border.width,
+                        radius: fill_radius.into(),
+                    },
+                    ..renderer::Quad::default()
+                },
+                style.rail.backgrounds.0,
+            );
+        }
+
+        // 3. Crisp circular white handle revealed ONLY on hover/drag (`radius > 0`).
+        if let slider::HandleShape::Circle { radius } = style.handle.shape
+            && radius > 0.0
+        {
+            let diameter = radius * 2.0;
+            let knob_cx = if bounds.width > diameter {
+                (bounds.x + ratio * bounds.width)
+                    .clamp(bounds.x + radius, bounds.x + bounds.width - radius)
+            } else {
+                bounds.center_x()
+            };
+            let knob_cy = bounds.center_y();
+
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds: Rectangle {
+                        x: knob_cx - radius,
+                        y: knob_cy - radius,
+                        width: diameter,
+                        height: diameter,
+                    },
+                    border: Border {
+                        color: style.handle.border_color,
+                        width: style.handle.border_width,
+                        radius: radius.into(),
+                    },
+                    shadow: Shadow {
+                        color: Color::from_rgba(
+                            0.0,
+                            0.0,
+                            0.0,
+                            if self.palette.dark { 0.38 } else { 0.22 },
+                        ),
+                        offset: Vector::new(0.0, 2.0),
+                        blur_radius: 6.0,
+                    },
+                    snap: false,
+                },
+                style.handle.background,
+            );
+        }
     }
 
     fn mouse_interaction(
         &self,
-        _tree: &Tree,
+        tree: &Tree,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         _viewport: &Rectangle,
         _renderer: &Renderer,
     ) -> mouse::Interaction {
-        if cursor.is_over(layout.bounds()) {
-            mouse::Interaction::NotAllowed
+        let state = tree.state.downcast_ref::<PrecisionSliderState>();
+
+        if self.disabled {
+            if cursor.is_over(layout.bounds()) {
+                mouse::Interaction::NotAllowed
+            } else {
+                mouse::Interaction::None
+            }
+        } else if state.is_dragging {
+            if cfg!(target_os = "windows") {
+                mouse::Interaction::Pointer
+            } else {
+                mouse::Interaction::Grabbing
+            }
+        } else if cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Pointer
         } else {
             mouse::Interaction::None
         }
     }
 }
 
-impl<'a, M: 'a> From<InertWrapper<'a, M>> for Element<'a, M> {
-    fn from(wrapper: InertWrapper<'a, M>) -> Self {
-        Self::new(wrapper)
+impl<'a, M: Clone + 'a> From<PrecisionSlider<'a, M>> for Element<'a, M> {
+    fn from(slider: PrecisionSlider<'a, M>) -> Self {
+        Self::new(slider)
     }
 }
 
@@ -352,13 +686,13 @@ impl<'a, M> SeekBar<'a, M> {
 
 /// Builds a precision interactive scrubbing bar element backed by [`SeekBar`].
 ///
-/// - Renders a minimal 4px track (`palette.ink @ 0.16` rail, crisp `palette.ink`
+/// - Renders a minimal 4px track (`palette.ink @ 0.18` rail, crisp `palette.ink`
 ///   progress fill) that expands to 6px and shifts to `palette.accent` on
 ///   hover/drag inside fixed `props.height` bounds (zero outer layout shift).
 /// - Keeps the scrub thumb cleanly hidden at rest, revealing a crisp 13px white
 ///   circular knob only on hover or drag.
 /// - Highlights active `loop_a..loop_b` spans with a subtle `palette.accent @ 0.32`
-///   overlay band and crisp 2px vertical A/B tick markers.
+///   overlay band and neatly flush 2px vertical A/B tick markers (`track_h + 3px`).
 /// - Displays a floating borderless hover timestamp pill above the cursor when
 ///   `props.show_hover_time && hovered && duration_secs > 0.0`.
 /// - Immediately aborts any in-progress drag if `props.disabled` becomes `true`,
@@ -537,7 +871,6 @@ impl<M> canvas::Program<M> for SeekBar<'_, M> {
         let track_h: f32 = if active_visual { 6.0 } else { 4.0 };
         let track_cy = bounds.height * 0.5;
         let track_y = track_cy - track_h * 0.5;
-        let track_radius = border::Radius::from(track_h * 0.5);
 
         let progress_ratio = if dragging {
             state.drag_ratio.clamp(0.0, 1.0)
@@ -580,19 +913,20 @@ impl<M> canvas::Program<M> for SeekBar<'_, M> {
 
         let mut frame = canvas::Frame::with_bounds(renderer, clip_bounds);
 
-        // 1. Base unfilled track.
+        // 1. Base unfilled track (`4px` rest -> `6px` hover/drag, `ink @ 0.18` rest).
         let base_track_color = if self.props.disabled {
             p.ink.scale_alpha(0.10)
         } else if active_visual {
             p.ink.scale_alpha(0.20)
         } else {
-            p.ink.scale_alpha(0.16)
+            p.ink.scale_alpha(0.18)
         };
         if track_width > 0.5 {
+            let safe_track_radius = border::Radius::from((track_h * 0.5).min(track_width * 0.5));
             let bg_path = canvas::Path::rounded_rectangle(
                 Point::new(track_left, track_y),
                 Size::new(track_width, track_h),
-                track_radius,
+                safe_track_radius,
             );
             frame.fill(&bg_path, base_track_color);
         }
@@ -607,18 +941,19 @@ impl<M> canvas::Program<M> for SeekBar<'_, M> {
             } else {
                 p.ink
             };
+            let fill_radius = border::Radius::from((track_h * 0.5).min(fill_w * 0.5));
             let fill_path = canvas::Path::rounded_rectangle(
                 Point::new(track_left, track_y),
                 Size::new(fill_w, track_h),
-                track_radius,
+                fill_radius,
             );
             frame.fill(&fill_path, fill_color);
         }
 
-        // 3. A–B loop span overlay band (`palette.accent @ 0.32`) and crisp 2px A/B ticks.
+        // 3. A–B loop span overlay band (`palette.accent @ 0.32`) and neatly flush 2px A/B ticks.
         if self.has_valid_duration() {
             let (band_color, marker_color) = loop_colors(p, self.props.disabled);
-            let tick_h = (track_h + 6.0).min((bounds.height - 2.0).max(track_h));
+            let tick_h = (track_h + 3.0).min((bounds.height - 2.0).max(track_h));
             let tick_y = track_cy - tick_h * 0.5;
 
             match normalized_loop_span(
@@ -631,10 +966,11 @@ impl<M> canvas::Program<M> for SeekBar<'_, M> {
                     let bx = track_left + (b_ratio as f32) * track_width;
                     let span_w = (bx - ax).max(0.0);
                     if span_w > 0.5 {
+                        let span_radius = border::Radius::from((track_h * 0.5).min(span_w * 0.5));
                         let band_path = canvas::Path::rounded_rectangle(
                             Point::new(ax, track_y),
                             Size::new(span_w, track_h),
-                            track_radius,
+                            span_radius,
                         );
                         frame.fill(&band_path, band_color);
                     }
@@ -672,9 +1008,17 @@ impl<M> canvas::Program<M> for SeekBar<'_, M> {
 
             let knob = canvas::Path::circle(center, thumb_r);
             frame.fill(&knob, Color::WHITE);
+            if !p.dark {
+                frame.stroke(
+                    &knob,
+                    canvas::Stroke::default()
+                        .with_width(0.75)
+                        .with_color(p.ink.scale_alpha(0.16)),
+                );
+            }
         }
 
-        // 5. Floating borderless hover preview timestamp pill.
+        // 5. Floating borderless hover preview timestamp pill (`Slider.vue` `.tip`).
         if let Some((label, pill)) = hover_preview {
             let pill_radius = border::Radius::from(6.0);
 
@@ -696,8 +1040,8 @@ impl<M> canvas::Program<M> for SeekBar<'_, M> {
                 content: label,
                 position: Point::new(pill.x + pill.width * 0.5, pill.y + pill.height * 0.5),
                 color: p.well,
-                size: Pixels(11.0),
-                font: Font::MONOSPACE,
+                size: Pixels(12.0),
+                font: FONT_SEMIBOLD,
                 align_x: text::Alignment::Center,
                 align_y: alignment::Vertical::Center,
                 ..canvas::Text::default()
@@ -824,8 +1168,8 @@ fn normalized_loop_span(
 }
 
 fn tooltip_layout(anchor_x: f32, track_cy: f32, bounds: Rectangle, label: &str) -> Rectangle {
-    let pill_w = (label.len() as f32 * 7.2 + 16.0).max(40.0);
-    let pill_h = 20.0;
+    let pill_w = (label.len() as f32 * 7.2 + 16.0).max(42.0);
+    let pill_h = 22.0;
     let max_x = (bounds.width - pill_w).max(0.0);
     let pill_x = (anchor_x - pill_w * 0.5).clamp(0.0, max_x);
     let desired_y = track_cy - 11.5 - pill_h;
@@ -842,92 +1186,313 @@ fn tooltip_layout(anchor_x: f32, track_cy: f32, bounds: Rectangle, label: &str) 
 // 3. toggle_switch
 // ---------------------------------------------------------------------------
 
-/// Borderless pill toggle switch (`size(24.0)`) with `palette.ink @ 0.16` off
-/// track, `palette.accent` on track, crisp `palette.on_accent` / white circular
-/// knob, and dimmed non-interactive disabled appearance.
+/// Borderless `44×26` pill toggle switch matching `Toggle.vue`:
+///
+/// - `44×26` pill (`13px` radius, `3px` padding, ZERO outer border) with
+///   `palette.ink @ 0.24` off track (`0.32` hover) and `palette.accent` on
+///   track (`mix(accent, ink, 0.12)` hover).
+/// - Smooth borderless `20×20` circular knob (`18px` travel) with whisper drop
+///   shadow in `palette.ink` when off and `palette.on_accent` when on.
+/// - Subtle `0.96` active press compression and `0.40` opacity inert disabled
+///   mode matching `Toggle.vue` across Dark and Light palettes.
 pub fn toggle_switch<'a, M: 'a>(
     value: bool,
     disabled: bool,
     palette: Palette,
     on_toggle: impl Fn(bool) -> M + 'a,
 ) -> Element<'a, M> {
-    toggler(value)
-        .size(TOGGLE_HEIGHT)
-        .spacing(0.0)
-        .width(Length::Shrink)
-        .on_toggle_maybe((!disabled).then_some(on_toggle))
-        .style(toggler_style(palette))
-        .into()
+    ToggleSwitch {
+        value,
+        disabled,
+        palette,
+        on_toggle: (!disabled).then(|| Box::new(on_toggle) as Box<dyn Fn(bool) -> M + 'a>),
+    }
+    .into()
 }
 
-fn toggler_style(palette: Palette) -> impl Fn(&Theme, toggler::Status) -> toggler::Style {
-    move |_theme, status| match status {
-        toggler::Status::Active { is_toggled: true } => toggler::Style {
-            background: palette.accent.into(),
-            background_border_width: 0.0,
-            background_border_color: Color::TRANSPARENT,
-            foreground: palette.on_accent.into(),
-            foreground_border_width: 0.0,
-            foreground_border_color: Color::TRANSPARENT,
-            text_color: None,
-            border_radius: None,
-            padding_ratio: 0.12,
-        },
-        toggler::Status::Hovered { is_toggled: true } => toggler::Style {
-            background: palette.accent_hover.into(),
-            background_border_width: 0.0,
-            background_border_color: Color::TRANSPARENT,
-            foreground: palette.on_accent.into(),
-            foreground_border_width: 0.0,
-            foreground_border_color: Color::TRANSPARENT,
-            text_color: None,
-            border_radius: None,
-            padding_ratio: 0.12,
-        },
-        toggler::Status::Active { is_toggled: false } => toggler::Style {
-            background: palette.ink.scale_alpha(0.16).into(),
-            background_border_width: 0.0,
-            background_border_color: Color::TRANSPARENT,
-            foreground: Color::WHITE.into(),
-            foreground_border_width: 0.0,
-            foreground_border_color: Color::TRANSPARENT,
-            text_color: None,
-            border_radius: None,
-            padding_ratio: 0.12,
-        },
-        toggler::Status::Hovered { is_toggled: false } => toggler::Style {
-            background: palette.ink.scale_alpha(0.24).into(),
-            background_border_width: 0.0,
-            background_border_color: Color::TRANSPARENT,
-            foreground: Color::WHITE.into(),
-            foreground_border_width: 0.0,
-            foreground_border_color: Color::TRANSPARENT,
-            text_color: None,
-            border_radius: None,
-            padding_ratio: 0.12,
-        },
-        toggler::Status::Disabled { is_toggled: true } => toggler::Style {
-            background: palette.accent.scale_alpha(0.32).into(),
-            background_border_width: 0.0,
-            background_border_color: Color::TRANSPARENT,
-            foreground: palette.on_accent.scale_alpha(0.55).into(),
-            foreground_border_width: 0.0,
-            foreground_border_color: Color::TRANSPARENT,
-            text_color: None,
-            border_radius: None,
-            padding_ratio: 0.12,
-        },
-        toggler::Status::Disabled { is_toggled: false } => toggler::Style {
-            background: palette.ink.scale_alpha(0.08).into(),
-            background_border_width: 0.0,
-            background_border_color: Color::TRANSPARENT,
-            foreground: Color::WHITE.scale_alpha(0.45).into(),
-            foreground_border_width: 0.0,
-            foreground_border_color: Color::TRANSPARENT,
-            text_color: None,
-            border_radius: None,
-            padding_ratio: 0.12,
-        },
+#[derive(Debug, Clone, Copy, Default)]
+struct ToggleSwitchState {
+    hovered: bool,
+    pressed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ToggleColors {
+    track: Color,
+    knob: Color,
+    shadow: Shadow,
+}
+
+fn toggle_switch_colors(
+    palette: Palette,
+    is_toggled: bool,
+    hovered: bool,
+    disabled: bool,
+) -> ToggleColors {
+    let shadow = if disabled {
+        Shadow::default()
+    } else {
+        Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.16 } else { 0.12 }),
+            offset: Vector::new(0.0, 1.0),
+            blur_radius: 3.0,
+        }
+    };
+
+    if is_toggled {
+        if disabled {
+            ToggleColors {
+                track: palette.accent.scale_alpha(0.40),
+                knob: palette.on_accent.scale_alpha(0.40),
+                shadow,
+            }
+        } else {
+            let track = if hovered {
+                mix_color(palette.accent, palette.ink, 0.12)
+            } else {
+                palette.accent
+            };
+            ToggleColors {
+                track,
+                knob: palette.on_accent,
+                shadow,
+            }
+        }
+    } else if disabled {
+        ToggleColors {
+            track: palette.ink.scale_alpha(0.24 * 0.40),
+            knob: palette.ink.scale_alpha(0.40),
+            shadow,
+        }
+    } else {
+        let track = if hovered {
+            palette.ink.scale_alpha(0.32)
+        } else {
+            palette.ink.scale_alpha(0.24)
+        };
+        ToggleColors {
+            track,
+            knob: palette.ink,
+            shadow,
+        }
+    }
+}
+
+struct ToggleSwitch<'a, M> {
+    value: bool,
+    disabled: bool,
+    palette: Palette,
+    on_toggle: Option<Box<dyn Fn(bool) -> M + 'a>>,
+}
+
+impl<M> Widget<M, Theme, Renderer> for ToggleSwitch<'_, M> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<ToggleSwitchState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(ToggleSwitchState::default())
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fixed(TOGGLE_WIDTH), Length::Fixed(TOGGLE_HEIGHT))
+    }
+
+    fn layout(
+        &mut self,
+        _tree: &mut Tree,
+        _renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        layout::atomic(
+            limits,
+            Length::Fixed(TOGGLE_WIDTH),
+            Length::Fixed(TOGGLE_HEIGHT),
+        )
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        _viewport: &Rectangle,
+    ) {
+        let state = tree.state.downcast_mut::<ToggleSwitchState>();
+
+        if self.disabled || self.on_toggle.is_none() {
+            if state.hovered || state.pressed {
+                state.hovered = false;
+                state.pressed = false;
+                shell.request_redraw();
+            }
+            return;
+        }
+
+        let bounds = layout.bounds();
+
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if cursor.is_over(bounds) {
+                    state.pressed = true;
+                    state.hovered = true;
+                    shell.capture_event();
+                    shell.request_redraw();
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if state.pressed {
+                    state.pressed = false;
+                    let over = cursor.is_over(bounds);
+                    state.hovered = over;
+                    if over && let Some(on_toggle) = &self.on_toggle {
+                        shell.publish(on_toggle(!self.value));
+                    }
+                    shell.capture_event();
+                    shell.request_redraw();
+                }
+            }
+            Event::Touch(touch::Event::FingerPressed { position, .. }) => {
+                if bounds.contains(*position) {
+                    state.pressed = true;
+                    shell.capture_event();
+                    shell.request_redraw();
+                }
+            }
+            Event::Touch(touch::Event::FingerLifted { position, .. }) => {
+                if state.pressed {
+                    state.pressed = false;
+                    if bounds.contains(*position)
+                        && let Some(on_toggle) = &self.on_toggle
+                    {
+                        shell.publish(on_toggle(!self.value));
+                    }
+                    shell.capture_event();
+                    shell.request_redraw();
+                }
+            }
+            Event::Touch(touch::Event::FingerLost { .. }) => {
+                if state.pressed {
+                    state.pressed = false;
+                    shell.request_redraw();
+                }
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                let hovered = cursor.is_over(bounds);
+                if hovered != state.hovered {
+                    state.hovered = hovered;
+                    shell.request_redraw();
+                }
+            }
+            Event::Mouse(mouse::Event::CursorLeft) if state.hovered => {
+                state.hovered = false;
+                shell.request_redraw();
+            }
+            _ => {}
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        _theme: &Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let state = tree.state.downcast_ref::<ToggleSwitchState>();
+        let hovered = !self.disabled && (state.hovered || cursor.is_over(bounds));
+        let pressed = !self.disabled && state.pressed;
+        let colors = toggle_switch_colors(self.palette, self.value, hovered, self.disabled);
+
+        // Subtle `0.96` active compression matching `Toggle.vue` `:active:not(:disabled)`.
+        let scale = if pressed { 0.96 } else { 1.0 };
+        let track_w = bounds.width * scale;
+        let track_h = bounds.height * scale;
+        let track_x = bounds.center_x() - track_w * 0.5;
+        let track_y = bounds.center_y() - track_h * 0.5;
+        let track_radius = track_h * 0.5;
+
+        // 1. Borderless pill track (zero outer border or ring).
+        renderer.fill_quad(
+            renderer::Quad {
+                bounds: Rectangle {
+                    x: track_x,
+                    y: track_y,
+                    width: track_w,
+                    height: track_h,
+                },
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: track_radius.into(),
+                },
+                shadow: Shadow::default(),
+                snap: !pressed,
+            },
+            colors.track,
+        );
+
+        // 2. Smooth borderless `20×20` circular knob (`3px` padding -> `18px` travel).
+        let pad = TOGGLE_PADDING * scale;
+        let knob_size = (track_h - 2.0 * pad).max(4.0);
+        let knob_x = if self.value {
+            track_x + track_w - pad - knob_size
+        } else {
+            track_x + pad
+        };
+        let knob_y = track_y + pad;
+
+        renderer.fill_quad(
+            renderer::Quad {
+                bounds: Rectangle {
+                    x: knob_x,
+                    y: knob_y,
+                    width: knob_size,
+                    height: knob_size,
+                },
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: (knob_size * 0.5).into(),
+                },
+                shadow: colors.shadow,
+                snap: false,
+            },
+            colors.knob,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        _tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &Renderer,
+    ) -> mouse::Interaction {
+        if cursor.is_over(layout.bounds()) {
+            if self.disabled || self.on_toggle.is_none() {
+                mouse::Interaction::NotAllowed
+            } else {
+                mouse::Interaction::Pointer
+            }
+        } else {
+            mouse::Interaction::None
+        }
+    }
+}
+
+impl<'a, M: 'a> From<ToggleSwitch<'a, M>> for Element<'a, M> {
+    fn from(toggle: ToggleSwitch<'a, M>) -> Self {
+        Self::new(toggle)
     }
 }
 
@@ -935,10 +1500,11 @@ fn toggler_style(palette: Palette) -> impl Fn(&Theme, toggler::Status) -> toggle
 // 4. icon_button
 // ---------------------------------------------------------------------------
 
-/// Borderless circular ghost icon button (`size × size`, full pill radius)
-/// with completely transparent rest state, subtle `palette.ink` hover/press
-/// washes, pure `palette.accent` coloring when `active` (zero circles or
-/// borders), and dimmed transparent disabled appearance when `on_press.is_none()`.
+/// Borderless circular ghost icon button matching `tokens.css` `.icon-button`
+/// (`36px` fallback, full pill radius) with completely transparent rest state,
+/// subtle `palette.ink @ 0.09` hover / `0.15` press washes, pure
+/// `palette.accent` coloring when `active` (zero circles or borders), and
+/// dimmed `0.32` transparent disabled appearance when `on_press.is_none()`.
 pub fn icon_button<'a, M: Clone + 'a>(
     icon: Element<'a, M>,
     size: f32,
@@ -949,7 +1515,7 @@ pub fn icon_button<'a, M: Clone + 'a>(
     let size = if size.is_finite() && size > 0.0 {
         size
     } else {
-        32.0
+        36.0
     };
 
     button(container(icon).center(Length::Fill))
@@ -977,18 +1543,21 @@ fn icon_button_style(
                 background: None,
                 text_color: if active { palette.accent } else { palette.ink2 },
                 border,
+                shadow: Shadow::default(),
                 ..button::Style::default()
             },
             button::Status::Hovered => button::Style {
                 background: Some(Background::Color(palette.ink.scale_alpha(0.09))),
                 text_color: if active { palette.accent } else { palette.ink },
                 border,
+                shadow: Shadow::default(),
                 ..button::Style::default()
             },
             button::Status::Pressed => button::Style {
                 background: Some(Background::Color(palette.ink.scale_alpha(0.15))),
                 text_color: if active { palette.accent } else { palette.ink },
                 border,
+                shadow: Shadow::default(),
                 ..button::Style::default()
             },
             button::Status::Disabled => button::Style {
@@ -999,6 +1568,7 @@ fn icon_button_style(
                     palette.ink2.scale_alpha(0.32)
                 },
                 border,
+                shadow: Shadow::default(),
                 ..button::Style::default()
             },
         }
@@ -1009,9 +1579,10 @@ fn icon_button_style(
 // 5. play_disc_button & dock_play_button
 // ---------------------------------------------------------------------------
 
-/// Signature circular accent play/pause button using [`icons::play_optical`]
-/// when paused and [`icons::pause`] when playing — borderless with a soft drop
-/// shadow and guaranteed optical centering with zero layout jump between states.
+/// Signature circular accent play/pause button matching `tokens.css`
+/// `.play-disc` (`58px` fallback, `palette.accent` fill, `palette.on_accent`
+/// glyph, soft `0 10px 26px rgba(0,0,0,0.35)` elevation shadow) using
+/// [`icons::play_optical`] when paused and [`icons::pause`] when playing.
 pub fn play_disc_button<'a, M: Clone + 'a>(
     playing: bool,
     diameter: f32,
@@ -1021,7 +1592,7 @@ pub fn play_disc_button<'a, M: Clone + 'a>(
     let diameter = if diameter.is_finite() && diameter > 0.0 {
         diameter
     } else {
-        40.0
+        58.0
     };
     let icon_size = (diameter * 0.44).round().clamp(12.0, 32.0);
     let icon_color = if on_press.is_some() {
@@ -1048,18 +1619,18 @@ pub fn play_disc_button<'a, M: Clone + 'a>(
 fn play_disc_style(palette: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     let rest_shadow = Shadow {
         color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
-        offset: iced::Vector::new(0.0, 8.0),
-        blur_radius: 22.0,
+        offset: Vector::new(0.0, 10.0),
+        blur_radius: 26.0,
     };
     let hover_shadow = Shadow {
         color: Color::from_rgba(0.0, 0.0, 0.0, 0.42),
-        offset: iced::Vector::new(0.0, 10.0),
-        blur_radius: 26.0,
+        offset: Vector::new(0.0, 12.0),
+        blur_radius: 30.0,
     };
     let press_shadow = Shadow {
         color: Color::from_rgba(0.0, 0.0, 0.0, 0.28),
-        offset: iced::Vector::new(0.0, 4.0),
-        blur_radius: 12.0,
+        offset: Vector::new(0.0, 5.0),
+        blur_radius: 14.0,
     };
 
     move |_theme, status| {
@@ -1102,10 +1673,10 @@ fn play_disc_style(palette: Palette) -> impl Fn(&Theme, button::Status) -> butto
     }
 }
 
-/// Crisp high-contrast circular play/pause button rendered as a borderless
-/// `palette.ink` disc (off-white in Dark mode, near-black in Light mode) with
-/// a `palette.well` icon — designed for transport bars, full-screen stage
-/// controls, and the compact miniplayer.
+/// Crisp high-contrast circular play/pause button matching `PlayerDock.vue`
+/// `.play`: borderless `38px` `palette.ink` disc (off-white in Dark mode,
+/// near-black in Light mode) with a `palette.well` icon and optical play
+/// alignment — designed for transport docks, stage controls, and miniplayer.
 pub fn dock_play_button<'a, M: Clone + 'a>(
     playing: bool,
     diameter: f32,
@@ -1115,13 +1686,13 @@ pub fn dock_play_button<'a, M: Clone + 'a>(
     let diameter = if diameter.is_finite() && diameter > 0.0 {
         diameter
     } else {
-        40.0
+        38.0
     };
-    let icon_size = (diameter * 0.44).round().clamp(12.0, 32.0);
+    let icon_size = (diameter * 0.47).round().clamp(12.0, 32.0);
     let icon_color = if on_press.is_some() {
         palette.well
     } else {
-        palette.well.scale_alpha(0.55)
+        palette.ink3
     };
 
     let glyph: Element<'a, M> = if playing {
@@ -1173,8 +1744,8 @@ fn dock_play_style(palette: Palette) -> impl Fn(&Theme, button::Status) -> butto
                 ..button::Style::default()
             },
             button::Status::Disabled => button::Style {
-                background: Some(Background::Color(palette.ink.scale_alpha(0.32))),
-                text_color: palette.well.scale_alpha(0.55),
+                background: Some(Background::Color(palette.ink.scale_alpha(0.15))),
+                text_color: palette.ink3,
                 border,
                 shadow: Shadow::default(),
                 ..button::Style::default()
@@ -1198,9 +1769,11 @@ fn mix_color(a: Color, b: Color, t: f32) -> Color {
 // 6. keybind_chip & format_keybind
 // ---------------------------------------------------------------------------
 
-/// Clean Settings row displaying a shortcut action label on the left and a
-/// tactile keycap badge on the right (or `"Press keys…"` in an accent outline
-/// while `recording`), plus an inline clear `X` button whenever a binding is set.
+/// Clean Settings shortcut row matching `KeybindInput.vue`: action label on the
+/// left, borderless `10px`-radius `palette.ink @ 0.09` shortcut field on the
+/// right with split `<kbd>` keycap pills (or `"Press shortcut…"` with an accent
+/// tint + `2px` accent outline while `recording`), plus an aligned `36px` clear
+/// icon button disabled whenever no binding is set.
 pub fn keybind_chip<'a, M: Clone + 'a>(
     label: &'a str,
     binding: Option<&'a str>,
@@ -1212,57 +1785,117 @@ pub fn keybind_chip<'a, M: Clone + 'a>(
     let trimmed_binding = binding.map(str::trim).filter(|s| !s.is_empty());
     let has_binding = trimmed_binding.is_some();
 
-    let (badge_label, badge_font, badge_color): (&'a str, Font, Color) = if recording {
-        ("Press keys…", Font::DEFAULT, palette.accent)
+    let badge_content: Element<'a, M> = if recording {
+        text("Press shortcut…")
+            .size(13.0)
+            .font(FONT_MEDIUM)
+            .color(palette.accent)
+            .wrapping(text::Wrapping::None)
+            .into()
     } else if let Some(keys) = trimmed_binding {
-        (keys, Font::MONOSPACE, palette.ink)
+        let mut keycaps = Row::new().spacing(5.0).align_y(Alignment::Center);
+        for token in split_keybind_tokens(keys) {
+            let cap = container(
+                text(token)
+                    .size(12.5)
+                    .font(FONT_SEMIBOLD)
+                    .color(palette.ink)
+                    .wrapping(text::Wrapping::None),
+            )
+            .padding(Padding::from([2.0, 8.0]))
+            .style(move |_theme: &Theme| container::Style {
+                background: Some(Background::Color(palette.ink.scale_alpha(0.15))),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 6.0.into(),
+                },
+                ..container::Style::default()
+            });
+            keycaps = keycaps.push(cap);
+        }
+        keycaps.into()
     } else {
-        ("Not set", Font::DEFAULT, palette.ink3)
+        text("Not set")
+            .size(13.5)
+            .font(FONT_REGULAR)
+            .color(palette.ink3)
+            .wrapping(text::Wrapping::None)
+            .into()
     };
 
     let badge = button(
-        text(badge_label)
-            .size(12.0)
-            .font(badge_font)
-            .color(badge_color),
+        container(badge_content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(alignment::Vertical::Center)
+            .clip(true),
     )
-    .padding(Padding::from([5.0, 10.0]))
+    .width(Length::Fixed(KEYBIND_FIELD_WIDTH))
+    .height(Length::Fixed(KEYBIND_FIELD_HEIGHT))
+    .padding(Padding::from([0.0, 14.0]))
     .on_press(on_start_record)
-    .style(keybind_badge_style(palette, recording, has_binding));
+    .style(keybind_badge_style(palette, recording));
 
-    let mut right_controls = Row::new()
-        .spacing(6.0)
+    let clear_icon_color = if has_binding {
+        palette.ink2
+    } else {
+        palette.ink2.scale_alpha(0.32)
+    };
+    let clear_btn = icon_button(
+        icons::close(16.0, clear_icon_color).into(),
+        36.0,
+        false,
+        palette,
+        has_binding.then_some(on_clear),
+    );
+
+    let right_controls = Row::new()
+        .spacing(4.0)
         .align_y(Alignment::Center)
-        .push(badge);
-
-    if has_binding {
-        let clear_btn = icon_button(
-            icons::close(13.0, palette.ink2).into(),
-            26.0,
-            false,
-            palette,
-            Some(on_clear),
-        );
-        right_controls = right_controls.push(clear_btn);
-    }
+        .push(badge)
+        .push(clear_btn);
 
     Row::new()
         .spacing(12.0)
         .width(Length::Fill)
         .align_y(Alignment::Center)
-        .push(text(label).size(14.0).color(palette.ink))
+        .push(text(label).size(14.5).font(FONT_MEDIUM).color(palette.ink))
         .push(space::horizontal())
         .push(right_controls)
         .into()
 }
 
+fn split_keybind_tokens(binding: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut start = 0;
+    let bytes = binding.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' && i > start {
+            let seg = binding[start..i].trim();
+            if !seg.is_empty() {
+                tokens.push(seg);
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    if start < binding.len() {
+        let seg = binding[start..].trim();
+        if !seg.is_empty() {
+            tokens.push(seg);
+        }
+    }
+    tokens
+}
+
 fn keybind_badge_style(
     palette: Palette,
     recording: bool,
-    has_binding: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
-        let radius = 8.0.into();
+        let radius = KEYBIND_FIELD_RADIUS.into();
 
         if recording {
             let base_tint = if palette.dark { 0.16 } else { 0.12 };
@@ -1279,107 +1912,49 @@ fn keybind_badge_style(
                 text_color: palette.accent,
                 border: Border {
                     color: border_color,
-                    width: 1.5,
+                    width: 2.0,
                     radius,
                 },
+                shadow: Shadow::default(),
                 ..button::Style::default()
             };
         }
 
-        if has_binding {
-            let keycap_shadow = Shadow {
-                color: palette.border,
-                offset: iced::Vector::new(0.0, 1.0),
-                blur_radius: 0.0,
-            };
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius,
+        };
 
-            match status {
-                button::Status::Active => button::Style {
-                    background: Some(Background::Color(palette.raise)),
-                    text_color: palette.ink,
-                    border: Border {
-                        color: palette.border_strong,
-                        width: 1.0,
-                        radius,
-                    },
-                    shadow: keycap_shadow,
-                    ..button::Style::default()
-                },
-                button::Status::Hovered => button::Style {
-                    background: Some(Background::Color(palette.raise2)),
-                    text_color: palette.ink,
-                    border: Border {
-                        color: palette.accent.scale_alpha(0.65),
-                        width: 1.0,
-                        radius,
-                    },
-                    shadow: keycap_shadow,
-                    ..button::Style::default()
-                },
-                button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(palette.surface)),
-                    text_color: palette.ink,
-                    border: Border {
-                        color: palette.accent,
-                        width: 1.0,
-                        radius,
-                    },
-                    ..button::Style::default()
-                },
-                button::Status::Disabled => button::Style {
-                    background: Some(Background::Color(palette.surface.scale_alpha(0.50))),
-                    text_color: palette.ink3,
-                    border: Border {
-                        color: palette.border.scale_alpha(0.50),
-                        width: 1.0,
-                        radius,
-                    },
-                    ..button::Style::default()
-                },
-            }
-        } else {
-            match status {
-                button::Status::Active => button::Style {
-                    background: Some(Background::Color(palette.surface.scale_alpha(0.65))),
-                    text_color: palette.ink3,
-                    border: Border {
-                        color: palette.border,
-                        width: 1.0,
-                        radius,
-                    },
-                    ..button::Style::default()
-                },
-                button::Status::Hovered => button::Style {
-                    background: Some(Background::Color(palette.raise)),
-                    text_color: palette.ink2,
-                    border: Border {
-                        color: palette.border_strong,
-                        width: 1.0,
-                        radius,
-                    },
-                    ..button::Style::default()
-                },
-                button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(palette.raise2)),
-                    text_color: palette.ink,
-                    border: Border {
-                        color: palette.border_strong,
-                        width: 1.0,
-                        radius,
-                    },
-                    ..button::Style::default()
-                },
-                button::Status::Disabled => button::Style {
-                    background: Some(Background::Color(palette.surface.scale_alpha(0.40))),
-                    text_color: palette.ink3.scale_alpha(0.50),
-                    border: Border {
-                        color: palette.border.scale_alpha(0.40),
-                        width: 1.0,
-                        radius,
-                    },
-                    ..button::Style::default()
-                },
-            }
+        match status {
+            button::Status::Active => button::Style {
+                background: Some(Background::Color(palette.ink.scale_alpha(0.09))),
+                text_color: palette.ink,
+                border,
+                shadow: Shadow::default(),
+                ..button::Style::default()
+            },
+            button::Status::Hovered => button::Style {
+                background: Some(Background::Color(palette.ink.scale_alpha(0.15))),
+                text_color: palette.ink,
+                border,
+                shadow: Shadow::default(),
+                ..button::Style::default()
+            },
+            button::Status::Pressed => button::Style {
+                background: Some(Background::Color(palette.ink.scale_alpha(0.20))),
+                text_color: palette.ink,
+                border,
+                shadow: Shadow::default(),
+                ..button::Style::default()
+            },
+            button::Status::Disabled => button::Style {
+                background: Some(Background::Color(palette.ink.scale_alpha(0.05))),
+                text_color: palette.ink3.scale_alpha(0.50),
+                border,
+                shadow: Shadow::default(),
+                ..button::Style::default()
+            },
         }
     }
 }
@@ -1733,8 +2308,8 @@ mod tests {
             let p = Palette::build(crate::theme::Seed::DEFAULT, dark);
             let theme = p.iced_theme();
 
-            // Slider style: 4px rail, `ink` fill at rest -> `accent` on hover/drag,
-            // 12px circular white handle expanding smoothly on hover/drag, fixed when disabled.
+            // Slider style: 4px->6px rail, `ink` fill at rest -> `accent` on hover/drag,
+            // handle completely hidden at rest & disabled, revealed as 12px white knob on hover/drag.
             let enabled_slider = slider_style(p, false);
             let disabled_slider = slider_style(p, true);
             let active = enabled_slider(&theme, slider::Status::Active);
@@ -1742,55 +2317,70 @@ mod tests {
             let dragged = enabled_slider(&theme, slider::Status::Dragged);
             let dis = disabled_slider(&theme, slider::Status::Hovered);
             assert!((active.rail.width - 4.0).abs() < 1e-5);
+            assert!((hovered.rail.width - 6.0).abs() < 1e-5);
+            assert!((dragged.rail.width - 6.0).abs() < 1e-5);
+            assert!((dis.rail.width - 4.0).abs() < 1e-5);
             assert_eq!(active.rail.backgrounds.0, Background::Color(p.ink));
             assert_eq!(
                 active.rail.backgrounds.1,
-                Background::Color(p.ink.scale_alpha(0.16))
+                Background::Color(p.ink.scale_alpha(0.18))
             );
             assert_eq!(hovered.rail.backgrounds.0, Background::Color(p.accent));
             assert_eq!(dragged.rail.backgrounds.0, Background::Color(p.accent));
-            assert_eq!(active.handle.background, Background::Color(Color::WHITE));
-            if dark {
-                assert!(active.handle.border_width.abs() < 1e-5);
-            }
             assert_eq!(
                 active.handle.shape,
-                slider::HandleShape::Circle { radius: 6.0 }
+                slider::HandleShape::Circle { radius: 0.0 }
             );
+            assert_eq!(
+                active.handle.background,
+                Background::Color(Color::TRANSPARENT)
+            );
+            assert!(active.handle.border_width.abs() < 1e-5);
             assert_eq!(
                 hovered.handle.shape,
-                slider::HandleShape::Circle { radius: 7.0 }
-            );
-            assert_eq!(
-                dragged.handle.shape,
-                slider::HandleShape::Circle { radius: 7.5 }
-            );
-            assert_eq!(
-                dis.handle.shape,
                 slider::HandleShape::Circle { radius: 6.0 }
             );
+            assert_eq!(hovered.handle.background, Background::Color(Color::WHITE));
+            if dark {
+                assert!(hovered.handle.border_width.abs() < 1e-5);
+            }
+            assert_eq!(
+                dragged.handle.shape,
+                slider::HandleShape::Circle { radius: 6.5 }
+            );
+            assert_eq!(dragged.handle.background, Background::Color(Color::WHITE));
+            assert_eq!(
+                dis.handle.shape,
+                slider::HandleShape::Circle { radius: 0.0 }
+            );
+            assert_eq!(dis.handle.background, Background::Color(Color::TRANSPARENT));
 
             // SeekBar A–B loop colors: `palette.accent @ 0.32` band + crisp accent ticks.
             let (loop_band, loop_tick) = loop_colors(p, false);
             assert_eq!(loop_band, p.accent.scale_alpha(0.32));
             assert_eq!(loop_tick, p.accent);
 
-            // Toggler style: borderless 24px pill, `ink @ 0.16` off, `accent` on.
-            let t_style = toggler_style(p);
-            let on = t_style(&theme, toggler::Status::Active { is_toggled: true });
-            let on_hover = t_style(&theme, toggler::Status::Hovered { is_toggled: true });
-            let off = t_style(&theme, toggler::Status::Active { is_toggled: false });
-            let off_hover = t_style(&theme, toggler::Status::Hovered { is_toggled: false });
-            let off_dis = t_style(&theme, toggler::Status::Disabled { is_toggled: false });
-            assert_eq!(on.background, Background::Color(p.accent));
-            assert_eq!(on.foreground, Background::Color(p.on_accent));
-            assert!(on.background_border_width.abs() < 1e-5);
-            assert_eq!(on_hover.background, Background::Color(p.accent_hover));
-            assert_eq!(off.background, Background::Color(p.ink.scale_alpha(0.16)));
-            assert_eq!(off.foreground, Background::Color(Color::WHITE));
-            assert!(off.background_border_width.abs() < 1e-5);
-            assert!(off_hover.background_border_width.abs() < 1e-5);
-            assert!(off_dis.background_border_width.abs() < 1e-5);
+            // Toggle switch colors: borderless `44×26` pill matching `Toggle.vue`.
+            let on = toggle_switch_colors(p, true, false, false);
+            let on_hover = toggle_switch_colors(p, true, true, false);
+            let off = toggle_switch_colors(p, false, false, false);
+            let off_hover = toggle_switch_colors(p, false, true, false);
+            let on_dis = toggle_switch_colors(p, true, false, true);
+            let off_dis = toggle_switch_colors(p, false, false, true);
+            assert_eq!(on.track, p.accent);
+            assert_eq!(on.knob, p.on_accent);
+            assert_eq!(on_hover.track, mix_color(p.accent, p.ink, 0.12));
+            assert_eq!(on_hover.knob, p.on_accent);
+            assert_eq!(off.track, p.ink.scale_alpha(0.24));
+            assert_eq!(off.knob, p.ink);
+            assert_eq!(off_hover.track, p.ink.scale_alpha(0.32));
+            assert_eq!(off_hover.knob, p.ink);
+            assert_eq!(on_dis.track, p.accent.scale_alpha(0.40));
+            assert_eq!(on_dis.knob, p.on_accent.scale_alpha(0.40));
+            assert_eq!(on_dis.shadow, Shadow::default());
+            assert_eq!(off_dis.track, p.ink.scale_alpha(0.24 * 0.40));
+            assert_eq!(off_dis.knob, p.ink.scale_alpha(0.40));
+            assert_eq!(off_dis.shadow, Shadow::default());
 
             // Icon button style: completely borderless and transparent at rest (even when active).
             let ghost_icon = icon_button_style(p, false);
@@ -1838,7 +2428,7 @@ mod tests {
             assert_eq!(act_dis.background, None);
             assert_eq!(act_dis.text_color, p.accent.scale_alpha(0.32));
 
-            // Play disc style: bold accent disc, zero border, soft elevation shadow.
+            // Play disc style: bold accent disc, zero border, `0 10px 26px rgba(0,0,0,0.35)` shadow.
             let disc = play_disc_style(p);
             let disc_rest = disc(&theme, button::Status::Active);
             let disc_hover = disc(&theme, button::Status::Hovered);
@@ -1846,8 +2436,8 @@ mod tests {
             assert_eq!(disc_rest.text_color, p.on_accent);
             assert!(disc_rest.border.width.abs() < 1e-5);
             assert!(disc_rest.shadow.offset.x.abs() < 1e-5);
-            assert!((disc_rest.shadow.offset.y - 8.0).abs() < 1e-5);
-            assert!((disc_rest.shadow.blur_radius - 22.0).abs() < 1e-5);
+            assert!((disc_rest.shadow.offset.y - 10.0).abs() < 1e-5);
+            assert!((disc_rest.shadow.blur_radius - 26.0).abs() < 1e-5);
             assert!((disc_rest.shadow.color.a - 0.35).abs() < 1e-5);
             assert_eq!(
                 disc_hover.background,
@@ -1864,14 +2454,30 @@ mod tests {
             assert!(dock_rest.border.width.abs() < 1e-5);
             assert_eq!(
                 dock_dis.background,
-                Some(Background::Color(p.ink.scale_alpha(0.32)))
+                Some(Background::Color(p.ink.scale_alpha(0.15)))
             );
+            assert_eq!(dock_dis.text_color, p.ink3);
             assert!(dock_dis.border.width.abs() < 1e-5);
 
-            // Keybind recording outline uses accent color
-            let rec = keybind_badge_style(p, true, false)(&theme, button::Status::Active);
-            assert_eq!(rec.border.color, p.accent);
-            assert!((rec.border.width - 1.5).abs() < 1e-5);
+            // Keybind chip style: borderless `ink @ 0.09` (`10px` radius) at rest,
+            // `ink @ 0.15` on hover, and accent tint + 2px accent outline when recording.
+            let kb_idle = keybind_badge_style(p, false)(&theme, button::Status::Active);
+            let kb_hover = keybind_badge_style(p, false)(&theme, button::Status::Hovered);
+            let kb_rec = keybind_badge_style(p, true)(&theme, button::Status::Active);
+            assert_eq!(
+                kb_idle.background,
+                Some(Background::Color(p.ink.scale_alpha(0.09)))
+            );
+            assert!(kb_idle.border.width.abs() < 1e-5);
+            assert_eq!(kb_idle.border.radius, border::Radius::from(10.0));
+            assert_eq!(
+                kb_hover.background,
+                Some(Background::Color(p.ink.scale_alpha(0.15)))
+            );
+            assert!(kb_hover.border.width.abs() < 1e-5);
+            assert_eq!(kb_rec.border.color, p.accent);
+            assert!((kb_rec.border.width - 2.0).abs() < 1e-5);
+            assert_eq!(kb_rec.border.radius, border::Radius::from(10.0));
 
             // Smoke-construct all public elements
             let _s1: Element<'_, Msg> = styled_slider(
@@ -1952,5 +2558,28 @@ mod tests {
             None
         );
         assert_eq!(format_keybind(&Key::Unidentified, Modifiers::CTRL), None);
+    }
+
+    #[test]
+    fn split_keybind_tokens_and_slider_math_handle_edges() {
+        assert_eq!(split_keybind_tokens("Ctrl+Alt+P"), vec!["Ctrl", "Alt", "P"]);
+        assert_eq!(
+            split_keybind_tokens("MediaPlayPause"),
+            vec!["MediaPlayPause"]
+        );
+        assert_eq!(split_keybind_tokens("Ctrl++"), vec!["Ctrl", "+"]);
+        assert_eq!(split_keybind_tokens("+"), vec!["+"]);
+
+        let bounds = Rectangle {
+            x: 10.0,
+            y: 0.0,
+            width: 100.0,
+            height: 20.0,
+        };
+        assert!((slider_locate(10.0, bounds, 0.5, 2.0, 0.05) - 0.5).abs() < 1e-5);
+        assert!((slider_locate(60.0, bounds, 0.5, 2.0, 0.05) - 1.25).abs() < 1e-5);
+        assert!((slider_locate(110.0, bounds, 0.5, 2.0, 0.05) - 2.0).abs() < 1e-5);
+        assert!((slider_stepped(1.0, 1.0, 0.5, 2.0, 0.05) - 1.05).abs() < 1e-5);
+        assert!((slider_stepped(0.5, -1.0, 0.5, 2.0, 0.05) - 0.5).abs() < 1e-5);
     }
 }

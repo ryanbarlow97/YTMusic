@@ -1,9 +1,12 @@
 //! Offline Downloads view (`views/downloads.rs`) for `ytmusic-ui`.
 //!
-//! Renders an open borderless downloads canvas with a 34px ExtraBold header,
-//! borderless action pills (`Play all`, `Shuffle`, `Offline mode`, `Open folder`),
-//! conditional subtle rounded queue / failed banners only while active or failed,
-//! borderless 1:1 square collection cards, and the unified sortable `track_table`.
+//! Renders an open borderless downloads canvas matching Electron's
+//! `DownloadsView.vue`: `34px` ExtraBold header, sleek `38px` action pills
+//! (`.button.primary` `Play all`, `.button` `Shuffle`, `Offline mode`,
+//! `.button.quiet` `Open folder`), whisper-subtle borderless queue rows
+//! (`ink @ 0.05` surface, transparent rows, zero heavy dark boxes or borders),
+//! crisp `Albums & playlists` 1:1 cover grid, unified sortable `track_table`,
+//! and `132px` bottom clearance above `PlayerDock`.
 
 use std::path::Path;
 
@@ -13,8 +16,8 @@ use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, Stack, button, column, container, hover, row, scrollable, space, stack, text,
-    text_input,
+    Column, Row, Stack, button, column, container, hover, row, rule, scrollable, space, stack,
+    text, text_input,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Event, Length, Padding, Rectangle, Shadow, Size,
@@ -22,18 +25,26 @@ use iced::{
 };
 use ytmusic_core::{
     DownloadJob, DownloadJobStatus, DownloadedCollection, DownloadedTrack, Item, ItemKind,
-    LikeStatus, Route, Thumbnail, WatchEndpoint, clock, humanize_download_error,
+    LikeStatus, Route, SettingsTab, Thumbnail, WatchEndpoint, clock, duration_text,
+    humanize_download_error,
 };
 
 use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
-use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
+use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_SEMIBOLD, Palette};
 use crate::widgets::cards::card_grid;
 use crate::widgets::controls::{icon_button, play_disc_button};
 use crate::widgets::media::{cover, empty_state};
 use crate::widgets::track_table::{
     TrackRowCallbacks, TrackRowState, TrackTableConfig, sort_track_indices, track_table,
+};
+
+const PAGE_PADDING: Padding = Padding {
+    top: 28.0,
+    right: 32.0,
+    bottom: 132.0,
+    left: 32.0,
 };
 
 /// Renders the Offline Downloads overview or a single downloaded collection detail view.
@@ -79,70 +90,56 @@ pub fn downloads_view<'a>(
         state,
         active_collection_id,
         active_collection,
-        scoped_tracks.len(),
+        &scoped_tracks,
         scoped_bytes,
         p,
     ));
 
-    // 2. Conditional Failed Downloads Banner (ONLY shown when any job is Failed)
-    if !failed_jobs.is_empty() {
-        page = page.push(failed_downloads_banner(&failed_jobs, p));
+    // 2. Conditional Active / Failed Queue Section (subtle borderless surface)
+    if active_jobs.is_empty() && failed_jobs.len() == 1 {
+        page = page.push(single_failed_job_banner(failed_jobs[0], &state.images, p));
+    } else if !active_jobs.is_empty() || !failed_jobs.is_empty() {
+        page = page.push(download_queue_section(&active_jobs, &failed_jobs, state, p));
     }
 
-    // 3. Conditional Active Queue Banner (ONLY shown when any job is Queued or Downloading)
-    if !active_jobs.is_empty() {
-        page = page.push(active_queue_banner(&active_jobs, state, p));
-    }
-
-    // 4. Downloaded Albums & Playlists Grid (overview only, when collections exist)
+    // 3. Downloaded Albums & Playlists Grid (overview only, when collections exist)
     if active_collection_id.is_none() && !state.downloads.collections.is_empty() {
         page = page.push(downloaded_collections_section(state, p));
     }
 
-    // 5. Downloaded Tracks (unified borderless track_table + filter + sort) or Empty State
+    // 4. Downloaded Tracks (unified borderless track_table + filter + sort) or Empty State
     let completely_empty = scoped_tracks.is_empty()
         && active_jobs.is_empty()
         && failed_jobs.is_empty()
         && (active_collection_id.is_some() || state.downloads.collections.is_empty());
 
     if completely_empty {
-        let (title, subtitle) = if active_collection_id.is_some() {
-            (
-                "No downloaded tracks in this collection",
-                "Tracks saved for this collection will appear here for offline playback.",
-            )
+        if active_collection_id.is_some() {
+            page = page.push(
+                container(empty_state(
+                    icons::download(28.0, p.ink3),
+                    "No downloaded tracks in this collection",
+                    "Tracks saved for this collection will appear here for offline playback.",
+                    None,
+                    p,
+                ))
+                .width(Length::Fill)
+                .height(Length::Fixed(320.0)),
+            );
         } else {
-            (
-                "No downloads yet",
-                "Download songs, albums, or playlists to listen offline anytime.",
-            )
-        };
-        page = page.push(
-            container(empty_state(
-                icons::download(28.0, p.ink3),
-                title,
-                subtitle,
-                None,
-                p,
-            ))
-            .width(Length::Fill)
-            .height(Length::Fixed(340.0)),
-        );
+            page = page.push(downloads_empty_state(p));
+        }
     } else if !scoped_tracks.is_empty() {
         page = page.push(downloaded_tracks_section(
             state,
             active_collection_id,
+            active_collection,
             &scoped_tracks,
             p,
         ));
     }
 
-    let padded = container(page).width(Length::Fill).padding(Padding {
-        top: 28.0,
-        right: 32.0,
-        bottom: 72.0,
-        left: 32.0,
-    });
+    let padded = container(page).width(Length::Fill).padding(PAGE_PADDING);
 
     scrollable(padded)
         .width(Length::Fill)
@@ -165,148 +162,25 @@ fn header_section<'a>(
     state: &'a UiState,
     active_collection_id: Option<&'a str>,
     active_collection: Option<&'a DownloadedCollection>,
-    track_count: usize,
+    scoped_tracks: &[&'a DownloadedTrack],
     total_bytes: u64,
     p: Palette,
 ) -> Element<'a, UiMessage> {
+    let track_count = scoped_tracks.len();
     let offline_on = state.config.downloads.offline_mode;
     let can_play = track_count > 0;
 
-    let play_all_btn = button(
-        row![
-            icons::play_optical(
-                13.0,
-                if can_play {
-                    p.well
-                } else {
-                    p.well.scale_alpha(0.55)
-                },
-            ),
-            text("Play all")
-                .size(13.5)
-                .font(FONT_SEMIBOLD)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(7.0)
-        .align_y(Alignment::Center),
-    )
-    .padding([9.0, 18.0])
-    .style(theme::primary_button_style(p))
-    .on_press_maybe(can_play.then(|| UiMessage::PlayDownloadedCollection {
-        collection_id: active_collection_id.map(str::to_owned),
-        shuffle: false,
-    }));
-
-    let shuffle_btn = button(
-        row![
-            icons::shuffle(14.0, if can_play { p.ink } else { p.ink3 }),
-            text("Shuffle")
-                .size(13.5)
-                .font(FONT_SEMIBOLD)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(7.0)
-        .align_y(Alignment::Center),
-    )
-    .padding([9.0, 16.0])
-    .style(theme::secondary_button_style(p))
-    .on_press_maybe(can_play.then(|| UiMessage::PlayDownloadedCollection {
-        collection_id: active_collection_id.map(str::to_owned),
-        shuffle: true,
-    }));
-
-    let offline_icon = if offline_on {
-        icons::wifi_off(14.0, p.on_accent)
-    } else {
-        icons::wifi(14.0, p.ink2)
-    };
-    let offline_pill: Element<'a, UiMessage> = if offline_on {
-        button(
-            row![
-                offline_icon,
-                text("Offline mode")
-                    .size(13.5)
-                    .font(FONT_SEMIBOLD)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(7.0)
-            .align_y(Alignment::Center),
-        )
-        .padding([9.0, 16.0])
-        .style(offline_active_pill_style(p))
-        .on_press(UiMessage::ToggleOfflineMode(false))
-        .into()
-    } else {
-        button(
-            row![
-                offline_icon,
-                text("Offline mode")
-                    .size(13.5)
-                    .font(FONT_MEDIUM)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(7.0)
-            .align_y(Alignment::Center),
-        )
-        .padding([9.0, 16.0])
-        .style(theme::secondary_button_style(p))
-        .on_press(UiMessage::ToggleOfflineMode(true))
-        .into()
-    };
-
-    let open_folder_btn = button(
-        row![
-            icons::folder(14.5, p.ink2),
-            text("Open folder")
-                .size(13.5)
-                .font(FONT_MEDIUM)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(7.0)
-        .align_y(Alignment::Center),
-    )
-    .padding([9.0, 14.0])
-    .style(theme::ghost_button_style(p))
-    .on_press(UiMessage::OpenDownloadsFolder);
-
-    let mut actions = Row::new()
-        .spacing(8.0)
-        .align_y(Alignment::Center)
-        .push(play_all_btn)
-        .push(shuffle_btn)
-        .push(offline_pill)
-        .push(open_folder_btn);
-
-    if let Some(col) = active_collection {
-        let remove_col_btn = button(
-            row![
-                icons::trash(14.0, p.danger),
-                text("Remove collection")
-                    .size(13.0)
-                    .font(FONT_MEDIUM)
-                    .color(p.danger)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(6.0)
-            .align_y(Alignment::Center),
-        )
-        .padding([9.0, 14.0])
-        .style(subtle_danger_button_style(p))
-        .on_press(UiMessage::RemoveDownloadedCollection(col.id.clone()));
-        actions = actions.push(remove_col_btn);
-    }
-
-    // Collection detail sub-view
+    // Collection detail sub-view (matches DownloadsView.vue .col-head)
     if active_collection_id.is_some() {
         let back_btn = button(
             row![
                 icons::chevron_left(15.0, p.ink2),
-                text("Back to Downloads")
-                    .size(13.5)
+                text("All downloads")
+                    .size(14.0)
                     .font(FONT_SEMIBOLD)
                     .wrapping(text::Wrapping::None),
             ]
-            .spacing(5.0)
+            .spacing(6.0)
             .align_y(Alignment::Center),
         )
         .padding([6.0, 10.0])
@@ -327,21 +201,81 @@ fn header_section<'a>(
             })
             .unwrap_or("Downloaded collection");
 
-        let meta_line = match active_collection
+        let total_secs: u64 = scoped_tracks.iter().fold(0_u64, |acc, t| {
+            acc.saturating_add(u64::from(t.duration_seconds))
+        });
+
+        let mut meta_parts: Vec<String> = Vec::new();
+        if let Some(sub) = active_collection
             .map(|col| col.subtitle.trim())
             .filter(|s| !s.is_empty())
         {
-            Some(sub) => format!(
-                "{sub} · {} · {}",
-                tracks_count_label(track_count),
-                format_bytes(total_bytes)
-            ),
-            None => format!(
-                "{} · {}",
-                tracks_count_label(track_count),
-                format_bytes(total_bytes)
-            ),
-        };
+            meta_parts.push(sub.to_owned());
+        }
+        meta_parts.push(tracks_count_label(track_count));
+        if total_secs > 0 {
+            meta_parts.push(duration_text(total_secs));
+        }
+        if total_bytes > 0 {
+            meta_parts.push(format_bytes(total_bytes));
+        }
+        let meta_line = meta_parts.join(" · ");
+
+        let is_col_current = active_collection.is_some_and(|col| {
+            state
+                .player
+                .playlist_id
+                .as_deref()
+                .is_some_and(|pid| pid == col.id || col.playlist_id.as_deref() == Some(pid))
+        });
+        let is_col_playing = is_col_current && state.is_playing();
+
+        let play_action = can_play.then(|| {
+            if is_col_playing {
+                UiMessage::TogglePlayPause
+            } else {
+                UiMessage::PlayDownloadedCollection {
+                    collection_id: active_collection_id.map(str::to_owned),
+                    shuffle: false,
+                }
+            }
+        });
+
+        let mut col_actions = Row::new()
+            .spacing(10.0)
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .push(play_disc_button(is_col_playing, 56.0, p, play_action))
+            .push(icon_button(
+                icons::shuffle(20.0, if can_play { p.ink2 } else { p.ink3 }).into(),
+                44.0,
+                false,
+                p,
+                can_play.then(|| UiMessage::PlayDownloadedCollection {
+                    collection_id: active_collection_id.map(str::to_owned),
+                    shuffle: true,
+                }),
+            ));
+
+        if let Some(col) = active_collection {
+            col_actions = col_actions.push(icon_button(
+                icons::trash(19.0, p.ink2).into(),
+                44.0,
+                false,
+                p,
+                Some(UiMessage::RemoveDownloadedCollection(col.id.clone())),
+            ));
+        }
+
+        if can_play || !state.collection.filter.is_empty() {
+            col_actions = col_actions
+                .push(space::horizontal())
+                .push(filter_input_field(
+                    "Filter tracks",
+                    &state.collection.filter,
+                    p,
+                ));
+        }
 
         let meta_col = Column::new()
             .spacing(8.0)
@@ -367,34 +301,30 @@ fn header_section<'a>(
                     .color(p.ink2)
                     .shaping(text::Shaping::Auto),
             )
-            .push(
-                container(actions.width(Length::Fill).wrap().vertical_spacing(8.0)).padding(
-                    Padding {
-                        top: 8.0,
-                        right: 0.0,
-                        bottom: 0.0,
-                        left: 0.0,
-                    },
-                ),
-            );
+            .push(container(col_actions).padding(Padding {
+                top: 10.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            }));
 
         let hero_body: Element<'a, UiMessage> = if let Some(col) = active_collection {
             let cover_key = resolve_collection_cover_key(col, state);
             let float_shadow = Shadow {
                 color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.44 } else { 0.18 }),
-                offset: Vector::new(0.0, 12.0),
-                blur_radius: 32.0,
+                offset: Vector::new(0.0, 14.0),
+                blur_radius: 38.0,
             };
             let cover_box = container(cover(
                 cover_key.as_deref(),
-                168.0,
+                192.0,
                 14.0,
                 col.kind == ItemKind::Artist,
                 &state.images,
                 p,
             ))
-            .width(Length::Fixed(168.0))
-            .height(Length::Fixed(168.0))
+            .width(Length::Fixed(192.0))
+            .height(Length::Fixed(192.0))
             .style(move |_theme: &Theme| container::Style {
                 border: Border {
                     color: Color::TRANSPARENT,
@@ -407,7 +337,7 @@ fn header_section<'a>(
 
             if state.viewport_w >= 680.0 {
                 row![cover_box, meta_col]
-                    .spacing(24.0)
+                    .spacing(26.0)
                     .align_y(Vertical::Bottom)
                     .width(Length::Fill)
                     .into()
@@ -427,9 +357,131 @@ fn header_section<'a>(
             .into();
     }
 
-    // Main Downloads hub header
+    // Main Downloads Hub Header (matches DownloadsView.vue .top)
+    let mut actions = Row::new().spacing(8.0).align_y(Alignment::Center);
+
+    if can_play {
+        let play_all_btn = button(
+            container(
+                row![
+                    icons::play_optical(13.5, p.well),
+                    text("Play all")
+                        .size(13.5)
+                        .font(FONT_SEMIBOLD)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(7.0)
+                .align_y(Alignment::Center),
+            )
+            .height(Length::Fill)
+            .align_y(Vertical::Center),
+        )
+        .height(Length::Fixed(38.0))
+        .padding([0.0, 18.0])
+        .style(theme::primary_button_style(p))
+        .on_press(UiMessage::PlayDownloadedCollection {
+            collection_id: None,
+            shuffle: false,
+        });
+        actions = actions.push(play_all_btn);
+    }
+
+    if track_count > 1 {
+        let shuffle_btn = button(
+            container(
+                row![
+                    icons::shuffle(14.5, p.ink),
+                    text("Shuffle")
+                        .size(13.5)
+                        .font(FONT_SEMIBOLD)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(7.0)
+                .align_y(Alignment::Center),
+            )
+            .height(Length::Fill)
+            .align_y(Vertical::Center),
+        )
+        .height(Length::Fixed(38.0))
+        .padding([0.0, 18.0])
+        .style(theme::secondary_button_style(p))
+        .on_press(UiMessage::PlayDownloadedCollection {
+            collection_id: None,
+            shuffle: true,
+        });
+        actions = actions.push(shuffle_btn);
+    }
+
+    let offline_pill: Element<'a, UiMessage> = if offline_on {
+        button(
+            container(
+                row![
+                    icons::wifi_off(14.5, p.on_accent),
+                    text("Offline mode")
+                        .size(13.5)
+                        .font(FONT_SEMIBOLD)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(7.0)
+                .align_y(Alignment::Center),
+            )
+            .height(Length::Fill)
+            .align_y(Vertical::Center),
+        )
+        .height(Length::Fixed(38.0))
+        .padding([0.0, 18.0])
+        .style(offline_active_pill_style(p))
+        .on_press(UiMessage::ToggleOfflineMode(false))
+        .into()
+    } else {
+        button(
+            container(
+                row![
+                    icons::wifi(14.5, p.ink),
+                    text("Offline mode")
+                        .size(13.5)
+                        .font(FONT_SEMIBOLD)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(7.0)
+                .align_y(Alignment::Center),
+            )
+            .height(Length::Fill)
+            .align_y(Vertical::Center),
+        )
+        .height(Length::Fixed(38.0))
+        .padding([0.0, 18.0])
+        .style(theme::secondary_button_style(p))
+        .on_press(UiMessage::ToggleOfflineMode(true))
+        .into()
+    };
+    actions = actions.push(offline_pill);
+
+    let open_folder_btn = button(
+        container(
+            row![
+                icons::folder(14.5, p.ink2),
+                text("Open folder")
+                    .size(13.5)
+                    .font(FONT_SEMIBOLD)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(7.0)
+            .align_y(Alignment::Center),
+        )
+        .height(Length::Fill)
+        .align_y(Vertical::Center),
+    )
+    .height(Length::Fixed(38.0))
+    .padding([0.0, 14.0])
+    .style(quiet_pill_button_style(p))
+    .on_press(UiMessage::OpenDownloadsFolder);
+    actions = actions.push(open_folder_btn);
+
     let collection_count = state.downloads.collections.len();
-    let meta_text = if collection_count > 0 {
+    let meta_text = if track_count == 0 {
+        "Save songs, albums and playlists locally to play offline.".to_owned()
+    } else if collection_count > 0 {
         format!(
             "{} · {} · {}",
             tracks_count_label(track_count),
@@ -458,7 +510,8 @@ fn header_section<'a>(
     ]
     .spacing(8.0);
 
-    if effective_content_width(state) >= 860.0 {
+    let single_row_min = if can_play { 740.0 } else { 580.0 };
+    if effective_content_width(state) >= single_row_min {
         row![title_block, space::horizontal(), actions]
             .spacing(20.0)
             .align_y(Vertical::Bottom)
@@ -476,325 +529,67 @@ fn header_section<'a>(
 }
 
 // ---------------------------------------------------------------------------
-// Conditional Failed Downloads Banner (Borderless Subtle Surface)
+// Active / Failed Queue Section (Whisper-Subtle Borderless Grammar)
 // ---------------------------------------------------------------------------
 
-fn failed_downloads_banner<'a>(
-    failed_jobs: &[&'a DownloadJob],
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    let count = failed_jobs.len();
-    let heading = if count == 1 {
-        "1 download failed".to_owned()
-    } else {
-        format!("{count} downloads failed")
-    };
-
-    let status_badge = container(icons::alert(16.0, p.danger))
-        .width(Length::Fixed(34.0))
-        .height(Length::Fixed(34.0))
-        .center(Length::Fixed(34.0))
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(p.danger.scale_alpha(if p.dark {
-                0.16
-            } else {
-                0.12
-            }))),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 10.0.into(),
-            },
-            ..container::Style::default()
-        });
-
-    let retry_btn = button(
-        row![
-            icons::refresh(13.0, p.ink),
-            text("Retry failed")
-                .size(12.5)
-                .font(FONT_SEMIBOLD)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(6.0)
-        .align_y(Alignment::Center),
-    )
-    .padding([6.0, 12.0])
-    .style(theme::secondary_button_style(p))
-    .on_press(UiMessage::RetryFailedDownloads);
-
-    let clear_btn = button(
-        text("Clear")
-            .size(12.5)
-            .font(FONT_MEDIUM)
-            .wrapping(text::Wrapping::None),
-    )
-    .padding([6.0, 11.0])
-    .style(theme::ghost_button_style(p))
-    .on_press(UiMessage::ClearFailedDownloads);
-
-    let banner_header = row![
-        status_badge,
-        text(heading).size(14.5).font(FONT_SEMIBOLD).color(p.ink),
-        space::horizontal(),
-        retry_btn,
-        clear_btn,
-    ]
-    .spacing(12.0)
-    .align_y(Alignment::Center)
-    .width(Length::Fill);
-
-    let mut job_rows = Column::new().spacing(4.0).width(Length::Fill);
-    for job in failed_jobs {
-        let friendly_err =
-            humanize_download_error(job.error.as_deref().unwrap_or("Download failed."));
-
-        let title_line = if job.artist.trim().is_empty() {
-            job.title.clone()
-        } else {
-            format!("{} — {}", job.title, job.artist)
-        };
-
-        let meta = column![
-            container(
-                text(title_line)
-                    .size(13.5)
-                    .font(FONT_SEMIBOLD)
-                    .color(p.ink)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            )
-            .width(Length::Fill)
-            .clip(true),
-            text(friendly_err)
-                .size(12.5)
-                .color(p.danger)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::WordOrGlyph),
-        ]
-        .spacing(2.0)
-        .width(Length::Fill);
-
-        let dismiss_btn = icon_button(
-            icons::close(14.0, p.ink2).into(),
-            28.0,
-            false,
-            p,
-            Some(UiMessage::CancelDownloadTrack(job.video_id.clone())),
-        );
-
-        let job_row = container(
-            row![meta, dismiss_btn]
-                .spacing(10.0)
-                .align_y(Alignment::Center)
-                .width(Length::Fill),
-        )
-        .padding([8.0, 10.0])
-        .width(Length::Fill)
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(p.ink.scale_alpha(if p.dark {
-                0.04
-            } else {
-                0.03
-            }))),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 10.0.into(),
-            },
-            ..container::Style::default()
-        });
-
-        job_rows = job_rows.push(job_row);
-    }
-
-    container(
-        column![banner_header, job_rows]
-            .spacing(12.0)
-            .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding([14.0, 16.0])
-    .style(move |_theme: &Theme| subtle_banner_style(p))
-    .into()
-}
-
-// ---------------------------------------------------------------------------
-// Conditional Active Queue Banner (Borderless Subtle Surface)
-// ---------------------------------------------------------------------------
-
-fn active_queue_banner<'a>(
-    active_jobs: &[&'a DownloadJob],
-    state: &'a UiState,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    let paused = state.downloads.paused;
-    let count = active_jobs.len();
-
-    let heading = if paused {
-        format!("Downloads paused ({count})")
-    } else {
-        format!("Downloading ({count})")
-    };
-
-    let status_badge = container(icons::download(
-        16.0,
-        if paused { p.ink2 } else { p.accent },
-    ))
-    .width(Length::Fixed(34.0))
-    .height(Length::Fixed(34.0))
-    .center(Length::Fixed(34.0))
-    .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(if paused {
-            p.ink.scale_alpha(0.10)
-        } else {
-            p.accent.scale_alpha(if p.dark { 0.16 } else { 0.12 })
-        })),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 10.0.into(),
-        },
-        ..container::Style::default()
-    });
-
-    let pause_resume_btn = if paused {
-        button(
-            row![
-                icons::play_optical(12.0, p.well),
-                text("Resume")
-                    .size(12.5)
-                    .font(FONT_SEMIBOLD)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(6.0)
-            .align_y(Alignment::Center),
-        )
-        .padding([6.0, 13.0])
-        .style(theme::primary_button_style(p))
-        .on_press(UiMessage::ResumeDownloads)
-    } else {
-        button(
-            row![
-                icons::pause(13.0, p.ink),
-                text("Pause")
-                    .size(12.5)
-                    .font(FONT_SEMIBOLD)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(6.0)
-            .align_y(Alignment::Center),
-        )
-        .padding([6.0, 13.0])
-        .style(theme::secondary_button_style(p))
-        .on_press(UiMessage::PauseDownloads)
-    };
-
-    let cancel_all_btn = button(
-        text("Cancel all")
-            .size(12.5)
-            .font(FONT_MEDIUM)
-            .color(p.danger)
-            .wrapping(text::Wrapping::None),
-    )
-    .padding([6.0, 12.0])
-    .style(subtle_danger_button_style(p))
-    .on_press(UiMessage::CancelAllDownloads);
-
-    let card_header = row![
-        status_badge,
-        text(heading).size(14.5).font(FONT_SEMIBOLD).color(p.ink),
-        space::horizontal(),
-        pause_resume_btn,
-        cancel_all_btn,
-    ]
-    .spacing(12.0)
-    .align_y(Alignment::Center)
-    .width(Length::Fill);
-
-    let mut rows = Column::new().spacing(6.0).width(Length::Fill);
-    for job in active_jobs {
-        rows = rows.push(active_job_row(job, paused, &state.images, p));
-    }
-
-    container(column![card_header, rows].spacing(12.0).width(Length::Fill))
-        .width(Length::Fill)
-        .padding([14.0, 16.0])
-        .style(move |_theme: &Theme| subtle_banner_style(p))
-        .into()
-}
-
-fn active_job_row<'a>(
+fn single_failed_job_banner<'a>(
     job: &'a DownloadJob,
-    paused: bool,
     images: &'a ImageCache,
     p: Palette,
 ) -> Element<'a, UiMessage> {
-    let pct = job.progress.min(100);
-    let artwork = cover(job.thumb_url.as_deref(), 38.0, 7.0, false, images, p);
+    let artwork = cover(job.thumb_url.as_deref(), 44.0, 8.0, false, images, p);
+    let friendly_err = humanize_download_error(job.error.as_deref().unwrap_or("Download failed."));
 
-    let status_text = match job.status {
-        DownloadJobStatus::Queued => {
-            if paused {
-                "Paused · Queued".to_owned()
-            } else {
-                "Queued".to_owned()
-            }
-        }
-        DownloadJobStatus::Downloading => {
-            if paused {
-                format!("Paused · {pct}%")
-            } else if let Some(speed) = job.speed.as_deref().filter(|s| !s.trim().is_empty()) {
-                format!("{pct}% · {speed}")
-            } else {
-                format!("{pct}%")
-            }
-        }
-        DownloadJobStatus::Failed => "Failed".to_owned(),
-    };
-
-    let title_row = row![
-        container(
-            text(job.title.as_str())
+    let mut line = Row::new().spacing(5.0).align_y(Alignment::Center).push(
+        text(job.title.as_str())
+            .size(13.5)
+            .font(FONT_SEMIBOLD)
+            .color(p.ink)
+            .shaping(text::Shaping::Auto)
+            .wrapping(text::Wrapping::None),
+    );
+    if !job.artist.trim().is_empty() {
+        line = line.push(
+            text(format!("· {}", job.artist.trim()))
                 .size(13.5)
-                .font(FONT_SEMIBOLD)
-                .color(p.ink)
+                .color(p.ink2)
                 .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::None),
-        )
-        .width(Length::Fill)
-        .clip(true),
-        text(status_text)
-            .size(12.0)
-            .color(if paused { p.ink3 } else { p.ink2 })
-            .wrapping(text::Wrapping::None),
-    ]
-    .spacing(10.0)
-    .align_y(Alignment::Center)
-    .width(Length::Fill);
-
-    let mut info_col = Column::new()
-        .spacing(4.0)
-        .width(Length::Fill)
-        .push(title_row);
-
-    if !job.artist.trim().is_empty() {
-        info_col = info_col.push(
-            container(
-                text(job.artist.as_str())
-                    .size(12.0)
-                    .color(p.ink2)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            )
-            .width(Length::Fill)
-            .clip(true),
         );
     }
 
-    info_col = info_col.push(progress_strip(pct, paused, p));
+    let main_col = column![
+        container(line).width(Length::Fill).clip(true),
+        text(friendly_err)
+            .size(12.5)
+            .color(p.danger)
+            .shaping(text::Shaping::Auto)
+            .wrapping(text::Wrapping::WordOrGlyph),
+    ]
+    .spacing(2.0)
+    .width(Length::Fill);
 
-    let cancel_btn = icon_button(
+    let retry_btn = button(
+        container(
+            row![
+                icons::refresh(13.0, p.ink),
+                text("Try again")
+                    .size(12.5)
+                    .font(FONT_SEMIBOLD)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(6.0)
+            .align_y(Alignment::Center),
+        )
+        .height(Length::Fill)
+        .align_y(Vertical::Center),
+    )
+    .height(Length::Fixed(30.0))
+    .padding([0.0, 11.0])
+    .style(retry_pill_style(p))
+    .on_press(UiMessage::RetryFailedDownloads);
+
+    let dismiss_btn = icon_button(
         icons::close(14.0, p.ink2).into(),
         28.0,
         false,
@@ -803,8 +598,338 @@ fn active_job_row<'a>(
     );
 
     container(
-        row![artwork, info_col, cancel_btn]
+        row![artwork, main_col, retry_btn, dismiss_btn]
             .spacing(12.0)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .padding([12.0, 14.0])
+    .style(move |_theme: &Theme| subtle_queue_surface_style(p, true))
+    .into()
+}
+
+fn download_queue_section<'a>(
+    active_jobs: &[&'a DownloadJob],
+    failed_jobs: &[&'a DownloadJob],
+    state: &'a UiState,
+    p: Palette,
+) -> Element<'a, UiMessage> {
+    let paused = state.downloads.paused;
+    let failed_only = active_jobs.is_empty() && !failed_jobs.is_empty();
+
+    let overall_percent: u8 = if active_jobs.is_empty() {
+        0
+    } else {
+        let sum: u32 = active_jobs
+            .iter()
+            .map(|j| u32::from(j.progress.min(100)))
+            .sum();
+        ((sum + (active_jobs.len() as u32 / 2)) / active_jobs.len() as u32).min(100) as u8
+    };
+
+    let (badge_icon, badge_bg): (Element<'a, UiMessage>, Color) = if failed_only {
+        (
+            icons::alert(17.0, p.danger).into(),
+            p.danger.scale_alpha(if p.dark { 0.16 } else { 0.12 }),
+        )
+    } else if paused {
+        (icons::pause(15.0, p.ink2).into(), p.ink.scale_alpha(0.10))
+    } else {
+        (
+            icons::circle_arrow_down(17.0, p.accent).into(),
+            p.accent.scale_alpha(if p.dark { 0.16 } else { 0.12 }),
+        )
+    };
+
+    let status_badge = container(badge_icon)
+        .width(Length::Fixed(34.0))
+        .height(Length::Fixed(34.0))
+        .center(Length::Fixed(34.0))
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(badge_bg)),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 10.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+    let heading = if paused && !active_jobs.is_empty() {
+        "Downloads paused".to_owned()
+    } else if !active_jobs.is_empty() {
+        format!(
+            "Downloading {} · {overall_percent}%",
+            tracks_count_label(active_jobs.len())
+        )
+    } else {
+        format!(
+            "Couldn't download {}",
+            tracks_count_label(failed_jobs.len())
+        )
+    };
+
+    let sub_line: Option<String> = if paused && !active_jobs.is_empty() {
+        Some(format!(
+            "{} remaining",
+            tracks_count_label(active_jobs.len())
+        ))
+    } else if !active_jobs.is_empty() && !failed_jobs.is_empty() {
+        Some(format!(
+            "{} couldn't be saved",
+            tracks_count_label(failed_jobs.len())
+        ))
+    } else {
+        None
+    };
+
+    let mut info_col = Column::new().spacing(2.0).push(
+        text(heading)
+            .size(14.5)
+            .font(FONT_SEMIBOLD)
+            .color(p.ink)
+            .shaping(text::Shaping::Auto),
+    );
+    if let Some(sub) = sub_line {
+        info_col = info_col.push(
+            text(sub)
+                .size(12.5)
+                .color(p.ink2)
+                .shaping(text::Shaping::Auto),
+        );
+    }
+
+    let mut queue_actions = Row::new().spacing(6.0).align_y(Alignment::Center);
+
+    if !active_jobs.is_empty() {
+        let toggle_icon: Element<'a, UiMessage> = if paused {
+            icons::play_optical(12.0, p.ink)
+        } else {
+            icons::pause(13.0, p.ink).into()
+        };
+        let pause_resume_btn = button(
+            container(
+                row![
+                    toggle_icon,
+                    text(if paused { "Resume" } else { "Pause" })
+                        .size(12.5)
+                        .font(FONT_SEMIBOLD)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(6.0)
+                .align_y(Alignment::Center),
+            )
+            .height(Length::Fill)
+            .align_y(Vertical::Center),
+        )
+        .height(Length::Fixed(30.0))
+        .padding([0.0, 11.0])
+        .style(retry_pill_style(p))
+        .on_press(if paused {
+            UiMessage::ResumeDownloads
+        } else {
+            UiMessage::PauseDownloads
+        });
+        queue_actions = queue_actions.push(pause_resume_btn);
+    }
+
+    if !failed_jobs.is_empty() {
+        let retry_label = if failed_jobs.len() > 1 {
+            "Retry all"
+        } else {
+            "Try again"
+        };
+        let retry_btn = button(
+            container(
+                row![
+                    icons::refresh(13.0, p.ink),
+                    text(retry_label)
+                        .size(12.5)
+                        .font(FONT_SEMIBOLD)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(6.0)
+                .align_y(Alignment::Center),
+            )
+            .height(Length::Fill)
+            .align_y(Vertical::Center),
+        )
+        .height(Length::Fixed(30.0))
+        .padding([0.0, 11.0])
+        .style(retry_pill_style(p))
+        .on_press(UiMessage::RetryFailedDownloads);
+        queue_actions = queue_actions.push(retry_btn);
+    }
+
+    let dismiss_or_cancel_btn = button(
+        container(
+            row![
+                icons::close(13.0, p.ink2),
+                text(if failed_only { "Dismiss all" } else { "Cancel" })
+                    .size(12.5)
+                    .font(FONT_SEMIBOLD)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(5.0)
+            .align_y(Alignment::Center),
+        )
+        .height(Length::Fill)
+        .align_y(Vertical::Center),
+    )
+    .height(Length::Fixed(30.0))
+    .padding([0.0, 10.0])
+    .style(quiet_pill_button_style(p))
+    .on_press(if failed_only {
+        UiMessage::ClearFailedDownloads
+    } else {
+        UiMessage::CancelAllDownloads
+    });
+    queue_actions = queue_actions.push(dismiss_or_cancel_btn);
+
+    let queue_head = row![status_badge, info_col, space::horizontal(), queue_actions]
+        .spacing(11.0)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+
+    let mut body = Column::new()
+        .spacing(12.0)
+        .width(Length::Fill)
+        .push(queue_head);
+
+    if !active_jobs.is_empty() {
+        body = body.push(progress_strip(overall_percent, paused, p));
+    }
+
+    let divider = rule::horizontal(1.0).style(move |_theme: &Theme| rule::Style {
+        color: p.ink.scale_alpha(0.08),
+        radius: 0.0.into(),
+        fill_mode: rule::FillMode::Full,
+        snap: true,
+    });
+    body = body.push(divider);
+
+    let total_jobs = active_jobs.len() + failed_jobs.len();
+    let mut rows = Column::new().spacing(2.0).width(Length::Fill);
+    for &job in active_jobs.iter().chain(failed_jobs.iter()).take(8) {
+        rows = rows.push(queue_job_row(job, paused, &state.images, p));
+    }
+    if total_jobs > 8 {
+        rows = rows.push(
+            container(
+                text(format!("And {} more in queue…", total_jobs - 8))
+                    .size(12.5)
+                    .color(p.ink3),
+            )
+            .padding(Padding {
+                top: 6.0,
+                right: 8.0,
+                bottom: 2.0,
+                left: 8.0,
+            }),
+        );
+    }
+
+    body = body.push(rows);
+
+    container(body)
+        .width(Length::Fill)
+        .padding([14.0, 16.0])
+        .style(move |_theme: &Theme| subtle_queue_surface_style(p, failed_only))
+        .into()
+}
+
+fn queue_job_row<'a>(
+    job: &'a DownloadJob,
+    paused: bool,
+    images: &'a ImageCache,
+    p: Palette,
+) -> Element<'a, UiMessage> {
+    let pct = job.progress.min(100);
+    let artwork = cover(job.thumb_url.as_deref(), 38.0, 7.0, false, images, p);
+
+    let mut title_line = Row::new().spacing(5.0).align_y(Alignment::Center).push(
+        text(job.title.as_str())
+            .size(13.5)
+            .font(FONT_SEMIBOLD)
+            .color(p.ink)
+            .shaping(text::Shaping::Auto)
+            .wrapping(text::Wrapping::None),
+    );
+    if !job.artist.trim().is_empty() {
+        title_line = title_line.push(
+            text(format!("· {}", job.artist.trim()))
+                .size(13.5)
+                .color(p.ink2)
+                .shaping(text::Shaping::Auto)
+                .wrapping(text::Wrapping::None),
+        );
+    }
+
+    let detail_line: Element<'a, UiMessage> = match job.status {
+        DownloadJobStatus::Downloading => {
+            let meta = if paused {
+                format!("Paused · {pct}%")
+            } else if let Some(speed) = job.speed.as_deref().filter(|s| !s.trim().is_empty()) {
+                format!("{pct}% · {speed}")
+            } else {
+                format!("{pct}%")
+            };
+            row![
+                container(progress_strip(pct, paused, p)).width(Length::Fixed(140.0)),
+                text(meta)
+                    .size(12.0)
+                    .color(if paused { p.ink3 } else { p.ink2 })
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(8.0)
+            .align_y(Alignment::Center)
+            .into()
+        }
+        DownloadJobStatus::Queued => text(if paused { "Paused" } else { "Waiting…" })
+            .size(12.0)
+            .color(if paused { p.ink3 } else { p.ink2 })
+            .into(),
+        DownloadJobStatus::Failed => {
+            let friendly_err =
+                humanize_download_error(job.error.as_deref().unwrap_or("Download failed."));
+            text(friendly_err)
+                .size(12.5)
+                .color(p.danger)
+                .shaping(text::Shaping::Auto)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .into()
+        }
+    };
+
+    let info_col = column![
+        container(title_line).width(Length::Fill).clip(true),
+        detail_line,
+    ]
+    .spacing(3.0)
+    .width(Length::Fill);
+
+    let mut controls = Row::new().spacing(4.0).align_y(Alignment::Center);
+    if job.status == DownloadJobStatus::Failed {
+        controls = controls.push(icon_button(
+            icons::refresh(13.5, p.ink2).into(),
+            28.0,
+            false,
+            p,
+            Some(UiMessage::RetryFailedDownloads),
+        ));
+    }
+    controls = controls.push(icon_button(
+        icons::close(14.0, p.ink2).into(),
+        28.0,
+        false,
+        p,
+        Some(UiMessage::CancelDownloadTrack(job.video_id.clone())),
+    ));
+
+    container(
+        row![artwork, info_col, controls]
+            .spacing(11.0)
             .align_y(Alignment::Center)
             .width(Length::Fill),
     )
@@ -854,7 +979,7 @@ fn progress_strip<'a>(percent: u8, paused: bool, p: Palette) -> Element<'a, UiMe
         .height(Length::Fixed(4.0))
         .clip(true)
         .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(p.ink.scale_alpha(0.12))),
+            background: Some(Background::Color(p.ink.scale_alpha(0.11))),
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
@@ -888,7 +1013,7 @@ fn downloaded_collections_section<'a>(state: &'a UiState, p: Palette) -> Element
         .map(|col| downloaded_collection_card(col, art_size, state, p))
         .collect();
 
-    let grid = card_grid(cards, cols, 8.0);
+    let grid = card_grid(cards, cols, 6.0);
 
     column![
         text("Albums & playlists")
@@ -919,7 +1044,7 @@ fn downloaded_collection_card<'a>(
 
     let cover_key = resolve_collection_cover_key(col, state);
     let sleeve_shadow = Shadow {
-        color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.38 } else { 0.16 }),
+        color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.38 } else { 0.18 }),
         offset: Vector::new(0.0, 10.0),
         blur_radius: 26.0,
     };
@@ -950,7 +1075,7 @@ fn downloaded_collection_card<'a>(
         .as_deref()
         .is_some_and(|pid| pid == col.id || col.playlist_id.as_deref() == Some(pid));
     let is_col_playing = is_col_current && state.is_playing();
-    let play_diameter = (art_size * 0.26).clamp(38.0, 44.0).round();
+    let play_diameter = (art_size * 0.28).clamp(38.0, 44.0).round();
 
     let mut art_layers: Stack<'a, UiMessage> = stack![artwork];
 
@@ -997,20 +1122,11 @@ fn downloaded_collection_card<'a>(
     .align_y(Vertical::Center)
     .clip(true);
 
-    let sub_line = if col.subtitle.trim().is_empty() {
-        tracks_count_label(downloaded_count)
-    } else {
-        format!(
-            "{} · {}",
-            col.subtitle,
-            tracks_count_label(downloaded_count)
-        )
-    };
-
+    // Matches DownloadsView.vue: download mark + concise track count (never clips mid-word)
     let sub_el = container(
         row![
-            icons::circle_arrow_down(13.0, p.accent),
-            text(sub_line)
+            icons::circle_arrow_down(13.5, p.accent),
+            text(tracks_count_label(downloaded_count))
                 .size(13.0)
                 .line_height(1.25)
                 .color(p.ink2)
@@ -1105,6 +1221,7 @@ fn downloaded_collection_card<'a>(
 fn downloaded_tracks_section<'a>(
     state: &'a UiState,
     active_collection_id: Option<&'a str>,
+    active_collection: Option<&'a DownloadedCollection>,
     scoped_tracks: &[&'a DownloadedTrack],
     p: Palette,
 ) -> Element<'a, UiMessage> {
@@ -1119,75 +1236,22 @@ fn downloaded_tracks_section<'a>(
         state.collection.dir,
         &state.collection.filter,
     );
-
+    let visible_count = visible_indices.len();
     let filter_has_text = !state.collection.filter.is_empty();
-    let mut filter_bar_inner = Row::new()
-        .spacing(8.0)
-        .align_y(Alignment::Center)
-        .width(Length::Fill)
-        .push(icons::search(15.0, p.ink3))
-        .push(
-            text_input("Filter downloaded tracks…", &state.collection.filter)
-                .padding([7.0, 2.0])
-                .size(13.5)
-                .style(transparent_input_style(p))
-                .on_input(UiMessage::CollectionFilterChanged),
-        );
-
-    if filter_has_text {
-        filter_bar_inner = filter_bar_inner.push(icon_button(
-            icons::close(13.0, p.ink2).into(),
-            24.0,
-            false,
-            p,
-            Some(UiMessage::CollectionFilterChanged(String::new())),
-        ));
-    }
-
-    let filter_bg = p.ink.scale_alpha(if p.dark { 0.09 } else { 0.07 });
-    let filter_box = container(filter_bar_inner)
-        .width(Length::Fixed(240.0))
-        .padding([2.0, 12.0])
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(filter_bg)),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 10.0.into(),
-            },
-            ..container::Style::default()
-        });
-
-    let count_badge = text(if filter_has_text {
-        format!("{} of {}", visible_indices.len(), items.len())
-    } else {
-        tracks_count_label(items.len())
-    })
-    .size(13.0)
-    .color(p.ink3)
-    .wrapping(text::Wrapping::None);
-
-    let section_top = row![
-        text("Downloaded tracks")
-            .size(22.0)
-            .font(FONT_BOLD)
-            .color(p.ink),
-        count_badge,
-        space::horizontal(),
-        filter_box,
-    ]
-    .spacing(12.0)
-    .align_y(Alignment::Center)
-    .width(Length::Fill);
 
     let table_body: Element<'a, UiMessage> = if visible_indices.is_empty() {
         let clear_action = button(
-            text("Clear filter")
-                .size(13.0)
-                .font(FONT_SEMIBOLD)
-                .wrapping(text::Wrapping::None),
+            container(
+                text("Clear filter")
+                    .size(13.0)
+                    .font(FONT_SEMIBOLD)
+                    .wrapping(text::Wrapping::None),
+            )
+            .height(Length::Fill)
+            .align_y(Vertical::Center),
         )
-        .padding([8.0, 16.0])
+        .height(Length::Fixed(36.0))
+        .padding([0.0, 16.0])
         .style(theme::secondary_button_style(p))
         .on_press(UiMessage::CollectionFilterChanged(String::new()));
 
@@ -1199,7 +1263,7 @@ fn downloaded_tracks_section<'a>(
             p,
         ))
         .width(Length::Fill)
-        .height(Length::Fixed(260.0))
+        .height(Length::Fixed(240.0))
         .into()
     } else {
         let row_states: Vec<TrackRowState> = scoped_tracks
@@ -1224,7 +1288,7 @@ fn downloaded_tracks_section<'a>(
         let config = TrackTableConfig {
             numbered: true,
             show_cover: true,
-            show_album: true,
+            show_album: active_collection.is_none_or(|c| c.kind != ItemKind::Album),
             show_plays: false,
             sortable: true,
             sort: state.collection.sort,
@@ -1242,10 +1306,167 @@ fn downloaded_tracks_section<'a>(
         })
     };
 
+    if active_collection_id.is_some() {
+        return table_body;
+    }
+
+    let count_badge = text(if filter_has_text {
+        format!("{visible_count} of {}", scoped_tracks.len())
+    } else {
+        tracks_count_label(scoped_tracks.len())
+    })
+    .size(13.0)
+    .color(p.ink3)
+    .wrapping(text::Wrapping::None);
+
+    let section_top = row![
+        text("Downloaded tracks")
+            .size(22.0)
+            .font(FONT_BOLD)
+            .color(p.ink),
+        count_badge,
+        space::horizontal(),
+        filter_input_field("Filter downloads", &state.collection.filter, p),
+    ]
+    .spacing(12.0)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
     column![section_top, table_body]
-        .spacing(12.0)
+        .spacing(14.0)
         .width(Length::Fill)
         .into()
+}
+
+fn filter_input_field<'a>(
+    placeholder: &'static str,
+    value: &'a str,
+    p: Palette,
+) -> Element<'a, UiMessage> {
+    let mut inner = Row::new()
+        .spacing(8.0)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .push(icons::search(15.0, p.ink3))
+        .push(
+            text_input(placeholder, value)
+                .padding([6.0, 2.0])
+                .size(13.5)
+                .style(transparent_input_style(p))
+                .on_input(UiMessage::CollectionFilterChanged),
+        );
+
+    if !value.is_empty() {
+        inner = inner.push(icon_button(
+            icons::close(13.0, p.ink2).into(),
+            24.0,
+            false,
+            p,
+            Some(UiMessage::CollectionFilterChanged(String::new())),
+        ));
+    }
+
+    let bg = p.ink.scale_alpha(0.09);
+    container(inner)
+        .width(Length::Fixed(220.0))
+        .height(Length::Fixed(38.0))
+        .align_y(Vertical::Center)
+        .padding([0.0, 12.0])
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(bg)),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 10.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn downloads_empty_state<'a>(p: Palette) -> Element<'a, UiMessage> {
+    let badge = container(icons::download(32.0, p.accent))
+        .width(Length::Fixed(68.0))
+        .height(Length::Fixed(68.0))
+        .center(Length::Fixed(68.0))
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(p.ink.scale_alpha(0.09))),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 18.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+    let browse_btn = button(
+        container(
+            text("Browse music")
+                .size(13.5)
+                .font(FONT_SEMIBOLD)
+                .wrapping(text::Wrapping::None),
+        )
+        .height(Length::Fill)
+        .align_y(Vertical::Center),
+    )
+    .height(Length::Fixed(38.0))
+    .padding([0.0, 18.0])
+    .style(theme::primary_button_style(p))
+    .on_press(UiMessage::Navigate(Route::Home));
+
+    let settings_btn = button(
+        container(
+            text("Download settings")
+                .size(13.5)
+                .font(FONT_SEMIBOLD)
+                .wrapping(text::Wrapping::None),
+        )
+        .height(Length::Fill)
+        .align_y(Vertical::Center),
+    )
+    .height(Length::Fixed(38.0))
+    .padding([0.0, 18.0])
+    .style(theme::secondary_button_style(p))
+    .on_press(UiMessage::Navigate(Route::Settings {
+        tab: SettingsTab::Downloads,
+    }));
+
+    container(
+        column![
+            badge,
+            text("Nothing downloaded yet")
+                .size(26.0)
+                .font(FONT_BOLD)
+                .line_height(1.18)
+                .color(p.ink),
+            text("Hit the download button on any album or playlist, or right-click any track and pick Download. Downloaded tracks play instantly and stay available even without an internet connection.")
+                .size(14.5)
+                .line_height(1.5)
+                .color(p.ink2)
+                .wrapping(text::Wrapping::WordOrGlyph),
+            container(
+                row![browse_btn, settings_btn]
+                    .spacing(10.0)
+                    .align_y(Alignment::Center),
+            )
+            .padding(Padding {
+                top: 6.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            }),
+        ]
+        .spacing(12.0)
+        .max_width(480.0),
+    )
+    .width(Length::Fill)
+    .padding(Padding {
+        top: 24.0,
+        right: 0.0,
+        bottom: 24.0,
+        left: 0.0,
+    })
+    .into()
 }
 
 // ---------------------------------------------------------------------------
@@ -1622,33 +1843,114 @@ fn effective_content_width(state: &UiState) -> f32 {
     } else {
         0.0
     };
-    (state.viewport_w - sidebar_w - panel_w - 64.0).clamp(320.0, 1180.0)
+    (state.viewport_w - sidebar_w - panel_w - 104.0).clamp(320.0, 1180.0)
 }
 
 fn collection_grid_columns(content_w: f32) -> usize {
-    ((content_w / 192.0).floor() as usize).clamp(2, 5)
+    ((content_w / 176.0).floor() as usize).clamp(2, 6)
 }
 
 fn collection_card_art_size(content_w: f32, cols: usize) -> f32 {
-    let gaps = (cols.saturating_sub(1) as f32) * 8.0;
+    let gaps = (cols.saturating_sub(1) as f32) * 6.0;
     let card_w = (content_w - gaps) / (cols.max(1) as f32);
-    (card_w - 24.0).clamp(112.0, 176.0).floor()
+    (card_w - 24.0).clamp(120.0, 156.0).floor()
 }
 
 // ---------------------------------------------------------------------------
 // Component Styles (100% Borderless)
 // ---------------------------------------------------------------------------
 
-fn subtle_banner_style(p: Palette) -> container::Style {
+fn subtle_queue_surface_style(p: Palette, failed_tint: bool) -> container::Style {
+    let bg = if failed_tint {
+        p.danger.scale_alpha(if p.dark { 0.07 } else { 0.05 })
+    } else {
+        p.ink.scale_alpha(if p.dark { 0.05 } else { 0.04 })
+    };
+
     container::Style {
         text_color: Some(p.ink),
-        background: Some(Background::Color(p.raise.scale_alpha(0.72))),
+        background: Some(Background::Color(bg)),
         border: Border {
             color: Color::TRANSPARENT,
             width: 0.0,
-            radius: 14.0.into(),
+            radius: 16.0.into(),
         },
         ..container::Style::default()
+    }
+}
+
+fn retry_pill_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let rest_bg = p.ink.scale_alpha(0.10);
+    let hover_bg = p.ink.scale_alpha(0.17);
+    let press_bg = p.ink.scale_alpha(0.23);
+    let border = Border {
+        color: Color::TRANSPARENT,
+        width: 0.0,
+        radius: 999.0.into(),
+    };
+
+    move |_theme, status| match status {
+        button::Status::Active => button::Style {
+            background: Some(Background::Color(rest_bg)),
+            text_color: p.ink,
+            border,
+            ..button::Style::default()
+        },
+        button::Status::Hovered => button::Style {
+            background: Some(Background::Color(hover_bg)),
+            text_color: p.ink,
+            border,
+            ..button::Style::default()
+        },
+        button::Status::Pressed => button::Style {
+            background: Some(Background::Color(press_bg)),
+            text_color: p.ink,
+            border,
+            ..button::Style::default()
+        },
+        button::Status::Disabled => button::Style {
+            background: Some(Background::Color(p.ink.scale_alpha(0.05))),
+            text_color: p.ink3,
+            border,
+            ..button::Style::default()
+        },
+    }
+}
+
+fn quiet_pill_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let hover_bg = p.ink.scale_alpha(0.09);
+    let press_bg = p.ink.scale_alpha(0.15);
+    let border = Border {
+        color: Color::TRANSPARENT,
+        width: 0.0,
+        radius: 999.0.into(),
+    };
+
+    move |_theme, status| match status {
+        button::Status::Active => button::Style {
+            background: None,
+            text_color: p.ink2,
+            border,
+            ..button::Style::default()
+        },
+        button::Status::Hovered => button::Style {
+            background: Some(Background::Color(hover_bg)),
+            text_color: p.ink,
+            border,
+            ..button::Style::default()
+        },
+        button::Status::Pressed => button::Style {
+            background: Some(Background::Color(press_bg)),
+            text_color: p.ink,
+            border,
+            ..button::Style::default()
+        },
+        button::Status::Disabled => button::Style {
+            background: None,
+            text_color: p.ink3.scale_alpha(0.45),
+            border,
+            ..button::Style::default()
+        },
     }
 }
 
@@ -1687,47 +1989,9 @@ fn offline_active_pill_style(p: Palette) -> impl Fn(&Theme, button::Status) -> b
     }
 }
 
-fn subtle_danger_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let rest_bg = p.danger.scale_alpha(if p.dark { 0.12 } else { 0.08 });
-    let hover_bg = p.danger.scale_alpha(if p.dark { 0.20 } else { 0.14 });
-    let press_bg = p.danger.scale_alpha(if p.dark { 0.28 } else { 0.20 });
-    let border = Border {
-        color: Color::TRANSPARENT,
-        width: 0.0,
-        radius: 999.0.into(),
-    };
-
-    move |_theme, status| match status {
-        button::Status::Active => button::Style {
-            background: Some(Background::Color(rest_bg)),
-            text_color: p.danger,
-            border,
-            ..button::Style::default()
-        },
-        button::Status::Hovered => button::Style {
-            background: Some(Background::Color(hover_bg)),
-            text_color: p.danger,
-            border,
-            ..button::Style::default()
-        },
-        button::Status::Pressed => button::Style {
-            background: Some(Background::Color(press_bg)),
-            text_color: p.danger,
-            border,
-            ..button::Style::default()
-        },
-        button::Status::Disabled => button::Style {
-            background: None,
-            text_color: p.danger.scale_alpha(0.42),
-            border,
-            ..button::Style::default()
-        },
-    }
-}
-
 fn open_collection_card_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hover_bg = p.ink.scale_alpha(if p.dark { 0.09 } else { 0.07 });
-    let press_bg = p.ink.scale_alpha(if p.dark { 0.15 } else { 0.12 });
+    let hover_bg = p.ink.scale_alpha(0.09);
+    let press_bg = p.ink.scale_alpha(0.15);
     let border = Border {
         color: Color::TRANSPARENT,
         width: 0.0,

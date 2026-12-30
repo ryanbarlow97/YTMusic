@@ -1,25 +1,28 @@
-//! Left navigation sidebar for `ytmusic-ui` with expanded and slim collapsible
-//! modes, live download status pills, and a persistent scrollable pinned
-//! collections list designed to sit inside the shell's rounded glass pane.
+//! Left navigation sidebar for `ytmusic-ui` matching `Sidebar.vue` across
+//! expanded (`248px`..`420px`) and slim (`76px`) modes, with exact primary
+//! navigation hierarchy, linear-calibrated neutral ink washes, pinned
+//! collections (`40px` sleeves), hover-only collapse control, invisible-at-rest
+//! scrolling, and strict `PlayerDock` bottom clearance.
 
 use std::borrow::Cow;
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::time::Duration;
 use iced::widget::{
-    Column, Row, button, column, container, hover, opaque, row, rule, scrollable, space, stack,
-    text, tooltip,
+    Column, Row, Text, button, column, container, hover, opaque, row, rule, scrollable, space,
+    stack, text, tooltip,
 };
 use iced::{
-    Background, Border, Color, Element, Font, Length, Padding, Shadow, Theme, Vector, font,
+    Background, Border, Color, Element, Gradient, Length, Padding, Radians, Shadow, Theme, Vector,
+    gradient,
 };
+use lucide_icons::iced as lc;
 use ytmusic_core::{DownloadJobStatus, ItemKind, LibraryTab, PinnedItem, Route};
 
 use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
-use crate::theme::{self, Palette};
-use crate::widgets::controls::icon_button;
+use crate::theme::{FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD, Palette};
 use crate::widgets::media::cover;
 
 /// Fixed width in logical pixels of the collapsed/slim navigation rail.
@@ -29,29 +32,43 @@ const SIDEBAR_MIN_WIDTH: f32 = 248.0;
 const SIDEBAR_MAX_WIDTH: f32 = 420.0;
 const SIDEBAR_DEFAULT_WIDTH: f32 = 248.0;
 const SIDEBAR_AUTO_SLIM_BREAKPOINT: f32 = 1080.0;
+const SIDEBAR_SHORT_VIEWPORT_HEIGHT: f32 = 640.0;
 
 const NAV_ITEM_HEIGHT: f32 = 42.0;
-const NAV_ICON_SIZE: f32 = 20.0;
+const NAV_ICON_SIZE: f32 = 22.0;
 const ITEM_RADIUS: f32 = 11.0;
 const SLIM_ITEM_WIDTH: f32 = 56.0;
 
-const PIN_ROW_HEIGHT: f32 = 64.0;
-const PIN_COVER_SIZE: f32 = 48.0;
+const PIN_ROW_HEIGHT: f32 = 56.0;
+const PIN_COVER_SIZE: f32 = 40.0;
 const PIN_COVER_RADIUS: f32 = 8.0;
-const PIN_SCROLL_BOTTOM_CLEARANCE: f32 = 112.0;
+
+/// Exact bottom clearance matching `calc(var(--dock) + 30px)` (`80px + 32px`)
+/// so sidebar content never collides underneath the detached floating `PlayerDock`.
+const SIDEBAR_DOCK_CLEARANCE: f32 = 112.0;
+
+/// Bottom offset of the `36px` circular collapse toggle (`calc(var(--dock) + 22px)`).
 const FLOATING_COLLAPSE_BOTTOM: f32 = 102.0;
+
+/// Bottom clearance reserved in manual slim mode so pinned tiles stay above
+/// both `PlayerDock` and the always-visible slim expand button (`102 + 36 + 8`).
+const SLIM_COLLAPSE_CLEARANCE: f32 = 146.0;
+
+/// Extra bottom padding inside the expanded scrollable list so the final item
+/// can scroll past the hover-revealed collapse button (`112 + 40 = 152 = dock + 72`).
+const PIN_LIST_SCROLL_TAIL: f32 = 40.0;
 
 const TOOLTIP_DELAY_MS: u64 = 260;
 
-const FONT_MEDIUM: Font = Font {
-    weight: font::Weight::Medium,
-    ..Font::DEFAULT
-};
-
-const FONT_SEMIBOLD: Font = Font {
-    weight: font::Weight::Semibold,
-    ..Font::DEFAULT
-};
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CollapseVisibility {
+    /// Viewport `< 1080px`: auto-collapsed rail hides the manual toggle.
+    Hidden,
+    /// Expanded sidebar: hidden at rest, revealed when hovering the sidebar.
+    OnHover,
+    /// Manual slim rail (`>= 1080px`): always visible so users can expand back.
+    Always,
+}
 
 /// Renders the left navigation sidebar in either expanded or slim rail mode.
 ///
@@ -65,22 +82,74 @@ pub fn sidebar<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     let palette = state.palette;
     let slim = is_slim_mode(state);
     let width = resolved_width(state, slim);
+    let collapse_vis = collapse_visibility(state);
+    let bottom_clearance = resolved_bottom_clearance(collapse_vis);
+    let short_viewport = is_short_viewport(state);
 
-    let main_col = column![
-        primary_nav(state, slim, palette),
-        pinned_section(state, slim, width, palette),
-    ]
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .align_x(if slim {
-        Horizontal::Center
-    } else {
-        Horizontal::Left
-    });
-
-    let body = stack![main_col, floating_bottom_controls(state, slim, palette)]
+    let inner_body: Element<'a, UiMessage> = if short_viewport {
+        let combined = column![
+            primary_nav(state, slim, palette),
+            pinned_section(state, slim, width, true, palette),
+        ]
         .width(Length::Fill)
-        .height(Length::Fill);
+        .align_x(if slim {
+            Horizontal::Center
+        } else {
+            Horizontal::Left
+        })
+        .padding(Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: PIN_LIST_SCROLL_TAIL,
+            left: 0.0,
+        });
+
+        scrollable(combined)
+            .direction(sidebar_scrollable_direction(slim))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(sidebar_scrollable_style(palette))
+            .into()
+    } else {
+        column![
+            primary_nav(state, slim, palette),
+            pinned_section(state, slim, width, false, palette),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(if slim {
+            Horizontal::Center
+        } else {
+            Horizontal::Left
+        })
+        .into()
+    };
+
+    // Reserve exact bottom clearance above PlayerDock so scrolled or overflow
+    // items never render underneath the floating dock.
+    let cleared_content: Element<'a, UiMessage> = container(inner_body)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: bottom_clearance,
+            left: 0.0,
+        })
+        .into();
+
+    let body: Element<'a, UiMessage> = match collapse_vis {
+        CollapseVisibility::Hidden => cleared_content,
+        CollapseVisibility::OnHover => {
+            hover(cleared_content, floating_collapse_control(false, palette))
+        }
+        CollapseVisibility::Always => {
+            stack![cleared_content, floating_collapse_control(true, palette),]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        }
+    };
 
     container(body)
         .width(Length::Fixed(width))
@@ -94,27 +163,34 @@ pub fn sidebar<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
 }
 
 // ---------------------------------------------------------------------------
-// Primary Navigation
+// Primary Navigation (Exact 8 Places from Sidebar.vue)
 // ---------------------------------------------------------------------------
 
 fn primary_nav<'a>(state: &'a UiState, slim: bool, palette: Palette) -> Element<'a, UiMessage> {
+    let browsing = |id: &str| {
+        matches!(
+            &state.route,
+            Route::Browse { target } if target.id == id
+        )
+    };
+
     let home_active = matches!(state.route, Route::Home);
     let explore_active = matches!(state.route, Route::Explore);
-    let releases_active = matches!(state.route, Route::NewReleases);
-    let charts_active = matches!(state.route, Route::Charts);
-    let moods_active = matches!(state.route, Route::Moods);
+    let releases_active =
+        matches!(state.route, Route::NewReleases) || browsing("FEmusic_new_releases");
+    let charts_active = matches!(state.route, Route::Charts) || browsing("FEmusic_charts");
+    let moods_active = matches!(state.route, Route::Moods) || browsing("FEmusic_moods_and_genres");
     let listening_active = matches!(state.route, Route::Listening);
     let library_active = is_library_route(&state.route);
     let downloads_active = is_downloads_route(&state.route);
-    let history_active = matches!(state.route, Route::History);
 
     let dl_count = state.downloads.tracks.len();
     let active_jobs = active_download_count(state);
 
-    let items: [NavItemSpec<'a>; 9] = [
+    let items: [NavItemSpec<'a>; 8] = [
         NavItemSpec {
             label: "Home",
-            icon: icons::home(NAV_ICON_SIZE, nav_icon_color(home_active, palette)).into(),
+            icon: nav_glyph(lc::icon_home(), NAV_ICON_SIZE),
             active: home_active,
             message: UiMessage::Navigate(Route::Home),
             badge: NavBadge::None,
@@ -122,7 +198,7 @@ fn primary_nav<'a>(state: &'a UiState, slim: bool, palette: Palette) -> Element<
         },
         NavItemSpec {
             label: "Explore",
-            icon: icons::compass(NAV_ICON_SIZE, nav_icon_color(explore_active, palette)).into(),
+            icon: nav_glyph(lc::icon_compass(), NAV_ICON_SIZE),
             active: explore_active,
             message: UiMessage::Navigate(Route::Explore),
             badge: NavBadge::None,
@@ -130,7 +206,7 @@ fn primary_nav<'a>(state: &'a UiState, slim: bool, palette: Palette) -> Element<
         },
         NavItemSpec {
             label: "New releases",
-            icon: icons::sparkles(NAV_ICON_SIZE, nav_icon_color(releases_active, palette)).into(),
+            icon: nav_glyph(lc::icon_sparkle(), NAV_ICON_SIZE),
             active: releases_active,
             message: UiMessage::Navigate(Route::NewReleases),
             badge: NavBadge::None,
@@ -138,7 +214,7 @@ fn primary_nav<'a>(state: &'a UiState, slim: bool, palette: Palette) -> Element<
         },
         NavItemSpec {
             label: "Charts",
-            icon: icons::flame(NAV_ICON_SIZE, nav_icon_color(charts_active, palette)).into(),
+            icon: nav_glyph(lc::icon_trending_up(), NAV_ICON_SIZE),
             active: charts_active,
             message: UiMessage::Navigate(Route::Charts),
             badge: NavBadge::None,
@@ -146,7 +222,7 @@ fn primary_nav<'a>(state: &'a UiState, slim: bool, palette: Palette) -> Element<
         },
         NavItemSpec {
             label: "Moods and genres",
-            icon: icons::disc(NAV_ICON_SIZE, nav_icon_color(moods_active, palette)).into(),
+            icon: nav_glyph(lc::icon_drama(), NAV_ICON_SIZE),
             active: moods_active,
             message: UiMessage::Navigate(Route::Moods),
             badge: NavBadge::None,
@@ -154,7 +230,7 @@ fn primary_nav<'a>(state: &'a UiState, slim: bool, palette: Palette) -> Element<
         },
         NavItemSpec {
             label: "Your listening",
-            icon: icons::chart(NAV_ICON_SIZE, nav_icon_color(listening_active, palette)).into(),
+            icon: nav_glyph(lc::icon_bar_chart_2(), NAV_ICON_SIZE),
             active: listening_active,
             message: UiMessage::Navigate(Route::Listening),
             badge: NavBadge::None,
@@ -162,7 +238,7 @@ fn primary_nav<'a>(state: &'a UiState, slim: bool, palette: Palette) -> Element<
         },
         NavItemSpec {
             label: "Your library",
-            icon: icons::library(NAV_ICON_SIZE, nav_icon_color(library_active, palette)).into(),
+            icon: nav_glyph(lc::icon_library(), NAV_ICON_SIZE),
             active: library_active,
             message: UiMessage::Navigate(Route::Library {
                 tab: LibraryTab::Playlists,
@@ -172,7 +248,7 @@ fn primary_nav<'a>(state: &'a UiState, slim: bool, palette: Palette) -> Element<
         },
         NavItemSpec {
             label: "Downloads",
-            icon: icons::download(NAV_ICON_SIZE, nav_icon_color(downloads_active, palette)).into(),
+            icon: nav_glyph(lc::icon_download(), NAV_ICON_SIZE),
             active: downloads_active,
             message: UiMessage::Navigate(Route::Downloads {
                 collection_id: None,
@@ -182,14 +258,6 @@ fn primary_nav<'a>(state: &'a UiState, slim: bool, palette: Palette) -> Element<
                 active_jobs,
             },
             tooltip_override: Some(downloads_slim_tooltip(dl_count, active_jobs > 0)),
-        },
-        NavItemSpec {
-            label: "History",
-            icon: icons::clock(NAV_ICON_SIZE, nav_icon_color(history_active, palette)).into(),
-            active: history_active,
-            message: UiMessage::Navigate(Route::History),
-            badge: NavBadge::None,
-            tooltip_override: None,
         },
     ];
 
@@ -218,156 +286,124 @@ fn primary_nav<'a>(state: &'a UiState, slim: bool, palette: Palette) -> Element<
 }
 
 // ---------------------------------------------------------------------------
-// Pinned Collections Section
+// Pinned Collections & Guest Sign-In Section
 // ---------------------------------------------------------------------------
 
 fn pinned_section<'a>(
     state: &'a UiState,
     slim: bool,
     sidebar_w: f32,
+    embed_in_outer_scroll: bool,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
     if slim {
-        let mut col: Column<'a, UiMessage> = Column::new()
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Horizontal::Center);
-
-        if state.account.signed_in || !state.pins.is_empty() {
-            col = col.push(section_hairline(palette));
-        }
-
-        if state.account.signed_in {
-            let new_playlist_btn = with_tooltip(
-                icon_button(
-                    icons::plus(16.0, palette.ink2).into(),
-                    32.0,
-                    false,
-                    palette,
-                    Some(UiMessage::OpenCreatePlaylistModal),
-                ),
-                "New playlist",
-                tooltip::Position::Right,
-                palette,
-            );
-            col = col.push(
-                container(new_playlist_btn)
-                    .width(Length::Fill)
-                    .align_x(Horizontal::Center)
-                    .padding(Padding {
-                        top: 8.0,
-                        right: 0.0,
-                        bottom: 4.0,
-                        left: 0.0,
-                    }),
-            );
-        }
-
-        if state.pins.is_empty() {
-            col = col.push(space().height(Length::Fill));
-        } else {
-            let mut list: Column<'a, UiMessage> = Column::with_capacity(state.pins.len())
-                .spacing(4.0)
-                .width(Length::Fill)
-                .align_x(Horizontal::Center)
-                .padding(Padding {
-                    top: 4.0,
-                    right: 0.0,
-                    bottom: PIN_SCROLL_BOTTOM_CLEARANCE,
-                    left: 0.0,
-                });
-
-            for pin in &state.pins {
-                let active = is_pin_active(&state.route, pin);
-                list = list.push(pinned_tile_slim(pin, active, &state.images, palette));
-            }
-
-            let scroller = scrollable(list)
-                .direction(thin_vertical_scrollbar())
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(theme::subtle_scrollable_style(palette));
-
-            col = col.push(scroller);
-        }
-
-        return col.into();
+        return pinned_section_slim(state, embed_in_outer_scroll, palette);
     }
 
-    // Expanded mode: hairline separator + Pinned header (+ New Playlist button when signed in)
-    let mut header_row: Row<'a, UiMessage> = Row::new()
-        .align_y(Vertical::Center)
-        .width(Length::Fill)
-        .push(
-            text("Pinned")
-                .size(13.0)
-                .font(FONT_SEMIBOLD)
-                .color(palette.ink3)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        )
-        .push(space::horizontal());
+    // Signed-out guest with no pins: show only the clean invite card (matches Sidebar.vue).
+    if !state.account.signed_in && state.pins.is_empty() {
+        let invite: Element<'a, UiMessage> = container(signed_out_invite_box(palette))
+            .width(Length::Fill)
+            .padding(Padding {
+                top: 8.0,
+                right: 12.0,
+                bottom: 8.0,
+                left: 12.0,
+            })
+            .into();
+        if embed_in_outer_scroll {
+            return invite;
+        }
+        return scrollable(invite)
+            .direction(sidebar_scrollable_direction(false))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(sidebar_scrollable_style(palette))
+            .into();
+    }
 
-    if state.account.signed_in {
+    // Expanded header aligned to Sidebar.vue's `.head` / `.pin-heading`:
+    // 1px top hairline inset 10px, `"Pinned"` aligned at 22px (matching nav icons),
+    // and borderless 32px `+` New playlist button when signed in.
+    let header_title = text("Pinned")
+        .size(12.5)
+        .font(FONT_SEMIBOLD)
+        .color(palette.ink3)
+        .shaping(text::Shaping::Auto)
+        .wrapping(text::Wrapping::None);
+
+    let header: Element<'a, UiMessage> = if state.account.signed_in {
         let new_playlist_btn = with_tooltip(
-            icon_button(
-                icons::plus(16.0, palette.ink2).into(),
-                30.0,
-                false,
+            small_icon_button(
+                nav_glyph(lc::icon_plus(), 16.0),
                 palette,
-                Some(UiMessage::OpenCreatePlaylistModal),
+                UiMessage::OpenCreatePlaylistModal,
             ),
             "New playlist",
             tooltip::Position::Top,
             palette,
         );
-        header_row = header_row.push(new_playlist_btn);
-    }
 
-    let header = container(header_row)
+        container(
+            Row::new()
+                .align_y(Vertical::Center)
+                .width(Length::Fill)
+                .push(header_title)
+                .push(space::horizontal())
+                .push(new_playlist_btn),
+        )
         .width(Length::Fill)
         .align_y(Vertical::Center)
         .padding(Padding {
-            top: 10.0,
+            top: 8.0,
             right: 10.0,
             bottom: 6.0,
-            left: 16.0,
-        });
-
-    let body: Element<'a, UiMessage> = if state.pins.is_empty() {
-        if !state.account.signed_in {
-            signed_out_invite(palette)
-        } else {
-            container(
-                text("Pin playlists, albums, or artists for quick access.")
-                    .size(13.0)
-                    .line_height(1.4_f32)
-                    .color(palette.ink3)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::WordOrGlyph),
-            )
+            left: 22.0,
+        })
+        .into()
+    } else {
+        container(header_title)
             .width(Length::Fill)
-            .height(Length::Fill)
+            .align_y(Vertical::Center)
             .padding(Padding {
-                top: 4.0,
-                right: 14.0,
-                bottom: PIN_SCROLL_BOTTOM_CLEARANCE,
-                left: 16.0,
+                top: 12.0,
+                right: 12.0,
+                bottom: 6.0,
+                left: 22.0,
             })
             .into()
-        }
-    } else {
-        // Horizontal budget for single-line ellipsized pin title/subtitle:
-        // sidebar_w - list pad (10+6) - row pad (8+32) - cover (48) - gap (12) - scrollbar (6)
-        let text_budget = (sidebar_w - 122.0).max(56.0);
+    };
 
-        let mut list: Column<'a, UiMessage> = Column::with_capacity(state.pins.len())
-            .spacing(2.0)
+    let body_content: Element<'a, UiMessage> = if state.pins.is_empty() {
+        container(
+            text("Pin playlists, albums, or artists for quick access.")
+                .size(13.5)
+                .font(FONT_REGULAR)
+                .line_height(1.4_f32)
+                .color(palette.ink2)
+                .shaping(text::Shaping::Auto)
+                .wrapping(text::Wrapping::WordOrGlyph),
+        )
+        .width(Length::Fill)
+        .padding(Padding {
+            top: 6.0,
+            right: 14.0,
+            bottom: 12.0,
+            left: 22.0,
+        })
+        .into()
+    } else {
+        let mut list: Column<'a, UiMessage> = Column::with_capacity(state.pins.len() + 1)
+            .spacing(0.0)
             .width(Length::Fill)
             .padding(Padding {
                 top: 0.0,
-                right: 6.0,
-                bottom: PIN_SCROLL_BOTTOM_CLEARANCE,
+                right: 10.0,
+                bottom: if embed_in_outer_scroll {
+                    8.0
+                } else {
+                    PIN_LIST_SCROLL_TAIL
+                },
                 left: 10.0,
             });
 
@@ -375,6 +411,11 @@ fn pinned_section<'a>(
             let active = is_pin_active(&state.route, pin);
             let playing = is_pin_playing(state, pin);
             let downloaded = is_pin_downloaded(state, pin);
+            // Horizontal budget for single-line ellipsized pin text:
+            // sidebar_w - list pad (20) - row pad (16) - cover (40) - gap (12) - optional speaker (24)
+            let trailing_reserve = if playing { 24.0 } else { 0.0 };
+            let text_budget = (sidebar_w - 88.0 - trailing_reserve).max(56.0);
+
             list = list.push(pinned_row_expanded(
                 pin,
                 active,
@@ -386,26 +427,124 @@ fn pinned_section<'a>(
             ));
         }
 
-        scrollable(list)
-            .direction(thin_vertical_scrollbar())
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(theme::subtle_scrollable_style(palette))
-            .into()
+        if !state.account.signed_in {
+            list = list.push(
+                container(signed_out_invite_box(palette))
+                    .width(Length::Fill)
+                    .padding(Padding {
+                        top: 8.0,
+                        right: 2.0,
+                        bottom: 8.0,
+                        left: 2.0,
+                    }),
+            );
+        }
+
+        list.into()
     };
 
-    column![section_hairline(palette), header, body]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    if embed_in_outer_scroll {
+        column![section_hairline(palette), header, body_content]
+            .width(Length::Fill)
+            .into()
+    } else {
+        let scroller = scrollable(body_content)
+            .direction(sidebar_scrollable_direction(false))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(sidebar_scrollable_style(palette));
+
+        column![section_hairline(palette), header, scroller]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
 }
 
-fn signed_out_invite<'a>(palette: Palette) -> Element<'a, UiMessage> {
+fn pinned_section_slim<'a>(
+    state: &'a UiState,
+    embed_in_outer_scroll: bool,
+    palette: Palette,
+) -> Element<'a, UiMessage> {
+    let mut col: Column<'a, UiMessage> = Column::new()
+        .width(Length::Fill)
+        .align_x(Horizontal::Center);
+
+    if !embed_in_outer_scroll {
+        col = col.height(Length::Fill);
+    }
+
+    if state.account.signed_in || !state.pins.is_empty() {
+        col = col.push(section_hairline(palette));
+    }
+
+    if state.account.signed_in {
+        let new_playlist_btn = with_tooltip(
+            small_icon_button(
+                nav_glyph(lc::icon_plus(), 16.0),
+                palette,
+                UiMessage::OpenCreatePlaylistModal,
+            ),
+            "New playlist",
+            tooltip::Position::Right,
+            palette,
+        );
+        col = col.push(
+            container(new_playlist_btn)
+                .width(Length::Fill)
+                .align_x(Horizontal::Center)
+                .padding(Padding {
+                    top: 8.0,
+                    right: 0.0,
+                    bottom: 8.0,
+                    left: 0.0,
+                }),
+        );
+    }
+
+    if state.pins.is_empty() {
+        if !embed_in_outer_scroll {
+            col = col.push(space().height(Length::Fill));
+        }
+        return col.into();
+    }
+
+    let mut list: Column<'a, UiMessage> = Column::with_capacity(state.pins.len())
+        .spacing(0.0)
+        .width(Length::Fill)
+        .align_x(Horizontal::Center)
+        .padding(Padding {
+            top: if state.account.signed_in { 0.0 } else { 8.0 },
+            right: 0.0,
+            bottom: 8.0,
+            left: 0.0,
+        });
+
+    for pin in &state.pins {
+        let active = is_pin_active(&state.route, pin);
+        list = list.push(pinned_tile_slim(pin, active, &state.images, palette));
+    }
+
+    if embed_in_outer_scroll {
+        col.push(list).into()
+    } else {
+        let scroller = scrollable(list)
+            .direction(sidebar_scrollable_direction(true))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(sidebar_scrollable_style(palette));
+
+        col.push(scroller).into()
+    }
+}
+
+fn signed_out_invite_box<'a>(palette: Palette) -> Element<'a, UiMessage> {
     let prompt = text(
-        "Sign in to see your playlists, albums and likes, and to shape what gets recommended.",
+        "Sign in to see your playlists, albums and likes, and to have your history shape what gets recommended.",
     )
-    .size(13.5)
-    .line_height(1.45_f32)
+    .size(14.0)
+    .font(FONT_REGULAR)
+    .line_height(1.4_f32)
     .color(palette.ink2)
     .shaping(text::Shaping::Auto)
     .wrapping(text::Wrapping::WordOrGlyph);
@@ -413,45 +552,34 @@ fn signed_out_invite<'a>(palette: Palette) -> Element<'a, UiMessage> {
     let sign_in_btn = button(
         container(
             text("Sign in")
-                .size(13.5)
+                .size(14.0)
                 .font(FONT_SEMIBOLD)
                 .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::None),
         )
         .center_y(Length::Fill),
     )
-    .height(Length::Fixed(36.0))
+    .height(Length::Fixed(38.0))
     .padding(Padding::from([0.0_f32, 18.0_f32]))
     .on_press(UiMessage::OpenSignInModal)
     .style(primary_pill_style(palette));
 
-    let card = container(
+    container(
         column![prompt, sign_in_btn]
-            .spacing(14.0)
+            .spacing(16.0)
             .width(Length::Fill),
     )
     .width(Length::Fill)
-    .padding(16.0)
+    .padding(18.0)
     .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(palette.ink.scale_alpha(0.09))),
+        background: Some(Background::Color(hover_wash(palette))),
         border: Border {
             color: Color::TRANSPARENT,
             width: 0.0,
             radius: 14.0.into(),
         },
         ..container::Style::default()
-    });
-
-    scrollable(container(card).width(Length::Fill).padding(Padding {
-        top: 4.0,
-        right: 12.0,
-        bottom: PIN_SCROLL_BOTTOM_CLEARANCE,
-        left: 12.0,
-    }))
-    .direction(thin_vertical_scrollbar())
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .style(theme::subtle_scrollable_style(palette))
+    })
     .into()
 }
 
@@ -460,12 +588,21 @@ fn pin_artwork<'a>(
     images: &'a ImageCache,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
-    if pin.thumb.is_none() && (pin.browse.id == "VLLM" || pin.id == "VLLM") {
-        return container(icons::heart(20.0, palette.on_accent))
+    if is_liked_pin(pin) {
+        let stop_end = if palette.dark {
+            mix_color(palette.accent, palette.glow[0], 0.45)
+        } else {
+            mix_color(palette.accent, Color::BLACK, 0.28)
+        };
+        let grad = gradient::Linear::new(Radians(140.0_f32.to_radians()))
+            .add_stop(0.0, palette.accent)
+            .add_stop(1.0, stop_end);
+
+        return container(icons::heart(18.0, palette.on_accent))
             .center_x(Length::Fixed(PIN_COVER_SIZE))
             .center_y(Length::Fixed(PIN_COVER_SIZE))
             .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(palette.accent)),
+                background: Some(Background::Gradient(Gradient::Linear(grad))),
                 border: Border {
                     color: Color::TRANSPARENT,
                     width: 0.0,
@@ -498,7 +635,7 @@ fn pinned_row_expanded<'a>(
     let artwork = pin_artwork(pin, images, palette);
 
     let title_label = ellipsize_for_width(pin_title(pin), text_budget, 15.0);
-    let icon_reserve = 15.0 + if downloaded { 15.0 } else { 0.0 };
+    let icon_reserve = 16.0 + if downloaded { 16.0 } else { 0.0 };
     let subtitle_budget = (text_budget - icon_reserve).max(32.0);
     let subtitle_label = ellipsize_for_width(pin_subtitle(pin), subtitle_budget, 13.0);
 
@@ -518,16 +655,17 @@ fn pinned_row_expanded<'a>(
         .spacing(4.0)
         .align_y(Vertical::Center)
         .width(Length::Fill)
-        .push(icons::pin(11.0, palette.accent));
+        .push(icons::pin(12.0, palette.accent));
 
     if downloaded {
-        sub_row = sub_row.push(icons::circle_arrow_down(11.0, palette.accent));
+        sub_row = sub_row.push(icons::circle_arrow_down(12.0, palette.accent));
     }
 
     sub_row = sub_row.push(
         container(
             text(subtitle_label)
                 .size(13.0)
+                .font(FONT_REGULAR)
                 .line_height(1.2_f32)
                 .color(palette.ink2)
                 .shaping(text::Shaping::Auto)
@@ -539,18 +677,31 @@ fn pinned_row_expanded<'a>(
 
     let labels = column![title_el, sub_row].spacing(2.0).width(Length::Fill);
 
-    let row_content = row![artwork, labels]
+    let mut row_content = row![artwork, labels]
         .spacing(12.0)
         .align_y(Vertical::Center)
         .width(Length::Fill)
         .height(Length::Fill);
+
+    if playing {
+        row_content = row_content.push(
+            container(icons::volume_high(16.0, palette.accent))
+                .align_y(Vertical::Center)
+                .padding(Padding {
+                    top: 0.0,
+                    right: 2.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                }),
+        );
+    }
 
     let row_btn = button(row_content)
         .width(Length::Fill)
         .height(Length::Fixed(PIN_ROW_HEIGHT))
         .padding(Padding {
             top: 8.0,
-            right: 32.0,
+            right: 8.0,
             bottom: 8.0,
             left: 8.0,
         })
@@ -565,7 +716,7 @@ fn pinned_row_expanded<'a>(
     };
 
     let unpin_btn = with_tooltip(
-        button(container(icons::close(13.0, palette.ink2)).center(Length::Fill))
+        button(container(nav_glyph(lc::icon_x(), 13.0)).center(Length::Fill))
             .width(Length::Fixed(26.0))
             .height(Length::Fixed(26.0))
             .padding(0.0)
@@ -577,7 +728,7 @@ fn pinned_row_expanded<'a>(
         palette,
     );
 
-    let unpin_overlay = container(unpin_btn)
+    let unpin_overlay = container(opaque(unpin_btn))
         .width(Length::Fill)
         .height(Length::Fill)
         .align_x(Horizontal::Right)
@@ -616,27 +767,23 @@ fn pinned_tile_slim<'a>(
 }
 
 // ---------------------------------------------------------------------------
-// Floating Collapse & Shortcuts Controls (Above Dock Clearance)
+// Floating Collapse Toggle (Matches Sidebar.vue `.collapse`)
 // ---------------------------------------------------------------------------
 
-fn floating_bottom_controls<'a>(
-    state: &'a UiState,
-    slim: bool,
-    palette: Palette,
-) -> Element<'a, UiMessage> {
+fn floating_collapse_control<'a>(slim: bool, palette: Palette) -> Element<'a, UiMessage> {
     let collapse_tip = if slim {
-        "Expand sidebar"
+        "Show names"
     } else {
-        "Collapse sidebar"
+        "Show covers only"
     };
 
     let collapse_btn = with_tooltip(
-        button(container(icons::panel_left(17.0, palette.ink2)).center(Length::Fill))
-            .width(Length::Fixed(34.0))
-            .height(Length::Fixed(34.0))
+        button(container(nav_glyph(lc::icon_panel_left(), 18.0)).center(Length::Fill))
+            .width(Length::Fixed(36.0))
+            .height(Length::Fixed(36.0))
             .padding(0.0)
             .on_press(UiMessage::ToggleSidebarSlim)
-            .style(floating_circle_style(palette))
+            .style(floating_collapse_style(palette))
             .into(),
         collapse_tip,
         if slim {
@@ -647,51 +794,18 @@ fn floating_bottom_controls<'a>(
         palette,
     );
 
-    if slim {
-        return container(opaque(collapse_btn))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Horizontal::Center)
-            .align_y(Vertical::Bottom)
-            .padding(Padding {
-                top: 0.0,
-                right: 0.0,
-                bottom: FLOATING_COLLAPSE_BOTTOM,
-                left: 0.0,
-            })
-            .into();
-    }
-
-    let shortcuts_color = if state.shortcut_sheet_open {
-        palette.accent
-    } else {
-        palette.ink2
-    };
-    let shortcuts_btn = with_tooltip(
-        button(container(icons::keyboard(15.0, shortcuts_color)).center(Length::Fill))
-            .width(Length::Fixed(32.0))
-            .height(Length::Fixed(32.0))
-            .padding(0.0)
-            .on_press(UiMessage::ToggleShortcutSheet)
-            .style(floating_circle_style(palette))
-            .into(),
-        "Keyboard shortcuts (?)",
-        tooltip::Position::Top,
-        palette,
-    );
-
-    let cluster = row![shortcuts_btn, collapse_btn]
-        .spacing(6.0)
-        .align_y(Vertical::Center);
-
-    container(opaque(cluster))
+    container(opaque(collapse_btn))
         .width(Length::Fill)
         .height(Length::Fill)
-        .align_x(Horizontal::Right)
+        .align_x(if slim {
+            Horizontal::Center
+        } else {
+            Horizontal::Right
+        })
         .align_y(Vertical::Bottom)
         .padding(Padding {
             top: 0.0,
-            right: 12.0,
+            right: if slim { 0.0 } else { 12.0 },
             bottom: FLOATING_COLLAPSE_BOTTOM,
             left: 0.0,
         })
@@ -699,7 +813,7 @@ fn floating_bottom_controls<'a>(
 }
 
 // ---------------------------------------------------------------------------
-// Navigation Item & Download Badges
+// Navigation Item & Download Badge
 // ---------------------------------------------------------------------------
 
 enum NavBadge {
@@ -719,35 +833,13 @@ struct NavItemSpec<'a> {
     tooltip_override: Option<Cow<'a, str>>,
 }
 
+fn nav_glyph<'a>(icon: Text<'a, Theme>, size: f32) -> Element<'a, UiMessage> {
+    icon.size(size).into()
+}
+
 fn nav_item<'a>(spec: NavItemSpec<'a>, slim: bool, palette: Palette) -> Element<'a, UiMessage> {
     if slim {
-        let icon_layer = container(spec.icon).center(Length::Fill);
-
-        let slim_content: Element<'a, UiMessage> = match spec.badge {
-            NavBadge::Downloads {
-                downloaded_count,
-                active_jobs,
-            } if active_jobs > 0 || downloaded_count > 0 => stack![
-                icon_layer,
-                container(download_slim_dot(active_jobs > 0, palette))
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .align_x(Horizontal::Right)
-                    .align_y(Vertical::Top)
-                    .padding(Padding {
-                        top: 8.0,
-                        right: 12.0,
-                        bottom: 0.0,
-                        left: 0.0,
-                    }),
-            ]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into(),
-            _ => icon_layer.into(),
-        };
-
-        let btn = button(slim_content)
+        let btn = button(container(spec.icon).center(Length::Fill))
             .width(Length::Fixed(SLIM_ITEM_WIDTH))
             .height(Length::Fixed(NAV_ITEM_HEIGHT))
             .padding(0.0)
@@ -759,7 +851,7 @@ fn nav_item<'a>(spec: NavItemSpec<'a>, slim: bool, palette: Palette) -> Element<
     }
 
     let icon_slot = container(spec.icon)
-        .center_x(Length::Fixed(22.0))
+        .center_x(Length::Fixed(NAV_ICON_SIZE))
         .center_y(Length::Fill);
 
     let label_el = container(
@@ -820,7 +912,7 @@ fn download_expanded_badge<'a>(
     let (bg, fg) = if busy {
         (palette.accent, palette.on_accent)
     } else {
-        (palette.ink.scale_alpha(0.10), palette.ink2)
+        (badge_wash(palette), palette.ink2)
     };
 
     container(
@@ -844,36 +936,61 @@ fn download_expanded_badge<'a>(
     .into()
 }
 
-fn download_slim_dot<'a>(active_download: bool, palette: Palette) -> Element<'a, UiMessage> {
-    let dot_color = if active_download {
-        palette.accent
-    } else {
-        palette.ink2
-    };
+// ---------------------------------------------------------------------------
+// Dividers, Scrollbars, Tooltips & Linear-Calibrated Styles
+// ---------------------------------------------------------------------------
 
-    container(space())
-        .width(Length::Fixed(6.0))
-        .height(Length::Fixed(6.0))
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(dot_color)),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 999.0.into(),
-            },
-            ..container::Style::default()
-        })
-        .into()
+/// Neutral hover wash matching Electron's `--hover` (`9%` sRGB ink) after
+/// accounting for wgpu's linear-light alpha compositing on sRGB surfaces.
+fn hover_wash(palette: Palette) -> Color {
+    palette
+        .ink
+        .scale_alpha(if palette.dark { 0.015 } else { 0.06 })
 }
 
-// ---------------------------------------------------------------------------
-// Dividers, Tooltips & Styles
-// ---------------------------------------------------------------------------
+/// Neutral active/press wash matching Electron's `--press` (`15%` sRGB ink)
+/// after accounting for wgpu's linear-light alpha compositing on sRGB surfaces.
+fn press_wash(palette: Palette) -> Color {
+    palette
+        .ink
+        .scale_alpha(if palette.dark { 0.030 } else { 0.10 })
+}
+
+/// Slightly stronger pressed feedback on an already-active row.
+fn active_press_wash(palette: Palette) -> Color {
+    palette
+        .ink
+        .scale_alpha(if palette.dark { 0.044 } else { 0.14 })
+}
+
+/// Neutral badge wash matching `color-mix(in oklab, var(--ink) 10%, transparent)`.
+fn badge_wash(palette: Palette) -> Color {
+    palette
+        .ink
+        .scale_alpha(if palette.dark { 0.020 } else { 0.12 })
+}
+
+/// Subtle 1px divider wash matching `color-mix(in oklab, var(--ink) 9%, transparent)`.
+fn hairline_color(palette: Palette) -> Color {
+    palette
+        .ink
+        .scale_alpha(if palette.dark { 0.018 } else { 0.10 })
+}
+
+fn mix_color(a: Color, b: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    Color::from_rgba(
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+        a.a + (b.a - a.a) * t,
+    )
+}
 
 fn section_hairline<'a>(palette: Palette) -> Element<'a, UiMessage> {
     container(
         rule::horizontal(1.0).style(move |_theme: &Theme| rule::Style {
-            color: palette.ink.scale_alpha(0.09),
+            color: hairline_color(palette),
             radius: 0.0.into(),
             fill_mode: rule::FillMode::Full,
             snap: true,
@@ -889,13 +1006,178 @@ fn section_hairline<'a>(palette: Palette) -> Element<'a, UiMessage> {
     .into()
 }
 
-fn thin_vertical_scrollbar() -> scrollable::Direction {
-    scrollable::Direction::Vertical(
-        scrollable::Scrollbar::new()
-            .width(4.0)
-            .scroller_width(4.0)
-            .margin(1.0),
-    )
+fn sidebar_scrollable_direction(slim: bool) -> scrollable::Direction {
+    if slim {
+        scrollable::Direction::Vertical(scrollable::Scrollbar::hidden())
+    } else {
+        scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new()
+                .width(6.0)
+                .scroller_width(6.0)
+                .margin(3.0),
+        )
+    }
+}
+
+/// Zero-clutter scrollbar matching `tokens.css` & `Sidebar.vue`: completely
+/// invisible at rest (`Status::Active`), gently revealed on container hover,
+/// and deepened while hovering or dragging the thumb.
+fn sidebar_scrollable_style(
+    palette: Palette,
+) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
+    let hover_container_thumb = palette
+        .ink
+        .scale_alpha(if palette.dark { 0.05 } else { 0.22 });
+    let hover_thumb = palette
+        .ink
+        .scale_alpha(if palette.dark { 0.12 } else { 0.38 });
+    let drag_thumb = palette
+        .ink
+        .scale_alpha(if palette.dark { 0.20 } else { 0.52 });
+
+    let make_rail = |thumb_color: Color, disabled: bool| scrollable::Rail {
+        background: None,
+        border: Border::default(),
+        scroller: scrollable::Scroller {
+            background: Background::Color(if disabled {
+                Color::TRANSPARENT
+            } else {
+                thumb_color
+            }),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 6.0.into(),
+            },
+        },
+    };
+
+    let auto_scroll = scrollable::AutoScroll {
+        background: Background::Color(palette.glass),
+        border: Border {
+            color: palette.border_strong,
+            width: 1.0,
+            radius: 999.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.45 } else { 0.16 }),
+            offset: Vector::ZERO,
+            blur_radius: 12.0,
+        },
+        icon: palette.ink2,
+    };
+
+    move |_theme, status| {
+        let (v_rail, h_rail) = match status {
+            scrollable::Status::Active {
+                is_horizontal_scrollbar_disabled,
+                is_vertical_scrollbar_disabled,
+            } => (
+                make_rail(Color::TRANSPARENT, is_vertical_scrollbar_disabled),
+                make_rail(Color::TRANSPARENT, is_horizontal_scrollbar_disabled),
+            ),
+            scrollable::Status::Hovered {
+                is_horizontal_scrollbar_hovered,
+                is_vertical_scrollbar_hovered,
+                is_horizontal_scrollbar_disabled,
+                is_vertical_scrollbar_disabled,
+            } => (
+                make_rail(
+                    if is_vertical_scrollbar_hovered {
+                        hover_thumb
+                    } else {
+                        hover_container_thumb
+                    },
+                    is_vertical_scrollbar_disabled,
+                ),
+                make_rail(
+                    if is_horizontal_scrollbar_hovered {
+                        hover_thumb
+                    } else {
+                        hover_container_thumb
+                    },
+                    is_horizontal_scrollbar_disabled,
+                ),
+            ),
+            scrollable::Status::Dragged {
+                is_horizontal_scrollbar_dragged,
+                is_vertical_scrollbar_dragged,
+                is_horizontal_scrollbar_disabled,
+                is_vertical_scrollbar_disabled,
+            } => (
+                make_rail(
+                    if is_vertical_scrollbar_dragged {
+                        drag_thumb
+                    } else {
+                        hover_container_thumb
+                    },
+                    is_vertical_scrollbar_disabled,
+                ),
+                make_rail(
+                    if is_horizontal_scrollbar_dragged {
+                        drag_thumb
+                    } else {
+                        hover_container_thumb
+                    },
+                    is_horizontal_scrollbar_disabled,
+                ),
+            ),
+        };
+
+        scrollable::Style {
+            container: container::Style::default(),
+            vertical_rail: v_rail,
+            horizontal_rail: h_rail,
+            gap: None,
+            auto_scroll,
+        }
+    }
+}
+
+fn small_icon_button<'a>(
+    icon: Element<'a, UiMessage>,
+    palette: Palette,
+    on_press: UiMessage,
+) -> Element<'a, UiMessage> {
+    button(container(icon).center(Length::Fill))
+        .width(Length::Fixed(32.0))
+        .height(Length::Fixed(32.0))
+        .padding(0.0)
+        .on_press(on_press)
+        .style(move |_theme: &Theme, status| {
+            let border = Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 999.0.into(),
+            };
+            match status {
+                button::Status::Active => button::Style {
+                    background: None,
+                    text_color: palette.ink2,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Hovered => button::Style {
+                    background: Some(Background::Color(hover_wash(palette))),
+                    text_color: palette.ink,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Pressed => button::Style {
+                    background: Some(Background::Color(press_wash(palette))),
+                    text_color: palette.ink,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Disabled => button::Style {
+                    background: None,
+                    text_color: palette.ink2.scale_alpha(0.32),
+                    border,
+                    ..button::Style::default()
+                },
+            }
+        })
+        .into()
 }
 
 fn with_tooltip<'a>(
@@ -945,19 +1227,19 @@ fn nav_pill_style(
         if active {
             match status {
                 button::Status::Active | button::Status::Hovered => button::Style {
-                    background: Some(Background::Color(palette.ink.scale_alpha(0.15))),
-                    text_color: palette.ink,
+                    background: Some(Background::Color(press_wash(palette))),
+                    text_color: nav_icon_color(true, palette),
                     border,
                     ..button::Style::default()
                 },
                 button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(palette.ink.scale_alpha(0.18))),
-                    text_color: palette.ink,
+                    background: Some(Background::Color(active_press_wash(palette))),
+                    text_color: nav_icon_color(true, palette),
                     border,
                     ..button::Style::default()
                 },
                 button::Status::Disabled => button::Style {
-                    background: Some(Background::Color(palette.ink.scale_alpha(0.08))),
+                    background: Some(Background::Color(hover_wash(palette))),
                     text_color: palette.ink3,
                     border,
                     ..button::Style::default()
@@ -967,19 +1249,19 @@ fn nav_pill_style(
             match status {
                 button::Status::Active => button::Style {
                     background: None,
-                    text_color: palette.ink2,
+                    text_color: nav_icon_color(false, palette),
                     border,
                     ..button::Style::default()
                 },
                 button::Status::Hovered => button::Style {
-                    background: Some(Background::Color(palette.ink.scale_alpha(0.09))),
-                    text_color: palette.ink,
+                    background: Some(Background::Color(hover_wash(palette))),
+                    text_color: nav_icon_color(true, palette),
                     border,
                     ..button::Style::default()
                 },
                 button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(palette.ink.scale_alpha(0.15))),
-                    text_color: palette.ink,
+                    background: Some(Background::Color(press_wash(palette))),
+                    text_color: nav_icon_color(true, palette),
                     border,
                     ..button::Style::default()
                 },
@@ -1008,19 +1290,19 @@ fn pin_item_style(
         if active {
             match status {
                 button::Status::Active | button::Status::Hovered => button::Style {
-                    background: Some(Background::Color(palette.ink.scale_alpha(0.15))),
+                    background: Some(Background::Color(press_wash(palette))),
                     text_color: palette.ink,
                     border,
                     ..button::Style::default()
                 },
                 button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(palette.ink.scale_alpha(0.18))),
+                    background: Some(Background::Color(active_press_wash(palette))),
                     text_color: palette.ink,
                     border,
                     ..button::Style::default()
                 },
                 button::Status::Disabled => button::Style {
-                    background: Some(Background::Color(palette.ink.scale_alpha(0.08))),
+                    background: Some(Background::Color(hover_wash(palette))),
                     text_color: palette.ink3,
                     border,
                     ..button::Style::default()
@@ -1035,13 +1317,13 @@ fn pin_item_style(
                     ..button::Style::default()
                 },
                 button::Status::Hovered => button::Style {
-                    background: Some(Background::Color(palette.ink.scale_alpha(0.09))),
+                    background: Some(Background::Color(hover_wash(palette))),
                     text_color: palette.ink,
                     border,
                     ..button::Style::default()
                 },
                 button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(palette.ink.scale_alpha(0.15))),
+                    background: Some(Background::Color(press_wash(palette))),
                     text_color: palette.ink,
                     border,
                     ..button::Style::default()
@@ -1057,9 +1339,9 @@ fn pin_item_style(
     }
 }
 
-fn floating_circle_style(palette: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+fn floating_collapse_style(palette: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     let shadow = Shadow {
-        color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.30 } else { 0.12 }),
+        color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.28 } else { 0.10 }),
         offset: Vector::new(0.0, 4.0),
         blur_radius: 12.0,
     };
@@ -1107,18 +1389,8 @@ fn floating_circle_style(palette: Palette) -> impl Fn(&Theme, button::Status) ->
 }
 
 fn primary_pill_style(palette: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hover_bg = Color::from_rgba(
-        palette.ink.r + (palette.well.r - palette.ink.r) * 0.14,
-        palette.ink.g + (palette.well.g - palette.ink.g) * 0.14,
-        palette.ink.b + (palette.well.b - palette.ink.b) * 0.14,
-        1.0,
-    );
-    let press_bg = Color::from_rgba(
-        palette.ink.r + (palette.well.r - palette.ink.r) * 0.22,
-        palette.ink.g + (palette.well.g - palette.ink.g) * 0.22,
-        palette.ink.b + (palette.well.b - palette.ink.b) * 0.22,
-        1.0,
-    );
+    let hover_bg = mix_color(palette.ink, palette.well, 0.14);
+    let press_bg = mix_color(palette.ink, palette.well, 0.22);
 
     move |_theme, status| {
         let border = Border {
@@ -1166,19 +1438,19 @@ fn unpin_button_style(palette: Palette) -> impl Fn(&Theme, button::Status) -> bu
 
         match status {
             button::Status::Active => button::Style {
-                background: None,
-                text_color: palette.ink3,
+                background: Some(Background::Color(palette.raise.scale_alpha(0.92))),
+                text_color: palette.ink2,
                 border,
                 ..button::Style::default()
             },
             button::Status::Hovered => button::Style {
-                background: Some(Background::Color(palette.ink.scale_alpha(0.12))),
+                background: Some(Background::Color(palette.raise2)),
                 text_color: palette.ink,
                 border,
                 ..button::Style::default()
             },
             button::Status::Pressed => button::Style {
-                background: Some(Background::Color(palette.ink.scale_alpha(0.18))),
+                background: Some(Background::Color(palette.raise)),
                 text_color: palette.ink,
                 border,
                 ..button::Style::default()
@@ -1223,6 +1495,29 @@ fn is_slim_mode(state: &UiState) -> bool {
     state.config.appearance.sidebar_slim || state.viewport_w < SIDEBAR_AUTO_SLIM_BREAKPOINT
 }
 
+fn is_short_viewport(state: &UiState) -> bool {
+    state.viewport_h.is_finite()
+        && state.viewport_h > 0.0
+        && state.viewport_h <= SIDEBAR_SHORT_VIEWPORT_HEIGHT
+}
+
+fn collapse_visibility(state: &UiState) -> CollapseVisibility {
+    if state.viewport_w < SIDEBAR_AUTO_SLIM_BREAKPOINT {
+        CollapseVisibility::Hidden
+    } else if state.config.appearance.sidebar_slim {
+        CollapseVisibility::Always
+    } else {
+        CollapseVisibility::OnHover
+    }
+}
+
+fn resolved_bottom_clearance(collapse_vis: CollapseVisibility) -> f32 {
+    match collapse_vis {
+        CollapseVisibility::Always => SLIM_COLLAPSE_CLEARANCE,
+        CollapseVisibility::OnHover | CollapseVisibility::Hidden => SIDEBAR_DOCK_CLEARANCE,
+    }
+}
+
 fn resolved_width(state: &UiState, slim: bool) -> f32 {
     if slim {
         SIDEBAR_SLIM_WIDTH
@@ -1242,6 +1537,10 @@ fn is_library_route(route: &Route) -> bool {
 
 fn is_downloads_route(route: &Route) -> bool {
     matches!(route, Route::Downloads { .. })
+}
+
+fn is_liked_pin(pin: &PinnedItem) -> bool {
+    pin.browse.id == "VLLM" || pin.id == "VLLM"
 }
 
 fn is_pin_active(route: &Route, pin: &PinnedItem) -> bool {
@@ -1533,25 +1832,110 @@ mod tests {
 
     #[test]
     fn nav_styles_are_borderless_with_neutral_ink_washes() {
+        for dark in [true, false] {
+            let palette = Palette::build(Seed::DEFAULT, dark);
+            let theme = palette.iced_theme();
+
+            let active_style = nav_pill_style(palette, true)(&theme, button::Status::Active);
+            assert_eq!(active_style.border.width, 0.0);
+            assert_eq!(
+                active_style.background,
+                Some(Background::Color(press_wash(palette)))
+            );
+            assert_eq!(active_style.text_color, palette.ink);
+            assert_eq!(nav_icon_color(true, palette), palette.ink);
+
+            let hover_style = nav_pill_style(palette, false)(&theme, button::Status::Hovered);
+            assert_eq!(hover_style.border.width, 0.0);
+            assert_eq!(
+                hover_style.background,
+                Some(Background::Color(hover_wash(palette)))
+            );
+            assert_eq!(hover_style.text_color, palette.ink);
+        }
+
+        // Verify dark-mode linear-blending calibration keeps active/hover pills subtle.
+        let dark = Palette::build(Seed::DEFAULT, true);
+        assert!(press_wash(dark).a <= 0.04);
+        assert!(hover_wash(dark).a < press_wash(dark).a);
+    }
+
+    #[test]
+    fn collapse_visibility_and_dock_clearance_match_sidebar_vue() {
+        let mut state = UiState {
+            viewport_w: 1380.0,
+            viewport_h: 880.0,
+            ..UiState::default()
+        };
+        state.config.appearance.sidebar_slim = false;
+        assert_eq!(collapse_visibility(&state), CollapseVisibility::OnHover);
+        assert_eq!(
+            resolved_bottom_clearance(collapse_visibility(&state)),
+            SIDEBAR_DOCK_CLEARANCE
+        );
+
+        state.config.appearance.sidebar_slim = true;
+        assert_eq!(collapse_visibility(&state), CollapseVisibility::Always);
+        assert_eq!(
+            resolved_bottom_clearance(collapse_visibility(&state)),
+            SLIM_COLLAPSE_CLEARANCE
+        );
+
+        state.viewport_w = 1000.0;
+        assert_eq!(collapse_visibility(&state), CollapseVisibility::Hidden);
+        assert_eq!(
+            resolved_bottom_clearance(collapse_visibility(&state)),
+            SIDEBAR_DOCK_CLEARANCE
+        );
+    }
+
+    #[test]
+    fn sidebar_scrollbar_is_invisible_at_rest_and_visible_on_hover() {
         let palette = Palette::build(Seed::DEFAULT, true);
         let theme = palette.iced_theme();
+        let style_fn = sidebar_scrollable_style(palette);
 
-        let active_style = nav_pill_style(palette, true)(&theme, button::Status::Active);
-        assert_eq!(active_style.border.width, 0.0);
-        assert_eq!(
-            active_style.background,
-            Some(Background::Color(palette.ink.scale_alpha(0.15)))
+        let rest = style_fn(
+            &theme,
+            scrollable::Status::Active {
+                is_horizontal_scrollbar_disabled: true,
+                is_vertical_scrollbar_disabled: false,
+            },
         );
-        assert_eq!(active_style.text_color, palette.ink);
-        assert_eq!(nav_icon_color(true, palette), palette.ink);
+        assert_eq!(rest.vertical_rail.background, None);
+        assert_eq!(
+            rest.vertical_rail.scroller.background,
+            Background::Color(Color::TRANSPARENT)
+        );
 
-        let hover_style = nav_pill_style(palette, false)(&theme, button::Status::Hovered);
-        assert_eq!(hover_style.border.width, 0.0);
-        assert_eq!(
-            hover_style.background,
-            Some(Background::Color(palette.ink.scale_alpha(0.09)))
+        let hovered_container = style_fn(
+            &theme,
+            scrollable::Status::Hovered {
+                is_horizontal_scrollbar_hovered: false,
+                is_vertical_scrollbar_hovered: false,
+                is_horizontal_scrollbar_disabled: true,
+                is_vertical_scrollbar_disabled: false,
+            },
         );
-        assert_eq!(hover_style.text_color, palette.ink);
+        let hovered_thumb = style_fn(
+            &theme,
+            scrollable::Status::Hovered {
+                is_horizontal_scrollbar_hovered: false,
+                is_vertical_scrollbar_hovered: true,
+                is_horizontal_scrollbar_disabled: true,
+                is_vertical_scrollbar_disabled: false,
+            },
+        );
+        match (
+            hovered_container.vertical_rail.scroller.background,
+            hovered_thumb.vertical_rail.scroller.background,
+        ) {
+            (Background::Color(c_rest), Background::Color(c_thumb)) => {
+                assert!(c_rest.a > 0.0);
+                assert!(c_thumb.a > c_rest.a);
+            }
+            _ => panic!("expected solid scrollbar thumb colors"),
+        }
     }
 
     #[test]
@@ -1679,6 +2063,31 @@ mod tests {
                         },
                     };
 
+                    let _view: Element<'_, UiMessage> = sidebar(&state);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sidebar_builds_across_short_viewport_and_auto_slim() {
+        for (vw, vh) in [(1380.0, 580.0), (960.0, 880.0), (960.0, 580.0)] {
+            for signed_in in [false, true] {
+                for with_pins in [false, true] {
+                    let mut state = UiState {
+                        viewport_w: vw,
+                        viewport_h: vh,
+                        ..UiState::default()
+                    };
+                    state.account.signed_in = signed_in;
+                    if with_pins {
+                        state.pins.push(sample_pin(
+                            "VLPL_1",
+                            ItemKind::Playlist,
+                            "Focus Mix",
+                            "Playlist",
+                        ));
+                    }
                     let _view: Element<'_, UiMessage> = sidebar(&state);
                 }
             }
