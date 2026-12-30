@@ -402,8 +402,8 @@ fn discover_gecko_profiles(
             .file_name()
             .and_then(|n| n.to_str())
             .map(ToOwned::to_owned);
-        let display_profile = ini_name
-            .or_else(|| dir_name.as_deref().map(clean_gecko_profile_name));
+        let display_profile =
+            ini_name.or_else(|| dir_name.as_deref().map(clean_gecko_profile_name));
         let label = match &display_profile {
             Some(name) if !name.is_empty() => format!("{} ({name})", kind.display_name()),
             _ => kind.display_name().to_owned(),
@@ -748,19 +748,13 @@ fn chromium_browser_roots(base_dirs: &BaseDirs) -> Vec<(BrowserKind, Vec<PathBuf
     {
         let app_support = base_dirs.data_dir();
         vec![
-            (
-                BrowserKind::Chrome,
-                vec![app_support.join("Google/Chrome")],
-            ),
+            (BrowserKind::Chrome, vec![app_support.join("Google/Chrome")]),
             (BrowserKind::Chromium, vec![app_support.join("Chromium")]),
             (
                 BrowserKind::Brave,
                 vec![app_support.join("BraveSoftware/Brave-Browser")],
             ),
-            (
-                BrowserKind::Edge,
-                vec![app_support.join("Microsoft Edge")],
-            ),
+            (BrowserKind::Edge, vec![app_support.join("Microsoft Edge")]),
             (BrowserKind::Vivaldi, vec![app_support.join("Vivaldi")]),
             (
                 BrowserKind::Opera,

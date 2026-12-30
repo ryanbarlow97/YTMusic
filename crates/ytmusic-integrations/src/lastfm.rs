@@ -282,8 +282,7 @@ async fn exchange_session_with_base(
 pub fn clean_artist_name(raw: &str) -> String {
     let mut trimmed = raw.trim();
     loop {
-        if trimmed.eq_ignore_ascii_case("- topic")
-            || trimmed.eq_ignore_ascii_case("\u{2013} topic")
+        if trimmed.eq_ignore_ascii_case("- topic") || trimmed.eq_ignore_ascii_case("\u{2013} topic")
         {
             return String::new();
         }
@@ -764,7 +763,9 @@ impl LastFmScrobbler {
 
     /// Whether the active track session has already been scrobbled.
     pub fn active_scrobbled(&self) -> bool {
-        self.active.as_ref().is_some_and(|session| session.scrobbled)
+        self.active
+            .as_ref()
+            .is_some_and(|session| session.scrobbled)
     }
 
     /// Appends a scrobble to the in-memory retry queue, capping the queue at
@@ -1102,12 +1103,16 @@ impl LastFmScrobbler {
         param_refs.push(("format", "json"));
 
         let response = self.post_form(&param_refs).await?;
-        if let Some(ignored) = response
-            .pointer("/scrobbles/@attr/ignored")
-            .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
-            && ignored > 0
+        if let Some(ignored) = response.pointer("/scrobbles/@attr/ignored").and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        }) && ignored > 0
         {
-            tracing::debug!(ignored, batch_len = batch.len(), "Last.fm ignored some scrobbles");
+            tracing::debug!(
+                ignored,
+                batch_len = batch.len(),
+                "Last.fm ignored some scrobbles"
+            );
         }
         Ok(())
     }
@@ -1330,12 +1335,22 @@ mod tests {
             Some("sk".to_owned()),
         );
         let t0 = Instant::now();
-        let snap0 = snapshot_for(Some(short_29.clone()), PlaybackState::Playing, 0.0, RepeatMode::None);
+        let snap0 = snapshot_for(
+            Some(short_29.clone()),
+            PlaybackState::Playing,
+            0.0,
+            RepeatMode::None,
+        );
         let actions0 = scrobbler.process_snapshot_at(&snap0, t0, 1_700_000_000);
         assert!(actions0.now_playing.is_none());
         assert!(actions0.scrobble.is_none());
 
-        let snap1 = snapshot_for(Some(short_29), PlaybackState::Playing, 28.0, RepeatMode::None);
+        let snap1 = snapshot_for(
+            Some(short_29),
+            PlaybackState::Playing,
+            28.0,
+            RepeatMode::None,
+        );
         let actions1 =
             scrobbler.process_snapshot_at(&snap1, t0 + Duration::from_secs(28), 1_700_000_028);
         assert!(actions1.now_playing.is_none());
@@ -1354,13 +1369,24 @@ mod tests {
             Some("sk".to_owned()),
         );
         let t0 = Instant::now();
-        let start = snapshot_for(Some(podcast.clone()), PlaybackState::Playing, 0.0, RepeatMode::None);
+        let start = snapshot_for(
+            Some(podcast.clone()),
+            PlaybackState::Playing,
+            0.0,
+            RepeatMode::None,
+        );
         let a0 = scrobbler.process_snapshot_at(&start, t0, 1_700_000_000);
         assert!(a0.now_playing.is_none());
         assert!(a0.scrobble.is_none());
 
-        let later = snapshot_for(Some(podcast), PlaybackState::Playing, 600.0, RepeatMode::None);
-        let a1 = scrobbler.process_snapshot_at(&later, t0 + Duration::from_secs(600), 1_700_000_600);
+        let later = snapshot_for(
+            Some(podcast),
+            PlaybackState::Playing,
+            600.0,
+            RepeatMode::None,
+        );
+        let a1 =
+            scrobbler.process_snapshot_at(&later, t0 + Duration::from_secs(600), 1_700_000_600);
         assert!(a1.now_playing.is_none());
         assert!(a1.scrobble.is_none());
     }
@@ -1419,7 +1445,12 @@ mod tests {
 
         // Start playing -> sends Now Playing once, does not scrobble yet.
         let a0 = scrobbler.process_snapshot_at(
-            &snapshot_for(Some(track_a.clone()), PlaybackState::Playing, 0.0, RepeatMode::None),
+            &snapshot_for(
+                Some(track_a.clone()),
+                PlaybackState::Playing,
+                0.0,
+                RepeatMode::None,
+            ),
             t0,
             1_700_000_000,
         );
@@ -1429,7 +1460,12 @@ mod tests {
 
         // Seek straight to 180s after only 10s of real playback -> must NOT scrobble!
         let a1 = scrobbler.process_snapshot_at(
-            &snapshot_for(Some(track_a.clone()), PlaybackState::Playing, 180.0, RepeatMode::None),
+            &snapshot_for(
+                Some(track_a.clone()),
+                PlaybackState::Playing,
+                180.0,
+                RepeatMode::None,
+            ),
             t0 + Duration::from_secs(10),
             1_700_000_010,
         );
@@ -1439,12 +1475,22 @@ mod tests {
 
         // Pause for 500s -> paused wall time must NOT count toward scrobble threshold!
         let _ = scrobbler.process_snapshot_at(
-            &snapshot_for(Some(track_a.clone()), PlaybackState::Paused, 180.0, RepeatMode::None),
+            &snapshot_for(
+                Some(track_a.clone()),
+                PlaybackState::Paused,
+                180.0,
+                RepeatMode::None,
+            ),
             t0 + Duration::from_secs(10),
             1_700_000_010,
         );
         let a_paused = scrobbler.process_snapshot_at(
-            &snapshot_for(Some(track_a.clone()), PlaybackState::Paused, 180.0, RepeatMode::None),
+            &snapshot_for(
+                Some(track_a.clone()),
+                PlaybackState::Paused,
+                180.0,
+                RepeatMode::None,
+            ),
             t0 + Duration::from_secs(510),
             1_700_000_510,
         );
@@ -1453,7 +1499,12 @@ mod tests {
 
         // Resume playing (still same session -> no duplicate Now Playing).
         let a_resume = scrobbler.process_snapshot_at(
-            &snapshot_for(Some(track_a.clone()), PlaybackState::Playing, 20.0, RepeatMode::None),
+            &snapshot_for(
+                Some(track_a.clone()),
+                PlaybackState::Playing,
+                20.0,
+                RepeatMode::None,
+            ),
             t0 + Duration::from_secs(510),
             1_700_000_510,
         );
@@ -1462,7 +1513,12 @@ mod tests {
 
         // Play 90 more seconds (total = 100s == threshold) -> scrobbles ONCE with original start timestamp.
         let a_scrobble = scrobbler.process_snapshot_at(
-            &snapshot_for(Some(track_a.clone()), PlaybackState::Playing, 110.0, RepeatMode::None),
+            &snapshot_for(
+                Some(track_a.clone()),
+                PlaybackState::Playing,
+                110.0,
+                RepeatMode::None,
+            ),
             t0 + Duration::from_secs(600),
             1_700_000_600,
         );
@@ -1474,13 +1530,23 @@ mod tests {
 
         // Continuing playback (or rewinding without RepeatMode::One) must NEVER double-scrobble.
         let a_dup1 = scrobbler.process_snapshot_at(
-            &snapshot_for(Some(track_a.clone()), PlaybackState::Playing, 190.0, RepeatMode::None),
+            &snapshot_for(
+                Some(track_a.clone()),
+                PlaybackState::Playing,
+                190.0,
+                RepeatMode::None,
+            ),
             t0 + Duration::from_secs(680),
             1_700_000_680,
         );
         assert!(a_dup1.scrobble.is_none());
         let a_dup2 = scrobbler.process_snapshot_at(
-            &snapshot_for(Some(track_a.clone()), PlaybackState::Playing, 1.0, RepeatMode::None),
+            &snapshot_for(
+                Some(track_a.clone()),
+                PlaybackState::Playing,
+                1.0,
+                RepeatMode::None,
+            ),
             t0 + Duration::from_secs(790),
             1_700_000_790,
         );
@@ -1488,12 +1554,22 @@ mod tests {
 
         // Repeat-one restart from end of track -> resets session, sends Now Playing again, and allows a second scrobble.
         let _ = scrobbler.process_snapshot_at(
-            &snapshot_for(Some(track_a.clone()), PlaybackState::Playing, 198.0, RepeatMode::One),
+            &snapshot_for(
+                Some(track_a.clone()),
+                PlaybackState::Playing,
+                198.0,
+                RepeatMode::One,
+            ),
             t0 + Duration::from_secs(795),
             1_700_000_795,
         );
         let a_repeat_start = scrobbler.process_snapshot_at(
-            &snapshot_for(Some(track_a.clone()), PlaybackState::Playing, 0.5, RepeatMode::One),
+            &snapshot_for(
+                Some(track_a.clone()),
+                PlaybackState::Playing,
+                0.5,
+                RepeatMode::One,
+            ),
             t0 + Duration::from_secs(797),
             1_700_000_797,
         );
@@ -1502,7 +1578,12 @@ mod tests {
         assert!(!scrobbler.active_scrobbled());
 
         let a_repeat_scrobble = scrobbler.process_snapshot_at(
-            &snapshot_for(Some(track_a), PlaybackState::Playing, 105.0, RepeatMode::One),
+            &snapshot_for(
+                Some(track_a),
+                PlaybackState::Playing,
+                105.0,
+                RepeatMode::One,
+            ),
             t0 + Duration::from_secs(902),
             1_700_000_902,
         );
@@ -1544,13 +1625,17 @@ mod tests {
         }
 
         assert_eq!(scrobbler.pending_count(), MAX_PENDING_SCROBBLES);
-        assert_eq!(scrobbler.pending_scrobbles().front().unwrap().track.track, "Song 10");
-        assert_eq!(scrobbler.pending_scrobbles().back().unwrap().track.track, "Song 59");
+        assert_eq!(
+            scrobbler.pending_scrobbles().front().unwrap().track.track,
+            "Song 10"
+        );
+        assert_eq!(
+            scrobbler.pending_scrobbles().back().unwrap().track.track,
+            "Song 59"
+        );
     }
 
-    async fn spawn_mock_lastfm(
-        responses: Vec<(u16, String)>,
-    ) -> (String, Arc<Mutex<Vec<String>>>) {
+    async fn spawn_mock_lastfm(responses: Vec<(u16, String)>) -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let captured = Arc::new(Mutex::new(Vec::new()));
@@ -1593,17 +1678,15 @@ mod tests {
             (200, r#"{"token":"tok_abc123"}"#.to_owned()),
             (
                 200,
-                r#"{"session":{"name":"musicfan","key":"sk_secret_42","subscriber":0}}"#
-                    .to_owned(),
+                r#"{"session":{"name":"musicfan","key":"sk_secret_42","subscriber":0}}"#.to_owned(),
             ),
         ])
         .await;
 
         let client = reqwest::Client::new();
-        let (token, auth_url) =
-            get_auth_token_with_base(&client, &base_url, "my_key", "my_secret")
-                .await
-                .unwrap();
+        let (token, auth_url) = get_auth_token_with_base(&client, &base_url, "my_key", "my_secret")
+            .await
+            .unwrap();
         assert_eq!(token, "tok_abc123");
         assert_eq!(
             auth_url,

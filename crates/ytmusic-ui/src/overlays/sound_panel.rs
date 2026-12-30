@@ -67,11 +67,11 @@ const FONT_BOLD: Font = Font {
 };
 const FONT_MONO_MEDIUM: Font = Font {
     weight: font::Weight::Medium,
-    ..Font::MONOSPACE
+    ..Font::DEFAULT
 };
 const FONT_MONO_SEMIBOLD: Font = Font {
     weight: font::Weight::Semibold,
-    ..Font::MONOSPACE
+    ..Font::DEFAULT
 };
 
 /// Computes the maximum allowed height of the floating Sound Panel for a given
@@ -143,10 +143,14 @@ pub fn sound_panel_overlay<'a>(state: &'a UiState) -> Option<Element<'a, UiMessa
         .direction(thin_scrollbar())
         .style(subtle_scrollable_style(p));
 
-    let card = container(column![header, divider(p), body].spacing(0.0).width(Length::Fill))
-        .width(Length::Fixed(panel_width))
-        .max_height(max_h)
-        .style(move |_| panel_card_style(p));
+    let card = container(
+        column![header, divider(p), body]
+            .spacing(0.0)
+            .width(Length::Fill),
+    )
+    .width(Length::Fixed(panel_width))
+    .max_height(max_h)
+    .style(move |_| panel_card_style(p));
 
     let anchored = container(opaque(card))
         .width(Length::Fill)
@@ -319,7 +323,11 @@ fn eq_preset_chip<'a>(
     eq_enabled: bool,
     p: Palette,
 ) -> Element<'a, UiMessage> {
-    let label_font = if is_active { FONT_SEMIBOLD } else { FONT_MEDIUM };
+    let label_font = if is_active {
+        FONT_SEMIBOLD
+    } else {
+        FONT_MEDIUM
+    };
 
     if !preset.custom {
         return button(
@@ -692,8 +700,7 @@ fn sleep_timer_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMess
         header = header.push(status_pill).push(cancel_btn);
     }
 
-    let mut chips: Vec<Element<'a, UiMessage>> =
-        Vec::with_capacity(SLEEP_MINUTE_PRESETS.len() + 1);
+    let mut chips: Vec<Element<'a, UiMessage>> = Vec::with_capacity(SLEEP_MINUTE_PRESETS.len() + 1);
 
     for mins in SLEEP_MINUTE_PRESETS {
         let chip = button(
@@ -782,9 +789,7 @@ fn matching_preset_id<'a>(presets: &'a [EqPreset], gains: &[f32; 10]) -> Option<
 // ---------------------------------------------------------------------------
 
 fn transparent_backdrop<'a>(on_close: UiMessage) -> Element<'a, UiMessage> {
-    let layer = container(space())
-        .width(Length::Fill)
-        .height(Length::Fill);
+    let layer = container(space()).width(Length::Fill).height(Length::Fill);
 
     mouse_area(layer)
         .on_press(on_close.clone())
@@ -885,9 +890,11 @@ fn speed_badge_style(p: Palette, altered: bool) -> container::Style {
 
 fn sleep_status_pill_style(p: Palette) -> container::Style {
     container::Style {
-        background: Some(Background::Color(
-            p.accent.scale_alpha(if p.dark { 0.18 } else { 0.12 }),
-        )),
+        background: Some(Background::Color(p.accent.scale_alpha(if p.dark {
+            0.18
+        } else {
+            0.12
+        }))),
         border: Border {
             color: p.accent.scale_alpha(0.36),
             width: 1.0,
@@ -956,9 +963,11 @@ fn custom_preset_shell_style(p: Palette, is_active: bool, eq_enabled: bool) -> c
         }
     } else if is_active {
         container::Style {
-            background: Some(Background::Color(
-                p.accent.scale_alpha(if p.dark { 0.16 } else { 0.12 }),
-            )),
+            background: Some(Background::Color(p.accent.scale_alpha(if p.dark {
+                0.16
+            } else {
+                0.12
+            }))),
             border: Border {
                 color: p.accent.scale_alpha(0.42),
                 width: 1.0,

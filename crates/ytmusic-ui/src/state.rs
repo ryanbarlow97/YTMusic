@@ -294,10 +294,7 @@ impl UiState {
     }
 
     pub fn is_track_current(&self, video_id: &str) -> bool {
-        self.player
-            .track
-            .as_ref()
-            .is_some_and(|t| t.id == video_id)
+        self.player.track.as_ref().is_some_and(|t| t.id == video_id)
     }
 
     pub fn is_playing(&self) -> bool {
@@ -325,7 +322,9 @@ impl UiState {
     }
 
     pub fn is_pinned(&self, browse_id: &str) -> bool {
-        self.pins.iter().any(|p| p.id == browse_id || p.browse.id == browse_id)
+        self.pins
+            .iter()
+            .any(|p| p.id == browse_id || p.browse.id == browse_id)
     }
 
     pub fn effective_position(&self) -> f64 {

@@ -199,10 +199,7 @@ pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, Ui
 // Hero Banner (260px Clipped Card with Forced-Dark Overlay Typography)
 // ---------------------------------------------------------------------------
 
-fn artist_hero_card<'a>(
-    state: &'a UiState,
-    header: Option<&'a Header>,
-) -> Element<'a, UiMessage> {
+fn artist_hero_card<'a>(state: &'a UiState, header: Option<&'a Header>) -> Element<'a, UiMessage> {
     let palette = state.palette;
     let hero_dark = Palette::forced_dark(state.page_seed);
 
@@ -229,19 +226,27 @@ fn artist_hero_card<'a>(
         .clip(true)
         .into()
     } else {
-        container(space().width(Length::Fill).height(Length::Fixed(HERO_HEIGHT)))
-            .width(Length::Fill)
-            .height(Length::Fixed(HERO_HEIGHT))
-            .style(hero_fallback_backdrop_style(hero_dark))
-            .into()
+        container(
+            space()
+                .width(Length::Fill)
+                .height(Length::Fixed(HERO_HEIGHT)),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(HERO_HEIGHT))
+        .style(hero_fallback_backdrop_style(hero_dark))
+        .into()
     };
 
     // Layer 1: Dark vertical gradient scrim strictly UNDER foreground text so artist name
     // and subscriber count remain crisp white over bright photography in Dark & Light modes.
-    let scrim = container(space().width(Length::Fill).height(Length::Fixed(HERO_HEIGHT)))
-        .width(Length::Fill)
-        .height(Length::Fixed(HERO_HEIGHT))
-        .style(hero_scrim_style(hero_dark));
+    let scrim = container(
+        space()
+            .width(Length::Fill)
+            .height(Length::Fixed(HERO_HEIGHT)),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(HERO_HEIGHT))
+    .style(hero_scrim_style(hero_dark));
 
     // Layer 2: Foreground text block styled strictly with `Palette::forced_dark(state.page_seed)`.
     let title = header
@@ -525,22 +530,18 @@ fn about_section_card(description: &str, palette: Palette) -> Element<'_, UiMess
         .shaping(text::Shaping::Auto)
         .wrapping(text::Wrapping::WordOrGlyph);
 
-    let card = container(
-        container(body_text)
-            .width(Length::Fill)
-            .max_width(820.0),
-    )
-    .width(Length::Fill)
-    .padding(Padding::from([18.0_f32, 22.0_f32]))
-    .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(palette.surface)),
-        border: Border {
-            color: palette.border,
-            width: 1.0,
-            radius: border::radius(14.0),
-        },
-        ..container::Style::default()
-    });
+    let card = container(container(body_text).width(Length::Fill).max_width(820.0))
+        .width(Length::Fill)
+        .padding(Padding::from([18.0_f32, 22.0_f32]))
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(palette.surface)),
+            border: Border {
+                color: palette.border,
+                width: 1.0,
+                radius: border::radius(14.0),
+            },
+            ..container::Style::default()
+        });
 
     column![heading, card]
         .spacing(12.0)
@@ -557,7 +558,12 @@ fn artist_loading_skeleton<'a>(palette: Palette) -> Element<'a, UiMessage> {
         column![
             skeleton_bar(Length::Fixed(64.0), 18.0, 999.0, palette.raise2),
             skeleton_bar(Length::Fixed(260.0), 34.0, 8.0, palette.raise2),
-            skeleton_bar(Length::Fixed(170.0), 14.0, 6.0, palette.raise2.scale_alpha(0.70)),
+            skeleton_bar(
+                Length::Fixed(170.0),
+                14.0,
+                6.0,
+                palette.raise2.scale_alpha(0.70)
+            ),
         ]
         .spacing(10.0),
     )
@@ -663,9 +669,11 @@ fn inline_error_banner(message: &str, palette: Palette) -> Element<'_, UiMessage
         .width(Length::Fill)
         .padding(Padding::from([10.0_f32, 14.0_f32]))
         .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(palette.danger.scale_alpha(
-                if palette.dark { 0.14 } else { 0.09 },
-            ))),
+            background: Some(Background::Color(
+                palette
+                    .danger
+                    .scale_alpha(if palette.dark { 0.14 } else { 0.09 }),
+            )),
             border: Border {
                 color: palette.danger.scale_alpha(0.45),
                 width: 1.0,
@@ -701,14 +709,12 @@ fn action_accent_button<'a>(
 }
 
 fn wrap_scrollable(content: Element<'_, UiMessage>, palette: Palette) -> Element<'_, UiMessage> {
-    let padded = container(content)
-        .width(Length::Fill)
-        .padding(Padding {
-            top: 20.0,
-            right: 24.0,
-            bottom: 36.0,
-            left: 24.0,
-        });
+    let padded = container(content).width(Length::Fill).padding(Padding {
+        top: 20.0,
+        right: 24.0,
+        bottom: 36.0,
+        left: 24.0,
+    });
 
     scrollable(padded)
         .width(Length::Fill)
@@ -738,7 +744,10 @@ fn hero_fallback_backdrop_style(hero_dark: Palette) -> impl Fn(&Theme) -> contai
 
     let grad = gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_4 * 3.0))
         .add_stop(0.0, oklch_to_color(0.32, tint_chroma, hue, 1.0))
-        .add_stop(0.55, oklch_to_color(0.22, tint_chroma * 0.72, warm_hue, 1.0))
+        .add_stop(
+            0.55,
+            oklch_to_color(0.22, tint_chroma * 0.72, warm_hue, 1.0),
+        )
         .add_stop(1.0, hero_dark.ground);
 
     move |_theme| container::Style {
@@ -852,7 +861,10 @@ fn format_hero_metadata(header: Option<&Header>) -> String {
         if trimmed.is_empty() {
             return;
         }
-        if !parts.iter().any(|existing| existing.eq_ignore_ascii_case(trimmed)) {
+        if !parts
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+        {
             parts.push(trimmed.to_owned());
         }
     };
@@ -979,14 +991,8 @@ fn is_artist_currently_playing(
     if let Some(pid) = current_pid {
         let header_matches = header.is_some_and(|h| {
             h.playlist_id.as_deref() == Some(pid)
-                || h.play
-                    .as_ref()
-                    .and_then(|w| w.playlist_id.as_deref())
-                    == Some(pid)
-                || h.shuffle
-                    .as_ref()
-                    .and_then(|w| w.playlist_id.as_deref())
-                    == Some(pid)
+                || h.play.as_ref().and_then(|w| w.playlist_id.as_deref()) == Some(pid)
+                || h.shuffle.as_ref().and_then(|w| w.playlist_id.as_deref()) == Some(pid)
         });
         if header_matches {
             return true;
@@ -1065,7 +1071,11 @@ mod tests {
         }
     }
 
-    fn sample_artist_header(with_play: bool, subscribed: bool, description: Option<&str>) -> Header {
+    fn sample_artist_header(
+        with_play: bool,
+        subscribed: bool,
+        description: Option<&str>,
+    ) -> Header {
         Header {
             kind: ItemKind::Artist,
             title: "Aurora Echo".to_owned(),

@@ -139,13 +139,7 @@ struct MiniContext<'a> {
 }
 
 impl<'a> MiniContext<'a> {
-    fn new(
-        state: &'a UiState,
-        track: &'a Track,
-        dark: Palette,
-        width: f32,
-        height: f32,
-    ) -> Self {
+    fn new(state: &'a UiState, track: &'a Track, dark: Palette, width: f32, height: f32) -> Self {
         let duration_secs = effective_duration_secs(state, track);
         let position_secs = state.effective_position();
         let seek_disabled = track.is_live || duration_secs <= 0.0;
@@ -321,10 +315,7 @@ fn miniplayer_glow_backdrop(
     })
 }
 
-fn root_dark_shell<'a>(
-    content: Element<'a, UiMessage>,
-    dark: Palette,
-) -> Element<'a, UiMessage> {
+fn root_dark_shell<'a>(content: Element<'a, UiMessage>, dark: Palette) -> Element<'a, UiMessage> {
     container(content)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -555,9 +546,7 @@ fn mini_seek_bar<'a>(ctx: &MiniContext<'a>, height: f32) -> Element<'a, UiMessag
 
 fn standard_cover_size(width: f32, height: f32) -> f32 {
     let max_cap = if height > 390.0 { 200.0 } else { 160.0 };
-    (height - 168.0)
-        .min(width - 48.0)
-        .clamp(48.0, max_cap)
+    (height - 168.0).min(width - 48.0).clamp(48.0, max_cap)
 }
 
 // ---------------------------------------------------------------------------
@@ -709,12 +698,10 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
             .into()
     } else {
         let glow = miniplayer_glow_backdrop(ctx.state, dark, true);
-        let placeholder: Element<'a, UiMessage> = container(icons::music(
-            48.0,
-            dark.ink3.scale_alpha(0.55),
-        ))
-        .center(Length::Fill)
-        .into();
+        let placeholder: Element<'a, UiMessage> =
+            container(icons::music(48.0, dark.ink3.scale_alpha(0.55)))
+                .center(Length::Fill)
+                .into();
         stack![glow, placeholder]
             .width(Length::Fill)
             .height(Length::Fill)
@@ -941,10 +928,7 @@ fn standard_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
         .color(dark.ink3);
 
     let total_el = if ctx.track.is_live {
-        text("LIVE")
-            .size(10.5)
-            .font(FONT_BOLD)
-            .color(dark.danger)
+        text("LIVE").size(10.5).font(FONT_BOLD).color(dark.danger)
     } else {
         text(clock(ctx.duration_secs))
             .size(10.5)
@@ -991,12 +975,7 @@ fn standard_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
         Some(UiMessage::PreviousTrack),
     );
 
-    let play_btn = play_disc_button(
-        ctx.playing,
-        42.0,
-        dark,
-        Some(UiMessage::TogglePlayPause),
-    );
+    let play_btn = play_disc_button(ctx.playing, 42.0, dark, Some(UiMessage::TogglePlayPause));
 
     let next_btn = icon_button(
         icons::skip_forward(17.0, dark.ink).into(),
@@ -1008,7 +987,11 @@ fn standard_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
 
     let repeat = ctx.state.player.repeat;
     let repeat_active = repeat != RepeatMode::None;
-    let repeat_color = if repeat_active { dark.accent } else { dark.ink2 };
+    let repeat_color = if repeat_active {
+        dark.accent
+    } else {
+        dark.ink2
+    };
     let repeat_glyph: Element<'a, UiMessage> = match repeat {
         RepeatMode::One => icons::repeat_one(15.0, repeat_color).into(),
         RepeatMode::None | RepeatMode::All => icons::repeat(15.0, repeat_color).into(),
@@ -1063,29 +1046,28 @@ fn standard_status_badge<'a>(ctx: &MiniContext<'a>) -> Element<'a, UiMessage> {
         &'static str,
         Color,
         Color,
-    ) =
-        if ctx.offline_mode {
-            (
-                icons::wifi_off(11.0, dark.accent).into(),
-                "Offline",
-                dark.accent,
-                dark.accent.scale_alpha(0.32),
-            )
-        } else if ctx.is_local {
-            (
-                icons::check_circle(11.0, dark.success).into(),
-                "Offline",
-                dark.success,
-                dark.success.scale_alpha(0.32),
-            )
+    ) = if ctx.offline_mode {
+        (
+            icons::wifi_off(11.0, dark.accent).into(),
+            "Offline",
+            dark.accent,
+            dark.accent.scale_alpha(0.32),
+        )
+    } else if ctx.is_local {
+        (
+            icons::check_circle(11.0, dark.success).into(),
+            "Offline",
+            dark.success,
+            dark.success.scale_alpha(0.32),
+        )
+    } else {
+        let lead_el: Element<'a, UiMessage> = if ctx.playing {
+            playing_bars(ctx.state.anim_time, true, dark.accent, 11.0)
         } else {
-            let lead_el: Element<'a, UiMessage> = if ctx.playing {
-                playing_bars(ctx.state.anim_time, true, dark.accent, 11.0)
-            } else {
-                icons::pip(11.0, dark.ink2).into()
-            };
-            (lead_el, "Miniplayer", dark.ink2, dark.border)
+            icons::pip(11.0, dark.ink2).into()
         };
+        (lead_el, "Miniplayer", dark.ink2, dark.border)
+    };
 
     let pill_content: Row<'a, UiMessage> = Row::new()
         .spacing(6.0)
@@ -1250,7 +1232,11 @@ fn empty_view(
             .align_x(Alignment::Center)
             .padding(12.0)
             .push(top_bar)
-            .push(container(center_col).center(Length::Fill).padding([0.0_f32, 8.0_f32]))
+            .push(
+                container(center_col)
+                    .center(Length::Fill)
+                    .padding([0.0_f32, 8.0_f32]),
+            )
             .into()
     };
 
@@ -1335,7 +1321,9 @@ fn is_wide_glyph(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ytmusic_core::{AppearanceScheme, DownloadedTrack, Link, PlaybackState, Thumbnail, VideoType};
+    use ytmusic_core::{
+        AppearanceScheme, DownloadedTrack, Link, PlaybackState, Thumbnail, VideoType,
+    };
 
     fn sample_track() -> Track {
         Track {
@@ -1387,9 +1375,18 @@ mod tests {
     #[test]
     fn mode_selection_matches_responsive_breakpoints() {
         // Strip mode takes precedence whenever height <= 140.0
-        assert_eq!(MiniplayerMode::from_size(460.0, 96.0), MiniplayerMode::Strip);
-        assert_eq!(MiniplayerMode::from_size(360.0, 140.0), MiniplayerMode::Strip);
-        assert_eq!(MiniplayerMode::from_size(240.0, 120.0), MiniplayerMode::Strip);
+        assert_eq!(
+            MiniplayerMode::from_size(460.0, 96.0),
+            MiniplayerMode::Strip
+        );
+        assert_eq!(
+            MiniplayerMode::from_size(360.0, 140.0),
+            MiniplayerMode::Strip
+        );
+        assert_eq!(
+            MiniplayerMode::from_size(240.0, 120.0),
+            MiniplayerMode::Strip
+        );
 
         // Compact square mode when width <= 270.0 && height <= 270.0 (and height > 140.0)
         assert_eq!(
@@ -1558,9 +1555,16 @@ mod tests {
         state.player.state = PlaybackState::Playing;
         state.player.position_secs = 64.0;
         state.player.duration_secs = 245.0;
-        state.like_overrides.insert("vid123".to_owned(), LikeStatus::Like);
+        state
+            .like_overrides
+            .insert("vid123".to_owned(), LikeStatus::Like);
 
-        for size in [(440.0, 96.0), (240.0, 240.0), (320.0, 360.0), (320.0, 320.0)] {
+        for size in [
+            (440.0, 96.0),
+            (240.0, 240.0),
+            (320.0, 360.0),
+            (320.0, 320.0),
+        ] {
             state.miniplayer_size = size;
             for repeat in [RepeatMode::None, RepeatMode::All, RepeatMode::One] {
                 state.player.repeat = repeat;

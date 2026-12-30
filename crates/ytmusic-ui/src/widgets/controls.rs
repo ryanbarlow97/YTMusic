@@ -94,9 +94,7 @@ pub fn styled_slider<'a, M: Clone + 'a>(
         .height(SLIDER_HEIGHT)
         .style(slider_style(palette, disabled));
 
-    if !disabled
-        && let Some(release_msg) = on_release
-    {
+    if !disabled && let Some(release_msg) = on_release {
         widget = widget.on_release(release_msg);
     }
 
@@ -110,7 +108,10 @@ pub fn styled_slider<'a, M: Clone + 'a>(
     }
 }
 
-fn slider_style(palette: Palette, disabled: bool) -> impl Fn(&Theme, slider::Status) -> slider::Style {
+fn slider_style(
+    palette: Palette,
+    disabled: bool,
+) -> impl Fn(&Theme, slider::Status) -> slider::Style {
     let rail_border = Border {
         color: Color::TRANSPARENT,
         width: 0.0,
@@ -143,10 +144,14 @@ fn slider_style(palette: Palette, disabled: bool) -> impl Fn(&Theme, slider::Sta
         }
 
         let unfilled = match status {
-            slider::Status::Active => palette.ink.scale_alpha(if palette.dark { 0.16 } else { 0.14 }),
-            slider::Status::Hovered | slider::Status::Dragged => {
-                palette.ink.scale_alpha(if palette.dark { 0.22 } else { 0.19 })
+            slider::Status::Active => {
+                palette
+                    .ink
+                    .scale_alpha(if palette.dark { 0.16 } else { 0.14 })
             }
+            slider::Status::Hovered | slider::Status::Dragged => palette
+                .ink
+                .scale_alpha(if palette.dark { 0.22 } else { 0.19 }),
         };
 
         let (filled, radius, border_width, border_color) = match status {
@@ -1733,8 +1738,14 @@ mod tests {
             normalized_loop_span(Some(45.0), None, 180.0),
             LoopVisual::SingleMarker(0.25)
         );
-        assert_eq!(normalized_loop_span(Some(f64::NAN), None, 180.0), LoopVisual::None);
-        assert_eq!(normalized_loop_span(Some(10.0), Some(20.0), 0.0), LoopVisual::None);
+        assert_eq!(
+            normalized_loop_span(Some(f64::NAN), None, 180.0),
+            LoopVisual::None
+        );
+        assert_eq!(
+            normalized_loop_span(Some(10.0), Some(20.0), 0.0),
+            LoopVisual::None
+        );
     }
 
     #[test]
@@ -1751,10 +1762,22 @@ mod tests {
             let dragged = enabled_slider(&theme, slider::Status::Dragged);
             let dis = disabled_slider(&theme, slider::Status::Hovered);
             assert!((active.rail.width - 4.0).abs() < 1e-5);
-            assert_eq!(active.handle.shape, slider::HandleShape::Circle { radius: 6.0 });
-            assert_eq!(hovered.handle.shape, slider::HandleShape::Circle { radius: 7.0 });
-            assert_eq!(dragged.handle.shape, slider::HandleShape::Circle { radius: 7.5 });
-            assert_eq!(dis.handle.shape, slider::HandleShape::Circle { radius: 6.0 });
+            assert_eq!(
+                active.handle.shape,
+                slider::HandleShape::Circle { radius: 6.0 }
+            );
+            assert_eq!(
+                hovered.handle.shape,
+                slider::HandleShape::Circle { radius: 7.0 }
+            );
+            assert_eq!(
+                dragged.handle.shape,
+                slider::HandleShape::Circle { radius: 7.5 }
+            );
+            assert_eq!(
+                dis.handle.shape,
+                slider::HandleShape::Circle { radius: 6.0 }
+            );
 
             // Toggler style
             let t_style = toggler_style(p);
@@ -1773,7 +1796,10 @@ mod tests {
                 ghost_icon(&theme, button::Status::Hovered).background,
                 Some(Background::Color(p.raise))
             );
-            assert_eq!(active_icon(&theme, button::Status::Active).text_color, p.accent);
+            assert_eq!(
+                active_icon(&theme, button::Status::Active).text_color,
+                p.accent
+            );
 
             // Play disc style
             let disc = play_disc_style(p);
@@ -1792,20 +1818,44 @@ mod tests {
             assert!((rec.border.width - 1.5).abs() < 1e-5);
 
             // Smoke-construct all public elements
-            let _s1: Element<'_, Msg> =
-                styled_slider(0.0..=1.0, 0.5, 0.01, false, p, Msg::Slide, Some(Msg::SlideRelease));
-            let _s2: Element<'_, Msg> =
-                styled_slider(0.0..=1.0, 0.5, 0.01, true, p, Msg::Slide, Some(Msg::SlideRelease));
+            let _s1: Element<'_, Msg> = styled_slider(
+                0.0..=1.0,
+                0.5,
+                0.01,
+                false,
+                p,
+                Msg::Slide,
+                Some(Msg::SlideRelease),
+            );
+            let _s2: Element<'_, Msg> = styled_slider(
+                0.0..=1.0,
+                0.5,
+                0.01,
+                true,
+                p,
+                Msg::Slide,
+                Some(Msg::SlideRelease),
+            );
             let _sb: Element<'_, Msg> = seek_bar(make_props(false), Msg::Scrub, Msg::Commit);
             let _t1: Element<'_, Msg> = toggle_switch(true, false, p, Msg::Toggle);
-            let _t2: Element<'_, NonCloneMsg> =
-                toggle_switch(false, true, p, NonCloneMsg::Toggled);
-            let _ib: Element<'_, Msg> =
-                icon_button(icons::heart(16.0, p.ink).into(), 32.0, true, p, Some(Msg::Press));
+            let _t2: Element<'_, NonCloneMsg> = toggle_switch(false, true, p, NonCloneMsg::Toggled);
+            let _ib: Element<'_, Msg> = icon_button(
+                icons::heart(16.0, p.ink).into(),
+                32.0,
+                true,
+                p,
+                Some(Msg::Press),
+            );
             let _pb1: Element<'_, Msg> = play_disc_button(false, 40.0, p, Some(Msg::Press));
             let _pb2: Element<'_, Msg> = play_disc_button(true, 40.0, p, None);
-            let _kb1: Element<'_, Msg> =
-                keybind_chip("Play / Pause", Some("Ctrl+Alt+P"), false, p, Msg::Record, Msg::Clear);
+            let _kb1: Element<'_, Msg> = keybind_chip(
+                "Play / Pause",
+                Some("Ctrl+Alt+P"),
+                false,
+                p,
+                Msg::Record,
+                Msg::Clear,
+            );
             let _kb2: Element<'_, Msg> =
                 keybind_chip("Next Track", None, true, p, Msg::Record, Msg::Clear);
         }
@@ -1814,7 +1864,10 @@ mod tests {
     #[test]
     fn format_keybind_produces_canonical_shortcuts_and_ignores_bare_modifiers() {
         assert_eq!(
-            format_keybind(&Key::Character("p".into()), Modifiers::CTRL | Modifiers::ALT),
+            format_keybind(
+                &Key::Character("p".into()),
+                Modifiers::CTRL | Modifiers::ALT
+            ),
             Some("Ctrl+Alt+P".to_string())
         );
         assert_eq!(
@@ -1832,8 +1885,14 @@ mod tests {
             format_keybind(&Key::Named(Named::F5), Modifiers::CTRL),
             Some("Ctrl+F5".to_string())
         );
-        assert_eq!(format_keybind(&Key::Named(Named::Shift), Modifiers::SHIFT), None);
-        assert_eq!(format_keybind(&Key::Named(Named::Escape), Modifiers::NONE), None);
+        assert_eq!(
+            format_keybind(&Key::Named(Named::Shift), Modifiers::SHIFT),
+            None
+        );
+        assert_eq!(
+            format_keybind(&Key::Named(Named::Escape), Modifiers::NONE),
+            None
+        );
         assert_eq!(format_keybind(&Key::Unidentified, Modifiers::CTRL), None);
     }
 }

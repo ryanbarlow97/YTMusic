@@ -6,8 +6,12 @@
 //! card grid.
 
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{Column, Row, Stack, button, column, container, row, scrollable, space, stack, text};
-use iced::{Alignment, Background, Border, Color, Element, Font, Length, Padding, Theme, border, font};
+use iced::widget::{
+    Column, Row, Stack, button, column, container, row, scrollable, space, stack, text,
+};
+use iced::{
+    Alignment, Background, Border, Color, Element, Font, Length, Padding, Theme, border, font,
+};
 use ytmusic_core::{RankedItem, StatsRange, WatchEndpoint, duration_text};
 
 use crate::icons;
@@ -115,14 +119,12 @@ pub fn listening_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         .push(header)
         .push(body);
 
-    let padded = container(page)
-        .width(Length::Fill)
-        .padding(Padding {
-            top: 28.0,
-            right: 32.0,
-            bottom: 48.0,
-            left: 32.0,
-        });
+    let padded = container(page).width(Length::Fill).padding(Padding {
+        top: 28.0,
+        right: 32.0,
+        bottom: 48.0,
+        left: 32.0,
+    });
 
     scrollable(padded)
         .width(Length::Fill)
@@ -142,17 +144,14 @@ pub fn listening_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
 // ---------------------------------------------------------------------------
 
 fn header_bar<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let mut heading_row = Row::new()
-        .spacing(12.0)
-        .align_y(Alignment::Center)
-        .push(
-            text("Listening")
-                .size(28.0)
-                .font(FONT_BOLD)
-                .line_height(1.15)
-                .color(p.ink)
-                .shaping(text::Shaping::Auto),
-        );
+    let mut heading_row = Row::new().spacing(12.0).align_y(Alignment::Center).push(
+        text("Listening")
+            .size(28.0)
+            .font(FONT_BOLD)
+            .line_height(1.15)
+            .color(p.ink)
+            .shaping(text::Shaping::Auto),
+    );
 
     if state.listening.loading {
         heading_row = heading_row.push(
@@ -307,8 +306,13 @@ fn stat_card<'a>(
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
+    let metric_size = if value.chars().count() >= 9 {
+        20.0
+    } else {
+        23.0
+    };
     let metric = text(value)
-        .size(24.0)
+        .size(metric_size)
         .font(FONT_BOLD)
         .line_height(1.15)
         .color(p.ink)
@@ -317,7 +321,7 @@ fn stat_card<'a>(
 
     container(column![header, metric].spacing(10.0).width(Length::Fill))
         .width(Length::FillPortion(1))
-        .padding([16.0, 18.0])
+        .padding([14.0, 16.0])
         .style(move |_theme: &Theme| theme::glass_card_style(p, 14.0))
         .into()
 }
@@ -346,10 +350,7 @@ fn activity_chart_card<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMess
     });
 
     let top = row![
-        text("Activity")
-            .size(16.0)
-            .font(FONT_BOLD)
-            .color(p.ink),
+        text("Activity").size(16.0).font(FONT_BOLD).color(p.ink),
         space::horizontal(),
         range_badge,
     ]
@@ -372,7 +373,14 @@ fn activity_chart_card<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMess
 fn top_tracks_card<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
     let mut rows: Column<'a, UiMessage> = Column::new().spacing(4.0).width(Length::Fill);
 
-    for (idx, item) in state.listening.summary.top_tracks.iter().take(10).enumerate() {
+    for (idx, item) in state
+        .listening
+        .summary
+        .top_tracks
+        .iter()
+        .take(10)
+        .enumerate()
+    {
         rows = rows.push(top_track_row(idx + 1, item, state, p));
     }
 
@@ -421,7 +429,11 @@ fn top_track_row<'a>(
     let title_el = container(
         text(item.title.as_str())
             .size(14.0)
-            .font(if is_current { FONT_SEMIBOLD } else { FONT_MEDIUM })
+            .font(if is_current {
+                FONT_SEMIBOLD
+            } else {
+                FONT_MEDIUM
+            })
             .color(title_color)
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::None),
@@ -429,7 +441,10 @@ fn top_track_row<'a>(
     .width(Length::Fill)
     .clip(true);
 
-    let mut meta_col = Column::new().spacing(2.0).width(Length::Fill).push(title_el);
+    let mut meta_col = Column::new()
+        .spacing(2.0)
+        .width(Length::Fill)
+        .push(title_el);
     if !item.subtitle.trim().is_empty() {
         meta_col = meta_col.push(
             container(
@@ -488,7 +503,14 @@ fn top_track_row<'a>(
 fn top_artists_card<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
     let mut rows: Column<'a, UiMessage> = Column::new().spacing(4.0).width(Length::Fill);
 
-    for (idx, item) in state.listening.summary.top_artists.iter().take(10).enumerate() {
+    for (idx, item) in state
+        .listening
+        .summary
+        .top_artists
+        .iter()
+        .take(10)
+        .enumerate()
+    {
         rows = rows.push(top_artist_row(idx + 1, item, &state.images, p));
     }
 
@@ -533,8 +555,9 @@ fn top_artist_row<'a>(
     .width(Length::Fill)
     .clip(true);
 
+    let plays_str = plays_label(item.plays);
     let mut meta_col = Column::new().spacing(2.0).width(Length::Fill).push(name_el);
-    if !item.subtitle.trim().is_empty() {
+    if !item.subtitle.trim().is_empty() && item.subtitle.trim() != plays_str {
         meta_col = meta_col.push(
             container(
                 text(item.subtitle.as_str())
@@ -549,7 +572,7 @@ fn top_artist_row<'a>(
     }
 
     let stats_col = column![
-        text(plays_label(item.plays))
+        text(plays_str)
             .size(12.5)
             .font(FONT_MEDIUM)
             .color(p.ink2)
@@ -585,8 +608,9 @@ fn top_artist_row<'a>(
 // ---------------------------------------------------------------------------
 
 fn top_albums_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let cols = album_grid_columns(state.viewport_w);
-    let art_size = album_card_art_size(state.viewport_w, cols);
+    let content_w = effective_listening_width(state);
+    let cols = album_grid_columns(content_w);
+    let art_size = album_card_art_size(content_w, cols);
 
     let cards: Vec<Element<'a, UiMessage>> = state
         .listening
@@ -749,23 +773,28 @@ fn format_count(value: u64) -> String {
     out
 }
 
-fn album_grid_columns(viewport_w: f32) -> usize {
-    if viewport_w >= 1320.0 {
-        5
-    } else if viewport_w >= 1020.0 {
-        4
-    } else if viewport_w >= 720.0 {
-        3
+fn effective_listening_width(state: &UiState) -> f32 {
+    let sidebar_w = if state.config.appearance.sidebar_slim || state.viewport_w < 960.0 {
+        68.0
     } else {
-        2
-    }
+        state.config.appearance.sidebar_width.clamp(210.0, 320.0)
+    };
+    let panel_w = if state.config.appearance.panel_open && state.viewport_w >= 880.0 {
+        state.config.appearance.panel_width.clamp(290.0, 440.0)
+    } else {
+        0.0
+    };
+    (state.viewport_w - sidebar_w - panel_w - 64.0).max(320.0)
 }
 
-fn album_card_art_size(viewport_w: f32, cols: usize) -> f32 {
-    let content_w = (viewport_w - 360.0).clamp(440.0, 1116.0);
+fn album_grid_columns(content_w: f32) -> usize {
+    ((content_w / 192.0).floor() as usize).clamp(2, 5)
+}
+
+fn album_card_art_size(content_w: f32, cols: usize) -> f32 {
     let gaps = (cols.saturating_sub(1) as f32) * 16.0;
     let card_w = (content_w - gaps) / (cols.max(1) as f32);
-    (card_w - 20.0).clamp(132.0, 184.0).floor()
+    (card_w - 22.0).clamp(112.0, 176.0).floor()
 }
 
 fn surface_card_style(p: Palette, radius: f32) -> container::Style {
@@ -922,10 +951,22 @@ mod tests {
         assert_eq!(plays_label(5), "5 plays");
         assert_eq!(plays_label(1250), "1,250 plays");
 
-        assert_eq!(range_empty_title(StatsRange::Week), "No listening in last 7 days");
-        assert_eq!(range_empty_title(StatsRange::Month), "No listening in last 30 days");
-        assert_eq!(range_empty_title(StatsRange::Year), "No listening in last 12 months");
-        assert_eq!(range_empty_title(StatsRange::All), "No listening in all time");
+        assert_eq!(
+            range_empty_title(StatsRange::Week),
+            "No listening in last 7 days"
+        );
+        assert_eq!(
+            range_empty_title(StatsRange::Month),
+            "No listening in last 30 days"
+        );
+        assert_eq!(
+            range_empty_title(StatsRange::Year),
+            "No listening in last 12 months"
+        );
+        assert_eq!(
+            range_empty_title(StatsRange::All),
+            "No listening in all time"
+        );
     }
 
     #[test]

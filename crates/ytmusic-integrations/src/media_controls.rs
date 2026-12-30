@@ -420,7 +420,10 @@ fn map_control_event(event: MediaControlEvent) -> Option<IntegrationEvent> {
     }
 }
 
-fn build_metadata_state(track: &Track, snapshot_duration_secs: f64) -> (MetadataState, Option<Duration>) {
+fn build_metadata_state(
+    track: &Track,
+    snapshot_duration_secs: f64,
+) -> (MetadataState, Option<Duration>) {
     let title = track.title.trim().to_string();
 
     let artist = {
@@ -579,7 +582,9 @@ fn should_update_playback(
             let predicted = prev.position_secs + elapsed;
             (pos_secs - predicted).abs() > POSITION_DRIFT_THRESHOLD_SECS
         }
-        PlaybackKind::Paused => (pos_secs - prev.position_secs).abs() > POSITION_DRIFT_THRESHOLD_SECS,
+        PlaybackKind::Paused => {
+            (pos_secs - prev.position_secs).abs() > POSITION_DRIFT_THRESHOLD_SECS
+        }
     }
 }
 
@@ -900,7 +905,10 @@ mod tests {
         track.local_cover_path = Some("/nonexistent/ytmusic/missing-cover.jpg".to_string());
 
         let resolved = resolve_cover_url(&track);
-        assert_eq!(resolved.as_deref(), Some("https://cdn.example.com/large.jpg"));
+        assert_eq!(
+            resolved.as_deref(),
+            Some("https://cdn.example.com/large.jpg")
+        );
     }
 
     #[test]
@@ -1004,10 +1012,8 @@ mod tests {
             check_dbus_session_address(None, Some(Path::new("/nonexistent/dbus/bus"))).is_err()
         );
 
-        let dir = std::env::temp_dir().join(format!(
-            "ytmusic-dbus-probe-test-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("ytmusic-dbus-probe-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let sock_path = dir.join("test bus.sock");
         let _listener = std::os::unix::net::UnixListener::bind(&sock_path).unwrap();

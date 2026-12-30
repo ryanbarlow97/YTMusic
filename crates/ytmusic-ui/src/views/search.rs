@@ -56,9 +56,7 @@ pub fn search_view<'a>(state: &'a UiState, query: &'a str) -> Element<'a, UiMess
     let trimmed = query.trim();
     let offline = state.config.downloads.offline_mode;
 
-    let mut content: Column<'a, UiMessage> = Column::new()
-        .spacing(20.0)
-        .width(Length::Fill);
+    let mut content: Column<'a, UiMessage> = Column::new().spacing(20.0).width(Length::Fill);
 
     content = content.push(header_row(
         trimmed,
@@ -632,10 +630,7 @@ fn truncate_chip_label(input: &str, max_chars: usize) -> String {
     if trimmed.chars().count() <= max_chars {
         trimmed.to_owned()
     } else {
-        let mut out: String = trimmed
-            .chars()
-            .take(max_chars.saturating_sub(1))
-            .collect();
+        let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
         out.push('…');
         out
     }

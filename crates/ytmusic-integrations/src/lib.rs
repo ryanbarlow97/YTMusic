@@ -18,7 +18,7 @@ pub use lastfm::{
     LastFmScrobbler, disconnect as disconnect_lastfm, exchange_session, get_auth_token,
     has_credentials as has_lastfm_credentials, is_connected as is_lastfm_connected,
 };
-pub use manager::IntegrationManager;
+pub use manager::{IntegrationHandle, IntegrationManager};
 pub use media_controls::MediaControlsBridge;
 pub use notifications::Notifier;
 pub use tray::TrayBridge;

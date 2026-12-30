@@ -166,9 +166,7 @@ pub fn safe_filename(title: &str, video_id: &str, ext: &str) -> String {
 fn sanitize_title_stem(raw: &str) -> String {
     let mut cleaned = String::with_capacity(raw.len());
     for ch in raw.chars() {
-        if ch.is_control()
-            || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-        {
+        if ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
             cleaned.push(' ');
         } else {
             cleaned.push(ch);
@@ -1427,8 +1425,7 @@ impl DownloadManager {
             }
 
             pruned_collections = prune_ghost_collections(&mut state);
-            let pruned_set: HashSet<&str> =
-                pruned_collections.iter().map(String::as_str).collect();
+            let pruned_set: HashSet<&str> = pruned_collections.iter().map(String::as_str).collect();
 
             for cid in touched_collections {
                 if !pruned_set.contains(cid.as_str())
@@ -1822,7 +1819,9 @@ impl DownloadManager {
                         collection_ids: collection_ids.clone(),
                     };
 
-                    state.tracks.insert(completed.video_id.clone(), track.clone());
+                    state
+                        .tracks
+                        .insert(completed.video_id.clone(), track.clone());
                     track_to_persist = Some(track);
 
                     for cid in &collection_ids {
@@ -2158,11 +2157,9 @@ pub fn format_speed(bytes_per_sec: f64) -> Option<String> {
 
 fn compute_progress_pct(downloaded: u64, total_bytes: Option<u64>) -> u8 {
     match total_bytes {
-        Some(total) if total > 0 => {
-            (((downloaded as f64) / (total as f64)) * 100.0)
-                .floor()
-                .clamp(0.0, 99.0) as u8
-        }
+        Some(total) if total > 0 => (((downloaded as f64) / (total as f64)) * 100.0)
+            .floor()
+            .clamp(0.0, 99.0) as u8,
         _ => 0,
     }
 }
@@ -2306,7 +2303,8 @@ fn prune_ghost_collections(state: &mut ManagerState) -> Vec<String> {
     if !pruned.is_empty() {
         let pruned_set: HashSet<&str> = pruned.iter().map(String::as_str).collect();
         state.jobs.retain_mut(|job| {
-            job.pending_refs.retain(|r| !pruned_set.contains(r.as_str()));
+            job.pending_refs
+                .retain(|r| !pruned_set.contains(r.as_str()));
             if job
                 .collection_id
                 .as_deref()
@@ -2641,7 +2639,12 @@ mod tests {
             }
         );
 
-        let ids = vec!["t1".to_string(), "t2".to_string(), "t3".to_string(), "t4".to_string()];
+        let ids = vec![
+            "t1".to_string(),
+            "t2".to_string(),
+            "t3".to_string(),
+            "t4".to_string(),
+        ];
 
         // Nothing downloaded, no jobs -> None.
         let none = collection_progress(&snap, "col1", &ids);
@@ -2763,7 +2766,8 @@ mod tests {
         assert!(!auth_err.contains("--cookies"));
         assert!(auth_err.to_ascii_lowercase().contains("sign in"));
 
-        let private_err = humanize_download_error("ERROR: Private video. Sign in if you've been granted access");
+        let private_err =
+            humanize_download_error("ERROR: Private video. Sign in if you've been granted access");
         assert!(private_err.to_ascii_lowercase().contains("private"));
 
         let geo_err = humanize_download_error(
@@ -2783,7 +2787,8 @@ mod tests {
         let timeout_err = humanize_download_error("operation timed out after 30s");
         assert!(timeout_err.to_ascii_lowercase().contains("timed out"));
 
-        let enospc_err = humanize_download_error("io error: No space left on device (os error 28) ENOSPC");
+        let enospc_err =
+            humanize_download_error("io error: No space left on device (os error 28) ENOSPC");
         assert!(enospc_err.to_ascii_lowercase().contains("disk space"));
 
         let forbidden_err = humanize_download_error("yt-dlp: HTTP Error 403: Forbidden");
@@ -2795,7 +2800,9 @@ mod tests {
         let cancel_err = humanize_download_error("task cancelled by user");
         assert!(cancel_err.to_ascii_lowercase().contains("cancelled"));
 
-        let missing_bin = humanize_download_error("failed to spawn yt-dlp: No such file or directory (os error 2)");
+        let missing_bin = humanize_download_error(
+            "failed to spawn yt-dlp: No such file or directory (os error 2)",
+        );
         assert!(missing_bin.to_ascii_lowercase().contains("download engine"));
 
         let mystery_trace = humanize_download_error(
@@ -2970,7 +2977,11 @@ mod tests {
                 thumb_url: None,
                 tracks: vec![
                     sample_track_req("t2", "Track Two", Some(format!("{base_url}/cover/t2.jpg"))),
-                    sample_track_req("t3", "Track Three", Some(format!("{base_url}/cover/t3.jpg"))),
+                    sample_track_req(
+                        "t3",
+                        "Track Three",
+                        Some(format!("{base_url}/cover/t3.jpg")),
+                    ),
                 ],
             })
             .unwrap();
@@ -3079,7 +3090,12 @@ mod tests {
 
         // Verify collection is marked active and remove_collection_if_idle refuses.
         assert!(manager.active_collections().contains("col_cancel"));
-        assert!(!manager.remove_collection_if_idle("col_cancel").await.unwrap());
+        assert!(
+            !manager
+                .remove_collection_if_idle("col_cancel")
+                .await
+                .unwrap()
+        );
 
         // Cancel collection: MUST remove queued c3 & c4 BEFORE aborting c1 & c2.
         manager.cancel_collection("col_cancel");
@@ -3240,7 +3256,10 @@ mod tests {
             None,
         );
 
-        assert_eq!(format_speed(2.4 * 1024.0 * 1024.0).as_deref(), Some("2.4 MB/s"));
+        assert_eq!(
+            format_speed(2.4 * 1024.0 * 1024.0).as_deref(),
+            Some("2.4 MB/s")
+        );
         assert_eq!(format_speed(0.0), None);
 
         // Failed job inside a collection is cleared & ghost collection pruned on clear_failed().
@@ -3291,7 +3310,10 @@ mod tests {
         gate.notify_waiters();
         tokio::time::sleep(Duration::from_millis(30)).await;
 
-        assert_eq!(started_count.load(Ordering::SeqCst), MAX_CONCURRENT_DOWNLOADS);
+        assert_eq!(
+            started_count.load(Ordering::SeqCst),
+            MAX_CONCURRENT_DOWNLOADS
+        );
         assert!(manager.snapshot().jobs.is_empty());
         assert!(!manager.snapshot().collections.contains_key("col_active"));
 

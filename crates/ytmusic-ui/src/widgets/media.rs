@@ -300,12 +300,7 @@ pub fn skeleton_rows<'a, M: 'a>(count: usize, palette: Palette) -> Element<'a, M
             .spacing(12.0)
             .align_y(Alignment::Center)
             .width(Length::Fill)
-            .push(skeleton_box(
-                Length::Fixed(44.0),
-                44.0,
-                8.0,
-                palette.raise,
-            ))
+            .push(skeleton_box(Length::Fixed(44.0), 44.0, 8.0, palette.raise))
             .push(container(text_lines).width(Length::Fill))
             .push(skeleton_box(
                 Length::Fixed(36.0),
@@ -598,12 +593,7 @@ fn fit_title_size(title: &str, max_size: f32, min_size: f32) -> f32 {
     ((raw * 2.0).round() * 0.5).clamp(lo, hi)
 }
 
-fn skeleton_box<'a, M: 'a>(
-    width: Length,
-    height: f32,
-    radius: f32,
-    fill: Color,
-) -> Element<'a, M> {
+fn skeleton_box<'a, M: 'a>(width: Length, height: f32, radius: f32, fill: Color) -> Element<'a, M> {
     container(space())
         .width(width)
         .height(Length::Fixed(height))
@@ -670,11 +660,8 @@ impl<M> canvas::Program<M> for PlayingBarsProgram {
             let bar_h = (max_h * ratio).max(bar_w.min(max_h));
             let x = start_x + (i as f32) * (bar_w + gap);
             let y = bottom_y - bar_h;
-            let bar_path = canvas::Path::rounded_rectangle(
-                Point::new(x, y),
-                Size::new(bar_w, bar_h),
-                radius,
-            );
+            let bar_path =
+                canvas::Path::rounded_rectangle(Point::new(x, y), Size::new(bar_w, bar_h), radius);
             frame.fill(&bar_path, self.color);
         }
 
@@ -699,7 +686,10 @@ mod tests {
     #[test]
     fn fit_title_size_scales_smoothly_and_handles_edge_cases() {
         assert_eq!(fit_title_size("Short Title", 36.0, 20.0), 36.0);
-        assert_eq!(fit_title_size("   123456789012345678901234   ", 36.0, 20.0), 36.0);
+        assert_eq!(
+            fit_title_size("   123456789012345678901234   ", 36.0, 20.0),
+            36.0
+        );
         assert!(fit_title_size(&"a".repeat(30), 36.0, 20.0) < 36.0);
         // 24 multi-byte Unicode characters must be counted by char, not UTF-8 byte length.
         let unicode_24: String = "音楽".repeat(12);
@@ -710,7 +700,10 @@ mod tests {
         for len in [24usize, 30, 40, 54, 70, 84, 120] {
             let title = "a".repeat(len);
             let size = fit_title_size(&title, 36.0, 20.0);
-            assert!(size <= prev, "size should decrease monotonically at len={len}");
+            assert!(
+                size <= prev,
+                "size should decrease monotonically at len={len}"
+            );
             assert!((20.0..=36.0).contains(&size));
             prev = size;
         }
@@ -790,8 +783,7 @@ mod tests {
                 &cache,
                 palette,
             );
-            let _c_round: Element<'_, TestMsg> =
-                cover(None, 48.0, 8.0, true, &cache, palette);
+            let _c_round: Element<'_, TestMsg> = cover(None, 48.0, 8.0, true, &cache, palette);
             let _c_rect: Element<'_, TestMsg> = cover_rect(
                 Some("https://example.invalid/art.png"),
                 320.0,
@@ -814,8 +806,12 @@ mod tests {
             let _sk_rows: Element<'_, TestMsg> = skeleton_rows(5, palette);
             let _toasts_empty: Element<'_, TestMsg> =
                 toast_stack(&[], palette, TestMsg::DismissToast, TestMsg::ToastAction);
-            let _toasts_filled: Element<'_, TestMsg> =
-                toast_stack(&toasts, palette, TestMsg::DismissToast, TestMsg::ToastAction);
+            let _toasts_filled: Element<'_, TestMsg> = toast_stack(
+                &toasts,
+                palette,
+                TestMsg::DismissToast,
+                TestMsg::ToastAction,
+            );
             let _empty_no_action: Element<'_, TestMsg> = empty_state(
                 icons::music(26.0, palette.ink3),
                 "Nothing playing",

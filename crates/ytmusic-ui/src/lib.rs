@@ -17,5 +17,7 @@ pub use state::{
     CollectionUiState, ContextMenuState, HotkeySlot, IntegrationsUiState, ListeningUiState,
     LyricsState, SearchUiState, SoundUiState, StageState, UiMessage, UiState,
 };
-pub use theme::{Palette, Seed, contrast_ratio, oklch_to_color, seed_from_image_bytes, seed_from_rgba};
+pub use theme::{
+    Palette, Seed, contrast_ratio, oklch_to_color, seed_from_image_bytes, seed_from_rgba,
+};
 pub use windows::miniplayer::miniplayer_view;

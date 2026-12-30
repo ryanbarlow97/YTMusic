@@ -181,7 +181,8 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
                 content = content.push(build_loading_skeleton(p));
             } else if !page.sections.is_empty() {
                 let compact_first_tracks = matches!(state.route, Route::Home);
-                content = content.push(render_sections(state, &page.sections, compact_first_tracks));
+                content =
+                    content.push(render_sections(state, &page.sections, compact_first_tracks));
             }
 
             if page.continuation.is_some() {
@@ -195,16 +196,12 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         }
     }
 
-    scrollable(
-        container(content)
-            .width(Length::Fill)
-            .padding(Padding {
-                top: PAGE_PAD_TOP,
-                right: PAGE_PAD_X,
-                bottom: PAGE_PAD_BOTTOM,
-                left: PAGE_PAD_X,
-            }),
-    )
+    scrollable(container(content).width(Length::Fill).padding(Padding {
+        top: PAGE_PAD_TOP,
+        right: PAGE_PAD_X,
+        bottom: PAGE_PAD_BOTTOM,
+        left: PAGE_PAD_X,
+    }))
     .width(Length::Fill)
     .height(Length::Fill)
     .style(theme::subtle_scrollable_style(p))
@@ -412,9 +409,11 @@ fn build_error_banner<'a>(err: &'a str, p: Palette) -> Element<'a, UiMessage> {
         .padding(Padding::from([12.0_f32, 16.0_f32]))
         .style(move |_theme: &Theme| container::Style {
             text_color: Some(p.ink),
-            background: Some(Background::Color(
-                p.danger.scale_alpha(if p.dark { 0.14 } else { 0.08 }),
-            )),
+            background: Some(Background::Color(p.danger.scale_alpha(if p.dark {
+                0.14
+            } else {
+                0.08
+            }))),
             border: Border {
                 color: p.danger.scale_alpha(0.45),
                 width: 1.0,
@@ -1067,10 +1066,9 @@ fn is_item_current(state: &UiState, item: &Item) -> bool {
     if let Some(vid) = item_video_id(item) {
         return state.is_track_current(vid);
     }
-    if let (Some(active_pl), Some(item_pl)) = (
-        state.player.playlist_id.as_deref(),
-        item_playlist_id(item),
-    ) {
+    if let (Some(active_pl), Some(item_pl)) =
+        (state.player.playlist_id.as_deref(), item_playlist_id(item))
+    {
         return normalize_playlist_id(active_pl) == normalize_playlist_id(item_pl);
     }
     false
@@ -1099,7 +1097,9 @@ fn is_item_downloaded(state: &UiState, item: &Item) -> bool {
 fn playable_context(items: &[Item]) -> Vec<Item> {
     items
         .iter()
-        .filter(|item| !item.unavailable && (item.kind.is_playable_track() || item.video_id.is_some()))
+        .filter(|item| {
+            !item.unavailable && (item.kind.is_playable_track() || item.video_id.is_some())
+        })
         .cloned()
         .collect()
 }

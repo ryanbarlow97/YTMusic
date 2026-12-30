@@ -109,7 +109,7 @@ pub fn settings_view<'a>(state: &'a UiState, active_tab: SettingsTab) -> Element
 // ---------------------------------------------------------------------------
 
 fn settings_tab_bar<'a>(active_tab: SettingsTab, p: Palette) -> Element<'a, UiMessage> {
-    let mut pills = Row::new().spacing(8.0).align_y(Alignment::Center);
+    let mut pills = Row::new().spacing(6.0).align_y(Alignment::Center);
 
     for tab in SettingsTab::ALL {
         let active = tab == active_tab;
@@ -120,14 +120,14 @@ fn settings_tab_bar<'a>(active_tab: SettingsTab, p: Palette) -> Element<'a, UiMe
             row![
                 icon,
                 text(tab.label())
-                    .size(13.0)
+                    .size(12.5)
                     .font(if active { FONT_SEMIBOLD } else { FONT_MEDIUM })
                     .wrapping(text::Wrapping::None),
             ]
-            .spacing(7.0)
+            .spacing(6.0)
             .align_y(Alignment::Center),
         )
-        .padding([8.0, 14.0])
+        .padding([7.0, 11.0])
         .style(theme::pill_button_style(p, active))
         .on_press(UiMessage::SelectSettingsTab(tab));
 
@@ -137,7 +137,7 @@ fn settings_tab_bar<'a>(active_tab: SettingsTab, p: Palette) -> Element<'a, UiMe
     pills
         .width(Length::Fill)
         .wrap()
-        .vertical_spacing(8.0)
+        .vertical_spacing(6.0)
         .into()
 }
 
@@ -376,20 +376,27 @@ fn account_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage>
             })
             .into()
     } else {
-        container(icons::user(22.0, if state.account.signed_in { p.accent } else { p.ink3 }))
-            .width(Length::Fixed(48.0))
-            .height(Length::Fixed(48.0))
-            .center(Length::Fixed(48.0))
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(p.raise)),
-                border: Border {
-                    color: p.border,
-                    width: 1.0,
-                    radius: 24.0.into(),
-                },
-                ..container::Style::default()
-            })
-            .into()
+        container(icons::user(
+            22.0,
+            if state.account.signed_in {
+                p.accent
+            } else {
+                p.ink3
+            },
+        ))
+        .width(Length::Fixed(48.0))
+        .height(Length::Fixed(48.0))
+        .center(Length::Fixed(48.0))
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(p.raise)),
+            border: Border {
+                color: p.border,
+                width: 1.0,
+                radius: 24.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
     };
 
     let content: Element<'a, UiMessage> = if state.account.signed_in {
@@ -400,16 +407,13 @@ fn account_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage>
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("YouTube Music Account");
 
-        let mut name_row = Row::new()
-            .spacing(8.0)
-            .align_y(Alignment::Center)
-            .push(
-                text(display_name)
-                    .size(15.5)
-                    .font(FONT_SEMIBOLD)
-                    .color(p.ink)
-                    .shaping(text::Shaping::Auto),
-            );
+        let mut name_row = Row::new().spacing(8.0).align_y(Alignment::Center).push(
+            text(display_name)
+                .size(15.5)
+                .font(FONT_SEMIBOLD)
+                .color(p.ink)
+                .shaping(text::Shaping::Auto),
+        );
 
         if state.account.premium {
             name_row = name_row.push(
@@ -575,10 +579,7 @@ fn playback_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
             .size(12.5)
             .color(p.ink2)
             .wrapping(text::Wrapping::WordOrGlyph),
-        video_pills
-            .width(Length::Fill)
-            .wrap()
-            .vertical_spacing(6.0),
+        video_pills.width(Length::Fill).wrap().vertical_spacing(6.0),
     ]
     .spacing(8.0)
     .width(Length::Fill);
@@ -795,7 +796,11 @@ fn downloads_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
     // Download engine status row
     let engine_block = download_engine_block(state, p);
 
-    let storage_card = settings_card("Storage & download engine", vec![folder_block.into(), engine_block], p);
+    let storage_card = settings_card(
+        "Storage & download engine",
+        vec![folder_block.into(), engine_block],
+        p,
+    );
 
     column![offline_card, storage_card]
         .spacing(16.0)
@@ -1108,10 +1113,12 @@ fn lastfm_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> 
             .size(13.0)
             .font(FONT_SEMIBOLD)
             .color(p.ink2),
-        text("Leave blank to use default credentials, or supply your own Last.fm API key and secret.")
-            .size(12.0)
-            .color(p.ink3)
-            .wrapping(text::Wrapping::WordOrGlyph),
+        text(
+            "Leave blank to use default credentials, or supply your own Last.fm API key and secret."
+        )
+        .size(12.0)
+        .color(p.ink3)
+        .wrapping(text::Wrapping::WordOrGlyph),
         row![
             column![
                 text("API key").size(12.0).color(p.ink2),
@@ -1452,10 +1459,7 @@ fn about_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
                 app_badge,
                 column![
                     row![
-                        text("YTMusic")
-                            .size(21.0)
-                            .font(FONT_BOLD)
-                            .color(p.ink),
+                        text("YTMusic").size(21.0).font(FONT_BOLD).color(p.ink),
                         version_pill,
                     ]
                     .spacing(10.0)
@@ -1675,12 +1679,10 @@ fn settings_card<'a>(
     rows: Vec<Element<'a, UiMessage>>,
     p: Palette,
 ) -> Element<'a, UiMessage> {
-    let mut col = Column::new().spacing(14.0).width(Length::Fill).push(
-        text(title)
-            .size(15.5)
-            .font(FONT_BOLD)
-            .color(p.ink),
-    );
+    let mut col = Column::new()
+        .spacing(14.0)
+        .width(Length::Fill)
+        .push(text(title).size(15.5).font(FONT_BOLD).color(p.ink));
 
     for (idx, row_el) in rows.into_iter().enumerate() {
         if idx > 0 {
@@ -1820,8 +1822,7 @@ fn is_wayland_session() -> bool {
         if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
             return true;
         }
-        std::env::var("XDG_SESSION_TYPE")
-            .is_ok_and(|v| v.eq_ignore_ascii_case("wayland"))
+        std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v.eq_ignore_ascii_case("wayland"))
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -1986,7 +1987,9 @@ fn subtle_danger_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> 
     }
 }
 
-fn settings_text_input_style(p: Palette) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+fn settings_text_input_style(
+    p: Palette,
+) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
     let selection = p.accent.scale_alpha(0.32);
 
     move |_theme, status| {

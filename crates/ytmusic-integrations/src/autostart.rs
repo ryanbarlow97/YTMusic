@@ -238,9 +238,12 @@ fn current_executable_path() -> Result<String, String> {
 fn write_file_atomic(target: &Path, contents: &str) -> Result<(), String> {
     static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    let parent = target
-        .parent()
-        .ok_or_else(|| format!("autostart path has no parent directory: {}", target.display()))?;
+    let parent = target.parent().ok_or_else(|| {
+        format!(
+            "autostart path has no parent directory: {}",
+            target.display()
+        )
+    })?;
     fs::create_dir_all(parent)
         .map_err(|err| format!("failed to create directory {}: {err}", parent.display()))?;
 
@@ -367,8 +370,7 @@ mod platform {
 
     fn reg_command() -> Command {
         let mut cmd = Command::new("reg.exe");
-        cmd.creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null());
+        cmd.creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null());
         cmd
     }
 
@@ -464,9 +466,8 @@ mod tests {
 
     #[test]
     fn linux_desktop_entry_escapes_special_characters_and_prevents_injection() {
-        let entry = format_linux_desktop_entry(
-            "/home/user/bin/a\"b$c`d\\e%f\nHidden=true\r\nX-Injected=1",
-        );
+        let entry =
+            format_linux_desktop_entry("/home/user/bin/a\"b$c`d\\e%f\nHidden=true\r\nX-Injected=1");
         assert!(entry.contains(
             "Exec=\"/home/user/bin/a\\\\\"b\\\\$c\\\\`d\\\\\\\\e%%fHidden=trueX-Injected=1\"\n"
         ));
@@ -498,13 +499,17 @@ mod tests {
         );
         assert_eq!(
             xdg_path,
-            Some(PathBuf::from("/tmp/custom-config/autostart/ytmusic.desktop"))
+            Some(PathBuf::from(
+                "/tmp/custom-config/autostart/ytmusic.desktop"
+            ))
         );
 
         let fallback = resolve_linux_autostart_path_from(None, Some(OsStr::new("/home/alice")));
         assert_eq!(
             fallback,
-            Some(PathBuf::from("/home/alice/.config/autostart/ytmusic.desktop"))
+            Some(PathBuf::from(
+                "/home/alice/.config/autostart/ytmusic.desktop"
+            ))
         );
 
         let relative_xdg = resolve_linux_autostart_path_from(
@@ -513,7 +518,9 @@ mod tests {
         );
         assert_eq!(
             relative_xdg,
-            Some(PathBuf::from("/home/alice/.config/autostart/ytmusic.desktop"))
+            Some(PathBuf::from(
+                "/home/alice/.config/autostart/ytmusic.desktop"
+            ))
         );
     }
 

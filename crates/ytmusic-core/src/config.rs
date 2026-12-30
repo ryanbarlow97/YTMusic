@@ -28,8 +28,9 @@ impl AppPaths {
             return Ok(paths);
         }
 
-        let dirs = ProjectDirs::from("io", "ryanbarlow97", APP_ID)
-            .ok_or_else(|| CoreError::Config("could not resolve OS application directories".into()))?;
+        let dirs = ProjectDirs::from("io", "ryanbarlow97", APP_ID).ok_or_else(|| {
+            CoreError::Config("could not resolve OS application directories".into())
+        })?;
         let paths = Self {
             config_dir: dirs.config_dir().to_path_buf(),
             data_dir: dirs.data_local_dir().to_path_buf(),

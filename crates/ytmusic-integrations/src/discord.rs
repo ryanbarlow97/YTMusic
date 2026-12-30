@@ -218,9 +218,7 @@ pub fn sized_thumb(raw_url: &str, size: u32) -> Option<String> {
 fn is_non_public_host(host: &str) -> bool {
     let normalized = host.trim_matches(['[', ']']);
     if normalized.eq_ignore_ascii_case("localhost")
-        || normalized
-            .to_ascii_lowercase()
-            .ends_with(".localhost")
+        || normalized.to_ascii_lowercase().ends_with(".localhost")
     {
         return true;
     }
@@ -347,12 +345,12 @@ impl PresencePayload {
         }
         let track = snapshot.track.as_ref()?;
 
-        let details = sanitize_discord_text(&track.title)
-            .unwrap_or_else(|| FALLBACK_TRACK_TITLE.to_owned());
+        let details =
+            sanitize_discord_text(&track.title).unwrap_or_else(|| FALLBACK_TRACK_TITLE.to_owned());
 
         let artists_raw = format_artists(track);
-        let state = sanitize_discord_text(&artists_raw)
-            .unwrap_or_else(|| FALLBACK_APP_NAME.to_owned());
+        let state =
+            sanitize_discord_text(&artists_raw).unwrap_or_else(|| FALLBACK_APP_NAME.to_owned());
 
         let large_image = select_safe_thumbnail(&track.thumbnails);
 
@@ -367,8 +365,9 @@ impl PresencePayload {
                 (true, Some(album)) => sanitize_discord_text(&format!("{album} ({PAUSED_LABEL})"))
                     .unwrap_or_else(|| PAUSED_LABEL.to_owned()),
                 (true, None) => PAUSED_LABEL.to_owned(),
-                (false, Some(album)) => sanitize_discord_text(album)
-                    .unwrap_or_else(|| FALLBACK_APP_NAME.to_owned()),
+                (false, Some(album)) => {
+                    sanitize_discord_text(album).unwrap_or_else(|| FALLBACK_APP_NAME.to_owned())
+                }
                 (false, None) => FALLBACK_APP_NAME.to_owned(),
             }
         });
@@ -512,12 +511,7 @@ impl DiscordPresence {
         let handle = match thread::Builder::new()
             .name("ytmusic-discord-rpc".to_owned())
             .spawn(move || {
-                run_worker(
-                    worker_app_id,
-                    worker_shared,
-                    worker_connected,
-                    worker_error,
-                );
+                run_worker(worker_app_id, worker_shared, worker_connected, worker_error);
             }) {
             Ok(h) => Some(h),
             Err(err) => {
@@ -618,11 +612,7 @@ impl DiscordPresence {
             cvar.notify_all();
         }
 
-        let handle = self
-            .worker
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        let handle = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
 
         if let Some(handle) = handle
             && handle.thread().id() != thread::current().id()
@@ -747,8 +737,7 @@ fn run_worker(
                         }
                         Err(err) => {
                             let delay = reconnect_backoff(backoff_step);
-                            backoff_step =
-                                (backoff_step + 1).min(RECONNECT_BACKOFF_SECS.len() - 1);
+                            backoff_step = (backoff_step + 1).min(RECONNECT_BACKOFF_SECS.len() - 1);
                             next_retry_at = Some(Instant::now() + delay);
                             connected.store(false, Ordering::Release);
                             set_error(&last_error, Some(err.to_string()));
@@ -780,8 +769,7 @@ fn run_worker(
                             last_sent = None;
                             connected.store(false, Ordering::Release);
                             let delay = reconnect_backoff(backoff_step);
-                            backoff_step =
-                                (backoff_step + 1).min(RECONNECT_BACKOFF_SECS.len() - 1);
+                            backoff_step = (backoff_step + 1).min(RECONNECT_BACKOFF_SECS.len() - 1);
                             next_retry_at = Some(Instant::now() + delay);
                             set_error(&last_error, Some(err.to_string()));
                         }
@@ -1181,7 +1169,10 @@ mod tests {
         );
         assert_eq!(sized_thumb("data:image/png;base64,AAAA", 512), None);
         assert_eq!(sized_thumb("javascript:alert(1)", 512), None);
-        assert_eq!(sized_thumb("https://user:pass@example.com/art.jpg", 512), None);
+        assert_eq!(
+            sized_thumb("https://user:pass@example.com/art.jpg", 512),
+            None
+        );
         assert_eq!(sized_thumb("https://127.0.0.1/art.jpg", 512), None);
         assert_eq!(sized_thumb("https://localhost/art.jpg", 512), None);
         assert_eq!(sized_thumb("", 512), None);
@@ -1402,10 +1393,7 @@ mod tests {
             resolve_app_id_with(None, |_| Some("  888888  ".to_owned())),
             "888888"
         );
-        assert_eq!(
-            resolve_app_id_with(None, |_| None),
-            DEFAULT_DISCORD_APP_ID
-        );
+        assert_eq!(resolve_app_id_with(None, |_| None), DEFAULT_DISCORD_APP_ID);
 
         assert_eq!(reconnect_backoff(0), Duration::from_secs(5));
         assert_eq!(reconnect_backoff(1), Duration::from_secs(15));

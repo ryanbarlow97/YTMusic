@@ -564,10 +564,7 @@ impl InnertubeClient {
 
         let value: Value = serde_json::from_slice(&bytes)?;
         if let Some(err_obj) = value.get("error").and_then(Value::as_object) {
-            let code = err_obj
-                .get("code")
-                .and_then(Value::as_u64)
-                .unwrap_or(500) as u16;
+            let code = err_obj.get("code").and_then(Value::as_u64).unwrap_or(500) as u16;
             let message = err_obj
                 .get("message")
                 .and_then(Value::as_str)
@@ -1071,11 +1068,7 @@ fn normalize_privacy_status(privacy: &str) -> &'static str {
     }
 }
 
-fn build_browse_body(
-    browse_id: &str,
-    params: Option<&str>,
-    continuation: Option<&str>,
-) -> Value {
+fn build_browse_body(browse_id: &str, params: Option<&str>, continuation: Option<&str>) -> Value {
     if let Some(token) = continuation.filter(|s| !s.is_empty()) {
         return json!({ "continuation": token });
     }
@@ -1191,10 +1184,7 @@ mod tests {
     fn extract_sapisid_supports_standard_and_secure_cookies() {
         let with_sapisid =
             "VISITOR_INFO1_LIVE=xyz; SAPISID=abc/123==; __Secure-3PAPISID=other/456; HSID=foo";
-        assert_eq!(
-            extract_sapisid(with_sapisid).as_deref(),
-            Some("abc/123==")
-        );
+        assert_eq!(extract_sapisid(with_sapisid).as_deref(), Some("abc/123=="));
 
         let with_3p_only = "PREF=tz=UTC; __Secure-3PAPISID=sec3p_token/99; SID=bar";
         assert_eq!(
@@ -1230,7 +1220,11 @@ mod tests {
         assert_eq!(ClientKind::AndroidMusic.x_youtube_client_name(), "21");
         assert_eq!(android_ctx["client"]["clientName"], "ANDROID_MUSIC");
         assert_eq!(android_ctx["client"]["osName"], "Android");
-        assert!(android_ctx["client"]["androidSdkVersion"].as_u64().is_some());
+        assert!(
+            android_ctx["client"]["androidSdkVersion"]
+                .as_u64()
+                .is_some()
+        );
         assert_eq!(android_ctx["client"]["hl"], "en");
         assert_eq!(android_ctx["client"]["gl"], "US");
 
@@ -1323,10 +1317,15 @@ mod tests {
             Err(CoreError::Offline)
         ));
         assert!(matches!(
-            client.move_playlist_item("PL123", "SET2", Some("SET1")).await,
+            client
+                .move_playlist_item("PL123", "SET2", Some("SET1"))
+                .await,
             Err(CoreError::Offline)
         ));
-        assert!(matches!(client.account_menu().await, Err(CoreError::Offline)));
+        assert!(matches!(
+            client.account_menu().await,
+            Err(CoreError::Offline)
+        ));
         assert!(matches!(
             client.add_to_playlist_options("dQw4w9WgXcQ").await,
             Err(CoreError::Offline)
@@ -1362,7 +1361,9 @@ mod tests {
             Err(CoreError::AuthRequired(_))
         ));
         assert!(matches!(
-            client.create_playlist("Title", "Desc", "PRIVATE", &[]).await,
+            client
+                .create_playlist("Title", "Desc", "PRIVATE", &[])
+                .await,
             Err(CoreError::AuthRequired(_))
         ));
         assert!(matches!(
@@ -1562,12 +1563,9 @@ mod tests {
     async fn playlist_create_and_move_payloads_and_error_handling() {
         let (base_url, _count, recorded) =
             spawn_mock_server(0, 200, r#"{"playlistId":"PLnew123"}"#.to_string()).await;
-        let client = InnertubeClient::with_base_url_override(
-            Some("SAPISID=tok".into()),
-            false,
-            base_url,
-        )
-        .unwrap();
+        let client =
+            InnertubeClient::with_base_url_override(Some("SAPISID=tok".into()), false, base_url)
+                .unwrap();
 
         let created = client
             .create_playlist("Road Trip", "Songs", "unlisted", &["vidA".into()])
@@ -1595,7 +1593,10 @@ mod tests {
 
             let move_after_body: Value = serde_json::from_str(&calls[1].2).unwrap();
             assert_eq!(move_after_body["playlistId"], "PLnew123");
-            assert_eq!(move_after_body["actions"][0]["action"], "ACTION_MOVE_VIDEO_AFTER");
+            assert_eq!(
+                move_after_body["actions"][0]["action"],
+                "ACTION_MOVE_VIDEO_AFTER"
+            );
             assert_eq!(move_after_body["actions"][0]["setVideoId"], "SET_B");
             assert_eq!(
                 move_after_body["actions"][0]["movedSetVideoIdPredecessor"],
@@ -1603,8 +1604,15 @@ mod tests {
             );
 
             let move_top_body: Value = serde_json::from_str(&calls[2].2).unwrap();
-            assert_eq!(move_top_body["actions"][0]["action"], "ACTION_MOVE_VIDEO_AFTER");
-            assert!(move_top_body["actions"][0].get("movedSetVideoIdPredecessor").is_none());
+            assert_eq!(
+                move_top_body["actions"][0]["action"],
+                "ACTION_MOVE_VIDEO_AFTER"
+            );
+            assert!(
+                move_top_body["actions"][0]
+                    .get("movedSetVideoIdPredecessor")
+                    .is_none()
+            );
         }
 
         let (err_url, _, _) = spawn_mock_server(

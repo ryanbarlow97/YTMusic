@@ -115,7 +115,8 @@ impl AudioRingBuffer {
         for frame_idx in 0..frames_to_read {
             let base = r.wrapping_add(frame_idx * 2);
             let l = f32::from_bits(self.buf[base & RING_MASK].load(Ordering::Relaxed));
-            let rv = f32::from_bits(self.buf[base.wrapping_add(1) & RING_MASK].load(Ordering::Relaxed));
+            let rv =
+                f32::from_bits(self.buf[base.wrapping_add(1) & RING_MASK].load(Ordering::Relaxed));
             let out_base = frame_idx * ch;
             if ch == 2 {
                 output[out_base] = T::from_sample(l);
@@ -262,7 +263,9 @@ fn try_open_hardware_output(
     match result {
         Ok(stream) => Some((stream, sample_rate)),
         Err(err) => {
-            tracing::warn!("failed to open cpal output stream ({err}); falling back to software clock");
+            tracing::warn!(
+                "failed to open cpal output stream ({err}); falling back to software clock"
+            );
             None
         }
     }
@@ -807,7 +810,10 @@ impl EngineWorker {
                     self.pending_load_autoplay = Some(false);
                     return;
                 }
-                if matches!(self.state, PlaybackState::Playing | PlaybackState::Buffering) {
+                if matches!(
+                    self.state,
+                    PlaybackState::Playing | PlaybackState::Buffering
+                ) {
                     let generation = self.current_generation;
                     self.set_state(generation, PlaybackState::Paused);
                 }
@@ -1210,7 +1216,8 @@ impl EngineWorker {
             }
         }
 
-        if self.spectrum_active && now.duration_since(self.last_spectrum_emit) >= SPECTRUM_INTERVAL {
+        if self.spectrum_active && now.duration_since(self.last_spectrum_emit) >= SPECTRUM_INTERVAL
+        {
             self.last_spectrum_emit = now;
             let frame = self.dsp.compute_spectrum();
             self.emit(AudioEvent::Spectrum(frame));
@@ -1310,7 +1317,11 @@ impl EngineWorker {
             }
         };
 
-        downmix_to_stereo(&self.raw_f32_scratch, src_channels, &mut self.stereo_scratch);
+        downmix_to_stereo(
+            &self.raw_f32_scratch,
+            src_channels,
+            &mut self.stereo_scratch,
+        );
         let mut total_frames = self.stereo_scratch.len() / 2;
         if total_frames == 0 {
             return true;
@@ -1336,7 +1347,8 @@ impl EngineWorker {
             let kept_frames = total_frames - start_frame;
             let block_end = block_start + kept_frames as f64 / src_rate as f64;
             if block_end >= bounds.b_secs && block_start <= bounds.b_secs + 0.5 {
-                let cut = ((bounds.b_secs - block_start).max(0.0) * src_rate as f64).round() as usize;
+                let cut =
+                    ((bounds.b_secs - block_start).max(0.0) * src_rate as f64).round() as usize;
                 total_frames = start_frame + cut.min(kept_frames);
                 trigger_loop_wrap = Some(bounds);
             }
@@ -1364,7 +1376,9 @@ impl EngineWorker {
 
                 self.dsp.process(dsp_input, &mut track.pending_out);
                 if track.pending_offset < track.pending_out.len() {
-                    let written = self.ring.push_slice(&track.pending_out[track.pending_offset..]);
+                    let written = self
+                        .ring
+                        .push_slice(&track.pending_out[track.pending_offset..]);
                     track.pending_offset += written;
                     if track.pending_offset >= track.pending_out.len() {
                         track.pending_out.clear();
@@ -1535,7 +1549,10 @@ mod tests {
         let _ = std::fs::remove_file(&wav_path);
 
         assert!(saw_playing, "expected Playing state");
-        assert!(saw_spectrum, "expected Spectrum event while active and playing");
+        assert!(
+            saw_spectrum,
+            "expected Spectrum event while active and playing"
+        );
         assert!(saw_ended, "expected TrackEnded event after track finishes");
     }
 
@@ -1600,7 +1617,10 @@ mod tests {
         let _ = std::fs::remove_file(&wav_path);
 
         let pos = seek_pos.expect("expected immediate Progress event after Seek");
-        assert!((pos - 0.5).abs() < 0.05, "expected seek near 0.5s, got {pos}");
+        assert!(
+            (pos - 0.5).abs() < 0.05,
+            "expected seek near 0.5s, got {pos}"
+        );
     }
 
     #[test]
@@ -1686,6 +1706,9 @@ mod tests {
         let _ = std::fs::remove_file(&wav_a);
         let _ = std::fs::remove_file(&wav_b);
 
-        assert!(saw_b_playing, "preloaded track B must transition cleanly to Playing");
+        assert!(
+            saw_b_playing,
+            "preloaded track B must transition cleanly to Playing"
+        );
     }
 }

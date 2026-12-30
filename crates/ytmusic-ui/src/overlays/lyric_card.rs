@@ -172,21 +172,25 @@ pub fn lyric_card_overlay<'a>(state: &'a UiState) -> Option<Element<'a, UiMessag
 
 fn build_modal_header<'a>(selected_count: usize, palette: Palette) -> Element<'a, UiMessage> {
     let counter_badge = container(
-        text(format!("{selected_count} / {MAX_LYRIC_CARD_LINES} selected"))
-            .size(11.5)
-            .font(FONT_SEMIBOLD)
-            .color(if selected_count > 0 {
-                palette.accent
-            } else {
-                palette.ink3
-            })
-            .wrapping(text::Wrapping::None),
+        text(format!(
+            "{selected_count} / {MAX_LYRIC_CARD_LINES} selected"
+        ))
+        .size(11.5)
+        .font(FONT_SEMIBOLD)
+        .color(if selected_count > 0 {
+            palette.accent
+        } else {
+            palette.ink3
+        })
+        .wrapping(text::Wrapping::None),
     )
     .padding([4.0, 10.0])
     .style(move |_theme: &Theme| {
         let (bg, rim) = if selected_count > 0 {
             (
-                palette.accent.scale_alpha(if palette.dark { 0.16 } else { 0.12 }),
+                palette
+                    .accent
+                    .scale_alpha(if palette.dark { 0.16 } else { 0.12 }),
                 palette.accent.scale_alpha(0.36),
             )
         } else {
@@ -341,7 +345,11 @@ fn build_line_picker<'a>(
             checkbox,
             text(line_text.clone())
                 .size(13.5)
-                .font(if is_selected { FONT_SEMIBOLD } else { FONT_MEDIUM })
+                .font(if is_selected {
+                    FONT_SEMIBOLD
+                } else {
+                    FONT_MEDIUM
+                })
                 .line_height(1.35)
                 .color(text_color)
                 .width(Length::Fill)
@@ -362,14 +370,12 @@ fn build_line_picker<'a>(
     }
 
     container(
-        scrollable(
-            container(rows).padding(Padding {
-                top: 2.0,
-                right: 10.0,
-                bottom: 2.0,
-                left: 2.0,
-            }),
-        )
+        scrollable(container(rows).padding(Padding {
+            top: 2.0,
+            right: 10.0,
+            bottom: 2.0,
+            left: 2.0,
+        }))
         .width(Length::Fill)
         .height(Length::Shrink)
         .direction(scrollable::Direction::Vertical(
@@ -798,17 +804,17 @@ pub fn render_lyric_card_png(
     let accent_a = color_to_rgb_f32(brighten_color(glow[0], 0.36));
     let accent_b = color_to_rgb_f32(brighten_color(glow[1], 0.42));
     draw_gradient_pill(
-        &mut img,
-        88.0,
-        bar_y,
-        156.0,
-        8.0,
-        4.0,
-        accent_a,
-        accent_b,
-        true,
+        &mut img, 88.0, bar_y, 156.0, 8.0, 4.0, accent_a, accent_b, true,
     );
-    draw_rounded_rect_fill(&mut img, 264.0, bar_y + 3.0, 728.0, 2.0, 1.0, [255, 255, 255, 30]);
+    draw_rounded_rect_fill(
+        &mut img,
+        264.0,
+        bar_y + 3.0,
+        728.0,
+        2.0,
+        1.0,
+        [255, 255, 255, 30],
+    );
 
     // 6. Lyric lines showcase with vertical accent bar & responsive 3×–4× smooth scaling.
     let sanitized_lines: Vec<String> = lines
@@ -837,8 +843,7 @@ pub fn render_lyric_card_png(
 
     let total_rows: usize = wrapped_stanzas.iter().map(Vec::len).sum();
     let total_gaps = wrapped_stanzas.len().saturating_sub(1);
-    let content_h = (total_rows as f32 * line_step)
-        + (total_gaps as f32 * stanza_gap)
+    let content_h = (total_rows as f32 * line_step) + (total_gaps as f32 * stanza_gap)
         - (line_step - 16.0 * lyric_scale);
 
     let start_y = (lyric_area_top + (lyric_area_h - content_h).max(0.0) * 0.5)
@@ -848,15 +853,7 @@ pub fn render_lyric_card_png(
     let vbar_top = (start_y + 2.0 * lyric_scale).max(lyric_area_top);
     let vbar_h = (content_h - 2.0 * lyric_scale).clamp(64.0, lyric_area_h);
     draw_gradient_pill(
-        &mut img,
-        88.0,
-        vbar_top,
-        9.0,
-        vbar_h,
-        4.5,
-        accent_a,
-        accent_b,
-        false,
+        &mut img, 88.0, vbar_top, 9.0, vbar_h, 4.5, accent_a, accent_b, false,
     );
 
     let mut y = start_y;
@@ -894,15 +891,7 @@ pub fn render_lyric_card_png(
     // 7. Footer hairline & subtle clean caption.
     draw_rounded_rect_fill(&mut img, 88.0, 1220.0, 904.0, 2.0, 1.0, [255, 255, 255, 32]);
     draw_gradient_pill(
-        &mut img,
-        88.0,
-        1258.0,
-        14.0,
-        14.0,
-        7.0,
-        accent_a,
-        accent_b,
-        true,
+        &mut img, 88.0, 1258.0, 14.0, 14.0, 7.0, accent_a, accent_b, true,
     );
     draw_text_aa(
         &mut img,
@@ -1405,8 +1394,8 @@ fn draw_glyph_aa(
     let margin = scale * 0.65;
     let x0 = ((origin_x - margin).floor() as i32).max(0) as u32;
     let y0 = ((origin_y - margin).floor() as i32).max(0) as u32;
-    let x1 = ((origin_x + metrics.ink_cols * scale + margin).ceil() as i32)
-        .min(img.width() as i32) as u32;
+    let x1 = ((origin_x + metrics.ink_cols * scale + margin).ceil() as i32).min(img.width() as i32)
+        as u32;
     let y1 = ((origin_y + 16.0 * scale + margin).ceil() as i32).min(img.height() as i32) as u32;
 
     for py in y0..y1 {
@@ -1452,11 +1441,7 @@ fn sample_glyph_bit(bitmap: &[u8; 16], x: i32, y: i32) -> f32 {
     }
 }
 
-fn fit_lyrics_layout(
-    lines: &[String],
-    max_width: f32,
-    max_height: f32,
-) -> (f32, Vec<Vec<String>>) {
+fn fit_lyrics_layout(lines: &[String], max_width: f32, max_height: f32) -> (f32, Vec<Vec<String>>) {
     const CANDIDATE_SCALES: [f32; 5] = [4.25, 3.75, 3.35, 3.0, 2.65];
 
     for &scale in &CANDIDATE_SCALES {
@@ -2221,13 +2206,17 @@ fn line_row_button_style(
     selected: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     let active_bg = if selected {
-        Some(Background::Color(
-            p.accent.scale_alpha(if p.dark { 0.16 } else { 0.12 }),
-        ))
+        Some(Background::Color(p.accent.scale_alpha(if p.dark {
+            0.16
+        } else {
+            0.12
+        })))
     } else {
-        Some(Background::Color(
-            p.surface.scale_alpha(if p.dark { 0.55 } else { 0.72 }),
-        ))
+        Some(Background::Color(p.surface.scale_alpha(if p.dark {
+            0.55
+        } else {
+            0.72
+        })))
     };
     let hover_bg = if selected {
         p.accent.scale_alpha(if p.dark { 0.22 } else { 0.17 })
@@ -2452,12 +2441,7 @@ mod tests {
         // With synthetic artwork PNG bytes.
         let mut cover_img = RgbaImage::new(64, 48);
         for (x, y, px) in cover_img.enumerate_pixels_mut() {
-            *px = Rgba([
-                ((x * 4) % 256) as u8,
-                ((y * 5) % 256) as u8,
-                200,
-                255,
-            ]);
+            *px = Rgba([((x * 4) % 256) as u8, ((y * 5) % 256) as u8, 200, 255]);
         }
         let mut cover_bytes = Vec::new();
         PngEncoder::new(&mut cover_bytes)
@@ -2476,12 +2460,18 @@ mod tests {
         let decoded_art = image::load_from_memory(&bytes_with_art).expect("decode art png");
         assert_eq!(decoded_art.width(), CARD_PNG_W);
         assert_eq!(decoded_art.height(), CARD_PNG_H);
-        assert_ne!(decoded.to_rgba8().get_pixel(140, 140), decoded_art.to_rgba8().get_pixel(140, 140));
+        assert_ne!(
+            decoded.to_rgba8().get_pixel(140, 140),
+            decoded_art.to_rgba8().get_pixel(140, 140)
+        );
     }
 
     #[test]
     fn fold_to_font_ascii_handles_smart_punctuation_and_diacritics() {
-        assert_eq!(fold_to_font_ascii("“Don’t stop — café…”"), "\"Don't stop - cafe...\"");
+        assert_eq!(
+            fold_to_font_ascii("“Don’t stop — café…”"),
+            "\"Don't stop - cafe...\""
+        );
         assert_eq!(fold_to_font_ascii("Über Straße · ♪"), "Uber Strasse · ♪");
     }
 
@@ -2518,7 +2508,10 @@ mod tests {
         );
 
         let ordered = ordered_selected_texts(&extracted, &[2, 0]);
-        assert_eq!(ordered, vec!["First line".to_owned(), "Third line".to_owned()]);
+        assert_eq!(
+            ordered,
+            vec!["First line".to_owned(), "Third line".to_owned()]
+        );
     }
 
     #[test]

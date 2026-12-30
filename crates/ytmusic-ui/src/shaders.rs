@@ -116,20 +116,19 @@ impl<U: Pod> UniformPool<U> {
         let stride = align_up(uniform_size, min_align);
         let capacity = INITIAL_UNIFORM_SLOTS;
 
-        let bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some(label),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
-                        min_binding_size: NonZeroU64::new(u64::from(uniform_size)),
-                    },
-                    count: None,
-                }],
-            });
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some(label),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: NonZeroU64::new(u64::from(uniform_size)),
+                },
+                count: None,
+            }],
+        });
 
         let (buffer, bind_group) =
             Self::allocate_buffer(device, &bind_group_layout, stride, capacity, label);
@@ -344,11 +343,7 @@ struct FlowUniforms {
 }
 
 impl FlowUniforms {
-    fn from_primitive(
-        primitive: &FlowPrimitive,
-        dimensions: [f32; 2],
-        is_srgb: bool,
-    ) -> Self {
+    fn from_primitive(primitive: &FlowPrimitive, dimensions: [f32; 2], is_srgb: bool) -> Self {
         Self {
             colors_a: sanitize_palette(primitive.colors_a),
             colors_b: sanitize_palette(primitive.colors_b),
@@ -718,11 +713,7 @@ struct GlowUniforms {
 }
 
 impl GlowUniforms {
-    fn from_primitive(
-        primitive: &GlowPrimitive,
-        dimensions: [f32; 2],
-        is_srgb: bool,
-    ) -> Self {
+    fn from_primitive(primitive: &GlowPrimitive, dimensions: [f32; 2], is_srgb: bool) -> Self {
         Self {
             well: sanitize_color(primitive.well),
             colors: sanitize_palette(primitive.colors),

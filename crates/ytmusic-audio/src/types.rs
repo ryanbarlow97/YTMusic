@@ -6,10 +6,7 @@ use ytmusic_core::{LEVEL_BANDS, PlaybackState, SoundSettings};
 #[derive(Debug, Clone)]
 pub enum AudioSource {
     /// Local downloaded audio file on disk (zero network, instant seek).
-    LocalFile {
-        path: PathBuf,
-        video_id: String,
-    },
+    LocalFile { path: PathBuf, video_id: String },
     /// Remote HTTPS audio stream with optional HTTP headers and total byte length.
     RemoteUrl {
         url: String,

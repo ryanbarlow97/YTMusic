@@ -55,9 +55,7 @@ pub fn library_view<'a>(state: &'a UiState, active_tab: LibraryTab) -> Element<'
     let p = state.palette;
     let offline = state.config.downloads.offline_mode;
 
-    let mut content: Column<'a, UiMessage> = Column::new()
-        .spacing(20.0)
-        .width(Length::Fill);
+    let mut content: Column<'a, UiMessage> = Column::new().spacing(20.0).width(Length::Fill);
 
     content = content.push(header_row(state.account.signed_in, p));
     content = content.push(library_tab_bar(active_tab, p));
@@ -428,10 +426,9 @@ fn retry_button<'a>(p: Palette) -> Element<'a, UiMessage> {
 fn library_loading_skeleton<'a>(active_tab: LibraryTab, p: Palette) -> Element<'a, UiMessage> {
     match active_tab {
         LibraryTab::Songs => skeleton_rows(8, p),
-        LibraryTab::Playlists
-        | LibraryTab::Albums
-        | LibraryTab::Artists
-        | LibraryTab::Podcasts => skeleton_cards(8, p),
+        LibraryTab::Playlists | LibraryTab::Albums | LibraryTab::Artists | LibraryTab::Podcasts => {
+            skeleton_cards(8, p)
+        }
     }
 }
 

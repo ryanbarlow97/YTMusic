@@ -54,7 +54,7 @@ const FONT_SEMIBOLD: Font = Font {
 
 const FONT_MONO_MEDIUM: Font = Font {
     weight: font::Weight::Medium,
-    ..Font::MONOSPACE
+    ..Font::DEFAULT
 };
 
 // ---------------------------------------------------------------------------
@@ -151,8 +151,15 @@ fn left_cluster<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessa
     let disabled_ink = palette.ink3.scale_alpha(0.42);
 
     let back_btn = icon_button(
-        icons::chevron_left(17.0, if state.can_go_back { palette.ink } else { disabled_ink })
-            .into(),
+        icons::chevron_left(
+            17.0,
+            if state.can_go_back {
+                palette.ink
+            } else {
+                disabled_ink
+            },
+        )
+        .into(),
         32.0,
         false,
         palette,
@@ -201,7 +208,14 @@ fn search_box<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage
     let focused = state.search.focused;
     let is_empty = state.search.input.is_empty();
 
-    let search_icon = icons::search(15.0, if focused { palette.accent } else { palette.ink3 });
+    let search_icon = icons::search(
+        15.0,
+        if focused {
+            palette.accent
+        } else {
+            palette.ink3
+        },
+    );
 
     let input = text_input("Search songs, albums, artists…", &state.search.input)
         .id(SEARCH_INPUT_ID)
@@ -428,10 +442,7 @@ fn should_show_search_dropdown(state: &UiState) -> bool {
         && (!state.search.suggestions.is_empty() || !state.search.history.is_empty())
 }
 
-fn recent_searches_body<'a>(
-    history: &[String],
-    palette: Palette,
-) -> Element<'a, UiMessage> {
+fn recent_searches_body<'a>(history: &[String], palette: Palette) -> Element<'a, UiMessage> {
     let header = container(
         row![
             text("Recent searches")
@@ -474,14 +485,10 @@ fn recent_searches_body<'a>(
 
     if rows.is_empty() {
         rows.push(
-            container(
-                text("No recent searches")
-                    .size(12.5)
-                    .color(palette.ink3),
-            )
-            .padding([10.0, 12.0])
-            .width(Length::Fill)
-            .into(),
+            container(text("No recent searches").size(12.5).color(palette.ink3))
+                .padding([10.0, 12.0])
+                .width(Length::Fill)
+                .into(),
         );
     }
 
@@ -617,14 +624,10 @@ fn suggestions_body<'a>(
             }
         } else if state.search.loading_suggestions {
             rows.push(
-                container(
-                    text("Loading suggestions…")
-                        .size(12.0)
-                        .color(palette.ink3),
-                )
-                .padding([6.0, 10.0])
-                .width(Length::Fill)
-                .into(),
+                container(text("Loading suggestions…").size(12.0).color(palette.ink3))
+                    .padding([6.0, 10.0])
+                    .width(Length::Fill)
+                    .into(),
             );
         }
     }
@@ -632,11 +635,7 @@ fn suggestions_body<'a>(
     dropdown_scroll_list(rows, palette)
 }
 
-fn history_row<'a>(
-    raw_entry: &str,
-    trimmed: &str,
-    palette: Palette,
-) -> Element<'a, UiMessage> {
+fn history_row<'a>(raw_entry: &str, trimmed: &str, palette: Palette) -> Element<'a, UiMessage> {
     let pick_btn = button(
         row![
             icons::clock(14.0, palette.ink3),
@@ -732,10 +731,7 @@ fn dropdown_scroll_list<'a>(
     rows: Vec<Element<'a, UiMessage>>,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
-    let list = column(rows)
-        .spacing(2.0)
-        .padding(6.0)
-        .width(Length::Fill);
+    let list = column(rows).spacing(2.0).padding(6.0).width(Length::Fill);
 
     container(
         scrollable(list)
@@ -899,20 +895,18 @@ impl<M: Clone> Widget<M, Theme, Renderer> for BalancedTopBar<'_, M> {
         let probe_w = if finite_w { max.width } else { 1280.0 };
 
         let left_limits = layout::Limits::new(Size::ZERO, Size::new(probe_w, max_h));
-        let left_node = self.children[0].as_widget_mut().layout(
-            &mut tree.children[0],
-            renderer,
-            &left_limits,
-        );
+        let left_node =
+            self.children[0]
+                .as_widget_mut()
+                .layout(&mut tree.children[0], renderer, &left_limits);
         let left_w = left_node.size().width;
 
         let right_max_w = (probe_w - left_w).max(0.0);
         let right_limits = layout::Limits::new(Size::ZERO, Size::new(right_max_w, max_h));
-        let right_node = self.children[2].as_widget_mut().layout(
-            &mut tree.children[2],
-            renderer,
-            &right_limits,
-        );
+        let right_node =
+            self.children[2]
+                .as_widget_mut()
+                .layout(&mut tree.children[2], renderer, &right_limits);
         let right_w = right_node.size().width;
 
         let total_w = if finite_w {
@@ -921,13 +915,8 @@ impl<M: Clone> Widget<M, Theme, Renderer> for BalancedTopBar<'_, M> {
             (left_w + right_w + self.center_max_width + self.gap * 2.0).max(min.width)
         };
 
-        let slots = compute_top_bar_slots(
-            total_w,
-            left_w,
-            right_w,
-            self.center_max_width,
-            self.gap,
-        );
+        let slots =
+            compute_top_bar_slots(total_w, left_w, right_w, self.center_max_width, self.gap);
 
         let center_limits = layout::Limits::new(
             Size::new(slots.center_width, 0.0),
@@ -1477,10 +1466,7 @@ fn search_input_style(p: Palette) -> impl Fn(&Theme, text_input::Status) -> text
     }
 }
 
-fn status_pill_style(
-    p: Palette,
-    tone: Color,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
+fn status_pill_style(p: Palette, tone: Color) -> impl Fn(&Theme, button::Status) -> button::Style {
     let active_alpha = if p.dark { 0.16 } else { 0.12 };
     let hover_alpha = if p.dark { 0.24 } else { 0.18 };
     let press_alpha = if p.dark { 0.30 } else { 0.24 };

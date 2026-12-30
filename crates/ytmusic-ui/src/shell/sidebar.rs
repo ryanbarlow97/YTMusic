@@ -716,11 +716,7 @@ struct NavItemSpec<'a> {
     tooltip_override: Option<Cow<'a, str>>,
 }
 
-fn nav_item<'a>(
-    spec: NavItemSpec<'a>,
-    slim: bool,
-    palette: Palette,
-) -> Element<'a, UiMessage> {
+fn nav_item<'a>(spec: NavItemSpec<'a>, slim: bool, palette: Palette) -> Element<'a, UiMessage> {
     if slim {
         let icon_layer = container(spec.icon).center(Length::Fill);
 
@@ -755,9 +751,7 @@ fn nav_item<'a>(
             .on_press(spec.message)
             .style(nav_pill_style(palette, spec.active));
 
-        let tip_label = spec
-            .tooltip_override
-            .unwrap_or(Cow::Borrowed(spec.label));
+        let tip_label = spec.tooltip_override.unwrap_or(Cow::Borrowed(spec.label));
 
         return with_tooltip(btn.into(), tip_label, tooltip::Position::Right, palette);
     }
@@ -824,9 +818,7 @@ fn download_expanded_badge<'a>(
     row_active: bool,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
-    let mut badge_row: Row<'a, UiMessage> = Row::new()
-        .spacing(5.0)
-        .align_y(Vertical::Center);
+    let mut badge_row: Row<'a, UiMessage> = Row::new().spacing(5.0).align_y(Vertical::Center);
 
     if active_download {
         badge_row = badge_row.push(active_download_dot(palette));
@@ -922,12 +914,14 @@ fn active_download_dot<'a>(palette: Palette) -> Element<'a, UiMessage> {
 fn horizontal_divider<'a>(slim: bool, palette: Palette) -> Element<'a, UiMessage> {
     let pad_x = if slim { 10.0 } else { 8.0 };
 
-    container(rule::horizontal(1.0).style(move |_theme: &Theme| rule::Style {
-        color: palette.border,
-        radius: 0.0.into(),
-        fill_mode: rule::FillMode::Full,
-        snap: true,
-    }))
+    container(
+        rule::horizontal(1.0).style(move |_theme: &Theme| rule::Style {
+            color: palette.border,
+            radius: 0.0.into(),
+            fill_mode: rule::FillMode::Full,
+            snap: true,
+        }),
+    )
     .width(Length::Fill)
     .padding(Padding::from([6.0_f32, pad_x]))
     .into()
@@ -1560,7 +1554,8 @@ mod tests {
                 params: None,
                 kind: Some(kind),
             },
-            playlist_id: (kind == ItemKind::Playlist).then(|| id.trim_start_matches("VL").to_owned()),
+            playlist_id: (kind == ItemKind::Playlist)
+                .then(|| id.trim_start_matches("VL").to_owned()),
         }
     }
 
@@ -1729,10 +1724,10 @@ mod tests {
                     };
                     state.config.appearance.sidebar_slim = slim;
                     state.account.signed_in = signed_in;
-                    state.downloads.tracks.insert(
-                        "vid-1".to_owned(),
-                        sample_downloaded_track("vid-1"),
-                    );
+                    state
+                        .downloads
+                        .tracks
+                        .insert("vid-1".to_owned(), sample_downloaded_track("vid-1"));
                     state
                         .downloads
                         .jobs

@@ -1121,9 +1121,7 @@ fn collection_download_button<'a, M: Clone + 'a>(
         CollectionDownloadState::Partial => btn
             .style(tinted_pill_style(palette, palette.accent, palette.ink))
             .into(),
-        CollectionDownloadState::None => btn
-            .style(theme::pill_button_style(palette, false))
-            .into(),
+        CollectionDownloadState::None => btn.style(theme::pill_button_style(palette, false)).into(),
     }
 }
 
@@ -1186,9 +1184,11 @@ fn card_surface_style(
     is_current: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     let active_bg = if is_current {
-        Some(Background::Color(
-            p.accent.scale_alpha(if p.dark { 0.12 } else { 0.08 }),
-        ))
+        Some(Background::Color(p.accent.scale_alpha(if p.dark {
+            0.12
+        } else {
+            0.08
+        })))
     } else {
         None
     };
@@ -1415,10 +1415,7 @@ fn feature_card_style(
     }
 }
 
-fn mood_tile_style(
-    p: Palette,
-    accent: Color,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
+fn mood_tile_style(p: Palette, accent: Color) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let radius = 10.0.into();
         match status {
@@ -1888,7 +1885,10 @@ mod tests {
 
     #[test]
     fn ellipsize_preserves_short_and_truncates_long_utf8_cleanly() {
-        assert_eq!(ellipsize_for_width("Short Title", 180.0, 14.0), "Short Title");
+        assert_eq!(
+            ellipsize_for_width("Short Title", 180.0, 14.0),
+            "Short Title"
+        );
 
         let long = "An Extraordinarily Long Album Title That Must Ellipsize Without Wrapping";
         let clipped = ellipsize_for_width(long, 150.0, 14.0);
@@ -1932,7 +1932,11 @@ mod tests {
         let artist = sample_item(ItemKind::Artist, "Aurora Echo");
         let video = sample_item(ItemKind::Video, "Live Studio Session");
         let mood = sample_item(ItemKind::Mood, "Focus & Deep Work");
-        let facts = vec!["2025".to_string(), "12 songs".to_string(), "44 min".to_string()];
+        let facts = vec![
+            "2025".to_string(),
+            "12 songs".to_string(),
+            "44 min".to_string(),
+        ];
 
         for dark in [true, false] {
             let p = Palette::build(seed, dark);
@@ -1994,7 +1998,13 @@ mod tests {
                 Msg::Menu,
             );
 
-            let _hdr = section_header(Some("FOR YOU"), "Listen Again", Some("More all"), Some(Msg::More), p);
+            let _hdr = section_header(
+                Some("FOR YOU"),
+                "Listen Again",
+                Some("More all"),
+                Some(Msg::More),
+                p,
+            );
 
             for dl_state in [
                 None,

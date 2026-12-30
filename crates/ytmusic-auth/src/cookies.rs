@@ -112,8 +112,7 @@ impl AuthCookies {
 
     /// Delete stored session cookies from the OS keyring.
     pub fn clear_keyring() -> Result<(), AuthError> {
-        SecretStore::delete(COOKIES_KEYRING_KEY)
-            .map_err(|err| AuthError::Keyring(err.to_string()))
+        SecretStore::delete(COOKIES_KEYRING_KEY).map_err(|err| AuthError::Keyring(err.to_string()))
     }
 
     /// Build normalized `AuthCookies` from an iterator of `(optional_host, name, value)` tuples.
@@ -270,10 +269,7 @@ fn parse_raw_cookie_header(input: &str) -> Result<AuthCookies, AuthError> {
 
 fn looks_like_curl(input: &str) -> bool {
     let mut chars = input.chars();
-    let first_word: String = chars
-        .by_ref()
-        .take_while(|c| !c.is_whitespace())
-        .collect();
+    let first_word: String = chars.by_ref().take_while(|c| !c.is_whitespace()).collect();
     first_word.eq_ignore_ascii_case("curl") || first_word.eq_ignore_ascii_case("curl.exe")
 }
 
@@ -342,8 +338,7 @@ fn extract_cookies_from_curl(input: &str) -> Result<String, AuthError> {
 }
 
 fn tokenize_curl(input: &str) -> Vec<String> {
-    let is_cmd_style =
-        input.contains("^\"") || input.contains("^\r\n") || input.contains("^\n");
+    let is_cmd_style = input.contains("^\"") || input.contains("^\r\n") || input.contains("^\n");
 
     // Strip shell / cmd line continuations before tokenizing.
     let mut normalized = String::with_capacity(input.len());
@@ -498,10 +493,7 @@ fn looks_like_netscape(input: &str) -> bool {
             continue;
         }
         let fields: Vec<&str> = candidate.split('\t').collect();
-        if fields.len() >= 7
-            && is_bool_token(fields[1])
-            && is_bool_token(fields[3])
-        {
+        if fields.len() >= 7 && is_bool_token(fields[1]) && is_bool_token(fields[3]) {
             return true;
         }
     }

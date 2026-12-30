@@ -144,8 +144,7 @@ impl Palette {
             };
             let (accent, accent_l, on_accent) =
                 tune_dark_accent(initial_accent_l, accent_c, hue, ground);
-            let accent_hover =
-                oklch_to_color((accent_l + 0.06).min(0.92), accent_c, hue, 1.0);
+            let accent_hover = oklch_to_color((accent_l + 0.06).min(0.92), accent_c, hue, 1.0);
 
             let danger = oklch_to_color(0.68, 0.20, 24.0, 1.0);
             let success = oklch_to_color(0.75, 0.16, 152.0, 1.0);
@@ -213,8 +212,7 @@ impl Palette {
             };
 
             let (accent, accent_l, on_accent) = tune_light_accent(0.48, accent_c, hue, ground);
-            let accent_hover =
-                oklch_to_color((accent_l - 0.06).max(0.28), accent_c, hue, 1.0);
+            let accent_hover = oklch_to_color((accent_l - 0.06).max(0.28), accent_c, hue, 1.0);
 
             let danger = oklch_to_color(0.50, 0.20, 26.0, 1.0);
             let success = oklch_to_color(0.48, 0.14, 152.0, 1.0);
@@ -1146,8 +1144,7 @@ mod tests {
 
         // Emerald green
         let emerald_buf = solid_rgba(18, 174, 112, 255, 32, 32);
-        let (_, _, expected_emerald_h) =
-            srgb_to_oklch(18.0 / 255.0, 174.0 / 255.0, 112.0 / 255.0);
+        let (_, _, expected_emerald_h) = srgb_to_oklch(18.0 / 255.0, 174.0 / 255.0, 112.0 / 255.0);
         let emerald_seed = seed_from_rgba(&emerald_buf, 32, 32);
         assert!(emerald_seed.vivid, "emerald should be vivid");
         assert!(

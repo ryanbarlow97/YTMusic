@@ -1,0 +1,139 @@
+use crate::message::AppMessage;
+use crate::services;
+use futures_util::Stream;
+use iced::event::{self, Event, Status};
+use iced::{Subscription, keyboard, system, time, window};
+use std::pin::Pin;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+struct StreamKey(u8);
+
+/// Builds the active Iced 0.14 `Subscription` graph.
+/// Keeps idle CPU/GPU usage near zero by subscribing to `window::frames()` ONLY
+/// when visual animation (Stage shader, playing bars, or glow crossfade) is active.
+pub fn build_subscriptions(
+    animate_frames: bool,
+    need_periodic_tick: bool,
+) -> Subscription<AppMessage> {
+    let mut subs = vec![
+        window::resize_events().map(|(id, size)| AppMessage::WindowResized(id, size)),
+        window::close_requests().map(AppMessage::WindowCloseRequested),
+        window::close_events().map(AppMessage::WindowClosed),
+        system::theme_changes().map(AppMessage::SystemThemeDetected),
+        event::listen_with(filter_keyboard_event),
+        Subscription::run_with(StreamKey(1), audio_event_stream),
+        Subscription::run_with(StreamKey(2), downloads_snapshot_stream),
+        Subscription::run_with(StreamKey(3), integration_event_stream),
+    ];
+
+    if animate_frames {
+        subs.push(window::frames().map(AppMessage::AnimationTick));
+    }
+
+    if need_periodic_tick {
+        subs.push(time::every(Duration::from_secs(1)).map(AppMessage::PeriodicTick));
+    }
+
+    Subscription::batch(subs)
+}
+
+fn filter_keyboard_event(
+    event: Event,
+    status: Status,
+    _window_id: window::Id,
+) -> Option<AppMessage> {
+    if status == Status::Captured {
+        // Still allow Escape and Ctrl/Cmd shortcuts even if a text input captured regular typing
+        if let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event {
+            let is_escape = matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape));
+            let is_cmd_shortcut = modifiers.command()
+                && matches!(
+                    key.as_ref(),
+                    keyboard::Key::Character("k" | "K" | "p" | "P" | "f" | "F")
+                );
+            if is_escape || is_cmd_shortcut {
+                return Some(AppMessage::KeyPressed(key, modifiers));
+            }
+        }
+        return None;
+    }
+
+    if let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event {
+        return Some(AppMessage::KeyPressed(key, modifiers));
+    }
+
+    None
+}
+
+fn audio_event_stream(_: &StreamKey) -> Pin<Box<dyn Stream<Item = AppMessage> + Send>> {
+    Box::pin(futures_util::stream::unfold(
+        None::<tokio::sync::broadcast::Receiver<ytmusic_audio::AudioEvent>>,
+        |mut rx_opt| async move {
+            if rx_opt.is_none()
+                && let Some(hub) = services::live_streams()
+            {
+                rx_opt = hub.audio_rx.lock().await.take();
+            }
+            let Some(mut rx) = rx_opt else {
+                std::future::pending::<()>().await;
+                unreachable!()
+            };
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => return Some((AppMessage::Audio(ev), Some(rx))),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        std::future::pending::<()>().await;
+                    }
+                }
+            }
+        },
+    ))
+}
+
+fn downloads_snapshot_stream(_: &StreamKey) -> Pin<Box<dyn Stream<Item = AppMessage> + Send>> {
+    Box::pin(futures_util::stream::unfold(
+        None::<tokio::sync::watch::Receiver<ytmusic_core::DownloadSnapshot>>,
+        |mut rx_opt| async move {
+            if rx_opt.is_none()
+                && let Some(hub) = services::live_streams()
+            {
+                rx_opt = hub.downloads_rx.lock().await.take();
+            }
+            let Some(mut rx) = rx_opt else {
+                std::future::pending::<()>().await;
+                unreachable!()
+            };
+            if rx.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+            let snap = rx.borrow().clone();
+            Some((AppMessage::DownloadsSnapshot(snap), Some(rx)))
+        },
+    ))
+}
+
+fn integration_event_stream(_: &StreamKey) -> Pin<Box<dyn Stream<Item = AppMessage> + Send>> {
+    Box::pin(futures_util::stream::unfold(
+        None::<tokio::sync::mpsc::UnboundedReceiver<ytmusic_integrations::IntegrationEvent>>,
+        |mut rx_opt| async move {
+            if rx_opt.is_none()
+                && let Some(hub) = services::live_streams()
+            {
+                rx_opt = hub.integrations_rx.lock().await.take();
+            }
+            let Some(mut rx) = rx_opt else {
+                std::future::pending::<()>().await;
+                unreachable!()
+            };
+            match rx.recv().await {
+                Some(ev) => Some((AppMessage::Integration(ev), Some(rx))),
+                None => {
+                    std::future::pending::<()>().await;
+                    unreachable!()
+                }
+            }
+        },
+    ))
+}

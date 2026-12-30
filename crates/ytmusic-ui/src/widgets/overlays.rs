@@ -53,11 +53,11 @@ const FONT_SEMIBOLD: Font = Font {
 };
 const FONT_MONO_MEDIUM: Font = Font {
     weight: font::Weight::Medium,
-    ..Font::MONOSPACE
+    ..Font::DEFAULT
 };
 const FONT_MONO_BOLD: Font = Font {
     weight: font::Weight::Bold,
-    ..Font::MONOSPACE
+    ..Font::DEFAULT
 };
 
 // ---------------------------------------------------------------------------
@@ -818,7 +818,9 @@ fn add_to_playlist_modal<'a, M: Clone + 'a>(
         .into()
     };
 
-    let mut content = column![header, filter_box].spacing(12.0).width(Length::Fill);
+    let mut content = column![header, filter_box]
+        .spacing(12.0)
+        .width(Length::Fill);
 
     if let Some(err) = error.filter(|s| !s.trim().is_empty()) {
         content = content.push(error_banner(err, palette));
@@ -1562,10 +1564,7 @@ const VOLUME_AND_SOUND_SHORTCUTS: &[ShortcutItem] = &[
 /// Renders a two-column frosted-glass keyboard shortcut cheat-sheet modal with
 /// unified [`key_cap`] styling across `Playback`, `Navigation`, `Queue & Stage`,
 /// and `Volume & Sound`.
-pub fn shortcut_sheet_overlay<'a, M: Clone + 'a>(
-    palette: Palette,
-    on_close: M,
-) -> Element<'a, M> {
+pub fn shortcut_sheet_overlay<'a, M: Clone + 'a>(palette: Palette, on_close: M) -> Element<'a, M> {
     let header = modal_header(
         "Keyboard shortcuts",
         Some("Quick controls available throughout the player."),
@@ -1588,9 +1587,7 @@ pub fn shortcut_sheet_overlay<'a, M: Clone + 'a>(
     .spacing(20.0)
     .width(Length::FillPortion(1));
 
-    let grid = row![left_col, right_col]
-        .spacing(26.0)
-        .width(Length::Fill);
+    let grid = row![left_col, right_col].spacing(26.0).width(Length::Fill);
 
     let scrollable_grid = container(
         scrollable(grid)
@@ -1606,7 +1603,9 @@ pub fn shortcut_sheet_overlay<'a, M: Clone + 'a>(
         row![
             text("Press").size(12.0).color(palette.ink3),
             key_cap("?", palette),
-            text("anytime to toggle this sheet").size(12.0).color(palette.ink3),
+            text("anytime to toggle this sheet")
+                .size(12.0)
+                .color(palette.ink3),
         ]
         .spacing(6.0)
         .align_y(Alignment::Center),
@@ -1686,10 +1685,7 @@ fn shortcut_section<'a, M: 'a>(
 // ---------------------------------------------------------------------------
 
 /// Renders a unified tactile keyboard keycap badge.
-pub fn key_cap<'a, M: 'a>(
-    label: impl text::IntoFragment<'a>,
-    palette: Palette,
-) -> Element<'a, M> {
+pub fn key_cap<'a, M: 'a>(label: impl text::IntoFragment<'a>, palette: Palette) -> Element<'a, M> {
     container(
         text(label)
             .size(11.5)
@@ -2190,9 +2186,11 @@ fn playlist_row_button_style(
     contains: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     let active_bg = if contains {
-        Some(Background::Color(
-            p.accent.scale_alpha(if p.dark { 0.12 } else { 0.09 }),
-        ))
+        Some(Background::Color(p.accent.scale_alpha(if p.dark {
+            0.12
+        } else {
+            0.09
+        })))
     } else {
         None
     };

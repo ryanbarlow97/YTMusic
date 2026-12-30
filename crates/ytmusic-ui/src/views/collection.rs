@@ -26,8 +26,8 @@ use crate::widgets::cards::{
 };
 use crate::widgets::media::{chips_bar, cover, empty_state, skeleton_rows};
 use crate::widgets::track_table::{
-    TrackRowCallbacks, TrackRowState, TrackTableConfig, sort_track_indices, track_row,
-    track_table, track_table_header,
+    TrackRowCallbacks, TrackRowState, TrackTableConfig, sort_track_indices, track_row, track_table,
+    track_table_header,
 };
 
 /// Stable widget ID for focusing the collection's local track filter input.
@@ -290,8 +290,7 @@ fn loaded_collection_view<'a>(
         }
 
         if has_continuation {
-            tracks_col =
-                tracks_col.push(load_more_button(state.collection.loading_more, palette));
+            tracks_col = tracks_col.push(load_more_button(state.collection.loading_more, palette));
         }
 
         content = content.push(tracks_col);
@@ -350,8 +349,8 @@ fn build_header_block<'a>(
         .or_else(|| tracks.first().and_then(|t| best_thumbnail(&t.thumbs, 400)));
 
     let has_playable_tracks = !track_ids.is_empty();
-    let can_play = has_playable_tracks
-        || header.is_some_and(|h| h.play.is_some() || h.playlist_id.is_some());
+    let can_play =
+        has_playable_tracks || header.is_some_and(|h| h.play.is_some() || h.playlist_id.is_some());
     let can_shuffle = has_playable_tracks
         || header.is_some_and(|h| h.shuffle.is_some() || h.playlist_id.is_some());
 
@@ -364,7 +363,8 @@ fn build_header_block<'a>(
     let on_toggle_save = header
         .and_then(|h| h.saved)
         .map(|_| UiMessage::ToggleSaveCollection);
-    let on_download = collection_download_action(download_progress, browse_id, !track_ids.is_empty());
+    let on_download =
+        collection_download_action(download_progress, browse_id, !track_ids.is_empty());
     let on_toggle_pin = Some(UiMessage::TogglePinCurrentHeader);
     let on_menu = header.map(|h| UiMessage::OpenItemContextMenu {
         item: collection_header_item(h, browse_id, kind),
@@ -399,7 +399,10 @@ fn build_header_block<'a>(
     let utility_strip = header.and_then(|h| build_header_utility_strip(state, h, browse_id));
 
     if let Some(strip) = utility_strip {
-        column![hero, strip].spacing(10.0).width(Length::Fill).into()
+        column![hero, strip]
+            .spacing(10.0)
+            .width(Length::Fill)
+            .into()
     } else {
         hero
     }
@@ -558,11 +561,7 @@ fn build_header_utility_strip<'a>(
 // Local Filter & Track Count Bar
 // ---------------------------------------------------------------------------
 
-fn build_filter_bar(
-    filter: &str,
-    count_label: String,
-    palette: Palette,
-) -> Element<'_, UiMessage> {
+fn build_filter_bar(filter: &str, count_label: String, palette: Palette) -> Element<'_, UiMessage> {
     let has_filter = !filter.is_empty();
 
     let mut search_row = Row::new()
@@ -975,17 +974,42 @@ fn loading_view<'a>(palette: Palette) -> Element<'a, UiMessage> {
     let actions_ph = row![
         skeleton_block(Length::Fixed(48.0), 48.0, 24.0, palette.raise),
         skeleton_block(Length::Fixed(104.0), 38.0, 19.0, palette.raise),
-        skeleton_block(Length::Fixed(92.0), 38.0, 19.0, palette.raise.scale_alpha(0.75)),
-        skeleton_block(Length::Fixed(116.0), 38.0, 19.0, palette.raise.scale_alpha(0.75)),
+        skeleton_block(
+            Length::Fixed(92.0),
+            38.0,
+            19.0,
+            palette.raise.scale_alpha(0.75)
+        ),
+        skeleton_block(
+            Length::Fixed(116.0),
+            38.0,
+            19.0,
+            palette.raise.scale_alpha(0.75)
+        ),
     ]
     .spacing(10.0)
     .align_y(Vertical::Center);
 
     let info_ph = column![
-        skeleton_block(Length::Fixed(72.0), 11.0, 5.0, palette.raise.scale_alpha(0.7)),
+        skeleton_block(
+            Length::Fixed(72.0),
+            11.0,
+            5.0,
+            palette.raise.scale_alpha(0.7)
+        ),
         skeleton_block(Length::Fixed(280.0), 30.0, 8.0, palette.raise),
-        skeleton_block(Length::Fixed(190.0), 14.0, 6.0, palette.raise.scale_alpha(0.75)),
-        skeleton_block(Length::Fixed(150.0), 12.0, 5.0, palette.raise.scale_alpha(0.55)),
+        skeleton_block(
+            Length::Fixed(190.0),
+            14.0,
+            6.0,
+            palette.raise.scale_alpha(0.75)
+        ),
+        skeleton_block(
+            Length::Fixed(150.0),
+            12.0,
+            5.0,
+            palette.raise.scale_alpha(0.55)
+        ),
         Space::new().height(Length::Fixed(6.0)),
         actions_ph,
     ]
@@ -1168,10 +1192,7 @@ fn refreshing_strip<'a>(palette: Palette) -> Element<'a, UiMessage> {
 // Pure Helpers & Widget Styles
 // ---------------------------------------------------------------------------
 
-fn wrap_in_page_scroll(
-    body: Element<'_, UiMessage>,
-    palette: Palette,
-) -> Element<'_, UiMessage> {
+fn wrap_in_page_scroll(body: Element<'_, UiMessage>, palette: Palette) -> Element<'_, UiMessage> {
     let padded = container(body).width(Length::Fill).padding(PAGE_PADDING);
 
     scrollable(padded)

@@ -5,9 +5,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use reqwest::StatusCode;
-use reqwest::header::{
-    CONTENT_LENGTH, CONTENT_RANGE, HeaderMap, HeaderName, HeaderValue, RANGE,
-};
+use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, HeaderMap, HeaderName, HeaderValue, RANGE};
 use symphonia_core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia_core::codecs::registry::CodecRegistry;
 use symphonia_core::common::Tier;
@@ -601,7 +599,8 @@ pub fn open_audio_source(source: &AudioSource) -> Result<OpenedTrack, AudioError
         .ok_or(AudioError::NoAudioTrack)?
         .clone();
 
-    let decoder = shared_codecs().make_audio_decoder(&audio_params, &AudioDecoderOptions::default())?;
+    let decoder =
+        shared_codecs().make_audio_decoder(&audio_params, &AudioDecoderOptions::default())?;
 
     let sample_rate = decoder
         .codec_params()
@@ -627,9 +626,7 @@ pub fn open_audio_source(source: &AudioSource) -> Result<OpenedTrack, AudioError
                 .and_then(|dur| media_info.time_base.and_then(|tb| tb.calc_duration(dur)))
         })
         .map(|t| t.as_secs_f64())
-        .or_else(|| {
-            num_frames.map(|frames| frames as f64 / sample_rate.max(1) as f64)
-        })
+        .or_else(|| num_frames.map(|frames| frames as f64 / sample_rate.max(1) as f64))
         .unwrap_or(0.0)
         .max(0.0);
 
@@ -716,10 +713,7 @@ mod tests {
                         );
                         continue;
                     }
-                    let end = e_str
-                        .parse::<usize>()
-                        .unwrap_or(total - 1)
-                        .min(total - 1);
+                    let end = e_str.parse::<usize>().unwrap_or(total - 1).min(total - 1);
                     let body = &payload[start..=end];
                     let _ = write!(
                         stream,
@@ -761,7 +755,8 @@ mod tests {
         assert_eq!(req_count.load(Ordering::SeqCst), 1);
 
         // Seek into chunk 1 -> triggers 1 range fetch.
-        src.seek(SeekFrom::Start(HTTP_CHUNK_SIZE + 10)).expect("seek chunk 1");
+        src.seek(SeekFrom::Start(HTTP_CHUNK_SIZE + 10))
+            .expect("seek chunk 1");
         let mut tail = [0u8; 32];
         src.read_exact(&mut tail).expect("read tail");
         assert_eq!(
@@ -771,7 +766,8 @@ mod tests {
         assert_eq!(req_count.load(Ordering::SeqCst), 2);
 
         // Seek back into chunk 0 -> served directly from LRU cache (still 2 requests total!).
-        src.seek(SeekFrom::Start(100)).expect("seek back to chunk 0");
+        src.seek(SeekFrom::Start(100))
+            .expect("seek back to chunk 0");
         let mut cached = [0u8; 32];
         src.read_exact(&mut cached).expect("read cached");
         assert_eq!(&cached, &payload[100..132]);
@@ -788,7 +784,8 @@ mod tests {
         assert_eq!(src.byte_len(), Some(payload.len() as u64));
 
         let mut read_all = Vec::new();
-        src.read_to_end(&mut read_all).expect("read fallback stream");
+        src.read_to_end(&mut read_all)
+            .expect("read fallback stream");
         assert_eq!(read_all, payload);
     }
 }

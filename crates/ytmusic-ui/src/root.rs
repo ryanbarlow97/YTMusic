@@ -134,11 +134,11 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             on_playlist_description_change: UiMessage::ModalPlaylistDescriptionChanged,
             on_playlist_submit: UiMessage::ModalPlaylistSubmit,
             on_playlist_filter_change: UiMessage::ModalPlaylistFilterChanged,
-            on_toggle_playlist: |playlist_id, video_id, currently_contains| {
+            on_toggle_playlist: |video_id, playlist_id, should_add| {
                 UiMessage::ModalToggleTrackInPlaylist {
                     playlist_id,
                     video_id,
-                    currently_contains,
+                    currently_contains: !should_add,
                 }
             },
             on_new_playlist: Some(UiMessage::OpenCreatePlaylistModal),
@@ -303,12 +303,14 @@ fn build_context_menu_entries(
             on_press: UiMessage::AddToQueueItem(item.clone()),
         });
         if let Some(radio) = item.radio.clone().or_else(|| {
-            item.video_id.clone().map(|vid| ytmusic_core::WatchEndpoint {
-                video_id: Some(vid.clone()),
-                playlist_id: Some(format!("RDAMVM{vid}")),
-                params: Some("wAEB".into()),
-                index: None,
-            })
+            item.video_id
+                .clone()
+                .map(|vid| ytmusic_core::WatchEndpoint {
+                    video_id: Some(vid.clone()),
+                    playlist_id: Some(format!("RDAMVM{vid}")),
+                    params: Some("wAEB".into()),
+                    index: None,
+                })
         }) {
             entries.push(MenuEntry::Action {
                 label: "Start radio".into(),
@@ -321,8 +323,8 @@ fn build_context_menu_entries(
 
         if let Some(vid) = item.video_id.as_ref() {
             entries.push(MenuEntry::Separator);
-            let liked = state.effective_like(vid, item.like_status.unwrap_or_default())
-                == LikeStatus::Like;
+            let liked =
+                state.effective_like(vid, item.like_status.unwrap_or_default()) == LikeStatus::Like;
             entries.push(MenuEntry::Action {
                 label: if liked {
                     "Remove from Liked songs".into()
@@ -608,13 +610,28 @@ pub fn filtered_palette_commands(state: &UiState) -> (Vec<PaletteCommand<UiMessa
         ),
     ];
     for (id, label, route) in nav_items {
-        all.push(cmd(id, "Navigate", label, None, None, UiMessage::Navigate(route)));
+        all.push(cmd(
+            id,
+            "Navigate",
+            label,
+            None,
+            None,
+            UiMessage::Navigate(route),
+        ));
     }
 
     let schemes = [
         ("theme.dark", "Switch to Dark theme", AppearanceScheme::Dark),
-        ("theme.light", "Switch to Light theme", AppearanceScheme::Light),
-        ("theme.system", "Follow System theme", AppearanceScheme::System),
+        (
+            "theme.light",
+            "Switch to Light theme",
+            AppearanceScheme::Light,
+        ),
+        (
+            "theme.system",
+            "Follow System theme",
+            AppearanceScheme::System,
+        ),
     ];
     for (id, label, scheme) in schemes {
         all.push(cmd(

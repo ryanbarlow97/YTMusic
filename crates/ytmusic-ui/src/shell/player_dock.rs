@@ -175,14 +175,10 @@ pub fn volume_popover<'a>(state: &'a UiState) -> Option<Element<'a, UiMessage>> 
         .padding(Padding::from([8.0, 14.0]))
         .style(move |_theme: &Theme| popover_pill_style(palette));
 
-    let backdrop = mouse_area(
-        container(space())
-            .width(Length::Fill)
-            .height(Length::Fill),
-    )
-    .on_press(UiMessage::ToggleVolumePopover)
-    .on_right_press(UiMessage::ToggleVolumePopover)
-    .interaction(mouse::Interaction::Idle);
+    let backdrop = mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
+        .on_press(UiMessage::ToggleVolumePopover)
+        .on_right_press(UiMessage::ToggleVolumePopover)
+        .interaction(mouse::Interaction::Idle);
 
     let right_inset = if vw < FEEDBACK_BREAKPOINT { 14.0 } else { 20.0 };
     let anchored_pill = container(opaque(pill))
@@ -510,10 +506,13 @@ fn build_artist_subtitle<'a>(
                 remaining -= sep_w;
             }
 
-            let target = artist
-                .browse
-                .clone()
-                .or_else(|| if rendered == 0 { fallback_browse() } else { None });
+            let target = artist.browse.clone().or_else(|| {
+                if rendered == 0 {
+                    fallback_browse()
+                } else {
+                    None
+                }
+            });
 
             let est_w = estimate_text_width(clean, 12.0);
             let truncated = est_w > remaining;
@@ -785,7 +784,13 @@ fn build_right_cluster<'a>(
         };
 
         let mute_btn = icon_button(
-            volume_icon(effective_vol, state.player.muted, icon_size, mute_icon_color).into(),
+            volume_icon(
+                effective_vol,
+                state.player.muted,
+                icon_size,
+                mute_icon_color,
+            )
+            .into(),
             btn_size,
             false,
             palette,
@@ -972,11 +977,7 @@ fn estimate_text_width(input: &str, font_size: f32) -> f32 {
 
 fn ellipsize_for_width<'a>(input: &'a str, max_width_px: f32, font_size: f32) -> Cow<'a, str> {
     let trimmed = input.trim();
-    if trimmed.is_empty()
-        || !max_width_px.is_finite()
-        || max_width_px <= 0.0
-        || font_size <= 0.0
-    {
+    if trimmed.is_empty() || !max_width_px.is_finite() || max_width_px <= 0.0 || font_size <= 0.0 {
         return Cow::Borrowed(trimmed);
     }
 

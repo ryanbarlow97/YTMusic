@@ -367,7 +367,11 @@ pub struct TrackRowState {
 impl TrackRowState {
     /// Combines this per-row state with table-wide column config and optional 1-based track index.
     #[must_use]
-    pub const fn into_options(self, index: Option<usize>, config: TrackTableConfig) -> TrackRowOptions {
+    pub const fn into_options(
+        self,
+        index: Option<usize>,
+        config: TrackTableConfig,
+    ) -> TrackRowOptions {
         TrackRowOptions {
             index,
             show_cover: config.show_cover,
@@ -563,9 +567,8 @@ fn build_table_header<'a, M: Clone + 'a>(
 
     // 1. Optional '#' index column
     if config.numbered {
-        let show_chevron = config.sortable
-            && config.sort == TrackSort::Default
-            && config.dir == SortDir::Desc;
+        let show_chevron =
+            config.sortable && config.sort == TrackSort::Default && config.dir == SortDir::Desc;
         let index_cell: Element<'a, M> = if config.sortable {
             let mut inner = Row::new().spacing(2.0).align_y(Vertical::Center);
             inner = inner.push(
@@ -856,7 +859,8 @@ fn build_row_content<'a, M: Clone + 'a>(
                 icons::play_optical(14.0, color)
             }
         } else if opts.is_current {
-            let bars: Element<'a, M> = playing_bars(opts.phase, opts.is_playing, palette.accent, 14.0);
+            let bars: Element<'a, M> =
+                playing_bars(opts.phase, opts.is_playing, palette.accent, 14.0);
             bars
         } else {
             let num_color = if item.unavailable {
@@ -1159,14 +1163,10 @@ fn build_title_and_artists<'a, M: Clone + 'a>(
             if !item.unavailable
                 && let Some(target) = artist.browse.as_ref()
             {
-                let link_btn = button(
-                    text(&artist.text)
-                        .size(12.5)
-                        .wrapping(text::Wrapping::None),
-                )
-                .padding(Padding::ZERO)
-                .style(inline_link_button_style(palette))
-                .on_press(on_artist(target));
+                let link_btn = button(text(&artist.text).size(12.5).wrapping(text::Wrapping::None))
+                    .padding(Padding::ZERO)
+                    .style(inline_link_button_style(palette))
+                    .on_press(on_artist(target));
                 artists_row = artists_row.push(link_btn);
             } else {
                 artists_row = artists_row.push(
@@ -1203,9 +1203,11 @@ fn explicit_badge<'a, M: 'a>(palette: Palette, unavailable: bool) -> Element<'a,
     } else {
         palette.ink2
     };
-    let bg = palette
-        .ink
-        .scale_alpha(if unavailable { bg_alpha * 0.5 } else { bg_alpha });
+    let bg = palette.ink.scale_alpha(if unavailable {
+        bg_alpha * 0.5
+    } else {
+        bg_alpha
+    });
 
     container(
         text("E")
@@ -1243,7 +1245,9 @@ fn downloading_pill<'a, M: 'a>(palette: Palette, progress: Option<u8>) -> Elemen
         Some(pct) => format!("{}%", pct.min(100)),
         None => "...".to_string(),
     };
-    let fill = palette.accent.scale_alpha(if palette.dark { 0.16 } else { 0.13 });
+    let fill = palette
+        .accent
+        .scale_alpha(if palette.dark { 0.16 } else { 0.13 });
     let rim = palette.accent.scale_alpha(0.36);
 
     container(
@@ -1276,15 +1280,11 @@ fn build_album_cell<'a, M: Clone + 'a>(
             if !item.unavailable
                 && let Some(target) = album.browse.as_ref()
             {
-                button(
-                    text(&album.text)
-                        .size(13.0)
-                        .wrapping(text::Wrapping::None),
-                )
-                .padding(Padding::ZERO)
-                .style(inline_link_button_style(palette))
-                .on_press(on_album(target))
-                .into()
+                button(text(&album.text).size(13.0).wrapping(text::Wrapping::None))
+                    .padding(Padding::ZERO)
+                    .style(inline_link_button_style(palette))
+                    .on_press(on_album(target))
+                    .into()
             } else {
                 let color = if item.unavailable {
                     palette.ink3.scale_alpha(0.45)
@@ -1437,7 +1437,9 @@ where
         renderer: &iced::Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        let row_limits = limits.width(Length::Fill).height(Length::Fixed(self.height));
+        let row_limits = limits
+            .width(Length::Fill)
+            .height(Length::Fixed(self.height));
         let rest_node =
             self.rest
                 .as_widget_mut()
@@ -1466,9 +1468,12 @@ where
                     .operate(rest_tree, rest_layout, renderer, operation);
             }
             if let Some((hovered_layout, hovered_tree)) = children.next() {
-                self.hovered
-                    .as_widget_mut()
-                    .operate(hovered_tree, hovered_layout, renderer, operation);
+                self.hovered.as_widget_mut().operate(
+                    hovered_tree,
+                    hovered_layout,
+                    renderer,
+                    operation,
+                );
             }
         });
     }
@@ -1529,9 +1534,7 @@ where
         let is_release = matches!(
             event,
             Event::Mouse(mouse::Event::ButtonReleased(_))
-                | Event::Touch(
-                    touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }
-                )
+                | Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. })
         );
         let is_cursor_change = matches!(
             event,
@@ -1608,9 +1611,7 @@ where
                 }
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
-                if is_hovered
-                    && let Some(msg) = self.on_menu.as_ref()
-                {
+                if is_hovered && let Some(msg) = self.on_menu.as_ref() {
                     shell.publish(msg.clone());
                     shell.capture_event();
                 }
@@ -1750,13 +1751,9 @@ where
             return Some(overlay);
         }
 
-        self.rest.as_widget_mut().overlay(
-            rest_tree,
-            rest_layout,
-            renderer,
-            viewport,
-            translation,
-        )
+        self.rest
+            .as_widget_mut()
+            .overlay(rest_tree, rest_layout, renderer, viewport, translation)
     }
 }
 
@@ -1776,7 +1773,9 @@ fn row_surface_colors(
         let bg = if is_selected {
             palette.accent.scale_alpha(0.08)
         } else if is_hovered {
-            palette.ink.scale_alpha(if palette.dark { 0.025 } else { 0.02 })
+            palette
+                .ink
+                .scale_alpha(if palette.dark { 0.025 } else { 0.02 })
         } else {
             Color::TRANSPARENT
         };
@@ -1790,9 +1789,13 @@ fn row_surface_colors(
 
     if is_pressed {
         let bg = if is_selected || is_current {
-            palette.accent.scale_alpha(if palette.dark { 0.22 } else { 0.18 })
+            palette
+                .accent
+                .scale_alpha(if palette.dark { 0.22 } else { 0.18 })
         } else {
-            palette.ink.scale_alpha(if palette.dark { 0.11 } else { 0.09 })
+            palette
+                .ink
+                .scale_alpha(if palette.dark { 0.11 } else { 0.09 })
         };
         let border = if is_selected {
             palette.accent.scale_alpha(0.45)
@@ -1805,30 +1808,40 @@ fn row_surface_colors(
     if is_hovered {
         if is_selected {
             return (
-                palette.accent.scale_alpha(if palette.dark { 0.18 } else { 0.14 }),
+                palette
+                    .accent
+                    .scale_alpha(if palette.dark { 0.18 } else { 0.14 }),
                 palette.accent.scale_alpha(0.42),
             );
         }
         if is_current {
             return (
-                palette.accent.scale_alpha(if palette.dark { 0.13 } else { 0.10 }),
+                palette
+                    .accent
+                    .scale_alpha(if palette.dark { 0.13 } else { 0.10 }),
                 Color::TRANSPARENT,
             );
         }
         return (
-            palette.ink.scale_alpha(if palette.dark { 0.065 } else { 0.05 }),
+            palette
+                .ink
+                .scale_alpha(if palette.dark { 0.065 } else { 0.05 }),
             Color::TRANSPARENT,
         );
     }
 
     if is_selected {
         (
-            palette.accent.scale_alpha(if palette.dark { 0.14 } else { 0.11 }),
+            palette
+                .accent
+                .scale_alpha(if palette.dark { 0.14 } else { 0.11 }),
             palette.accent.scale_alpha(0.35),
         )
     } else if is_current {
         (
-            palette.accent.scale_alpha(if palette.dark { 0.075 } else { 0.06 }),
+            palette
+                .accent
+                .scale_alpha(if palette.dark { 0.075 } else { 0.06 }),
             Color::TRANSPARENT,
         )
     } else {
@@ -1890,25 +1903,31 @@ fn row_icon_button_style(
         if active_accent {
             match status {
                 button::Status::Active => button::Style {
-                    background: Some(Background::Color(
-                        p.accent.scale_alpha(if p.dark { 0.14 } else { 0.12 }),
-                    )),
+                    background: Some(Background::Color(p.accent.scale_alpha(if p.dark {
+                        0.14
+                    } else {
+                        0.12
+                    }))),
                     text_color: p.accent,
                     border,
                     ..button::Style::default()
                 },
                 button::Status::Hovered => button::Style {
-                    background: Some(Background::Color(
-                        p.accent.scale_alpha(if p.dark { 0.24 } else { 0.20 }),
-                    )),
+                    background: Some(Background::Color(p.accent.scale_alpha(if p.dark {
+                        0.24
+                    } else {
+                        0.20
+                    }))),
                     text_color: p.accent_hover,
                     border,
                     ..button::Style::default()
                 },
                 button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(
-                        p.accent.scale_alpha(if p.dark { 0.30 } else { 0.25 }),
-                    )),
+                    background: Some(Background::Color(p.accent.scale_alpha(if p.dark {
+                        0.30
+                    } else {
+                        0.25
+                    }))),
                     text_color: p.accent,
                     border,
                     ..button::Style::default()

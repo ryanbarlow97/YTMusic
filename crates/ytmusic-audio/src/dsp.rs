@@ -45,11 +45,7 @@ pub fn effective_volume_gain(volume: f32, muted: bool, ratio_volume: bool) -> f3
         return 0.0;
     }
     let v = volume.clamp(0.0, 1.0);
-    if ratio_volume {
-        v * v * v
-    } else {
-        v
-    }
+    if ratio_volume { v * v * v } else { v }
 }
 
 /// Maps a frequency in Hz to its 0-based log-spaced spectrum band index in `0..LEVEL_BANDS`.
@@ -108,11 +104,11 @@ impl StereoHermiteResampler {
         let in_frames = input.len() / 2;
         self.history.reserve(in_frames);
         for &[l, r] in input.as_chunks::<2>().0 {
-            self.history
-                .push([sanitize_sample(l), sanitize_sample(r)]);
+            self.history.push([sanitize_sample(l), sanitize_sample(r)]);
         }
 
-        let estimated = ((self.history.len() as f64 / step_ratio).ceil() as usize).saturating_mul(2);
+        let estimated =
+            ((self.history.len() as f64 / step_ratio).ceil() as usize).saturating_mul(2);
         output.reserve(estimated);
 
         loop {
@@ -193,8 +189,7 @@ impl StereoWsola {
         let clamped_speed = speed.clamp(0.25, 4.0) as f64;
         self.in_buf.reserve(input.len() / 2);
         for &[l, r] in input.as_chunks::<2>().0 {
-            self.in_buf
-                .push([sanitize_sample(l), sanitize_sample(r)]);
+            self.in_buf.push([sanitize_sample(l), sanitize_sample(r)]);
         }
 
         if !self.initialized {
@@ -247,8 +242,8 @@ impl StereoWsola {
 
             self.nominal_in_pos += (self.hop as f64) * clamped_speed;
 
-            let next_min = (self.nominal_in_pos.floor() as isize - self.search_delta as isize)
-                .max(0) as usize;
+            let next_min =
+                (self.nominal_in_pos.floor() as isize - self.search_delta as isize).max(0) as usize;
             if next_min > self.hop * 2 {
                 let drop_n = next_min.min(self.in_buf.len());
                 self.in_buf.drain(0..drop_n);
@@ -309,11 +304,7 @@ impl StereoWsola {
             k += step;
         }
         let denom = (ref_energy_est * cand_energy).sqrt();
-        if denom < 1e-12 {
-            0.0
-        } else {
-            dot / denom
-        }
+        if denom < 1e-12 { 0.0 } else { dot / denom }
     }
 }
 
@@ -636,7 +627,11 @@ impl SpectrumAnalyzer {
         }
 
         let raw_rms = (sum_sq / rms_window as f32).sqrt().clamp(0.0, 1.0);
-        let rms_alpha = if raw_rms > self.smooth_rms { 0.55 } else { 0.25 };
+        let rms_alpha = if raw_rms > self.smooth_rms {
+            0.55
+        } else {
+            0.25
+        };
         self.smooth_rms += rms_alpha * (raw_rms - self.smooth_rms);
 
         self.fft
@@ -885,7 +880,8 @@ impl AudioDsp {
         if (speed - 1.0).abs() <= 0.005 {
             self.scratch.extend_from_slice(input_interleaved);
         } else if self.sound.keep_pitch {
-            self.wsola.process(input_interleaved, speed, &mut self.scratch);
+            self.wsola
+                .process(input_interleaved, speed, &mut self.scratch);
         } else {
             self.varispeed
                 .process(input_interleaved, speed as f64, &mut self.scratch);
@@ -1155,7 +1151,10 @@ mod tests {
                 dsp.process(chunk, &mut out);
             }
 
-            assert!(out.iter().all(|s| s.is_finite()), "WSOLA emitted NaN/Inf at speed={speed}");
+            assert!(
+                out.iter().all(|s| s.is_finite()),
+                "WSOLA emitted NaN/Inf at speed={speed}"
+            );
             let out_frames = out.len() / 2;
             let expected_frames = frames as f32 / speed;
             let ratio = out_frames as f32 / expected_frames;
@@ -1207,7 +1206,14 @@ mod tests {
         dsp.process(&block, &mut out);
 
         // First sample should still be close to 0.5 (smooth 5ms ramp), and last sample should be 0.0.
-        assert!(out[0] > 0.45, "mute should ramp smoothly instead of clicking to 0 immediately");
-        assert_eq!(*out.last().unwrap(), 0.0, "mute ramp should finish at 0.0 within 10 ms");
+        assert!(
+            out[0] > 0.45,
+            "mute should ramp smoothly instead of clicking to 0 immediately"
+        );
+        assert_eq!(
+            *out.last().unwrap(),
+            0.0,
+            "mute ramp should finish at 0.0 within 10 ms"
+        );
     }
 }

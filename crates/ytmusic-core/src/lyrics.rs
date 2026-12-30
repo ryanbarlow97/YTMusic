@@ -297,9 +297,7 @@ async fn fetch_sponsorblock_skips_from_url(
     ) {
         Ok(url) => url,
         Err(err) => {
-            return SponsorBlockResult::TransientError(format!(
-                "invalid SponsorBlock URL: {err}"
-            ));
+            return SponsorBlockResult::TransientError(format!("invalid SponsorBlock URL: {err}"));
         }
     };
 
@@ -425,8 +423,8 @@ pub fn line_up_offset(line_start_secs: f64, current_position_secs: f64) -> f64 {
         return 0.0;
     }
 
-    let offset = (line_start_secs - current_position_secs)
-        .clamp(MIN_SYNC_OFFSET_SECS, MAX_SYNC_OFFSET_SECS);
+    let offset =
+        (line_start_secs - current_position_secs).clamp(MIN_SYNC_OFFSET_SECS, MAX_SYNC_OFFSET_SECS);
     if offset == 0.0 { 0.0 } else { offset }
 }
 
@@ -934,7 +932,9 @@ fn collect_artist_forms(raw: &str) -> Vec<ArtistForm> {
     for part in artist_split_re().split(&cleaned) {
         let part_clean = clean_author_for_matching(part);
         if let Some(form) = make_artist_form(&part_clean)
-            && !forms.iter().any(|existing| existing.compact == form.compact)
+            && !forms
+                .iter()
+                .any(|existing| existing.compact == form.compact)
         {
             forms.push(form);
         }
@@ -1449,11 +1449,7 @@ mod tests {
             SponsorBlockResult::TransientError(_)
         ));
 
-        let url_200 = serve_once(
-            "200 OK",
-            r#"[{"segment":[0.0,12.5],"actionType":"skip"}]"#,
-        )
-        .await;
+        let url_200 = serve_once("200 OK", r#"[{"segment":[0.0,12.5],"actionType":"skip"}]"#).await;
         assert_eq!(
             fetch_sponsorblock_skips_from_url(&client, &url_200, "abc12345678").await,
             SponsorBlockResult::Segments(vec![(0.0, 12.5)])
@@ -1567,7 +1563,12 @@ mod tests {
     #[test]
     fn match_song_candidate_matches_studio_song_and_rejects_mismatched_versions() {
         let candidates = vec![
-            make_item(ItemKind::Video, "Blinding Lights", &["The Weeknd"], "vid_01"),
+            make_item(
+                ItemKind::Video,
+                "Blinding Lights",
+                &["The Weeknd"],
+                "vid_01",
+            ),
             make_item(
                 ItemKind::Song,
                 "Blinding Lights (Karaoke Version)",
@@ -1592,7 +1593,12 @@ mod tests {
                 &["Sing King Karaoke"],
                 "karaoke_artist_01",
             ),
-            make_item(ItemKind::Song, "Blinding Lights", &["The Weeknd"], "song_studio"),
+            make_item(
+                ItemKind::Song,
+                "Blinding Lights",
+                &["The Weeknd"],
+                "song_studio",
+            ),
         ];
 
         assert_eq!(
@@ -1630,7 +1636,12 @@ mod tests {
     fn match_song_candidate_handles_artist_in_title_and_diacritics() {
         // Aggregator channel uploads "Artist - Title (Official Music Video)".
         let candidates = vec![
-            make_item(ItemKind::Song, "Lucid Dreams (Live)", &["Juice WRLD"], "live_id"),
+            make_item(
+                ItemKind::Song,
+                "Lucid Dreams (Live)",
+                &["Juice WRLD"],
+                "live_id",
+            ),
             make_item(ItemKind::Song, "Lucid Dreams", &["Juice WRLD"], "studio_id"),
         ];
         assert_eq!(
@@ -1643,12 +1654,7 @@ mod tests {
         );
 
         // Diacritics & apostrophes normalize cleanly.
-        let diacritic_candidates = vec![make_item(
-            ItemKind::Song,
-            "Halo",
-            &["Beyoncé"],
-            "halo_id",
-        )];
+        let diacritic_candidates = vec![make_item(ItemKind::Song, "Halo", &["Beyoncé"], "halo_id")];
         assert_eq!(
             match_song_candidate("Halo (Official Video)", "Beyonce", &diacritic_candidates),
             Some("halo_id".to_string())

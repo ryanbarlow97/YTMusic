@@ -32,7 +32,8 @@ impl PlaybackClock {
 
     #[inline]
     pub(crate) fn set_position(&self, secs: f64) {
-        self.position_bits.store(secs.max(0.0).to_bits(), Ordering::Relaxed);
+        self.position_bits
+            .store(secs.max(0.0).to_bits(), Ordering::Relaxed);
     }
 
     #[inline]
@@ -83,7 +84,15 @@ impl VideoDecoder {
         let cancel_flag = Arc::clone(&cancel);
 
         let task = io_runtime().spawn(async move {
-            run_video_pipeline(url, headers, start_secs.max(0.0), clock, events, cancel_flag).await;
+            run_video_pipeline(
+                url,
+                headers,
+                start_secs.max(0.0),
+                clock,
+                events,
+                cancel_flag,
+            )
+            .await;
         });
 
         Self {
@@ -112,7 +121,12 @@ fn format_ffmpeg_headers(headers: &[(String, String)]) -> Option<String> {
     for (k, v) in headers {
         let k = k.trim();
         let v = v.trim();
-        if k.is_empty() || k.contains('\r') || k.contains('\n') || v.contains('\r') || v.contains('\n') {
+        if k.is_empty()
+            || k.contains('\r')
+            || k.contains('\n')
+            || v.contains('\r')
+            || v.contains('\n')
+        {
             continue;
         }
         formatted.push_str(k);

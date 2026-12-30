@@ -1,0 +1,14 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=YTMusic
+GenericName=Music Player
+Comment=Native desktop player for YouTube Music
+Exec=ytmusic %U
+Icon=ytmusic
+Terminal=false
+Categories=AudioVideo;Audio;Player;Music;
+Keywords=youtube;music;audio;player;streaming;
+StartupNotify=true
+StartupWMClass=ytmusic
+MimeType=x-scheme-handler/ytmusic;

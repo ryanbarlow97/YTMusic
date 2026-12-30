@@ -32,9 +32,7 @@ pub struct IntegrationManager {
 }
 
 impl IntegrationManager {
-    pub fn new(
-        config: &AppConfig,
-    ) -> (Self, mpsc::UnboundedReceiver<IntegrationEvent>) {
+    pub fn new(config: &AppConfig) -> (Self, mpsc::UnboundedReceiver<IntegrationEvent>) {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let (snapshot_tx, _) = watch::channel(PlayerSnapshot::default());
         let mut mgr = Self {
@@ -255,5 +253,149 @@ impl IntegrationManager {
 impl Drop for IntegrationManager {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+enum IntegrationCmd {
+    ApplyConfig(Box<AppConfig>),
+    UpdateSnapshot(Box<PlayerSnapshot>),
+    RespondPairing {
+        code: String,
+        decision: PairingDecision,
+    },
+    RevokeCompanion(String),
+    Shutdown,
+}
+
+#[derive(Default)]
+struct SharedIntegrationState {
+    health: IntegrationHealth,
+    companion_apps: Vec<AuthorizedApp>,
+}
+
+/// Thread-safe (`Clone + Send + Sync`) handle owning an `IntegrationManager` on a
+/// dedicated single-threaded OS worker thread so `!Send` platform handles (system tray,
+/// global hotkeys) stay pinned to one thread while UI tasks never block.
+#[derive(Clone)]
+pub struct IntegrationHandle {
+    cmd_tx: mpsc::UnboundedSender<IntegrationCmd>,
+    shared: std::sync::Arc<std::sync::RwLock<SharedIntegrationState>>,
+}
+
+impl IntegrationHandle {
+    pub fn spawn(config: &AppConfig) -> (Self, mpsc::UnboundedReceiver<IntegrationEvent>) {
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<IntegrationCmd>();
+        let shared = std::sync::Arc::new(std::sync::RwLock::new(SharedIntegrationState::default()));
+        let shared_worker = std::sync::Arc::clone(&shared);
+        let initial_cfg = config.clone();
+
+        let _ = std::thread::Builder::new()
+            .name("ytmusic-integrations".into())
+            .spawn(move || {
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    tracing::warn!("failed to create integration worker runtime");
+                    return;
+                };
+                rt.block_on(async move {
+                    let (mut mgr, mut inner_rx) = IntegrationManager::new(&initial_cfg);
+                    // Forward internal events out to app channel
+                    let forward_tx = event_tx.clone();
+                    let forwarder = tokio::spawn(async move {
+                        while let Some(ev) = inner_rx.recv().await {
+                            if forward_tx.send(ev).is_err() {
+                                break;
+                            }
+                        }
+                    });
+
+                    sync_shared(&shared_worker, &mgr);
+
+                    while let Some(cmd) = cmd_rx.recv().await {
+                        match cmd {
+                            IntegrationCmd::ApplyConfig(cfg) => {
+                                mgr.apply_config(&cfg);
+                                sync_shared(&shared_worker, &mgr);
+                            }
+                            IntegrationCmd::UpdateSnapshot(snap) => {
+                                mgr.update_snapshot(&snap).await;
+                                sync_shared(&shared_worker, &mgr);
+                            }
+                            IntegrationCmd::RespondPairing { code, decision } => {
+                                mgr.respond_companion_pairing(&code, decision);
+                                sync_shared(&shared_worker, &mgr);
+                            }
+                            IntegrationCmd::RevokeCompanion(app_id) => {
+                                mgr.revoke_companion_app(&app_id);
+                                sync_shared(&shared_worker, &mgr);
+                            }
+                            IntegrationCmd::Shutdown => {
+                                mgr.shutdown();
+                                break;
+                            }
+                        }
+                    }
+
+                    forwarder.abort();
+                });
+            });
+
+        (Self { cmd_tx, shared }, event_rx)
+    }
+
+    pub fn apply_config(&self, config: &AppConfig) {
+        let _ = self
+            .cmd_tx
+            .send(IntegrationCmd::ApplyConfig(Box::new(config.clone())));
+    }
+
+    pub fn update_snapshot(&self, snapshot: PlayerSnapshot) {
+        let _ = self
+            .cmd_tx
+            .send(IntegrationCmd::UpdateSnapshot(Box::new(snapshot)));
+    }
+
+    pub fn respond_companion_pairing(&self, code: &str, decision: PairingDecision) {
+        let _ = self.cmd_tx.send(IntegrationCmd::RespondPairing {
+            code: code.to_string(),
+            decision,
+        });
+    }
+
+    pub fn revoke_companion_app(&self, app_id: &str) {
+        let _ = self
+            .cmd_tx
+            .send(IntegrationCmd::RevokeCompanion(app_id.to_string()));
+    }
+
+    pub fn health(&self) -> IntegrationHealth {
+        self.shared
+            .read()
+            .map(|s| s.health.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn authorized_companion_apps(&self) -> Vec<AuthorizedApp> {
+        self.shared
+            .read()
+            .map(|s| s.companion_apps.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn shutdown(&self) {
+        let _ = self.cmd_tx.send(IntegrationCmd::Shutdown);
+    }
+}
+
+fn sync_shared(
+    shared: &std::sync::Arc<std::sync::RwLock<SharedIntegrationState>>,
+    mgr: &IntegrationManager,
+) {
+    if let Ok(mut guard) = shared.write() {
+        guard.health = mgr.health().clone();
+        guard.companion_apps = mgr.authorized_companion_apps();
     }
 }

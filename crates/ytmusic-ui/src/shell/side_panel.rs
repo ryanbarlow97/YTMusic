@@ -50,7 +50,7 @@ const FONT_BOLD: Font = Font {
 
 const FONT_MONO_MEDIUM: Font = Font {
     weight: font::Weight::Medium,
-    ..Font::MONOSPACE
+    ..Font::DEFAULT
 };
 
 // ---------------------------------------------------------------------------
@@ -277,18 +277,19 @@ fn panel_header<'a>(active_tab: PanelTab, palette: Palette) -> Element<'a, UiMes
         seg_row = seg_row.push(tab_btn);
     }
 
-    let segmented_capsule = container(seg_row)
-        .width(Length::Fill)
-        .padding(3.0)
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(palette.raise)),
-            border: Border {
-                color: palette.border,
-                width: 1.0,
-                radius: 999.0.into(),
-            },
-            ..container::Style::default()
-        });
+    let segmented_capsule =
+        container(seg_row)
+            .width(Length::Fill)
+            .padding(3.0)
+            .style(move |_theme: &Theme| container::Style {
+                background: Some(Background::Color(palette.raise)),
+                border: Border {
+                    color: palette.border,
+                    width: 1.0,
+                    radius: 999.0.into(),
+                },
+                ..container::Style::default()
+            });
 
     let close_btn = icon_button(
         icons::close(15.0, palette.ink2).into(),
@@ -631,7 +632,15 @@ fn playing_quick_actions<'a>(
     let is_liked = like_status == LikeStatus::Like;
 
     let like_btn = icon_button(
-        icons::thumbs_up(16.0, if is_liked { palette.accent } else { palette.ink2 }).into(),
+        icons::thumbs_up(
+            16.0,
+            if is_liked {
+                palette.accent
+            } else {
+                palette.ink2
+            },
+        )
+        .into(),
         36.0,
         is_liked,
         palette,
@@ -649,55 +658,54 @@ fn playing_quick_actions<'a>(
         }),
     );
 
-    let download_control: Option<Element<'a, UiMessage>> =
-        if state.is_track_downloaded(&track.id) {
-            let badge = button(
-                row![
-                    icons::check_circle(13.5, palette.success),
-                    text("Downloaded")
-                        .size(11.5)
-                        .font(FONT_SEMIBOLD)
-                        .color(palette.success)
-                        .shaping(text::Shaping::Auto)
-                        .wrapping(text::Wrapping::None),
-                ]
-                .spacing(5.0)
-                .align_y(Vertical::Center),
-            )
-            .padding([6.0, 10.0])
-            .style(downloaded_badge_button_style(palette))
-            .on_press(UiMessage::Navigate(Route::Downloads {
-                collection_id: None,
-            }));
-            Some(badge.into())
-        } else if let Some(progress) = state.track_download_progress(&track.id) {
-            let progress_badge = button(
-                row![
-                    icons::download(13.5, palette.accent),
-                    text(format!("{}%", progress.min(100)))
-                        .size(11.5)
-                        .font(FONT_MONO_MEDIUM)
-                        .color(palette.accent)
-                        .wrapping(text::Wrapping::None),
-                ]
-                .spacing(5.0)
-                .align_y(Vertical::Center),
-            )
-            .padding([6.0, 10.0])
-            .style(downloading_badge_button_style(palette))
-            .on_press(UiMessage::CancelDownloadTrack(track.id.clone()));
-            Some(progress_badge.into())
-        } else if !track.is_live {
-            Some(icon_button(
-                icons::circle_arrow_down(16.0, palette.ink2).into(),
-                36.0,
-                false,
-                palette,
-                Some(UiMessage::DownloadTrack(item_from_track(track))),
-            ))
-        } else {
-            None
-        };
+    let download_control: Option<Element<'a, UiMessage>> = if state.is_track_downloaded(&track.id) {
+        let badge = button(
+            row![
+                icons::check_circle(13.5, palette.success),
+                text("Downloaded")
+                    .size(11.5)
+                    .font(FONT_SEMIBOLD)
+                    .color(palette.success)
+                    .shaping(text::Shaping::Auto)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(5.0)
+            .align_y(Vertical::Center),
+        )
+        .padding([6.0, 10.0])
+        .style(downloaded_badge_button_style(palette))
+        .on_press(UiMessage::Navigate(Route::Downloads {
+            collection_id: None,
+        }));
+        Some(badge.into())
+    } else if let Some(progress) = state.track_download_progress(&track.id) {
+        let progress_badge = button(
+            row![
+                icons::download(13.5, palette.accent),
+                text(format!("{}%", progress.min(100)))
+                    .size(11.5)
+                    .font(FONT_MONO_MEDIUM)
+                    .color(palette.accent)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(5.0)
+            .align_y(Vertical::Center),
+        )
+        .padding([6.0, 10.0])
+        .style(downloading_badge_button_style(palette))
+        .on_press(UiMessage::CancelDownloadTrack(track.id.clone()));
+        Some(progress_badge.into())
+    } else if !track.is_live {
+        Some(icon_button(
+            icons::circle_arrow_down(16.0, palette.ink2).into(),
+            36.0,
+            false,
+            palette,
+            Some(UiMessage::DownloadTrack(item_from_track(track))),
+        ))
+    } else {
+        None
+    };
 
     let stage_btn = icon_button(
         icons::maximize(16.0, palette.ink2).into(),
@@ -973,11 +981,7 @@ fn queue_row<'a>(
     };
 
     let artist_text = display_track_artists(&q_item.track);
-    let artist_color = if is_past {
-        palette.ink3
-    } else {
-        palette.ink2
-    };
+    let artist_color = if is_past { palette.ink3 } else { palette.ink2 };
 
     let mut sub_row = Row::new()
         .spacing(6.0)
@@ -1676,8 +1680,8 @@ fn lyrics_loading_skeleton<'a>(palette: Palette, large: bool) -> Element<'a, UiM
                 ..container::Style::default()
             });
 
-        let row_line = row![bar, space().width(Length::FillPortion(100 - portion))]
-            .width(Length::Fill);
+        let row_line =
+            row![bar, space().width(Length::FillPortion(100 - portion))].width(Length::Fill);
 
         col = col.push(row_line);
     }
@@ -1724,10 +1728,7 @@ fn related_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessag
         .sections
         .iter()
         .filter(|s| {
-            !s.items.is_empty()
-                || s.text
-                    .as_deref()
-                    .is_some_and(|txt| !txt.trim().is_empty())
+            !s.items.is_empty() || s.text.as_deref().is_some_and(|txt| !txt.trim().is_empty())
         })
         .collect();
 
@@ -2009,9 +2010,7 @@ fn related_tracks_list<'a>(
             );
         }
 
-        let meta_col = column![title_row, sub_row]
-            .spacing(2.0)
-            .width(Length::Fill);
+        let meta_col = column![title_row, sub_row].spacing(2.0).width(Length::Fill);
 
         let row_btn = button(
             row![thumb, meta_col]
@@ -2548,9 +2547,7 @@ fn downloading_badge_button_style(
     }
 }
 
-fn surface_card_button_style(
-    palette: Palette,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
+fn surface_card_button_style(palette: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let (bg, border_color) = match status {
             button::Status::Hovered => (palette.raise, palette.border_strong),
@@ -2659,8 +2656,12 @@ fn lyric_line_button_style(
     base_color: Color,
     selected: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hover_bg = palette.ink.scale_alpha(if palette.dark { 0.06 } else { 0.05 });
-    let press_bg = palette.ink.scale_alpha(if palette.dark { 0.11 } else { 0.09 });
+    let hover_bg = palette
+        .ink
+        .scale_alpha(if palette.dark { 0.06 } else { 0.05 });
+    let press_bg = palette
+        .ink
+        .scale_alpha(if palette.dark { 0.11 } else { 0.09 });
     let selected_bg = palette
         .accent
         .scale_alpha(if palette.dark { 0.18 } else { 0.14 });

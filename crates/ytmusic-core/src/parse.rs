@@ -109,10 +109,7 @@ pub fn best_thumbnail(thumbs: &[Thumbnail], min_size: u32) -> Option<&str> {
     }
 
     // `max_by_key` breaks ties in favor of the last entry (highest res in API order).
-    valid
-        .iter()
-        .max_by_key(|t| dim(t))
-        .map(|t| t.url.as_str())
+    valid.iter().max_by_key(|t| dim(t)).map(|t| t.url.as_str())
 }
 
 // ---------------------------------------------------------------------------
@@ -200,10 +197,7 @@ pub fn parse_continuation(raw: &Value) -> Page {
     if let Some(cc) = raw.get("continuationContents") {
         if let Some(list) = cc.get("sectionListContinuation") {
             let chips = parse_chips(&list["header"]);
-            let sections = list
-                .get("contents")
-                .map(parse_sections)
-                .unwrap_or_default();
+            let sections = list.get("contents").map(parse_sections).unwrap_or_default();
             let continuation = parse_section_continuation(list);
             return Page {
                 header: None,
@@ -420,11 +414,10 @@ pub fn parse_queue(raw: &Value) -> ParsedQueue {
     }
 
     // Locate the playlist panel in either standard watch-next or continuation payloads.
-    let panel = find_key(raw, "playlistPanelRenderer")
-        .or_else(|| {
-            raw.get("continuationContents")
-                .and_then(|cc| cc.get("playlistPanelContinuation"))
-        });
+    let panel = find_key(raw, "playlistPanelRenderer").or_else(|| {
+        raw.get("continuationContents")
+            .and_then(|cc| cc.get("playlistPanelContinuation"))
+    });
 
     if let Some(panel) = panel {
         parse_queue_panel(panel, &mut parsed);
@@ -464,19 +457,20 @@ pub fn parse_queue(raw: &Value) -> ParsedQueue {
 
     // Fallback playlist ID from currentVideoEndpoint or queue items.
     if parsed.playlist_id.is_none() {
-        parsed.playlist_id = non_empty_str(&raw["currentVideoEndpoint"]["watchEndpoint"]["playlistId"])
-            .or_else(|| {
-                parsed
-                    .current_index
-                    .and_then(|i| parsed.items.get(i))
-                    .and_then(|item| item.track.playlist_id.clone())
-            })
-            .or_else(|| {
-                parsed
-                    .items
-                    .iter()
-                    .find_map(|item| item.track.playlist_id.clone())
-            });
+        parsed.playlist_id =
+            non_empty_str(&raw["currentVideoEndpoint"]["watchEndpoint"]["playlistId"])
+                .or_else(|| {
+                    parsed
+                        .current_index
+                        .and_then(|i| parsed.items.get(i))
+                        .and_then(|item| item.track.playlist_id.clone())
+                })
+                .or_else(|| {
+                    parsed
+                        .items
+                        .iter()
+                        .find_map(|item| item.track.playlist_id.clone())
+                });
     }
 
     parsed
@@ -519,8 +513,8 @@ pub fn parse_account_info(raw: &Value) -> AccountInfo {
     };
 
     let name = runs_text_opt(&header["accountName"]);
-    let handle = runs_text_opt(&header["channelHandle"])
-        .or_else(|| runs_text_opt(&header["email"]));
+    let handle =
+        runs_text_opt(&header["channelHandle"]).or_else(|| runs_text_opt(&header["email"]));
     let thumbs = parse_thumbs(&header["accountPhoto"]);
     let avatar = best_thumbnail(&thumbs, 0).map(str::to_owned);
     let premium = detect_premium(raw, header);
@@ -918,8 +912,7 @@ fn is_explicit(badges: &Value) -> bool {
 }
 
 fn overlay_play_endpoint(node: &Value) -> &Value {
-    &node["musicItemThumbnailOverlayRenderer"]["content"]["musicPlayButtonRenderer"]
-        ["playNavigationEndpoint"]
+    &node["musicItemThumbnailOverlayRenderer"]["content"]["musicPlayButtonRenderer"]["playNavigationEndpoint"]
 }
 
 fn find_key<'a>(node: &'a Value, key: &str) -> Option<&'a Value> {
@@ -1093,10 +1086,9 @@ struct ParsedMenu {
 
 fn parse_menu(node: &Value) -> ParsedMenu {
     let mut out = ParsedMenu::default();
-    let Some(menu) = node
-        .get("menuRenderer")
-        .or_else(|| (node.get("items").is_some() || node.get("topLevelButtons").is_some()).then_some(node))
-    else {
+    let Some(menu) = node.get("menuRenderer").or_else(|| {
+        (node.get("items").is_some() || node.get("topLevelButtons").is_some()).then_some(node)
+    }) else {
         return out;
     };
 
@@ -1136,10 +1128,12 @@ fn parse_menu(node: &Value) -> ParsedMenu {
                         default_icon,
                         "LIBRARY_SAVED" | "LIBRARY_REMOVE" | "BOOKMARK"
                     );
-                    let default_token =
-                        non_empty_str(&toggle["defaultServiceEndpoint"]["feedbackEndpoint"]["feedbackToken"]);
-                    let toggled_token =
-                        non_empty_str(&toggle["toggledServiceEndpoint"]["feedbackEndpoint"]["feedbackToken"]);
+                    let default_token = non_empty_str(
+                        &toggle["defaultServiceEndpoint"]["feedbackEndpoint"]["feedbackToken"],
+                    );
+                    let toggled_token = non_empty_str(
+                        &toggle["toggledServiceEndpoint"]["feedbackEndpoint"]["feedbackToken"],
+                    );
 
                     match (default_token, toggled_token) {
                         (Some(first), Some(second)) => {
@@ -1188,7 +1182,9 @@ fn parse_header(root: &Value) -> Option<Header> {
         .or_else(|| find_key(two_tabs, "musicEditablePlaylistDetailHeaderRenderer"))
     {
         let fallback_pid = non_empty_str(&editable_node["playlistId"]).or_else(|| {
-            non_empty_str(&editable_node["editHeader"]["musicPlaylistEditHeaderRenderer"]["playlistId"])
+            non_empty_str(
+                &editable_node["editHeader"]["musicPlaylistEditHeaderRenderer"]["playlistId"],
+            )
         });
 
         let inner = find_key(&editable_node["header"], "musicResponsiveHeaderRenderer")
@@ -1341,15 +1337,19 @@ fn parse_collection_header(
 
     let shuffle_from_menu = menu.shuffle.or(button_shuffle);
 
-    let queue_target_pid = find_key(&node["buttons"], "queueTarget")
-        .and_then(|qt| non_empty_str(&qt["playlistId"]));
+    let queue_target_pid =
+        find_key(&node["buttons"], "queueTarget").and_then(|qt| non_empty_str(&qt["playlistId"]));
     let shelf_pid = find_key(&root["contents"], "musicPlaylistShelfRenderer")
         .and_then(|s| non_empty_str(&s["playlistId"]));
 
     let playlist_id = direct_play
         .as_ref()
         .and_then(|w| w.playlist_id.clone())
-        .or_else(|| shuffle_from_menu.as_ref().and_then(|w| w.playlist_id.clone()))
+        .or_else(|| {
+            shuffle_from_menu
+                .as_ref()
+                .and_then(|w| w.playlist_id.clone())
+        })
         .or(queue_target_pid)
         .or(shelf_pid)
         .or(fallback_playlist_id);
@@ -1466,8 +1466,9 @@ fn parse_collection_header(
         .filter(|s| !s.is_empty())
         .collect();
 
-    let description = runs_text_opt(&node["description"]["musicDescriptionShelfRenderer"]["description"])
-        .or_else(|| runs_text_opt(&node["description"]));
+    let description =
+        runs_text_opt(&node["description"]["musicDescriptionShelfRenderer"]["description"])
+            .or_else(|| runs_text_opt(&node["description"]));
 
     Header {
         kind,
@@ -1777,8 +1778,8 @@ fn parse_list_item(node: &Value, fallback_index: usize) -> Option<Item> {
         || overlay_vt == VideoType::PodcastEpisode
         || title_vt == VideoType::PodcastEpisode;
 
-    let is_track =
-        is_episode || (raw_video_id.is_some() && matches!(browse_kind, None | Some(ItemKind::Other)));
+    let is_track = is_episode
+        || (raw_video_id.is_some() && matches!(browse_kind, None | Some(ItemKind::Other)));
 
     let kind = if is_episode {
         ItemKind::Episode
@@ -1823,7 +1824,11 @@ fn parse_list_item(node: &Value, fallback_index: usize) -> Option<Item> {
     let video_id = if is_track { raw_video_id } else { None };
     let set_video_id = non_empty_str(&node["playlistItemData"]["playlistSetVideoId"]);
     let playlist_id = play.as_ref().and_then(|w| w.playlist_id.clone());
-    let final_browse = if is_track && !is_episode { None } else { browse };
+    let final_browse = if is_track && !is_episode {
+        None
+    } else {
+        browse
+    };
 
     let mut item = Item {
         key: String::new(),
@@ -1872,9 +1877,9 @@ fn parse_multi_row(node: &Value, fallback_index: usize) -> Option<Item> {
         });
     }
 
-    if let Some(len) = runs_text_opt(
-        &node["playbackProgress"]["musicPlaybackProgressRenderer"]["durationText"],
-    ) {
+    if let Some(len) =
+        runs_text_opt(&node["playbackProgress"]["musicPlaybackProgressRenderer"]["durationText"])
+    {
         let cleaned = len
             .trim_start_matches(|c: char| c.is_whitespace() || c == '•' || c == '·')
             .trim();
@@ -2079,14 +2084,12 @@ fn parse_section_node(node: &Value, idx: usize) -> Option<Vec<Section>> {
                 .or_else(|| parse_browse_endpoint(&h["title"]["runs"][0]["navigationEndpoint"]))
         });
 
-        let has_list_rows = carousel["contents"]
-            .as_array()
-            .is_some_and(|arr| {
-                arr.iter().any(|c| {
-                    c.get("musicResponsiveListItemRenderer").is_some()
-                        || c.get("musicMultiRowListItemRenderer").is_some()
-                })
-            });
+        let has_list_rows = carousel["contents"].as_array().is_some_and(|arr| {
+            arr.iter().any(|c| {
+                c.get("musicResponsiveListItemRenderer").is_some()
+                    || c.get("musicMultiRowListItemRenderer").is_some()
+            })
+        });
 
         let layout = if items.iter().all(|i| i.kind == ItemKind::Mood) {
             SectionLayout::Moods
@@ -2124,21 +2127,16 @@ fn parse_section_node(node: &Value, idx: usize) -> Option<Vec<Section>> {
             .or_else(|| parse_browse_endpoint(&shelf["bottomEndpoint"]))
             .or_else(|| parse_search_endpoint_as_browse(&shelf["bottomEndpoint"]));
 
-        let has_list_rows = shelf["contents"]
-            .as_array()
-            .is_some_and(|arr| {
-                arr.iter().any(|c| {
-                    c.get("musicResponsiveListItemRenderer").is_some()
-                        || c.get("musicMultiRowListItemRenderer").is_some()
-                })
-            });
+        let has_list_rows = shelf["contents"].as_array().is_some_and(|arr| {
+            arr.iter().any(|c| {
+                c.get("musicResponsiveListItemRenderer").is_some()
+                    || c.get("musicMultiRowListItemRenderer").is_some()
+            })
+        });
 
         let layout = if items.iter().all(|i| i.kind == ItemKind::Mood) {
             SectionLayout::Moods
-        } else if is_playlist_shelf
-            || has_list_rows
-            || items.iter().any(|i| i.video_id.is_some())
-        {
+        } else if is_playlist_shelf || has_list_rows || items.iter().any(|i| i.video_id.is_some()) {
             SectionLayout::Tracks
         } else {
             SectionLayout::Grid
@@ -2278,13 +2276,25 @@ fn parse_item_section(isr: &Value, idx: usize) -> Vec<Section> {
         let combined_idx = idx.saturating_mul(100).saturating_add(sub_idx);
 
         if let Some(msg) = parse_message_renderer(child, combined_idx) {
-            flush_loose_items(&mut out, &mut loose_items, &mut loose_raw, combined_idx, None);
+            flush_loose_items(
+                &mut out,
+                &mut loose_items,
+                &mut loose_raw,
+                combined_idx,
+                None,
+            );
             out.push(msg);
             continue;
         }
 
         if let Some(nested) = parse_section_node(child, combined_idx) {
-            flush_loose_items(&mut out, &mut loose_items, &mut loose_raw, combined_idx, None);
+            flush_loose_items(
+                &mut out,
+                &mut loose_items,
+                &mut loose_raw,
+                combined_idx,
+                None,
+            );
             out.extend(nested);
             continue;
         }
@@ -2296,7 +2306,13 @@ fn parse_item_section(isr: &Value, idx: usize) -> Vec<Section> {
     }
 
     let continuation = parse_section_continuation(isr);
-    flush_loose_items(&mut out, &mut loose_items, &mut loose_raw, idx, continuation);
+    flush_loose_items(
+        &mut out,
+        &mut loose_items,
+        &mut loose_raw,
+        idx,
+        continuation,
+    );
 
     out
 }
@@ -2403,7 +2419,12 @@ fn join_phrase(prefix: &str, suffix: &str) -> Option<String> {
     }
 }
 
-fn section_key(prefix: &str, title: Option<&str>, more: Option<&BrowseTarget>, idx: usize) -> String {
+fn section_key(
+    prefix: &str,
+    title: Option<&str>,
+    more: Option<&BrowseTarget>,
+    idx: usize,
+) -> String {
     if let Some(target) = more {
         return format!("{prefix}:{}", target.id);
     }
@@ -2545,7 +2566,10 @@ fn coalesce_untitled_search_sections(sections: &mut Vec<Section>) {
             && sec.strapline.is_none()
             && sec.text.is_none()
             && sec.more.is_none()
-            && matches!(sec.layout, SectionLayout::Tracks | SectionLayout::Grid | SectionLayout::Cards);
+            && matches!(
+                sec.layout,
+                SectionLayout::Tracks | SectionLayout::Grid | SectionLayout::Cards
+            );
 
         if can_merge
             && let Some(prev) = merged.last_mut()
@@ -2588,11 +2612,7 @@ fn dedup_identity(item: &Item) -> String {
     }
     if let Some(ref browse) = item.browse {
         if browse.id.starts_with("FEmusic_moods_and_genres") {
-            return format!(
-                "b:{}:{}",
-                browse.id,
-                browse.params.as_deref().unwrap_or("")
-            );
+            return format!("b:{}:{}", browse.id, browse.params.as_deref().unwrap_or(""));
         }
         return format!("b:{}", browse.id);
     }
@@ -2628,7 +2648,8 @@ fn parse_watch_tabs(watch_tabs: &Value, parsed: &mut ParsedQueue) {
 
         if page_type == Some("MUSIC_PAGE_TYPE_TRACK_LYRICS") || browse_id.starts_with("MPLY") {
             parsed.lyrics_browse_id.get_or_insert(browse_id);
-        } else if page_type == Some("MUSIC_PAGE_TYPE_TRACK_RELATED") || browse_id.starts_with("MPTR")
+        } else if page_type == Some("MUSIC_PAGE_TYPE_TRACK_RELATED")
+            || browse_id.starts_with("MPTR")
         {
             parsed.related_browse_id.get_or_insert(browse_id);
         }
@@ -2674,9 +2695,12 @@ fn parse_queue_entries(entries: &[&Value], default_automix: bool, parsed: &mut P
         if let Some(wrapper) = entry.get("playlistPanelVideoWrapperRenderer") {
             let primary = &wrapper["primaryRenderer"]["playlistPanelVideoRenderer"];
             let (counterpart_id, segments) = parse_counterpart_info(wrapper);
-            if let Some((item, selected)) =
-                parse_queue_video(primary, counterpart_id.clone(), in_automix, parsed.playlist_id.as_deref())
-            {
+            if let Some((item, selected)) = parse_queue_video(
+                primary,
+                counterpart_id.clone(),
+                in_automix,
+                parsed.playlist_id.as_deref(),
+            ) {
                 if selected && parsed.current_index.is_none() {
                     parsed.current_index = Some(parsed.items.len());
                 }
@@ -2774,10 +2798,7 @@ fn parse_queue_video(
 
     if meta.artists.is_empty() {
         let short_groups = split_run_groups(&node["shortBylineText"]);
-        meta.artists = short_groups
-            .iter()
-            .flat_map(|g| extract_names(g))
-            .collect();
+        meta.artists = short_groups.iter().flat_map(|g| extract_names(g)).collect();
     }
 
     let menu = parse_menu(&node["menu"]);
@@ -2821,11 +2842,13 @@ fn parse_queue_video(
     };
 
     let is_live = length_str.trim().eq_ignore_ascii_case("LIVE")
-        || node["thumbnailOverlays"].as_array().is_some_and(|overlays| {
-            overlays.iter().any(|o| {
-                o["thumbnailOverlayTimeStatusRenderer"]["style"].as_str() == Some("LIVE")
-            })
-        });
+        || node["thumbnailOverlays"]
+            .as_array()
+            .is_some_and(|overlays| {
+                overlays.iter().any(|o| {
+                    o["thumbnailOverlayTimeStatusRenderer"]["style"].as_str() == Some("LIVE")
+                })
+            });
 
     let playlist_id = non_empty_str(&node["navigationEndpoint"]["watchEndpoint"]["playlistId"])
         .or_else(|| fallback_playlist_id.map(str::to_owned));
@@ -3905,7 +3928,10 @@ mod tests {
         );
         assert_eq!(mixed.sections.len(), 2);
         assert_eq!(mixed.sections[0].layout, SectionLayout::Moods);
-        assert_ne!(mixed.sections[0].items[0].key, mixed.sections[0].items[1].key);
+        assert_ne!(
+            mixed.sections[0].items[0].key,
+            mixed.sections[0].items[1].key
+        );
 
         let ep = &mixed.sections[1].items[0];
         assert_eq!(ep.kind, ItemKind::Episode);

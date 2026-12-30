@@ -19,7 +19,9 @@ use iced::font;
 use iced::mouse;
 use iced::widget::{canvas, text};
 use iced::window;
-use iced::{Color, Element, Font, Length, Pixels, Point, Radians, Rectangle, Renderer, Size, Theme};
+use iced::{
+    Color, Element, Font, Length, Pixels, Point, Radians, Rectangle, Renderer, Size, Theme,
+};
 use ytmusic_audio::SpectrumFrame;
 use ytmusic_core::{BarPoint, EQ_FREQUENCIES, LEVEL_BANDS, duration_text};
 
@@ -112,11 +114,7 @@ const BAR_PAD_RIGHT: f32 = 28.0;
 /// Renders horizontal gridlines, Y-axis peak duration, evenly spaced rounded-top vertical bars,
 /// intelligently thinned X-axis labels with generous right padding, and a fixed-height top
 /// caption row inside the canvas so hovering never introduces layout wrap jitter.
-pub fn bar_chart<'a, M: 'a>(
-    bars: &'a [BarPoint],
-    palette: Palette,
-    height: f32,
-) -> Element<'a, M> {
+pub fn bar_chart<'a, M: 'a>(bars: &'a [BarPoint], palette: Palette, height: f32) -> Element<'a, M> {
     let safe_height = if height.is_finite() {
         height.max(1.0)
     } else {
@@ -363,7 +361,10 @@ impl<M> canvas::Program<M> for BarChart<'_> {
             }
         };
 
-        frame.fill(&canvas::Path::circle(Point::new(dot_x, caption_y), 3.0), dot_color);
+        frame.fill(
+            &canvas::Path::circle(Point::new(dot_x, caption_y), 3.0),
+            dot_color,
+        );
         frame.fill_text(canvas::Text {
             content: caption_text,
             position: Point::new(text_x, caption_y),
@@ -810,11 +811,7 @@ impl<M> canvas::Program<M> for RecordPlayer {
         );
 
         let inner_aura_r = (r_fft_base + max_bar_len * (0.20 + 0.14 * kick)).min(r_max - 1.0);
-        let inner_aura_alpha = if playing {
-            0.075 + 0.095 * kick
-        } else {
-            0.04
-        };
+        let inner_aura_alpha = if playing { 0.075 + 0.095 * kick } else { 0.04 };
         frame.fill(
             &canvas::Path::circle(center, inner_aura_r),
             with_alpha(p.accent, inner_aura_alpha),
@@ -977,7 +974,9 @@ impl<M> canvas::Program<M> for RecordPlayer {
                 };
                 frame.stroke(
                     &canvas::Path::circle(center, r),
-                    canvas::Stroke::default().with_color(color).with_width(width),
+                    canvas::Stroke::default()
+                        .with_color(color)
+                        .with_width(width),
                 );
 
                 // Crisp rotating highlight glints on selected grooves so spin reads immediately.
@@ -1701,7 +1700,11 @@ where
                     Point::new(layout.plot_left, y),
                     Point::new(layout.plot_right, y),
                 ),
-                if is_zero { zero_line_stroke } else { dashed_ref },
+                if is_zero {
+                    zero_line_stroke
+                } else {
+                    dashed_ref
+                },
             );
 
             frame.fill_text(canvas::Text {
@@ -1785,9 +1788,18 @@ where
             Point::new(0.0, layout.plot_top),
             Point::new(0.0, layout.plot_bottom),
         )
-        .add_stop(0.0, with_alpha(curve_color, if enabled { 0.30 } else { 0.11 }))
-        .add_stop(0.5, with_alpha(curve_color, if enabled { 0.03 } else { 0.015 }))
-        .add_stop(1.0, with_alpha(curve_color, if enabled { 0.24 } else { 0.09 }));
+        .add_stop(
+            0.0,
+            with_alpha(curve_color, if enabled { 0.30 } else { 0.11 }),
+        )
+        .add_stop(
+            0.5,
+            with_alpha(curve_color, if enabled { 0.03 } else { 0.015 }),
+        )
+        .add_stop(
+            1.0,
+            with_alpha(curve_color, if enabled { 0.24 } else { 0.09 }),
+        );
 
         for lobe in build_zero_bounded_fill_lobes(&segments, y_zero) {
             frame.fill(&lobe, fill_gradient);
@@ -1872,11 +1884,8 @@ where
             let node = pts[band];
             let (pill_pos, pill_size) = layout.readout_pill_rect(node, gain);
 
-            let pill_path = canvas::Path::rounded_rectangle(
-                pill_pos,
-                pill_size,
-                border::Radius::new(6.0),
-            );
+            let pill_path =
+                canvas::Path::rounded_rectangle(pill_pos, pill_size, border::Radius::new(6.0));
             let pill_bg = if p.dark {
                 with_alpha(p.raise2, 0.96)
             } else {
@@ -1925,7 +1934,11 @@ mod tests {
                 key: format!("d{i}"),
                 label: format!("Dec {}", i + 1),
                 tooltip: format!("December {}, 2026", i + 1),
-                seconds: if i % 3 == 0 { 0 } else { ((i + 1) * 300) as u64 },
+                seconds: if i % 3 == 0 {
+                    0
+                } else {
+                    ((i + 1) * 300) as u64
+                },
             })
             .collect()
     }
@@ -1954,7 +1967,10 @@ mod tests {
         for db in [-12.0_f32, -6.0, 0.0, 6.0, 12.0] {
             let y = layout.y_for_gain(db);
             let recovered = layout.gain_for_y(y);
-            assert!((recovered - db).abs() <= 0.1, "db={db}, recovered={recovered}");
+            assert!(
+                (recovered - db).abs() <= 0.1,
+                "db={db}, recovered={recovered}"
+            );
         }
         assert_eq!(layout.gain_for_y(-200.0), 12.0);
         assert_eq!(layout.gain_for_y(900.0), -12.0);
@@ -1985,10 +2001,15 @@ mod tests {
 
     #[test]
     fn eq_frequency_labels_match_standard_ten_bands() {
-        let labels: Vec<String> = EQ_FREQUENCIES.iter().map(|&hz| format_eq_freq(hz)).collect();
+        let labels: Vec<String> = EQ_FREQUENCIES
+            .iter()
+            .map(|&hz| format_eq_freq(hz))
+            .collect();
         assert_eq!(
             labels,
-            vec!["32", "64", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]
+            vec![
+                "32", "64", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"
+            ]
         );
     }
 

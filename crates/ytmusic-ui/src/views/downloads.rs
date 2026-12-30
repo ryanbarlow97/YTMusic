@@ -57,8 +57,7 @@ pub fn downloads_view<'a>(
     active_collection_id: Option<&'a str>,
 ) -> Element<'a, UiMessage> {
     let p = state.palette;
-    let active_collection =
-        active_collection_id.and_then(|id| state.downloads.collections.get(id));
+    let active_collection = active_collection_id.and_then(|id| state.downloads.collections.get(id));
 
     let scoped_tracks = collect_scoped_tracks(state, active_collection);
     let scoped_bytes = compute_scoped_bytes(state, active_collection, &scoped_tracks);
@@ -69,8 +68,7 @@ pub fn downloads_view<'a>(
         .iter()
         .filter(|job| {
             job.status == DownloadJobStatus::Failed
-                && active_collection_id
-                    .is_none_or(|cid| job.collection_id.as_deref() == Some(cid))
+                && active_collection_id.is_none_or(|cid| job.collection_id.as_deref() == Some(cid))
         })
         .collect();
 
@@ -82,8 +80,7 @@ pub fn downloads_view<'a>(
             matches!(
                 job.status,
                 DownloadJobStatus::Queued | DownloadJobStatus::Downloading
-            ) && active_collection_id
-                .is_none_or(|cid| job.collection_id.as_deref() == Some(cid))
+            ) && active_collection_id.is_none_or(|cid| job.collection_id.as_deref() == Some(cid))
         })
         .collect();
 
@@ -209,13 +206,13 @@ fn header_section<'a>(
         top_col = top_col.push(back_btn);
     }
 
-    let heading_title = active_collection
-        .map(|col| col.title.as_str())
-        .unwrap_or(if active_collection_id.is_some() {
+    let heading_title = active_collection.map(|col| col.title.as_str()).unwrap_or(
+        if active_collection_id.is_some() {
             "Collection"
         } else {
             "Downloads"
-        });
+        },
+    );
 
     let mut title_block = Column::new().spacing(4.0).width(Length::Fill).push(
         text(heading_title)
@@ -279,7 +276,11 @@ fn header_section<'a>(
                 "Offline mode"
             })
             .size(13.0)
-            .font(if offline_on { FONT_SEMIBOLD } else { FONT_MEDIUM })
+            .font(if offline_on {
+                FONT_SEMIBOLD
+            } else {
+                FONT_MEDIUM
+            })
             .wrapping(text::Wrapping::None),
         ]
         .spacing(7.0)
@@ -376,7 +377,12 @@ fn header_section<'a>(
         actions_row = actions_row.push(remove_col_btn);
     }
 
-    top_col = top_col.push(actions_row.width(Length::Fill).wrap().vertical_spacing(10.0));
+    top_col = top_col.push(
+        actions_row
+            .width(Length::Fill)
+            .wrap()
+            .vertical_spacing(10.0),
+    );
     top_col.into()
 }
 
@@ -422,10 +428,7 @@ fn failed_downloads_banner<'a>(
 
     let banner_header = row![
         icons::alert(17.0, p.danger),
-        text(heading)
-            .size(14.5)
-            .font(FONT_SEMIBOLD)
-            .color(p.ink),
+        text(heading).size(14.5).font(FONT_SEMIBOLD).color(p.ink),
         space::horizontal(),
         retry_btn,
         clear_btn,
@@ -577,10 +580,7 @@ fn active_queue_card<'a>(
 
     let card_header = row![
         icons::download(16.0, p.accent),
-        text(heading)
-            .size(15.0)
-            .font(FONT_SEMIBOLD)
-            .color(p.ink),
+        text(heading).size(15.0).font(FONT_SEMIBOLD).color(p.ink),
         space::horizontal(),
         pause_resume_btn,
         cancel_all_btn,
@@ -594,15 +594,11 @@ fn active_queue_card<'a>(
         rows = rows.push(active_job_row(job, paused, &state.images, p));
     }
 
-    container(
-        column![card_header, rows]
-            .spacing(14.0)
-            .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding([16.0, 18.0])
-    .style(move |_theme: &Theme| theme::glass_card_style(p, 16.0))
-    .into()
+    container(column![card_header, rows].spacing(14.0).width(Length::Fill))
+        .width(Length::Fill)
+        .padding([16.0, 18.0])
+        .style(move |_theme: &Theme| theme::glass_card_style(p, 16.0))
+        .into()
 }
 
 fn active_job_row<'a>(
@@ -655,7 +651,10 @@ fn active_job_row<'a>(
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    let mut info_col = Column::new().spacing(4.0).width(Length::Fill).push(title_row);
+    let mut info_col = Column::new()
+        .spacing(4.0)
+        .width(Length::Fill)
+        .push(title_row);
 
     if !job.artist.trim().is_empty() {
         info_col = info_col.push(
@@ -767,8 +766,9 @@ fn downloaded_collections_section<'a>(state: &'a UiState, p: Palette) -> Element
             .then_with(|| a.title.cmp(&b.title))
     });
 
-    let cols = collection_grid_columns(state.viewport_w);
-    let art_size = collection_card_art_size(state.viewport_w, cols);
+    let content_w = effective_content_width(state);
+    let cols = collection_grid_columns(content_w);
+    let art_size = collection_card_art_size(content_w, cols);
 
     let cards: Vec<Element<'a, UiMessage>> = collections
         .into_iter()
@@ -887,7 +887,11 @@ fn downloaded_collection_card<'a>(
     let sub_line = if col.subtitle.trim().is_empty() {
         tracks_count_label(downloaded_count)
     } else {
-        format!("{} · {}", col.subtitle, tracks_count_label(downloaded_count))
+        format!(
+            "{} · {}",
+            col.subtitle,
+            tracks_count_label(downloaded_count)
+        )
     };
 
     let sub_el = container(
@@ -921,14 +925,12 @@ fn downloaded_collection_card<'a>(
         }));
 
     // Overlay layer: top-right delete button + hover play disc (never nested inside open_card_btn)
-    let delete_btn = button(
-        container(icons::trash(14.0, Color::WHITE)).center(Length::Fill),
-    )
-    .width(Length::Fixed(30.0))
-    .height(Length::Fixed(30.0))
-    .padding(0.0)
-    .style(artwork_delete_button_style(p))
-    .on_press(UiMessage::RemoveDownloadedCollection(col.id.clone()));
+    let delete_btn = button(container(icons::trash(14.0, Color::WHITE)).center(Length::Fill))
+        .width(Length::Fixed(30.0))
+        .height(Length::Fixed(30.0))
+        .padding(0.0)
+        .style(artwork_delete_button_style(p))
+        .on_press(UiMessage::RemoveDownloadedCollection(col.id.clone()));
 
     let mut hover_layers: Stack<'a, UiMessage> = stack![
         space()
@@ -1082,9 +1084,8 @@ fn downloaded_tracks_section<'a>(
             .iter()
             .map(|track| {
                 let is_current = state.is_track_current(&track.video_id);
-                let is_liked =
-                    state.effective_like(&track.video_id, LikeStatus::Indifferent)
-                        == LikeStatus::Like;
+                let is_liked = state.effective_like(&track.video_id, LikeStatus::Indifferent)
+                    == LikeStatus::Like;
                 TrackRowState {
                     is_current,
                     is_playing: is_current && state.is_playing(),
@@ -1156,10 +1157,7 @@ impl<'a> OwnedDownloadedTrackTable<'a> {
                     UiMessage::TogglePlayPause
                 } else {
                     UiMessage::PlayDownloadedTrack {
-                        video_id: item
-                            .video_id
-                            .clone()
-                            .unwrap_or_else(|| item.key.clone()),
+                        video_id: item.video_id.clone().unwrap_or_else(|| item.key.clone()),
                         collection_id: collection_id.clone(),
                     }
                 }
@@ -1262,14 +1260,7 @@ impl<'a> Widget<UiMessage, Theme, iced::Renderer> for OwnedDownloadedTrackTable<
         let mut table = self.build_table();
         if let Some(child_tree) = tree.children.first_mut() {
             table.as_widget_mut().update(
-                child_tree,
-                event,
-                layout,
-                cursor,
-                renderer,
-                clipboard,
-                shell,
-                viewport,
+                child_tree, event, layout, cursor, renderer, clipboard, shell, viewport,
             );
         }
     }
@@ -1370,9 +1361,11 @@ fn resolve_local_cover_key(
 }
 
 fn resolve_collection_cover_key(col: &DownloadedCollection, state: &UiState) -> Option<String> {
-    if let Some(key) =
-        resolve_local_cover_key(col.cover.as_deref(), &state.downloads.directory, &state.images)
-        && state.images.get(&key).is_some()
+    if let Some(key) = resolve_local_cover_key(
+        col.cover.as_deref(),
+        &state.downloads.directory,
+        &state.images,
+    ) && state.images.get(&key).is_some()
     {
         return Some(key);
     }
@@ -1393,8 +1386,12 @@ fn resolve_collection_cover_key(col: &DownloadedCollection, state: &UiState) -> 
             }
         }
     }
-    resolve_local_cover_key(col.cover.as_deref(), &state.downloads.directory, &state.images)
-        .or(first_track_cover)
+    resolve_local_cover_key(
+        col.cover.as_deref(),
+        &state.downloads.directory,
+        &state.images,
+    )
+    .or(first_track_cover)
 }
 
 fn downloaded_track_to_item(
@@ -1484,23 +1481,28 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-fn collection_grid_columns(viewport_w: f32) -> usize {
-    if viewport_w >= 1320.0 {
-        5
-    } else if viewport_w >= 1020.0 {
-        4
-    } else if viewport_w >= 720.0 {
-        3
+fn effective_content_width(state: &UiState) -> f32 {
+    let sidebar_w = if state.config.appearance.sidebar_slim || state.viewport_w < 960.0 {
+        68.0
     } else {
-        2
-    }
+        state.config.appearance.sidebar_width.clamp(210.0, 320.0)
+    };
+    let panel_w = if state.config.appearance.panel_open && state.viewport_w >= 880.0 {
+        state.config.appearance.panel_width.clamp(290.0, 440.0)
+    } else {
+        0.0
+    };
+    (state.viewport_w - sidebar_w - panel_w - 64.0).max(320.0)
 }
 
-fn collection_card_art_size(viewport_w: f32, cols: usize) -> f32 {
-    let content_w = (viewport_w - 360.0).clamp(440.0, 1116.0);
+fn collection_grid_columns(content_w: f32) -> usize {
+    ((content_w / 192.0).floor() as usize).clamp(2, 5)
+}
+
+fn collection_card_art_size(content_w: f32, cols: usize) -> f32 {
     let gaps = (cols.saturating_sub(1) as f32) * 16.0;
     let card_w = (content_w - gaps) / (cols.max(1) as f32);
-    (card_w - 20.0).clamp(132.0, 184.0).floor()
+    (card_w - 22.0).clamp(112.0, 176.0).floor()
 }
 
 // ---------------------------------------------------------------------------

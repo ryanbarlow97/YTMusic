@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="YTMusic">
+  <defs>
+    <!-- Warm coral-red to deep crimson diagonal gradient -->
+    <linearGradient id="bg-grad" x1="8%" y1="4%" x2="92%" y2="96%">
+      <stop offset="0%" stop-color="#FF6352" />
+      <stop offset="38%" stop-color="#E61E3B" />
+      <stop offset="76%" stop-color="#B80E2E" />
+      <stop offset="100%" stop-color="#7F0720" />
+    </linearGradient>
+
+    <!-- Soft upper-left warm radial highlight -->
+    <radialGradient id="top-glow" cx="24%" cy="18%" r="58%">
+      <stop offset="0%" stop-color="#FF9E85" stop-opacity="0.34" />
+      <stop offset="55%" stop-color="#FF6352" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#E61E3B" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Subtle inner border highlight gradient -->
+    <linearGradient id="rim-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34" />
+      <stop offset="48%" stop-color="#FFFFFF" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#29010B" stop-opacity="0.24" />
+    </linearGradient>
+
+    <!-- Clean luminous white fill for the play triangle -->
+    <linearGradient id="play-fill" x1="20%" y1="10%" x2="82%" y2="94%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#FFF2F0" />
+    </linearGradient>
+  </defs>
+
+  <!-- Warm coral-red / deep crimson rounded squircle -->
+  <path
+    d="M 152,20 L 360,20 C 446,20 492,66 492,152 L 492,360 C 492,446 446,492 360,492 L 152,492 C 66,492 20,446 20,360 L 20,152 C 20,66 66,20 152,20 Z"
+    fill="url(#bg-grad)"
+  />
+  <path
+    d="M 152,20 L 360,20 C 446,20 492,66 492,152 L 492,360 C 492,446 446,492 360,492 L 152,492 C 66,492 20,446 20,360 L 20,152 C 20,66 66,20 152,20 Z"
+    fill="url(#top-glow)"
+  />
+
+  <!-- Subtle concentric vinyl groove rings -->
+  <g fill="none">
+    <circle cx="256" cy="256" r="200" stroke="#36020E" stroke-opacity="0.20" stroke-width="2" />
+    <circle cx="256" cy="256" r="191" stroke="#FFE0D6" stroke-opacity="0.11" stroke-width="1.25" />
+    <circle cx="256" cy="256" r="182" stroke="#36020E" stroke-opacity="0.19" stroke-width="1.75" />
+    <circle cx="256" cy="256" r="173" stroke="#FFE0D6" stroke-opacity="0.12" stroke-width="1.25" />
+    <circle cx="256" cy="256" r="164" stroke="#36020E" stroke-opacity="0.18" stroke-width="1.75" />
+    <circle cx="256" cy="256" r="155" stroke="#FFE0D6" stroke-opacity="0.11" stroke-width="1.25" />
+    <circle cx="256" cy="256" r="146" stroke="#36020E" stroke-opacity="0.17" stroke-width="1.5" />
+    <circle cx="256" cy="256" r="137" stroke="#FFE0D6" stroke-opacity="0.10" stroke-width="1.25" />
+    <circle cx="256" cy="256" r="128" stroke="#36020E" stroke-opacity="0.16" stroke-width="1.5" />
+
+    <!-- Subtle diagonal specular sheen arcs catching light on the grooves -->
+    <path d="M 101.8,167.0 A 178,178 0 0 1 167.0,101.8" stroke="#FFFFFF" stroke-opacity="0.26" stroke-width="2.5" stroke-linecap="round" />
+    <path d="M 121.0,178.1 A 156,156 0 0 1 178.1,121.0" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="2" stroke-linecap="round" />
+    <path d="M 410.2,345.0 A 178,178 0 0 1 345.0,410.2" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="2.5" stroke-linecap="round" />
+    <path d="M 391.0,333.9 A 156,156 0 0 1 333.9,391.0" stroke="#FFFFFF" stroke-opacity="0.13" stroke-width="2" stroke-linecap="round" />
+
+    <!-- Crisp subtle inner label ring framing the play glyph -->
+    <circle cx="256" cy="256" r="112" stroke="#FFFFFF" stroke-opacity="0.26" stroke-width="2" />
+  </g>
+
+  <!-- Subtle soft depth shadow beneath the play triangle -->
+  <path
+    d="M 212,202 Q 212,180 231.1,191 L 338.9,253 Q 358,264 338.9,275 L 231.1,337 Q 212,348 212,326 Z"
+    fill="#4A0212"
+    fill-opacity="0.26"
+  />
+
+  <!-- Optically centered clean white play triangle -->
+  <path
+    d="M 212,194 Q 212,172 231.1,183 L 338.9,245 Q 358,256 338.9,267 L 231.1,329 Q 212,340 212,318 Z"
+    fill="url(#play-fill)"
+  />
+
+  <!-- Subtle beveled squircle rim -->
+  <path
+    d="M 152,21.5 L 360,21.5 C 445,21.5 490.5,67 490.5,152 L 490.5,360 C 490.5,445 445,490.5 360,490.5 L 152,490.5 C 67,490.5 21.5,445 21.5,360 L 21.5,152 C 21.5,67 67,21.5 152,21.5 Z"
+    fill="none"
+    stroke="url(#rim-grad)"
+    stroke-width="2.5"
+  />
+</svg>

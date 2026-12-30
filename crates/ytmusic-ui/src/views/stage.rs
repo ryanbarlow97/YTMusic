@@ -96,7 +96,12 @@ impl StageMetrics {
             let vw_fit = (vh_fit * 16.0 / 9.0).min(left_col_w);
             let vh_final = (vw_fit * 9.0 / 16.0).round();
 
-            (art, vw_fit.round(), vh_final, left_col_w.clamp(260.0, 540.0))
+            (
+                art,
+                vw_fit.round(),
+                vh_final,
+                left_col_w.clamp(260.0, 540.0),
+            )
         } else if show_lyrics {
             // Narrow window with lyrics stacked beneath compact artwork so lyrics NEVER collapses.
             let max_art_h = (avail_h * 0.34 - 44.0).max(116.0);
@@ -149,7 +154,8 @@ impl StageMetrics {
 /// Mode settings can never reduce contrast over the dark ambient shader.
 pub fn stage_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     let dark = Palette::forced_dark(state.track_seed);
-    let metrics = StageMetrics::compute(state.viewport_w, state.viewport_h, state.stage.show_lyrics);
+    let metrics =
+        StageMetrics::compute(state.viewport_w, state.viewport_h, state.stage.show_lyrics);
 
     // Layer 0: Full-bleed living light WGSL backdrop.
     let backdrop = flow_widget(FlowShader {
@@ -208,7 +214,11 @@ fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Elem
     let vinyl_btn = stage_toggle_button(
         icons::disc(
             16.0,
-            if vinyl_active { chrome.accent } else { chrome.ink2 },
+            if vinyl_active {
+                chrome.accent
+            } else {
+                chrome.ink2
+            },
         )
         .into(),
         vinyl_label,
@@ -222,7 +232,11 @@ fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Elem
     let video_btn = stage_toggle_button(
         icons::video(
             16.0,
-            if video_active { chrome.accent } else { chrome.ink2 },
+            if video_active {
+                chrome.accent
+            } else {
+                chrome.ink2
+            },
         )
         .into(),
         "Video",
@@ -236,7 +250,11 @@ fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Elem
     let lyrics_btn = stage_toggle_button(
         icons::lyrics(
             16.0,
-            if lyrics_active { chrome.accent } else { chrome.ink2 },
+            if lyrics_active {
+                chrome.accent
+            } else {
+                chrome.ink2
+            },
         )
         .into(),
         "Lyrics",
@@ -250,7 +268,11 @@ fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Elem
     let queue_btn = stage_toggle_button(
         icons::list_music(
             16.0,
-            if queue_active { chrome.accent } else { chrome.ink2 },
+            if queue_active {
+                chrome.accent
+            } else {
+                chrome.ink2
+            },
         )
         .into(),
         "Queue",
@@ -283,7 +305,11 @@ fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Elem
     .width(Length::Fill);
 
     let scrim_alpha = if resting { 0.14 } else { 0.34 };
-    let pad_x = if metrics.viewport_w >= 1100.0 { 28.0 } else { 18.0 };
+    let pad_x = if metrics.viewport_w >= 1100.0 {
+        28.0
+    } else {
+        18.0
+    };
 
     container(bar_row)
         .width(Length::Fill)
@@ -325,7 +351,11 @@ fn build_source_caption<'a>(state: &'a UiState, chrome: Palette) -> Element<'a, 
 
     let eyebrow = if state.player.is_local {
         "PLAYING FROM DOWNLOADS"
-    } else if track.album.as_ref().is_some_and(|a| !a.text.trim().is_empty()) {
+    } else if track
+        .album
+        .as_ref()
+        .is_some_and(|a| !a.text.trim().is_empty())
+    {
         "PLAYING FROM ALBUM"
     } else {
         match track.video_type {
@@ -336,42 +366,39 @@ fn build_source_caption<'a>(state: &'a UiState, chrome: Palette) -> Element<'a, 
         }
     };
 
-    let caption_label: Element<'a, UiMessage> = if let Some(album) = track
-        .album
-        .as_ref()
-        .filter(|a| !a.text.trim().is_empty())
-    {
-        let album_text = text(album.text.as_str())
-            .size(13.5)
-            .font(FONT_SEMIBOLD)
-            .color(chrome.ink)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None);
+    let caption_label: Element<'a, UiMessage> =
+        if let Some(album) = track.album.as_ref().filter(|a| !a.text.trim().is_empty()) {
+            let album_text = text(album.text.as_str())
+                .size(13.5)
+                .font(FONT_SEMIBOLD)
+                .color(chrome.ink)
+                .shaping(text::Shaping::Auto)
+                .wrapping(text::Wrapping::None);
 
-        if let Some(browse) = album.browse.clone() {
-            button(album_text)
-                .padding([1.0, 2.0])
-                .style(inline_link_button_style(chrome.ink, chrome.accent_hover))
-                .on_press(UiMessage::OpenBrowse(browse))
+            if let Some(browse) = album.browse.clone() {
+                button(album_text)
+                    .padding([1.0, 2.0])
+                    .style(inline_link_button_style(chrome.ink, chrome.accent_hover))
+                    .on_press(UiMessage::OpenBrowse(browse))
+                    .into()
+            } else {
+                album_text.into()
+            }
+        } else if !track.author.trim().is_empty() {
+            text(track.author.as_str())
+                .size(13.5)
+                .font(FONT_MEDIUM)
+                .color(chrome.ink2)
+                .shaping(text::Shaping::Auto)
+                .wrapping(text::Wrapping::None)
                 .into()
         } else {
-            album_text.into()
-        }
-    } else if !track.author.trim().is_empty() {
-        text(track.author.as_str())
-            .size(13.5)
-            .font(FONT_MEDIUM)
-            .color(chrome.ink2)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None)
-            .into()
-    } else {
-        text("Stage")
-            .size(13.5)
-            .font(FONT_MEDIUM)
-            .color(chrome.ink2)
-            .into()
-    };
+            text("Stage")
+                .size(13.5)
+                .font(FONT_MEDIUM)
+                .color(chrome.ink2)
+                .into()
+        };
 
     column![
         text(eyebrow)
@@ -528,16 +555,18 @@ fn visual_showcase<'a>(
         .as_ref()
         .and_then(|t| track_cover_url(t, &state.images));
 
-    let media_visual: Element<'a, UiMessage> =
-        if state.stage.show_video
-            && let Some(frame) = state.video_frame.as_ref().filter(|f| is_valid_video_frame(f))
-        {
-            live_video_canvas(frame, metrics.video_w, metrics.video_h, dark)
-        } else if state.stage.vinyl_mode {
-            vinyl_showcase(state, thumb_url, metrics.art_size, dark)
-        } else {
-            sleeve_showcase(thumb_url, metrics.art_size, &state.images, dark)
-        };
+    let media_visual: Element<'a, UiMessage> = if state.stage.show_video
+        && let Some(frame) = state
+            .video_frame
+            .as_ref()
+            .filter(|f| is_valid_video_frame(f))
+    {
+        live_video_canvas(frame, metrics.video_w, metrics.video_h, dark)
+    } else if state.stage.vinyl_mode {
+        vinyl_showcase(state, thumb_url, metrics.art_size, dark)
+    } else {
+        sleeve_showcase(thumb_url, metrics.art_size, &state.images, dark)
+    };
 
     let metadata = track_metadata_block(state, dark, metrics.meta_max_w);
     let compact = !metrics.side_by_side && state.stage.show_lyrics;
@@ -701,14 +730,12 @@ fn track_metadata_block<'a>(
         .max_width(max_width);
 
     if let Some(badges) = badges_el {
-        meta_col = meta_col.push(
-            container(badges).padding(Padding {
-                top: 4.0,
-                right: 0.0,
-                bottom: 0.0,
-                left: 0.0,
-            }),
-        );
+        meta_col = meta_col.push(container(badges).padding(Padding {
+            top: 4.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        }));
     }
 
     meta_col.into()
@@ -720,9 +747,7 @@ fn build_artist_links<'a>(
     max_width: f32,
 ) -> Element<'a, UiMessage> {
     if !track.artists.is_empty() {
-        let mut artist_row: Row<'a, UiMessage> = Row::new()
-            .spacing(2.0)
-            .align_y(Alignment::Center);
+        let mut artist_row: Row<'a, UiMessage> = Row::new().spacing(2.0).align_y(Alignment::Center);
 
         let mut shown = 0usize;
         for artist in &track.artists {
@@ -731,11 +756,7 @@ fn build_artist_links<'a>(
                 continue;
             }
             if shown > 0 {
-                artist_row = artist_row.push(
-                    text("·")
-                        .size(15.0)
-                        .color(dark.ink3),
-                );
+                artist_row = artist_row.push(text("·").size(15.0).color(dark.ink3));
             }
 
             if let Some(browse) = artist.browse.clone() {
@@ -1125,7 +1146,11 @@ fn bottom_transport<'a>(
         Some(UiMessage::CycleRepeat),
     );
 
-    let center_gap = if metrics.viewport_w >= 800.0 { 14.0 } else { 8.0 };
+    let center_gap = if metrics.viewport_w >= 800.0 {
+        14.0
+    } else {
+        8.0
+    };
     let center_group = row![shuffle_btn, prev_btn, play_btn, next_btn, repeat_btn]
         .spacing(center_gap)
         .align_y(Alignment::Center);
@@ -1193,12 +1218,7 @@ fn bottom_transport<'a>(
         .align_y(Alignment::Center)
         .width(Length::Fill);
 
-    let glass_bg = Color::from_rgba(
-        dark.well.r,
-        dark.well.g,
-        dark.well.b,
-        0.58 * alpha_scale,
-    );
+    let glass_bg = Color::from_rgba(dark.well.r, dark.well.g, dark.well.b, 0.58 * alpha_scale);
     let glass_border = dark.border.scale_alpha(alpha_scale);
     let glass_shadow = Shadow {
         color: Color::from_rgba(0.0, 0.0, 0.0, 0.34 * alpha_scale),
@@ -1230,7 +1250,11 @@ fn bottom_transport<'a>(
         ..container::Style::default()
     });
 
-    let pad_x = if metrics.viewport_w >= 1100.0 { 32.0 } else { 18.0 };
+    let pad_x = if metrics.viewport_w >= 1100.0 {
+        32.0
+    } else {
+        18.0
+    };
 
     container(dock_card)
         .width(Length::Fill)
@@ -1323,14 +1347,14 @@ fn queue_drawer<'a>(state: &'a UiState, dark: Palette) -> Element<'a, UiMessage>
             ));
 
             if upcoming_start < queue.len() {
-                list = list.push(
-                    container(drawer_section_label("UP NEXT", dark)).padding(Padding {
+                list = list.push(container(drawer_section_label("UP NEXT", dark)).padding(
+                    Padding {
                         top: 10.0,
                         right: 0.0,
                         bottom: 0.0,
                         left: 0.0,
-                    }),
-                );
+                    },
+                ));
             }
         }
 
@@ -1364,14 +1388,12 @@ fn queue_drawer<'a>(state: &'a UiState, dark: Palette) -> Element<'a, UiMessage>
             );
         }
 
-        scrollable(
-            container(list).padding(Padding {
-                top: 4.0,
-                right: 10.0,
-                bottom: 12.0,
-                left: 8.0,
-            }),
-        )
+        scrollable(container(list).padding(Padding {
+            top: 4.0,
+            right: 10.0,
+            bottom: 12.0,
+            left: 8.0,
+        }))
         .width(Length::Fill)
         .height(Length::Fill)
         .direction(scrollable::Direction::Vertical(
@@ -1432,32 +1454,27 @@ fn queue_drawer<'a>(state: &'a UiState, dark: Palette) -> Element<'a, UiMessage>
         mouse_area(drawer_panel).on_move(|_| UiMessage::StagePointerActivity),
     ))
     .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Horizontal::Right)
-        .align_y(Vertical::Top)
-        .padding(Padding {
-            top: 16.0,
-            right: 16.0,
-            bottom: 16.0,
-            left: 0.0,
-        })
-        .into()
+    .height(Length::Fill)
+    .align_x(Horizontal::Right)
+    .align_y(Vertical::Top)
+    .padding(Padding {
+        top: 16.0,
+        right: 16.0,
+        bottom: 16.0,
+        left: 0.0,
+    })
+    .into()
 }
 
 fn drawer_section_label<'a>(label: &'static str, dark: Palette) -> Element<'a, UiMessage> {
-    container(
-        text(label)
-            .size(10.5)
-            .font(FONT_SEMIBOLD)
-            .color(dark.ink3),
-    )
-    .padding(Padding {
-        top: 2.0,
-        right: 8.0,
-        bottom: 4.0,
-        left: 8.0,
-    })
-    .into()
+    container(text(label).size(10.5).font(FONT_SEMIBOLD).color(dark.ink3))
+        .padding(Padding {
+            top: 2.0,
+            right: 8.0,
+            bottom: 4.0,
+            left: 8.0,
+        })
+        .into()
 }
 
 fn queue_drawer_row<'a>(
@@ -1851,8 +1868,14 @@ mod tests {
             format_quality_badge(Some("opus"), Some(160)),
             Some("OPUS · 160 kbps".to_owned())
         );
-        assert_eq!(format_quality_badge(Some("aac"), None), Some("AAC".to_owned()));
-        assert_eq!(format_quality_badge(None, Some(256)), Some("256 kbps".to_owned()));
+        assert_eq!(
+            format_quality_badge(Some("aac"), None),
+            Some("AAC".to_owned())
+        );
+        assert_eq!(
+            format_quality_badge(None, Some(256)),
+            Some("256 kbps".to_owned())
+        );
         assert_eq!(format_quality_badge(Some("  "), Some(0)), None);
 
         let ok_frame = VideoFrame {

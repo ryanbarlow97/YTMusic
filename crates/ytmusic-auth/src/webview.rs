@@ -88,18 +88,18 @@ pub fn run_embedded_signin_webview() -> Result<AuthCookies, AuthError> {
         });
 
     #[cfg(not(target_os = "linux"))]
-    let webview = builder
-        .build(&window)
-        .map_err(|err| AuthError::WebView(format!("failed to initialize embedded webview: {err}")))?;
+    let webview = builder.build(&window).map_err(|err| {
+        AuthError::WebView(format!("failed to initialize embedded webview: {err}"))
+    })?;
 
     #[cfg(target_os = "linux")]
     let webview = {
         let vbox = window.default_vbox().ok_or_else(|| {
             AuthError::WebView("missing default GTK container for sign-in window".into())
         })?;
-        builder
-            .build_gtk(vbox)
-            .map_err(|err| AuthError::WebView(format!("failed to initialize embedded webview: {err}")))?
+        builder.build_gtk(vbox).map_err(|err| {
+            AuthError::WebView(format!("failed to initialize embedded webview: {err}"))
+        })?
     };
 
     let mut on_music_youtube = false;
@@ -115,9 +115,7 @@ pub fn run_embedded_signin_webview() -> Result<AuthCookies, AuthError> {
         match event {
             Event::UserEvent(SignInEvent::PageLoaded(url)) => {
                 on_music_youtube = is_youtube_music_url(&url);
-                if on_music_youtube
-                    && let Some(cookies) = try_extract_webview_cookies(&webview)
-                {
+                if on_music_youtube && let Some(cookies) = try_extract_webview_cookies(&webview) {
                     outcome = Some(Ok(cookies));
                     *control_flow = ControlFlow::Exit;
                 }

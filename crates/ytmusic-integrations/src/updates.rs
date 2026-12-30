@@ -98,11 +98,7 @@ async fn check_for_updates_from_url(
         .map(strip_html)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("YTMusic {version}"));
-    let notes = release
-        .body
-        .as_deref()
-        .map(strip_html)
-        .unwrap_or_default();
+    let notes = release.body.as_deref().map(strip_html).unwrap_or_default();
     let url = sanitize_release_url(release.html_url.as_deref());
 
     Ok(Some(UpdateInfo {
@@ -167,7 +163,9 @@ impl<'a> SemVer<'a> {
         }
 
         // Ignore build metadata (`+...`) before splitting `-prerelease`.
-        let without_build = without_v.split_once('+').map_or(without_v, |(head, _)| head);
+        let without_build = without_v
+            .split_once('+')
+            .map_or(without_v, |(head, _)| head);
         let (core, pre) = match without_build.split_once('-') {
             Some((c, p)) => (c, Some(p)),
             None => (without_build, None),
@@ -195,10 +193,7 @@ impl<'a> SemVer<'a> {
                 }
                 let mut ids = Vec::new();
                 for id in pre_str.split('.') {
-                    if id.is_empty()
-                        || !id
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
                     {
                         return None;
                     }
@@ -267,7 +262,7 @@ fn compare_prerelease_ident(a: &str, b: &str) -> Ordering {
                 .cmp(&b_trimmed.len())
                 .then_with(|| a_trimmed.cmp(b_trimmed))
         }
-        (true, false) => Ordering::Less,    // numeric < alphanumeric (SemVer 2.0.0 §11.4.3)
+        (true, false) => Ordering::Less, // numeric < alphanumeric (SemVer 2.0.0 §11.4.3)
         (false, true) => Ordering::Greater,
         (false, false) => a.cmp(b),
     }
@@ -388,9 +383,7 @@ fn looks_like_tag_start(bytes: &[u8], lt_pos: usize) -> bool {
         return true;
     }
     if next == b'/' {
-        return bytes
-            .get(lt_pos + 2)
-            .is_some_and(u8::is_ascii_alphabetic);
+        return bytes.get(lt_pos + 2).is_some_and(u8::is_ascii_alphabetic);
     }
     false
 }
@@ -652,13 +645,12 @@ mod tests {
             "Before After"
         );
         assert_eq!(
-            strip_html("<img src=x onerror=\"alert(1)\">Safe <a href=\"javascript:alert(1)\" title=\"1 > 0\">link</a>"),
+            strip_html(
+                "<img src=x onerror=\"alert(1)\">Safe <a href=\"javascript:alert(1)\" title=\"1 > 0\">link</a>"
+            ),
             "Safe link"
         );
-        assert_eq!(
-            strip_html("<<b/>img src=x onerror=alert(1)>Safe"),
-            "Safe"
-        );
+        assert_eq!(strip_html("<<b/>img src=x onerror=alert(1)>Safe"), "Safe");
         let nested = strip_html("<scr<script>ipt>alert(1)</script>Safe");
         assert!(!nested.contains('<'));
         assert!(nested.ends_with("Safe"));
@@ -685,7 +677,10 @@ mod tests {
         assert_eq!(strip_html(details), "Changelog\n- Item A\n- Item B");
     }
 
-    async fn spawn_mock_server(status_line: &'static str, body: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+    async fn spawn_mock_server(
+        status_line: &'static str,
+        body: &'static str,
+    ) -> (String, tokio::task::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = tokio::spawn(async move {
@@ -714,7 +709,10 @@ mod tests {
         let res = check_for_updates_from_url(&client, "0.1.0", &url).await;
         assert_eq!(res, Ok(None));
         let req = server.await.unwrap();
-        assert!(req.to_ascii_lowercase().contains("user-agent: ytmusic/0.1.0"));
+        assert!(
+            req.to_ascii_lowercase()
+                .contains("user-agent: ytmusic/0.1.0")
+        );
     }
 
     #[tokio::test]

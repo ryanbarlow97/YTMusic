@@ -1174,9 +1174,9 @@ fn video_quality_discriminant(quality: VideoQuality) -> u8 {
 }
 
 /// Thread-safe short-lived in-memory cache of resolved stream URLs.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct StreamCache {
-    entries: RwLock<HashMap<CacheKey, (Instant, ResolvedStream)>>,
+    entries: std::sync::Arc<RwLock<HashMap<CacheKey, (Instant, ResolvedStream)>>>,
     ttl: Duration,
 }
 
@@ -1195,7 +1195,7 @@ impl StreamCache {
     /// Creates a new cache with a custom expiration duration.
     pub fn with_ttl(ttl: Duration) -> Self {
         Self {
-            entries: RwLock::new(HashMap::new()),
+            entries: std::sync::Arc::new(RwLock::new(HashMap::new())),
             ttl,
         }
     }
