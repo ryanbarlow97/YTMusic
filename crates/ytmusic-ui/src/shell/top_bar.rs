@@ -1,6 +1,8 @@
 //! Clean-room unified 60px Top Bar chrome and floating live SearchBox dropdown
 //! overlay for `ytmusic-ui`.
 
+use std::time::{Duration, Instant};
+
 use iced::advanced::widget::Operation;
 use iced::advanced::widget::tree::{self, Tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, overlay, renderer};
@@ -68,6 +70,9 @@ pub fn top_bar<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             .search
             .focused
             .then_some(UiMessage::SearchFocusChanged(false)),
+        Some(UiMessage::WindowDrag),
+        Some(UiMessage::WindowToggleMaximize),
+        Some(UiMessage::WindowShowSystemMenu),
     );
 
     container(bar_inner)
@@ -318,7 +323,91 @@ fn right_cluster<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMess
 
     items.push(account_control(state, palette));
 
+    // Integrated frameless window controls (— □ ×) separated by a whisper hairline
+    let divider = container(space())
+        .width(Length::Fixed(1.0))
+        .height(Length::Fixed(18.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(palette.ink.scale_alpha(0.11))),
+            ..container::Style::default()
+        });
+    items.push(
+        container(divider)
+            .padding(Padding {
+                top: 0.0,
+                right: 4.0,
+                bottom: 0.0,
+                left: 6.0,
+            })
+            .into(),
+    );
+
+    items.push(icon_button(
+        icons::minus(15.0, palette.ink2).into(),
+        34.0,
+        false,
+        palette,
+        Some(UiMessage::WindowMinimize),
+    ));
+
+    let max_icon: Element<'a, UiMessage> = if state.window_maximized {
+        icons::copy(13.0, palette.ink2).into()
+    } else {
+        icons::window_maximize(13.0, palette.ink2).into()
+    };
+    items.push(icon_button(
+        max_icon,
+        34.0,
+        false,
+        palette,
+        Some(UiMessage::WindowToggleMaximize),
+    ));
+
+    items.push(window_close_button(palette));
+
     row(items).spacing(4.0).align_y(Alignment::Center).into()
+}
+
+fn window_close_button<'a>(palette: Palette) -> Element<'a, UiMessage> {
+    button(container(icons::close(15.0, palette.ink2)).center(Length::Fill))
+        .width(Length::Fixed(34.0))
+        .height(Length::Fixed(34.0))
+        .padding(0.0)
+        .on_press(UiMessage::WindowClose)
+        .style(move |_theme, status| {
+            let border = Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 17.0.into(),
+            };
+            match status {
+                button::Status::Active => button::Style {
+                    background: None,
+                    text_color: palette.ink2,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Hovered => button::Style {
+                    background: Some(Background::Color(palette.danger.scale_alpha(0.22))),
+                    text_color: palette.danger,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Pressed => button::Style {
+                    background: Some(Background::Color(palette.danger.scale_alpha(0.32))),
+                    text_color: palette.danger,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Disabled => button::Style {
+                    background: None,
+                    text_color: palette.ink2.scale_alpha(0.32),
+                    border,
+                    ..button::Style::default()
+                },
+            }
+        })
+        .into()
 }
 
 fn offline_pill<'a>(palette: Palette) -> Element<'a, UiMessage> {
@@ -859,14 +948,26 @@ fn compute_top_bar_slots(
     }
 }
 
+const DOUBLE_CLICK_MAX_INTERVAL: Duration = Duration::from_millis(360);
+const DOUBLE_CLICK_MAX_DISTANCE: f32 = 6.0;
+
+#[derive(Default)]
+struct BalancedTopBarState {
+    previous_click: Option<(Instant, Point)>,
+}
+
 struct BalancedTopBar<'a, M> {
     children: [Element<'a, M>; 3],
     center_max_width: f32,
     gap: f32,
     on_dismiss_search: Option<M>,
+    on_drag: Option<M>,
+    on_double_click: Option<M>,
+    on_right_click: Option<M>,
 }
 
 impl<'a, M> BalancedTopBar<'a, M> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         left: Element<'a, M>,
         center: Element<'a, M>,
@@ -874,24 +975,29 @@ impl<'a, M> BalancedTopBar<'a, M> {
         center_max_width: f32,
         gap: f32,
         on_dismiss_search: Option<M>,
+        on_drag: Option<M>,
+        on_double_click: Option<M>,
+        on_right_click: Option<M>,
     ) -> Self {
         Self {
             children: [left, center, right],
             center_max_width,
             gap,
             on_dismiss_search,
+            on_drag,
+            on_double_click,
+            on_right_click,
         }
     }
 }
 
 impl<M: Clone> Widget<M, Theme, Renderer> for BalancedTopBar<'_, M> {
     fn tag(&self) -> tree::Tag {
-        struct BalancedTopBarTag;
-        tree::Tag::of::<BalancedTopBarTag>()
+        tree::Tag::of::<BalancedTopBarState>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::None
+        tree::State::new(BalancedTopBarState::default())
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -1037,21 +1143,59 @@ impl<M: Clone> Widget<M, Theme, Renderer> for BalancedTopBar<'_, M> {
             );
         }
 
-        if let Some(dismiss_msg) = &self.on_dismiss_search
-            && !shell.is_event_captured()
-        {
-            let clicked_dead_space = match event {
-                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                    cursor.is_over(layout.bounds()) && !cursor.is_over(center_bounds)
-                }
-                Event::Touch(touch::Event::FingerPressed { position, .. }) => {
-                    layout.bounds().contains(*position) && !center_bounds.contains(*position)
-                }
-                _ => false,
-            };
+        if !shell.is_event_captured() {
+            match event {
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                    if cursor.is_over(layout.bounds()) =>
+                {
+                    if let Some(dismiss_msg) = &self.on_dismiss_search
+                        && !cursor.is_over(center_bounds)
+                    {
+                        shell.publish(dismiss_msg.clone());
+                    }
 
-            if clicked_dead_space {
-                shell.publish(dismiss_msg.clone());
+                    if let Some(position) = cursor.position() {
+                        let now = Instant::now();
+                        let state = tree.state.downcast_mut::<BalancedTopBarState>();
+                        let is_double = state.previous_click.is_some_and(|(prev_at, prev_pos)| {
+                            now.saturating_duration_since(prev_at) <= DOUBLE_CLICK_MAX_INTERVAL
+                                && (position.x - prev_pos.x).hypot(position.y - prev_pos.y)
+                                    <= DOUBLE_CLICK_MAX_DISTANCE
+                        });
+
+                        if is_double {
+                            state.previous_click = None;
+                            if let Some(msg) = &self.on_double_click {
+                                shell.publish(msg.clone());
+                                shell.capture_event();
+                            }
+                        } else {
+                            state.previous_click = Some((now, position));
+                            if let Some(msg) = &self.on_drag {
+                                shell.publish(msg.clone());
+                                shell.capture_event();
+                            }
+                        }
+                    }
+                }
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))
+                    if cursor.is_over(layout.bounds()) =>
+                {
+                    if let Some(msg) = &self.on_right_click {
+                        shell.publish(msg.clone());
+                        shell.capture_event();
+                    }
+                }
+                Event::Touch(touch::Event::FingerPressed { position, .. })
+                    if layout.bounds().contains(*position) =>
+                {
+                    if let Some(dismiss_msg) = &self.on_dismiss_search
+                        && !center_bounds.contains(*position)
+                    {
+                        shell.publish(dismiss_msg.clone());
+                    }
+                }
+                _ => {}
             }
         }
     }

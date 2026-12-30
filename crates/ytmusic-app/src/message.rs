@@ -19,6 +19,7 @@ pub enum AppMessage {
     // Window & system lifecycle
     WindowOpened(window::Id),
     WindowResized(window::Id, Size),
+    WindowMaximizedChecked(bool),
     WindowCloseRequested(window::Id),
     WindowClosed(window::Id),
     SystemThemeDetected(theme::Mode),

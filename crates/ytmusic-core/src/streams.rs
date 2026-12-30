@@ -257,23 +257,35 @@ fn select_best_stream(
         .map(|(stream, _)| stream)
 }
 
+fn is_manifest_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.contains(".m3u8")
+        || lower.contains(".mpd")
+        || lower.contains("/api/manifest/")
+        || lower.contains("manifest.googlevideo.com")
+}
+
 fn select_best_stream_with_availability(
     candidates: &[FormatCandidate],
     audio_quality: AudioQuality,
     video_quality: VideoQuality,
     want_video: bool,
 ) -> Option<(ResolvedStream, Option<f64>)> {
-    let audio_only: Vec<&FormatCandidate> =
-        candidates.iter().filter(|c| c.is_audio_only()).collect();
-    let muxed: Vec<&FormatCandidate> = candidates
+    // Only direct HTTP(S) media streams can be demuxed by Symphonia; never pass HLS/DASH
+    // text manifests (.m3u8 / .mpd) to the audio decoder.
+    let direct_audio_only: Vec<&FormatCandidate> = candidates
         .iter()
-        .filter(|c| c.has_audio && c.has_video)
+        .filter(|c| c.is_audio_only() && c.is_direct_http && !is_manifest_url(&c.url))
+        .collect();
+    let direct_muxed: Vec<&FormatCandidate> = candidates
+        .iter()
+        .filter(|c| c.has_audio && c.has_video && c.is_direct_http && !is_manifest_url(&c.url))
         .collect();
 
-    let audio_pool = if !audio_only.is_empty() {
-        audio_only
+    let audio_pool = if !direct_audio_only.is_empty() {
+        direct_audio_only
     } else {
-        muxed
+        direct_muxed
     };
     let chosen_audio = select_best_audio(&audio_pool, audio_quality)?;
 
@@ -904,7 +916,7 @@ fn parse_ytdlp_format(
     let is_direct_http = matches!(
         protocol.as_deref(),
         None | Some("") | Some("https") | Some("http")
-    );
+    ) && !is_manifest_url(url);
 
     let is_default_audio_track = if has_preferred_language {
         fmt.get("language_preference")
@@ -1018,11 +1030,26 @@ pub async fn probe_stream_url(http: &reqwest::Client, stream: &ResolvedStream) -
     match timeout(STREAM_PROBE_TIMEOUT, req.send()).await {
         Ok(Ok(resp)) => {
             let status = resp.status();
-            if status.is_success() {
-                Ok(())
-            } else {
-                Err(status.as_u16())
+            if !status.is_success() {
+                return Err(status.as_u16());
             }
+            if let Some(ct) = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+            {
+                let lower = ct.to_ascii_lowercase();
+                if lower.starts_with("text/")
+                    || lower.contains("mpegurl")
+                    || lower.contains("dash+xml")
+                    || lower.contains("html")
+                    || lower.contains("json")
+                    || lower.contains("xml")
+                {
+                    return Err(415);
+                }
+            }
+            Ok(())
         }
         Ok(Err(_)) | Err(_) => Err(0),
     }

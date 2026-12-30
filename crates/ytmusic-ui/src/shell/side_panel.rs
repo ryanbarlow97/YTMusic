@@ -211,7 +211,8 @@ pub fn lyrics_lines_view<'a>(
         .width(Length::Fill)
         .height(Length::Fill)
         .direction(vertical_thin_scrollbar())
-        .style(theme::subtle_scrollable_style(palette));
+        .style(theme::subtle_scrollable_style(palette))
+        .on_scroll(|vp| UiMessage::LyricsScrolled(vp.absolute_offset().y));
 
     root.push(viewport).into()
 }
@@ -1333,8 +1334,8 @@ fn synced_lyrics_list<'a>(
     let line_font = if large { FONT_EXTRABOLD } else { FONT_BOLD };
     let line_spacing = if large { 22.0 } else { 16.0 };
     let pad_x = if large { 24.0 } else { 18.0 };
-    let pad_top = if large { 28.0 } else { 8.0 };
-    let pad_bottom = if large { 120.0 } else { 44.0 };
+    let pad_top = if large { 72.0 } else { 28.0 };
+    let pad_bottom = if large { 360.0 } else { 260.0 };
     let btn_pad = [2.0, 4.0];
 
     let inactive_color = palette.ink.scale_alpha(0.38);

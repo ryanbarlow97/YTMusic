@@ -17,12 +17,13 @@ use crate::source::{AudioError, OpenedTrack, open_audio_source};
 use crate::types::{AudioCommand, AudioEvent, AudioSource, LoopBounds};
 use crate::video::{PlaybackClock, VideoDecoder};
 
-/// Power-of-two ring buffer sample capacity (65536 samples = 32768 stereo frames ~= 682 ms @ 48 kHz).
-const RING_CAPACITY: usize = 65_536;
+/// Power-of-two ring buffer sample capacity (131072 samples = 65536 stereo frames ~= 1.36 s @ 48 kHz).
+const RING_CAPACITY: usize = 131_072;
 const RING_MASK: usize = RING_CAPACITY - 1;
 
-/// Producer fill target (~85 ms @ 48 kHz) balancing low EQ/seek latency with glitch resistance.
-const TARGET_BUFFER_SAMPLES: usize = 8_192;
+/// Producer fill target (~341 ms @ 48 kHz) eliminating PipeWire/ALSA burst & frame-spike underruns
+/// while Seek/Pause/Stop remain instantaneous via immediate ring flush.
+const TARGET_BUFFER_SAMPLES: usize = 32_768;
 
 /// Progress event cadence while playing (~15 Hz).
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(66);
@@ -935,6 +936,12 @@ impl EngineWorker {
 
         self.clock.set_position(initial_pos);
 
+        // Pre-fill the ring buffer BEFORE unmuting the hardware callback so playback starts
+        // with a full glitch-free audio cushion instead of underrunning on the first callback.
+        if autoplay {
+            self.fill_ring_buffer(24);
+        }
+
         let target_state = if autoplay {
             PlaybackState::Playing
         } else {
@@ -1107,46 +1114,7 @@ impl EngineWorker {
         let prev_ring_frames = self.ring.len() / 2;
 
         // Decode & process audio until the ring buffer reaches TARGET_BUFFER_SAMPLES or EOF.
-        let mut decode_budget = 8usize;
-        while self.ring.len() < TARGET_BUFFER_SAMPLES && decode_budget > 0 {
-            decode_budget -= 1;
-
-            // 1. Push any already-processed overflow samples first.
-            let pushed_pending = {
-                let Some(track) = self.track.as_mut() else {
-                    return;
-                };
-                if track.pending_offset < track.pending_out.len() {
-                    let slice = &track.pending_out[track.pending_offset..];
-                    let written = self.ring.push_slice(slice);
-                    track.pending_offset += written;
-                    if track.pending_offset >= track.pending_out.len() {
-                        track.pending_out.clear();
-                        track.pending_offset = 0;
-                    }
-                    written > 0
-                } else {
-                    false
-                }
-            };
-
-            if pushed_pending {
-                if self.ring.len() >= TARGET_BUFFER_SAMPLES {
-                    break;
-                }
-                continue;
-            }
-
-            // 2. Decode the next packet from Symphonia.
-            let eof = self.track.as_ref().map(|t| t.eof).unwrap_or(true);
-            if eof {
-                break;
-            }
-
-            if !self.decode_one_packet() {
-                break;
-            }
-        }
+        self.fill_ring_buffer(24);
 
         // Update seamless loop tail counter as frames drain from the ring.
         if let Some(track) = self.track.as_mut()
@@ -1221,6 +1189,49 @@ impl EngineWorker {
             self.last_spectrum_emit = now;
             let frame = self.dsp.compute_spectrum();
             self.emit(AudioEvent::Spectrum(frame));
+        }
+    }
+
+    /// Decodes packets and pushes interleaved stereo samples into the lock-free ring until
+    /// `TARGET_BUFFER_SAMPLES` is reached, EOF is hit, or `max_packets` have been processed.
+    fn fill_ring_buffer(&mut self, max_packets: usize) {
+        let mut decode_budget = max_packets;
+        while self.ring.len() < TARGET_BUFFER_SAMPLES && decode_budget > 0 {
+            decode_budget -= 1;
+
+            let pushed_pending = {
+                let Some(track) = self.track.as_mut() else {
+                    return;
+                };
+                if track.pending_offset < track.pending_out.len() {
+                    let slice = &track.pending_out[track.pending_offset..];
+                    let written = self.ring.push_slice(slice);
+                    track.pending_offset += written;
+                    if track.pending_offset >= track.pending_out.len() {
+                        track.pending_out.clear();
+                        track.pending_offset = 0;
+                    }
+                    written > 0
+                } else {
+                    false
+                }
+            };
+
+            if pushed_pending {
+                if self.ring.len() >= TARGET_BUFFER_SAMPLES {
+                    break;
+                }
+                continue;
+            }
+
+            let eof = self.track.as_ref().map(|t| t.eof).unwrap_or(true);
+            if eof {
+                break;
+            }
+
+            if !self.decode_one_packet() {
+                break;
+            }
         }
     }
 

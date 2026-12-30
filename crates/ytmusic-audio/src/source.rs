@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -17,15 +18,23 @@ use symphonia_core::units::{TimeBase, Timestamp};
 use symphonia_opus::OpusDecoder;
 use thiserror::Error;
 use tokio::runtime::{Builder as RuntimeBuilder, Runtime};
-use tokio::sync::mpsc;
 
 use crate::types::AudioSource;
 
-/// Size of each HTTP Range fetch block (256 KiB).
-const HTTP_CHUNK_SIZE: u64 = 256 * 1024;
+/// Tracks up to 24 MiB (virtually every song) stream over ONE single HTTP GET into an
+/// in-memory seekable buffer in the background so playback never stalls on chunk boundaries
+/// and never triggers YouTube GVS mid-track HTTP 403 rate-limits from repeated Range requests.
+const PROGRESSIVE_MAX_BYTES: u64 = 24 * 1024 * 1024;
 
-/// Number of 256 KiB blocks retained in the LRU cache (16 × 256 KiB = 4 MiB).
-const HTTP_CACHE_CAPACITY: usize = 16;
+/// Initial bytes buffered before returning from `open()` so container probing & playback
+/// begin immediately while the rest of the track downloads in the background (~0.3-0.6s).
+const PROGRESSIVE_PREBUFFER_BYTES: usize = 64 * 1024;
+
+/// Chunk size for very large (>24 MiB) streams such as multi-hour podcasts (4 MiB).
+const HTTP_CHUNK_SIZE: u64 = 4 * 1024 * 1024;
+
+/// Number of 4 MiB blocks retained in the large-file LRU cache (8 × 4 MiB = 32 MiB).
+const HTTP_CACHE_CAPACITY: usize = 8;
 
 /// Errors produced while opening, probing, or decoding an audio source.
 #[derive(Debug, Error)]
@@ -82,7 +91,6 @@ fn shared_http_client() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(12))
-            .timeout(Duration::from_secs(30))
             .pool_max_idle_per_host(4)
             .build()
             .expect("failed to build reqwest client for audio streaming")
@@ -109,106 +117,306 @@ struct CachedChunk {
     last_used: u64,
 }
 
-struct SequentialStream {
-    rx: mpsc::Receiver<Result<Vec<u8>, String>>,
-    current: Vec<u8>,
-    offset: usize,
+struct ProgressiveBuf {
+    data: Vec<u8>,
+    total_len: Option<u64>,
     eof: bool,
+    error: Option<String>,
 }
 
-impl SequentialStream {
-    fn recv_next(&mut self) -> Option<Result<Vec<u8>, String>> {
-        if tokio::runtime::Handle::try_current().is_ok() {
-            loop {
-                match self.rx.try_recv() {
-                    Ok(item) => return Some(item),
-                    Err(mpsc::error::TryRecvError::Disconnected) => return None,
-                    Err(mpsc::error::TryRecvError::Empty) => {
-                        std::thread::sleep(Duration::from_millis(2));
-                    }
-                }
-            }
-        } else {
-            self.rx.blocking_recv()
-        }
+struct ProgressiveStream {
+    shared: Arc<(Mutex<ProgressiveBuf>, Condvar)>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for ProgressiveStream {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+}
+
+impl ProgressiveStream {
+    fn byte_len(&self) -> Option<u64> {
+        let (lock, _) = &*self.shared;
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .total_len
+            .or_else(|| guard.eof.then_some(guard.data.len() as u64))
     }
 
-    fn read_bytes(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+    fn read_at(&self, pos: u64, dst: &mut [u8]) -> io::Result<usize> {
         if dst.is_empty() {
             return Ok(0);
         }
-        while self.offset >= self.current.len() {
-            if self.eof {
-                return Ok(0);
-            }
-            match self.recv_next() {
-                Some(Ok(chunk)) => {
-                    if chunk.is_empty() {
-                        continue;
-                    }
-                    self.current = chunk;
-                    self.offset = 0;
-                }
-                Some(Err(msg)) => {
-                    self.eof = true;
-                    return Err(io::Error::other(msg));
-                }
-                None => {
-                    self.eof = true;
-                    return Ok(0);
-                }
-            }
+        let target_pos = usize::try_from(pos)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "read offset overflow"))?;
+
+        let (lock, cvar) = &*self.shared;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while target_pos >= guard.data.len() && !guard.eof && guard.error.is_none() {
+            guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
         }
-        let avail = self.current.len() - self.offset;
-        let n = avail.min(dst.len());
-        dst[..n].copy_from_slice(&self.current[self.offset..self.offset + n]);
-        self.offset += n;
-        Ok(n)
+
+        if target_pos < guard.data.len() {
+            let avail = guard.data.len() - target_pos;
+            let n = avail.min(dst.len());
+            dst[..n].copy_from_slice(&guard.data[target_pos..target_pos + n]);
+            return Ok(n);
+        }
+
+        if let Some(err) = &guard.error {
+            return Err(io::Error::other(err.clone()));
+        }
+        Ok(0)
+    }
+
+    fn wait_total_len(&self) -> io::Result<u64> {
+        let (lock, cvar) = &*self.shared;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(total) = guard.total_len {
+            return Ok(total);
+        }
+        while !guard.eof && guard.error.is_none() {
+            guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+        if let Some(err) = &guard.error
+            && guard.data.is_empty()
+        {
+            return Err(io::Error::other(err.clone()));
+        }
+        Ok(guard.data.len() as u64)
     }
 }
 
-/// Seekable HTTP `MediaSource` backed by 256 KiB Range requests with a 4 MiB (16-chunk) LRU cache.
-/// Gracefully falls back to sequential streaming when the upstream server does not support Range requests.
-pub struct HttpRangeMediaSource {
-    client: reqwest::Client,
-    url: String,
-    headers: HeaderMap,
-    pos: u64,
+struct PrefetchSlot {
+    index: u64,
+    data: Option<Vec<u8>>,
     total_len: Option<u64>,
-    supports_ranges: bool,
-    cache: Vec<CachedChunk>,
-    lru_clock: u64,
-    fallback: Mutex<Option<SequentialStream>>,
+    done: bool,
+}
+
+enum SourceMode {
+    /// Single-connection progressive in-memory buffer for typical tracks (`<= 24 MiB`).
+    /// Eliminates chunk-boundary decode stalls and YouTube mid-track 403 Range throttles.
+    Progressive(ProgressiveStream),
+    /// Large-file 4 MiB Range LRU cache with background next-chunk prefetch (`> 24 MiB`).
+    Chunked {
+        client: reqwest::Client,
+        url: String,
+        headers: HeaderMap,
+        total_len: Option<u64>,
+        chunk_size: u64,
+        cache: Vec<CachedChunk>,
+        lru_clock: u64,
+        prefetch: Option<Arc<(Mutex<PrefetchSlot>, Condvar)>>,
+    },
+}
+
+/// Seekable HTTP `MediaSource` backed by a single-connection progressive in-memory stream for
+/// typical songs (`<= 24 MiB`) and a background-prefetched 4 MiB Range LRU cache for very large
+/// streams (such as multi-hour podcasts).
+pub struct HttpRangeMediaSource {
+    pos: u64,
+    mode: SourceMode,
 }
 
 impl HttpRangeMediaSource {
-    /// Opens a remote HTTP/HTTPS audio stream, pre-fetching the first 256 KiB chunk to validate
-    /// range support, discover total length, and warm container headers for instant probing.
+    /// Opens a remote HTTP/HTTPS audio stream. Tracks up to 24 MiB stream continuously over a
+    /// single HTTP GET into RAM so seeking is instant and playback never stutters or hits
+    /// repeated-Range 403 throttles; larger streams use background-prefetched 4 MiB Range chunks.
     pub fn open(
         url: String,
         headers: &[(String, String)],
         content_length: Option<u64>,
     ) -> Result<Self, AudioError> {
         let client = shared_http_client().clone();
-        let mut header_map = HeaderMap::new();
-        for (name, val) in headers {
-            if let (Ok(h_name), Ok(h_val)) = (
-                HeaderName::from_bytes(name.trim().as_bytes()),
-                HeaderValue::from_str(val.trim()),
-            ) {
-                header_map.insert(h_name, h_val);
-            }
-        }
-        if !header_map.contains_key(reqwest::header::ACCEPT_ENCODING) {
-            header_map.insert(
-                reqwest::header::ACCEPT_ENCODING,
-                HeaderValue::from_static("identity"),
+        let header_map = build_header_map(headers);
+
+        if let Some(len) = content_length
+            && len > PROGRESSIVE_MAX_BYTES
+        {
+            return Self::open_chunked_with_size(
+                client,
+                url,
+                header_map,
+                content_length,
+                HTTP_CHUNK_SIZE,
             );
         }
 
+        Self::open_progressive(client, url, header_map, content_length)
+    }
+
+    fn open_progressive(
+        client: reqwest::Client,
+        url: String,
+        header_map: HeaderMap,
+        content_length_hint: Option<u64>,
+    ) -> Result<Self, AudioError> {
+        enum OpenOutcome {
+            Ready(ProgressiveStream),
+            TooLarge(Option<u64>),
+        }
+
+        let client_clone = client.clone();
+        let url_clone = url.clone();
+        let headers_clone = header_map.clone();
+
+        let outcome = run_io_blocking(async move {
+            let mut resp = tokio::time::timeout(
+                Duration::from_secs(20),
+                client_clone
+                    .get(&url_clone)
+                    .headers(headers_clone.clone())
+                    .send(),
+            )
+            .await
+            .map_err(|_| AudioError::Other("timed out connecting to audio stream".into()))??;
+
+            // Retry once after a short delay if YouTube's `available_at` warmup window
+            // had slight clock skew and briefly returned 403 on initial connect.
+            if resp.status() == StatusCode::FORBIDDEN {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                resp = tokio::time::timeout(
+                    Duration::from_secs(20),
+                    client_clone.get(&url_clone).headers(headers_clone).send(),
+                )
+                .await
+                .map_err(|_| AudioError::Other("timed out connecting to audio stream".into()))??;
+            }
+
+            let status = resp.status();
+            if !status.is_success() {
+                return Err(AudioError::HttpStatus {
+                    status: status.as_u16(),
+                });
+            }
+
+            let total_len = resp
+                .headers()
+                .get(CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok())
+                .or(content_length_hint);
+
+            if let Some(len) = total_len
+                && len > PROGRESSIVE_MAX_BYTES
+            {
+                return Ok(OpenOutcome::TooLarge(Some(len)));
+            }
+
+            let mut byte_stream = resp.bytes_stream();
+            let initial_cap = total_len
+                .and_then(|n| usize::try_from(n).ok())
+                .map(|n| n.min(PROGRESSIVE_MAX_BYTES as usize))
+                .unwrap_or(PROGRESSIVE_PREBUFFER_BYTES * 2);
+            let mut initial_data = Vec::with_capacity(initial_cap);
+            let mut reached_eof = false;
+
+            while initial_data.len() < PROGRESSIVE_PREBUFFER_BYTES {
+                match tokio::time::timeout(Duration::from_secs(20), byte_stream.next()).await {
+                    Ok(Some(Ok(chunk))) => {
+                        initial_data.extend_from_slice(&chunk);
+                    }
+                    Ok(Some(Err(err))) => {
+                        return Err(AudioError::Http(err));
+                    }
+                    Ok(None) => {
+                        reached_eof = true;
+                        break;
+                    }
+                    Err(_) => {
+                        return Err(AudioError::Other(
+                            "timed out reading initial audio bytes".into(),
+                        ));
+                    }
+                }
+            }
+
+            let final_total = if reached_eof {
+                Some(initial_data.len() as u64)
+            } else {
+                total_len
+            };
+
+            let shared = Arc::new((
+                Mutex::new(ProgressiveBuf {
+                    data: initial_data,
+                    total_len: final_total,
+                    eof: reached_eof,
+                    error: None,
+                }),
+                Condvar::new(),
+            ));
+            let cancelled = Arc::new(AtomicBool::new(false));
+
+            if !reached_eof {
+                let bg_shared = Arc::clone(&shared);
+                let bg_cancel = Arc::clone(&cancelled);
+                tokio::spawn(async move {
+                    while !bg_cancel.load(Ordering::Acquire) {
+                        match tokio::time::timeout(Duration::from_secs(30), byte_stream.next())
+                            .await
+                        {
+                            Ok(Some(Ok(chunk))) => {
+                                let (lock, cvar) = &*bg_shared;
+                                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                                guard.data.extend_from_slice(&chunk);
+                                cvar.notify_all();
+                            }
+                            Ok(Some(Err(err))) => {
+                                let (lock, cvar) = &*bg_shared;
+                                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                                guard.error = Some(err.to_string());
+                                guard.eof = true;
+                                cvar.notify_all();
+                                return;
+                            }
+                            Ok(None) => {
+                                let (lock, cvar) = &*bg_shared;
+                                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                                guard.total_len = Some(guard.data.len() as u64);
+                                guard.eof = true;
+                                cvar.notify_all();
+                                return;
+                            }
+                            Err(_) => {
+                                let (lock, cvar) = &*bg_shared;
+                                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                                guard.error = Some("timed out streaming audio data".into());
+                                guard.eof = true;
+                                cvar.notify_all();
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+
+            Ok(OpenOutcome::Ready(ProgressiveStream { shared, cancelled }))
+        })?;
+
+        match outcome {
+            OpenOutcome::Ready(stream) => Ok(Self {
+                pos: 0,
+                mode: SourceMode::Progressive(stream),
+            }),
+            OpenOutcome::TooLarge(len) => {
+                Self::open_chunked_with_size(client, url, header_map, len, HTTP_CHUNK_SIZE)
+            }
+        }
+    }
+
+    fn open_chunked_with_size(
+        client: reqwest::Client,
+        url: String,
+        header_map: HeaderMap,
+        content_length: Option<u64>,
+        chunk_size: u64,
+    ) -> Result<Self, AudioError> {
         let initial_end = match content_length {
-            Some(len) if len > 0 => (len - 1).min(HTTP_CHUNK_SIZE - 1),
-            _ => HTTP_CHUNK_SIZE - 1,
+            Some(len) if len > 0 => (len - 1).min(chunk_size - 1),
+            _ => chunk_size - 1,
         };
         let range_header = format!("bytes=0-{initial_end}");
 
@@ -216,35 +424,30 @@ impl HttpRangeMediaSource {
         let url_clone = url.clone();
         let headers_clone = header_map.clone();
 
-        enum InitResult {
-            Partial {
-                first_chunk: Vec<u8>,
-                total_len: Option<u64>,
-            },
-            Full {
-                total_len: Option<u64>,
-                stream: SequentialStream,
-            },
-        }
+        let (first_chunk, total_len) = run_io_blocking(async move {
+            let mut resp = tokio::time::timeout(
+                Duration::from_secs(25),
+                client_clone
+                    .get(&url_clone)
+                    .headers(headers_clone.clone())
+                    .header(RANGE, range_header.clone())
+                    .send(),
+            )
+            .await
+            .map_err(|_| AudioError::Other("timed out fetching audio chunk".into()))??;
 
-        let init = run_io_blocking(async move {
-            let mut resp = client_clone
-                .get(&url_clone)
-                .headers(headers_clone.clone())
-                .header(RANGE, range_header.clone())
-                .send()
-                .await?;
-
-            // Retry once after a short delay if YouTube's `available_at` warmup window
-            // had slight clock skew and briefly returned 403 on the initial range request.
             if resp.status() == StatusCode::FORBIDDEN {
                 tokio::time::sleep(Duration::from_millis(1200)).await;
-                resp = client_clone
-                    .get(&url_clone)
-                    .headers(headers_clone)
-                    .header(RANGE, range_header)
-                    .send()
-                    .await?;
+                resp = tokio::time::timeout(
+                    Duration::from_secs(25),
+                    client_clone
+                        .get(&url_clone)
+                        .headers(headers_clone)
+                        .header(RANGE, range_header)
+                        .send(),
+                )
+                .await
+                .map_err(|_| AudioError::Other("timed out fetching audio chunk".into()))??;
             }
 
             let status = resp.status();
@@ -255,52 +458,17 @@ impl HttpRangeMediaSource {
                     .and_then(|v| v.to_str().ok())
                     .and_then(parse_content_range_total)
                     .or(content_length);
-
                 let bytes = resp.bytes().await?.to_vec();
-                let total_len = parsed_total.or(if (bytes.len() as u64) < HTTP_CHUNK_SIZE {
+                let total_len = parsed_total.or(if (bytes.len() as u64) < chunk_size {
                     Some(bytes.len() as u64)
                 } else {
                     None
                 });
-                Ok(InitResult::Partial {
-                    first_chunk: bytes,
-                    total_len,
-                })
+                Ok((bytes, total_len))
             } else if status.is_success() {
-                let resp_len = resp
-                    .headers()
-                    .get(CONTENT_LENGTH)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .or(content_length);
-
-                let (tx, rx) = mpsc::channel(8);
-                let mut byte_stream = resp.bytes_stream();
-                tokio::spawn(async move {
-                    while let Some(item) = byte_stream.next().await {
-                        match item {
-                            Ok(b) => {
-                                if tx.send(Ok(b.to_vec())).await.is_err() {
-                                    break;
-                                }
-                            }
-                            Err(e) => {
-                                let _ = tx.send(Err(e.to_string())).await;
-                                break;
-                            }
-                        }
-                    }
-                });
-
-                Ok(InitResult::Full {
-                    total_len: resp_len,
-                    stream: SequentialStream {
-                        rx,
-                        current: Vec::new(),
-                        offset: 0,
-                        eof: false,
-                    },
-                })
+                let bytes = resp.bytes().await?.to_vec();
+                let len = Some(bytes.len() as u64);
+                Ok((bytes, len))
             } else {
                 Err(AudioError::HttpStatus {
                     status: status.as_u16(),
@@ -308,151 +476,258 @@ impl HttpRangeMediaSource {
             }
         })?;
 
-        match init {
-            InitResult::Partial {
-                first_chunk,
-                total_len,
-            } => {
-                let mut cache = Vec::with_capacity(HTTP_CACHE_CAPACITY);
-                cache.push(CachedChunk {
-                    index: 0,
-                    data: first_chunk,
-                    last_used: 1,
-                });
-                Ok(Self {
-                    client,
-                    url,
-                    headers: header_map,
-                    pos: 0,
-                    total_len,
-                    supports_ranges: true,
-                    cache,
-                    lru_clock: 1,
-                    fallback: Mutex::new(None),
-                })
-            }
-            InitResult::Full { total_len, stream } => Ok(Self {
+        let mut cache = Vec::with_capacity(HTTP_CACHE_CAPACITY);
+        cache.push(CachedChunk {
+            index: 0,
+            data: first_chunk,
+            last_used: 1,
+        });
+
+        Ok(Self {
+            pos: 0,
+            mode: SourceMode::Chunked {
                 client,
                 url,
                 headers: header_map,
-                pos: 0,
                 total_len,
-                supports_ranges: false,
-                cache: Vec::new(),
-                lru_clock: 0,
-                fallback: Mutex::new(Some(stream)),
-            }),
+                chunk_size,
+                cache,
+                lru_clock: 1,
+                prefetch: None,
+            },
+        })
+    }
+}
+
+fn build_header_map(headers: &[(String, String)]) -> HeaderMap {
+    let mut header_map = HeaderMap::new();
+    for (name, val) in headers {
+        if let (Ok(h_name), Ok(h_val)) = (
+            HeaderName::from_bytes(name.trim().as_bytes()),
+            HeaderValue::from_str(val.trim()),
+        ) {
+            header_map.insert(h_name, h_val);
         }
     }
+    if !header_map.contains_key(reqwest::header::ACCEPT_ENCODING) {
+        header_map.insert(
+            reqwest::header::ACCEPT_ENCODING,
+            HeaderValue::from_static("identity"),
+        );
+    }
+    header_map
+}
 
-    fn fetch_chunk(&mut self, chunk_index: u64) -> io::Result<&[u8]> {
-        self.lru_clock = self.lru_clock.wrapping_add(1);
-        let clock = self.lru_clock;
+async fn fetch_range_chunk_async(
+    client: reqwest::Client,
+    url: String,
+    headers: HeaderMap,
+    start: u64,
+    end: u64,
+    chunk_size: u64,
+) -> io::Result<(Vec<u8>, Option<u64>)> {
+    let range_val = format!("bytes={start}-{end}");
+    let mut resp = tokio::time::timeout(
+        Duration::from_secs(25),
+        client
+            .get(&url)
+            .headers(headers.clone())
+            .header(RANGE, range_val.clone())
+            .send(),
+    )
+    .await
+    .map_err(|_| io::Error::other("HTTP range request timed out"))?
+    .map_err(io::Error::other)?;
 
-        if let Some(pos) = self.cache.iter().position(|c| c.index == chunk_index) {
-            self.cache[pos].last_used = clock;
-            return Ok(&self.cache[pos].data);
+    if resp.status() == StatusCode::FORBIDDEN {
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        resp = tokio::time::timeout(
+            Duration::from_secs(25),
+            client
+                .get(&url)
+                .headers(headers)
+                .header(RANGE, range_val)
+                .send(),
+        )
+        .await
+        .map_err(|_| io::Error::other("HTTP range request timed out"))?
+        .map_err(io::Error::other)?;
+    }
+
+    let status = resp.status();
+    if status == StatusCode::RANGE_NOT_SATISFIABLE {
+        return Ok((Vec::new(), None));
+    }
+    if status != StatusCode::PARTIAL_CONTENT && !status.is_success() {
+        return Err(io::Error::other(format!(
+            "HTTP range request failed with status {status}"
+        )));
+    }
+
+    let total = resp
+        .headers()
+        .get(CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_content_range_total);
+    let raw = resp.bytes().await.map_err(io::Error::other)?.to_vec();
+    let data = if status == StatusCode::OK && start > 0 {
+        let s = start as usize;
+        if s < raw.len() {
+            let slice_end = (s + chunk_size as usize).min(raw.len());
+            raw[s..slice_end].to_vec()
+        } else {
+            Vec::new()
         }
+    } else {
+        raw
+    };
+    Ok((data, total))
+}
 
-        let start = chunk_index * HTTP_CHUNK_SIZE;
-        if let Some(total) = self.total_len
-            && start >= total
-        {
-            return Ok(&[]);
-        }
+#[allow(clippy::too_many_arguments)]
+fn fetch_or_get_chunk<'a>(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &HeaderMap,
+    total_len: &mut Option<u64>,
+    chunk_size: u64,
+    cache: &'a mut Vec<CachedChunk>,
+    lru_clock: &mut u64,
+    prefetch: &mut Option<Arc<(Mutex<PrefetchSlot>, Condvar)>>,
+    chunk_index: u64,
+    offset_in_chunk: usize,
+) -> io::Result<&'a [u8]> {
+    *lru_clock = lru_clock.wrapping_add(1);
+    let clock = *lru_clock;
 
-        let mut end = start + HTTP_CHUNK_SIZE - 1;
-        if let Some(total) = self.total_len
+    // Trigger non-blocking background prefetch of the next chunk once past midpoint of current chunk.
+    let next_index = chunk_index + 1;
+    let should_prefetch_next = (offset_in_chunk as u64) >= chunk_size / 2
+        && total_len.is_none_or(|t| next_index * chunk_size < t)
+        && !cache.iter().any(|c| c.index == next_index)
+        && !prefetch.as_ref().is_some_and(|slot| {
+            let (lock, _) = &**slot;
+            lock.lock().is_ok_and(|g| g.index == next_index)
+        });
+    if should_prefetch_next {
+        let start = next_index * chunk_size;
+        let mut end = start + chunk_size - 1;
+        if let Some(total) = *total_len
             && total > 0
         {
             end = end.min(total - 1);
         }
+        let slot = Arc::new((
+            Mutex::new(PrefetchSlot {
+                index: next_index,
+                data: None,
+                total_len: None,
+                done: false,
+            }),
+            Condvar::new(),
+        ));
+        let slot_bg = Arc::clone(&slot);
+        let c = client.clone();
+        let u = url.to_owned();
+        let h = headers.clone();
+        io_runtime().spawn(async move {
+            let res = fetch_range_chunk_async(c, u, h, start, end, chunk_size).await;
+            let (lock, cvar) = &*slot_bg;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if let Ok((data, discovered_total)) = res {
+                guard.data = Some(data);
+                guard.total_len = discovered_total;
+            }
+            guard.done = true;
+            cvar.notify_all();
+        });
+        *prefetch = Some(slot);
+    }
 
-        let range_val = format!("bytes={start}-{end}");
-        let mut last_err: Option<io::Error> = None;
+    if let Some(pos) = cache.iter().position(|c| c.index == chunk_index) {
+        cache[pos].last_used = clock;
+        return Ok(&cache[pos].data);
+    }
 
-        for attempt in 0..2 {
-            let client = self.client.clone();
-            let url = self.url.clone();
-            let headers = self.headers.clone();
-            let range_str = range_val.clone();
+    let start = chunk_index * chunk_size;
+    if let Some(total) = *total_len
+        && start >= total
+    {
+        return Ok(&[]);
+    }
 
-            let fetched = run_io_blocking(async move {
-                let resp = client
-                    .get(&url)
-                    .headers(headers)
-                    .header(RANGE, range_str)
-                    .send()
-                    .await
-                    .map_err(io::Error::other)?;
-
-                let status = resp.status();
-                if status == StatusCode::RANGE_NOT_SATISFIABLE {
-                    return Ok((Vec::new(), None));
+    // Consume matching background prefetch if already in-flight or completed.
+    if let Some(slot) = prefetch.take() {
+        let (lock, cvar) = &*slot;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.index == chunk_index {
+            while !guard.done {
+                guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+            if let Some(data) = guard.data.take() {
+                if let Some(total) = guard.total_len {
+                    *total_len = Some(total);
                 }
-                if status != StatusCode::PARTIAL_CONTENT && !status.is_success() {
-                    return Err(io::Error::other(format!(
-                        "HTTP range request failed with status {status}"
-                    )));
+                insert_cached_chunk(cache, chunk_index, data, clock);
+                let last = cache.len() - 1;
+                return Ok(&cache[last].data);
+            }
+        } else {
+            drop(guard);
+            *prefetch = Some(slot);
+        }
+    }
+
+    let mut end = start + chunk_size - 1;
+    if let Some(total) = *total_len
+        && total > 0
+    {
+        end = end.min(total - 1);
+    }
+
+    let mut last_err: Option<io::Error> = None;
+    for attempt in 0..2 {
+        let c = client.clone();
+        let u = url.to_owned();
+        let h = headers.clone();
+        let fetched = run_io_blocking(async move {
+            fetch_range_chunk_async(c, u, h, start, end, chunk_size).await
+        });
+
+        match fetched {
+            Ok((data, discovered_total)) => {
+                if let Some(total) = discovered_total {
+                    *total_len = Some(total);
+                } else if (data.len() as u64) < (end - start + 1) && total_len.is_none() {
+                    *total_len = Some(start + data.len() as u64);
                 }
-
-                let total = resp
-                    .headers()
-                    .get(CONTENT_RANGE)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(parse_content_range_total);
-                let raw = resp.bytes().await.map_err(io::Error::other)?.to_vec();
-                let data = if status == StatusCode::OK && start > 0 {
-                    let s = start as usize;
-                    if s < raw.len() {
-                        let slice_end = (s + HTTP_CHUNK_SIZE as usize).min(raw.len());
-                        raw[s..slice_end].to_vec()
-                    } else {
-                        Vec::new()
-                    }
-                } else {
-                    raw
-                };
-                Ok((data, total))
-            });
-
-            match fetched {
-                Ok((data, discovered_total)) => {
-                    if let Some(total) = discovered_total {
-                        self.total_len = Some(total);
-                    } else if (data.len() as u64) < (end - start + 1) && self.total_len.is_none() {
-                        self.total_len = Some(start + data.len() as u64);
-                    }
-
-                    if self.cache.len() >= HTTP_CACHE_CAPACITY
-                        && let Some((evict_idx, _)) = self
-                            .cache
-                            .iter()
-                            .enumerate()
-                            .min_by_key(|(_, c)| c.last_used)
-                    {
-                        self.cache.swap_remove(evict_idx);
-                    }
-
-                    self.cache.push(CachedChunk {
-                        index: chunk_index,
-                        data,
-                        last_used: clock,
-                    });
-                    let last = self.cache.len() - 1;
-                    return Ok(&self.cache[last].data);
-                }
-                Err(err) => {
-                    last_err = Some(err);
-                    if attempt == 0 {
-                        std::thread::sleep(Duration::from_millis(80));
-                    }
+                insert_cached_chunk(cache, chunk_index, data, clock);
+                let last = cache.len() - 1;
+                return Ok(&cache[last].data);
+            }
+            Err(err) => {
+                last_err = Some(err);
+                if attempt == 0 {
+                    std::thread::sleep(Duration::from_millis(80));
                 }
             }
         }
-
-        Err(last_err.unwrap_or_else(|| io::Error::other("HTTP range fetch failed")))
     }
+
+    Err(last_err.unwrap_or_else(|| io::Error::other("HTTP range fetch failed")))
+}
+
+fn insert_cached_chunk(cache: &mut Vec<CachedChunk>, index: u64, data: Vec<u8>, clock: u64) {
+    if cache.len() >= HTTP_CACHE_CAPACITY
+        && let Some((evict_idx, _)) = cache.iter().enumerate().min_by_key(|(_, c)| c.last_used)
+    {
+        cache.swap_remove(evict_idx);
+    }
+    cache.push(CachedChunk {
+        index,
+        data,
+        last_used: clock,
+    });
 }
 
 fn parse_content_range_total(header_value: &str) -> Option<u64> {
@@ -470,62 +745,71 @@ impl Read for HttpRangeMediaSource {
             return Ok(0);
         }
 
-        if !self.supports_ranges {
-            let mut guard = self
-                .fallback
-                .lock()
-                .map_err(|_| io::Error::other("fallback stream mutex poisoned"))?;
-            let Some(stream) = guard.as_mut() else {
-                return Ok(0);
-            };
-            let n = stream.read_bytes(buf)?;
-            self.pos += n as u64;
-            return Ok(n);
-        }
+        match &mut self.mode {
+            SourceMode::Progressive(stream) => {
+                let n = stream.read_at(self.pos, buf)?;
+                self.pos += n as u64;
+                Ok(n)
+            }
+            SourceMode::Chunked {
+                client,
+                url,
+                headers,
+                total_len,
+                chunk_size,
+                cache,
+                lru_clock,
+                prefetch,
+            } => {
+                if let Some(total) = *total_len
+                    && self.pos >= total
+                {
+                    return Ok(0);
+                }
 
-        if let Some(total) = self.total_len
-            && self.pos >= total
-        {
-            return Ok(0);
-        }
+                let chunk_index = self.pos / *chunk_size;
+                let offset_in_chunk = (self.pos % *chunk_size) as usize;
+                let chunk = fetch_or_get_chunk(
+                    client,
+                    url,
+                    headers,
+                    total_len,
+                    *chunk_size,
+                    cache,
+                    lru_clock,
+                    prefetch,
+                    chunk_index,
+                    offset_in_chunk,
+                )?;
+                if offset_in_chunk >= chunk.len() {
+                    return Ok(0);
+                }
 
-        let chunk_index = self.pos / HTTP_CHUNK_SIZE;
-        let offset_in_chunk = (self.pos % HTTP_CHUNK_SIZE) as usize;
-        let chunk = self.fetch_chunk(chunk_index)?;
-        if offset_in_chunk >= chunk.len() {
-            return Ok(0);
+                let available = chunk.len() - offset_in_chunk;
+                let to_copy = available.min(buf.len());
+                buf[..to_copy].copy_from_slice(&chunk[offset_in_chunk..offset_in_chunk + to_copy]);
+                self.pos += to_copy as u64;
+                Ok(to_copy)
+            }
         }
-
-        let available = chunk.len() - offset_in_chunk;
-        let to_copy = available.min(buf.len());
-        buf[..to_copy].copy_from_slice(&chunk[offset_in_chunk..offset_in_chunk + to_copy]);
-        self.pos += to_copy as u64;
-        Ok(to_copy)
     }
 }
 
 impl Seek for HttpRangeMediaSource {
     fn seek(&mut self, style: SeekFrom) -> io::Result<u64> {
-        if !self.supports_ranges {
-            return match style {
-                SeekFrom::Current(0) => Ok(self.pos),
-                _ => Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "upstream HTTP stream does not support range seeking",
-                )),
-            };
-        }
-
         let target: i128 = match style {
             SeekFrom::Start(offset) => offset as i128,
             SeekFrom::Current(delta) => self.pos as i128 + delta as i128,
             SeekFrom::End(delta) => {
-                let total = self.total_len.ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "cannot seek from end without known content length",
-                    )
-                })?;
+                let total = match &self.mode {
+                    SourceMode::Progressive(stream) => stream.wait_total_len()?,
+                    SourceMode::Chunked { total_len, .. } => total_len.ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            "cannot seek from end without known content length",
+                        )
+                    })?,
+                };
                 total as i128 + delta as i128
             }
         };
@@ -544,11 +828,14 @@ impl Seek for HttpRangeMediaSource {
 
 impl MediaSource for HttpRangeMediaSource {
     fn is_seekable(&self) -> bool {
-        self.supports_ranges
+        true
     }
 
     fn byte_len(&self) -> Option<u64> {
-        self.total_len
+        match &self.mode {
+            SourceMode::Progressive(stream) => stream.byte_len(),
+            SourceMode::Chunked { total_len, .. } => *total_len,
+        }
     }
 }
 
@@ -756,12 +1043,20 @@ mod tests {
 
     #[test]
     fn http_range_source_seeks_and_caches_chunks() {
-        let payload: Vec<u8> = (0..(HTTP_CHUNK_SIZE as usize + 1024))
+        let test_chunk_size = 64 * 1024u64;
+        let payload: Vec<u8> = (0..(test_chunk_size as usize + 1024))
             .map(|i| (i % 251) as u8)
             .collect();
         let (url, req_count) = spawn_mock_http_server(payload.clone(), true, 4);
 
-        let mut src = HttpRangeMediaSource::open(url, &[], None).expect("open range source");
+        let mut src = HttpRangeMediaSource::open_chunked_with_size(
+            shared_http_client().clone(),
+            url,
+            build_header_map(&[]),
+            None,
+            test_chunk_size,
+        )
+        .expect("open chunked range source");
         assert!(src.is_seekable());
         assert_eq!(src.byte_len(), Some(payload.len() as u64));
         assert_eq!(req_count.load(Ordering::SeqCst), 1);
@@ -773,13 +1068,13 @@ mod tests {
         assert_eq!(req_count.load(Ordering::SeqCst), 1);
 
         // Seek into chunk 1 -> triggers 1 range fetch.
-        src.seek(SeekFrom::Start(HTTP_CHUNK_SIZE + 10))
+        src.seek(SeekFrom::Start(test_chunk_size + 10))
             .expect("seek chunk 1");
         let mut tail = [0u8; 32];
         src.read_exact(&mut tail).expect("read tail");
         assert_eq!(
             &tail,
-            &payload[HTTP_CHUNK_SIZE as usize + 10..HTTP_CHUNK_SIZE as usize + 42]
+            &payload[test_chunk_size as usize + 10..test_chunk_size as usize + 42]
         );
         assert_eq!(req_count.load(Ordering::SeqCst), 2);
 
@@ -794,16 +1089,26 @@ mod tests {
 
     #[test]
     fn http_range_source_falls_back_gracefully_without_range_support() {
-        let payload: Vec<u8> = (0..4096).map(|i| (i % 199) as u8).collect();
-        let (url, _) = spawn_mock_http_server(payload.clone(), false, 2);
+        let payload: Vec<u8> = (0..(PROGRESSIVE_PREBUFFER_BYTES + 12_345))
+            .map(|i| (i % 199) as u8)
+            .collect();
+        let (url, req_count) = spawn_mock_http_server(payload.clone(), false, 2);
 
-        let mut src = HttpRangeMediaSource::open(url, &[], None).expect("open fallback source");
-        assert!(!src.is_seekable());
+        let mut src = HttpRangeMediaSource::open(url, &[], None).expect("open progressive source");
+        assert!(src.is_seekable());
         assert_eq!(src.byte_len(), Some(payload.len() as u64));
 
+        // Single HTTP request serves the entire track and supports instant seeking!
         let mut read_all = Vec::new();
         src.read_to_end(&mut read_all)
-            .expect("read fallback stream");
+            .expect("read progressive stream");
         assert_eq!(read_all, payload);
+        assert_eq!(req_count.load(Ordering::SeqCst), 1);
+
+        src.seek(SeekFrom::Start(1024)).expect("seek inside buffer");
+        let mut slice = [0u8; 32];
+        src.read_exact(&mut slice).expect("read after seek");
+        assert_eq!(&slice, &payload[1024..1056]);
+        assert_eq!(req_count.load(Ordering::SeqCst), 1);
     }
 }

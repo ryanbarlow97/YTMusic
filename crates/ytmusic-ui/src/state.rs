@@ -218,6 +218,7 @@ pub struct UiState {
     pub integrations: IntegrationsUiState,
 
     // Floating windows & overlays
+    pub window_maximized: bool,
     pub miniplayer_open: bool,
     pub miniplayer_size: (f32, f32),
     pub context_menu: Option<ContextMenuState>,
@@ -270,6 +271,7 @@ impl Default for UiState {
             collection: CollectionUiState::default(),
             downloads: DownloadSnapshot::default(),
             integrations: IntegrationsUiState::default(),
+            window_maximized: false,
             miniplayer_open: false,
             miniplayer_size: (320.0, 320.0),
             context_menu: None,
@@ -350,6 +352,16 @@ pub enum UiMessage {
     ToggleMiniplayer,
     ToggleMiniplayerAlwaysOnTop,
     OpenUrlExternal(String),
+
+    // Frameless Window Controls
+    WindowDrag,
+    WindowDragResize(iced::window::Direction),
+    WindowMinimize,
+    WindowToggleMaximize,
+    WindowClose,
+    WindowShowSystemMenu,
+    MiniplayerDrag,
+    MiniplayerDragResize(iced::window::Direction),
 
     // Search
     SearchInputChanged(String),
@@ -435,6 +447,7 @@ pub enum UiMessage {
     LyricsResetOffset,
     LyricsToggleLineUp,
     LyricsLineUpAt(usize),
+    LyricsScrolled(f32),
     LyricsReturnToActive,
     LyricsToggleCardPicker,
     LyricsToggleCardLine(usize),

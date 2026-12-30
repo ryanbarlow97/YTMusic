@@ -22,7 +22,7 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use iced::alignment::Horizontal;
-use iced::widget::{Column, Row, button, container, image, space, stack, text};
+use iced::widget::{Column, Row, button, container, image, mouse_area, space, stack, text};
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Font, Gradient, Length, Padding,
     Radians, Shadow, Theme, Vector, border, font, gradient,
@@ -30,6 +30,7 @@ use iced::{
 use ytmusic_core::{LikeStatus, RepeatMode, Track, best_thumbnail, clock};
 
 use crate::icons;
+use crate::root::frameless_resize_handles;
 use crate::shaders::{GlowShader, color_to_f32, glow_widget};
 use crate::state::{UiMessage, UiState};
 use crate::theme::{Palette, Seed};
@@ -332,20 +333,30 @@ fn soft_backdrop_tint<'a>(alpha: f32) -> Element<'a, UiMessage> {
 }
 
 fn root_dark_shell<'a>(content: Element<'a, UiMessage>, dark: Palette) -> Element<'a, UiMessage> {
-    container(content)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .clip(true)
-        .style(move |_theme: &Theme| container::Style {
-            text_color: Some(dark.ink),
-            background: Some(Background::Color(Color::from_rgb(
-                17.0 / 255.0,
-                15.0 / 255.0,
-                16.0 / 255.0,
-            ))),
-            ..container::Style::default()
-        })
-        .into()
+    let draggable = mouse_area(
+        container(content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .clip(true)
+            .style(move |_theme: &Theme| container::Style {
+                text_color: Some(dark.ink),
+                background: Some(Background::Color(Color::from_rgb(
+                    17.0 / 255.0,
+                    15.0 / 255.0,
+                    16.0 / 255.0,
+                ))),
+                ..container::Style::default()
+            }),
+    )
+    .on_press(UiMessage::MiniplayerDrag);
+
+    stack![
+        draggable,
+        frameless_resize_handles(UiMessage::MiniplayerDragResize),
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
 fn rounded_cover_box<'a>(

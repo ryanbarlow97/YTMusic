@@ -25,7 +25,9 @@ use ytmusic_core::{
 use ytmusic_integrations::{IntegrationEvent, IntegrationManager, PairingDecision};
 use ytmusic_ui::overlays::lyric_card::{MAX_LYRIC_CARD_LINES, render_lyric_card_png};
 use ytmusic_ui::overlays::sound_panel::SOUND_PRESET_NAME_INPUT_ID;
+use ytmusic_ui::shell::side_panel::LYRICS_SCROLLABLE_ID;
 use ytmusic_ui::shell::top_bar::SEARCH_INPUT_ID;
+use ytmusic_ui::views::stage::STAGE_LYRICS_SCROLL_ID;
 use ytmusic_ui::widgets::controls::format_keybind;
 use ytmusic_ui::widgets::media::Toast;
 use ytmusic_ui::widgets::overlays::{
@@ -92,6 +94,8 @@ pub struct YtMusicApp {
     pending_lastfm_token: Option<String>,
     pending_confirm: Option<PendingConfirm>,
     stage_last_activity: Instant,
+    lyrics_scroll_target_y: f32,
+    last_programmatic_lyric_scroll: Option<Instant>,
     next_toast_id: u64,
     last_anim_instant: Option<Instant>,
     artwork_bytes_cache: HashMap<String, Vec<u8>>,
@@ -187,11 +191,13 @@ impl YtMusicApp {
             size: Size::new(main_w, main_h),
             min_size: Some(Size::new(760.0, 540.0)),
             maximized,
+            decorations: false,
             icon: create_app_icon(),
             platform_specific: platform_window_settings(),
             exit_on_close_request: false,
             ..window::Settings::default()
         };
+        ui.window_maximized = maximized;
         let (main_id, open_main_task) = window::open(main_settings);
 
         let now = Instant::now();
@@ -213,6 +219,8 @@ impl YtMusicApp {
             pending_lastfm_token: None,
             pending_confirm: None,
             stage_last_activity: now,
+            lyrics_scroll_target_y: 0.0,
+            last_programmatic_lyric_scroll: None,
             next_toast_id: 1,
             last_anim_instant: None,
             artwork_bytes_cache: HashMap::new(),
@@ -357,8 +365,12 @@ impl YtMusicApp {
     }
 
     pub fn subscription(&self) -> Subscription<AppMessage> {
+        let lyrics_gliding = !self.ui.lyrics.manual_scroll
+            && self.visible_lyrics_scroller().is_some()
+            && (self.ui.lyrics.scroll_y - self.lyrics_scroll_target_y).abs() > 0.5;
         let animate_frames = self.ui.stage.open
             || self.ui.stage.glow_blend < 1.0
+            || lyrics_gliding
             || (self.ui.is_playing() && self.verify_dir.is_none());
         let need_periodic_tick = self.sleep.is_active()
             || !self.ui.toasts.is_empty()
@@ -390,6 +402,7 @@ impl YtMusicApp {
                         self.ui.config.window.height = size.height;
                         self.config_dirty = true;
                     }
+                    return window::is_maximized(id).map(AppMessage::WindowMaximizedChecked);
                 } else if Some(id) == self.mini_window {
                     self.ui.miniplayer_size = (size.width, size.height);
                     if self.verify_dir.is_none() {
@@ -397,6 +410,15 @@ impl YtMusicApp {
                         self.ui.config.window.mini_height = size.height;
                         self.config_dirty = true;
                     }
+                }
+                Task::none()
+            }
+
+            AppMessage::WindowMaximizedChecked(is_max) => {
+                self.ui.window_maximized = is_max;
+                if self.verify_dir.is_none() && self.ui.config.window.maximized != is_max {
+                    self.ui.config.window.maximized = is_max;
+                    self.config_dirty = true;
                 }
                 Task::none()
             }
@@ -519,10 +541,14 @@ impl YtMusicApp {
                 if self.ui.lyrics.video_id.as_deref() == Some(video_id.as_str()) {
                     self.ui.lyrics.loading = false;
                     self.ui.lyrics.offset_secs = offset_secs;
+                    self.ui.lyrics.manual_scroll = false;
+                    self.ui.lyrics.scroll_y = 0.0;
+                    self.lyrics_scroll_target_y = 0.0;
                     self.ui.lyrics.active_line = lyrics.as_ref().and_then(|l| {
                         active_line_index(&l.lines, self.ui.effective_position(), offset_secs)
                     });
                     self.ui.lyrics.lyrics = lyrics;
+                    return self.sync_lyrics_scroll(true);
                 }
                 Task::none()
             }
@@ -834,6 +860,10 @@ impl YtMusicApp {
                 {
                     return self.fetch_related_for_current();
                 }
+                if tab == PanelTab::Lyrics {
+                    self.ui.lyrics.manual_scroll = false;
+                    return self.sync_lyrics_scroll(true);
+                }
                 Task::none()
             }
 
@@ -842,7 +872,8 @@ impl YtMusicApp {
                 self.ui.stage.resting = false;
                 self.stage_last_activity = Instant::now();
                 self.sync_audio_spectrum_and_video();
-                Task::none()
+                self.ui.lyrics.manual_scroll = false;
+                self.sync_lyrics_scroll(true)
             }
 
             UiMessage::ToggleMiniplayer => self.toggle_miniplayer(),
@@ -858,6 +889,66 @@ impl YtMusicApp {
                         window::Level::Normal
                     };
                     return window::set_level(id, level);
+                }
+                Task::none()
+            }
+
+            UiMessage::WindowDrag => {
+                if let Some(id) = self.main_window {
+                    return window::drag(id);
+                }
+                Task::none()
+            }
+
+            UiMessage::WindowDragResize(dir) => {
+                if let Some(id) = self.main_window {
+                    return window::drag_resize(id, dir);
+                }
+                Task::none()
+            }
+
+            UiMessage::WindowMinimize => {
+                if let Some(id) = self.main_window {
+                    return window::minimize(id, true);
+                }
+                Task::none()
+            }
+
+            UiMessage::WindowToggleMaximize => {
+                if let Some(id) = self.main_window {
+                    self.ui.window_maximized = !self.ui.window_maximized;
+                    return Task::batch([
+                        window::toggle_maximize(id),
+                        window::is_maximized(id).map(AppMessage::WindowMaximizedChecked),
+                    ]);
+                }
+                Task::none()
+            }
+
+            UiMessage::WindowClose => {
+                if let Some(id) = self.main_window {
+                    return self.handle_window_close_requested(id);
+                }
+                Task::none()
+            }
+
+            UiMessage::WindowShowSystemMenu => {
+                if let Some(id) = self.main_window {
+                    return window::show_system_menu(id);
+                }
+                Task::none()
+            }
+
+            UiMessage::MiniplayerDrag => {
+                if let Some(id) = self.mini_window {
+                    return window::drag(id);
+                }
+                Task::none()
+            }
+
+            UiMessage::MiniplayerDragResize(dir) => {
+                if let Some(id) = self.mini_window {
+                    return window::drag_resize(id, dir);
                 }
                 Task::none()
             }
@@ -1325,9 +1416,20 @@ impl YtMusicApp {
                 Task::none()
             }
 
+            UiMessage::LyricsScrolled(y) => {
+                let recently_programmatic = self
+                    .last_programmatic_lyric_scroll
+                    .is_some_and(|at| at.elapsed() < Duration::from_millis(220));
+                if !recently_programmatic && (y - self.ui.lyrics.scroll_y).abs() > 18.0 {
+                    self.ui.lyrics.manual_scroll = true;
+                    self.ui.lyrics.scroll_y = y.max(0.0);
+                }
+                Task::none()
+            }
+
             UiMessage::LyricsReturnToActive => {
                 self.ui.lyrics.manual_scroll = false;
-                Task::none()
+                self.sync_lyrics_scroll(false)
             }
 
             UiMessage::LyricsToggleCardPicker => {
@@ -1557,6 +1659,10 @@ impl YtMusicApp {
             // -- Stage --
             UiMessage::StageToggleLyrics => {
                 self.ui.stage.show_lyrics = !self.ui.stage.show_lyrics;
+                if self.ui.stage.show_lyrics {
+                    self.ui.lyrics.manual_scroll = false;
+                    return self.sync_lyrics_scroll(true);
+                }
                 Task::none()
             }
 
@@ -2578,6 +2684,33 @@ impl YtMusicApp {
             self.ui.stage.resting = idle;
         }
 
+        // Smoothly glide synced lyrics toward the active line in both Side Panel and Stage
+        if self.verify_dir.is_none()
+            && !self.ui.lyrics.manual_scroll
+            && !self.ui.lyrics.card_picker_open
+            && !self.ui.lyrics.lining_up
+            && let Some((scroll_id, _)) = self.visible_lyrics_scroller()
+        {
+            let diff = self.lyrics_scroll_target_y - self.ui.lyrics.scroll_y;
+            if diff.abs() > 0.5 {
+                let alpha = 1.0 - (-8.5_f32 * dt).exp();
+                let next_y = if diff.abs() < 1.0 {
+                    self.lyrics_scroll_target_y
+                } else {
+                    (self.ui.lyrics.scroll_y + diff * alpha).max(0.0)
+                };
+                self.ui.lyrics.scroll_y = next_y;
+                self.last_programmatic_lyric_scroll = Some(now);
+                return operation::scroll_to(
+                    widget::Id::new(scroll_id),
+                    AbsoluteOffset {
+                        x: None,
+                        y: Some(next_y),
+                    },
+                );
+            }
+        }
+
         Task::none()
     }
 
@@ -3254,6 +3387,10 @@ impl YtMusicApp {
             self.playback_gen = self.playback_gen.wrapping_add(1).max(1);
             let generation = self.playback_gen;
             self.settler.expect_playlist(pid.clone());
+            // Stop the currently playing track immediately so the previous song never keeps
+            // playing while the newly clicked track resolves its stream.
+            self.services.audio.send(AudioCommand::Stop);
+
             self.pending_stream_autoplay = autoplay;
             let client = self.services.client.clone();
             let params = enriched.params.clone();
@@ -3442,6 +3579,10 @@ impl YtMusicApp {
         if let Some(cur) = self.queue.current_mut() {
             cur.track = track.clone();
         }
+
+        // Stop the currently playing track immediately so the previous song never keeps
+        // playing while the newly clicked track resolves its stream.
+        self.services.audio.send(AudioCommand::Stop);
 
         self.pending_stream_autoplay = autoplay;
         self.pending_stream_start_secs = 0.0;
@@ -3837,14 +3978,22 @@ impl YtMusicApp {
 
                 let eff_pos = self.ui.effective_position();
                 let lyric_offset = self.ui.lyrics.offset_secs;
+                let mut lyrics_line_changed = false;
                 if let Some(lyrics) = self.ui.lyrics.lyrics.as_ref()
                     && !lyrics.lines.is_empty()
                 {
                     let next_active = active_line_index(&lyrics.lines, eff_pos, lyric_offset);
-                    self.ui.lyrics.active_line = next_active;
+                    if next_active != self.ui.lyrics.active_line {
+                        self.ui.lyrics.active_line = next_active;
+                        lyrics_line_changed = true;
+                    }
                 }
 
                 let mut tasks = Vec::new();
+                if lyrics_line_changed {
+                    let scroll_task = self.sync_lyrics_scroll(false);
+                    tasks.push(scroll_task);
+                }
 
                 // Warm next track stream cache ~12 seconds before track end for seamless gapless switch
                 if self.ui.player.duration_secs > 15.0
@@ -3912,7 +4061,17 @@ impl YtMusicApp {
                 }
                 self.ui.player.state = PlaybackState::Stopped;
                 self.push_error_toast(format!("Audio playback error: {message}"));
-                self.push_integration_snapshot()
+                let mut tasks = vec![self.push_integration_snapshot()];
+                if let Some(vid) = self.ui.player.track.as_ref().map(|t| t.id.clone()) {
+                    let cache = self.services.stream_cache.clone();
+                    tasks.push(Task::perform(
+                        async move {
+                            cache.invalidate(&vid).await;
+                        },
+                        |()| AppMessage::Ui(UiMessage::Noop),
+                    ));
+                }
+                Task::batch(tasks)
             }
         }
     }
@@ -3970,8 +4129,113 @@ impl YtMusicApp {
         {
             let next_active = active_line_index(&lyrics.lines, target, lyric_offset);
             self.ui.lyrics.active_line = next_active;
+            self.ui.lyrics.manual_scroll = false;
         }
-        self.push_integration_snapshot()
+        let scroll_task = self.sync_lyrics_scroll(false);
+        Task::batch([self.push_integration_snapshot(), scroll_task])
+    }
+
+    /// Returns `(scrollable_id, large_stage_mode)` when synced lyrics are currently on screen.
+    fn visible_lyrics_scroller(&self) -> Option<(&'static str, bool)> {
+        if self.ui.stage.open {
+            if self.ui.stage.show_lyrics {
+                Some((STAGE_LYRICS_SCROLL_ID, true))
+            } else {
+                None
+            }
+        } else if self.ui.config.appearance.panel_open
+            && self.ui.config.appearance.panel_tab == PanelTab::Lyrics
+            && self.ui.viewport_w >= 880.0
+        {
+            Some((LYRICS_SCROLLABLE_ID, false))
+        } else {
+            None
+        }
+    }
+
+    /// Computes the target vertical scroll offset (px) that places `active_idx` cleanly into
+    /// the upper-middle focal zone (~30% from the top) of the Side Panel or Stage lyrics column.
+    fn compute_lyric_target_y(&self, active_idx: usize, large: bool) -> f32 {
+        let Some(lyrics) = self.ui.lyrics.lyrics.as_ref() else {
+            return 0.0;
+        };
+        if lyrics.lines.is_empty() {
+            return 0.0;
+        }
+
+        let font_size: f32 = if large { 28.0 } else { 18.0 };
+        let line_spacing: f32 = if large { 22.0 } else { 16.0 };
+        let pad_top: f32 = if large { 72.0 } else { 28.0 };
+        let line_h = font_size * 1.32;
+        let btn_v_pad = 4.0_f32;
+
+        let text_col_w = if large {
+            let right_w = if self.ui.viewport_w >= 900.0 {
+                self.ui.viewport_w * 0.50
+            } else {
+                self.ui.viewport_w - 48.0
+            };
+            (right_w - 72.0).max(220.0)
+        } else {
+            let panel_w = self.ui.config.appearance.panel_width.clamp(290.0, 440.0);
+            (panel_w - 52.0).max(180.0)
+        };
+        let chars_per_line = (text_col_w / (font_size * 0.55)).floor().max(10.0) as usize;
+
+        let mut y = pad_top;
+        let clamped_idx = active_idx.min(lyrics.lines.len().saturating_sub(1));
+        for line in &lyrics.lines[..clamped_idx] {
+            let chars = line.text.trim().chars().count().max(1);
+            let wrapped = chars.div_ceil(chars_per_line).max(1) as f32;
+            y += wrapped * line_h + btn_v_pad + line_spacing;
+        }
+
+        let active_chars = lyrics.lines[clamped_idx].text.trim().chars().count().max(1);
+        let active_h = (active_chars.div_ceil(chars_per_line).max(1) as f32) * line_h + btn_v_pad;
+
+        let viewport_lyrics_h = if large {
+            (self.ui.viewport_h - 190.0).max(240.0)
+        } else {
+            (self.ui.viewport_h - 250.0).max(220.0)
+        };
+        let focal_y = viewport_lyrics_h * 0.32;
+
+        (y + active_h * 0.5 - focal_y).max(0.0)
+    }
+
+    /// Updates `lyrics_scroll_target_y` from `active_line` and optionally jumps immediately
+    /// (used when switching to Lyrics or opening Stage; normal playback glides smoothly in `AnimationTick`).
+    fn sync_lyrics_scroll(&mut self, immediate: bool) -> Task<AppMessage> {
+        if self.verify_dir.is_some()
+            || self.ui.lyrics.manual_scroll
+            || self.ui.lyrics.card_picker_open
+            || self.ui.lyrics.lining_up
+        {
+            return Task::none();
+        }
+        let Some((scroll_id, large)) = self.visible_lyrics_scroller() else {
+            return Task::none();
+        };
+        let Some(active_idx) = self.ui.lyrics.active_line else {
+            return Task::none();
+        };
+
+        let target = self.compute_lyric_target_y(active_idx, large);
+        self.lyrics_scroll_target_y = target;
+
+        if immediate {
+            self.ui.lyrics.scroll_y = target;
+            self.last_programmatic_lyric_scroll = Some(Instant::now());
+            return operation::scroll_to(
+                widget::Id::new(scroll_id),
+                AbsoluteOffset {
+                    x: None,
+                    y: Some(target),
+                },
+            );
+        }
+
+        Task::none()
     }
 
     fn flush_pending_play_record(&mut self) {
@@ -4190,6 +4454,7 @@ impl YtMusicApp {
                         self.ui.config.window.height.clamp(540.0, 2160.0),
                     ),
                     min_size: Some(Size::new(760.0, 540.0)),
+                    decorations: false,
                     icon: create_app_icon(),
                     platform_specific: platform_window_settings(),
                     exit_on_close_request: false,
@@ -4279,6 +4544,7 @@ impl YtMusicApp {
             size: Size::new(w, h),
             min_size: Some(Size::new(200.0, 96.0)),
             level,
+            decorations: false,
             icon: create_app_icon(),
             platform_specific: platform_window_settings(),
             exit_on_close_request: false,

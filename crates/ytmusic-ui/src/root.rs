@@ -12,8 +12,8 @@ use crate::widgets::overlays::{
     modal_dialog_overlay, shortcut_sheet_overlay,
 };
 use iced::alignment::Vertical;
-use iced::widget::{column, container, opaque, row, scrollable, stack};
-use iced::{Background, Element, Length, Padding};
+use iced::widget::{column, container, mouse_area, opaque, row, scrollable, space, stack};
+use iced::{Background, Element, Length, Padding, mouse, window};
 use ytmusic_core::{
     AppearanceScheme, ItemKind, LibraryTab, LikeStatus, PanelTab, Route, SettingsTab,
     kind_of_browse,
@@ -237,7 +237,101 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         ));
     }
 
+    // Ultra-thin 5px frameless perimeter resize handles (active when not maximized)
+    if !state.window_maximized {
+        layers.push(frameless_resize_handles(UiMessage::WindowDragResize));
+    }
+
     iced::widget::Stack::with_children(layers)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+/// Renders invisible 5px perimeter edge and 12px corner resize strips for frameless windows,
+/// delegating native resize gestures to the compositor via `window::drag_resize`.
+pub fn frameless_resize_handles<'a>(
+    on_resize: impl Fn(window::Direction) -> UiMessage + Copy + 'a,
+) -> Element<'a, UiMessage> {
+    const EDGE: f32 = 5.0;
+    const CORNER: f32 = 12.0;
+
+    let zone = |w: Length,
+                h: Length,
+                dir: window::Direction,
+                cursor: mouse::Interaction|
+     -> Element<'a, UiMessage> {
+        mouse_area(space().width(w).height(h))
+            .on_press(on_resize(dir))
+            .interaction(cursor)
+            .into()
+    };
+
+    let top = row![
+        zone(
+            Length::Fixed(CORNER),
+            Length::Fixed(EDGE),
+            window::Direction::NorthWest,
+            mouse::Interaction::ResizingDiagonallyDown,
+        ),
+        zone(
+            Length::Fill,
+            Length::Fixed(EDGE),
+            window::Direction::North,
+            mouse::Interaction::ResizingVertically,
+        ),
+        zone(
+            Length::Fixed(CORNER),
+            Length::Fixed(EDGE),
+            window::Direction::NorthEast,
+            mouse::Interaction::ResizingDiagonallyUp,
+        ),
+    ]
+    .width(Length::Fill)
+    .height(Length::Fixed(EDGE));
+
+    let middle = row![
+        zone(
+            Length::Fixed(EDGE),
+            Length::Fill,
+            window::Direction::West,
+            mouse::Interaction::ResizingHorizontally,
+        ),
+        space().width(Length::Fill).height(Length::Fill),
+        zone(
+            Length::Fixed(EDGE),
+            Length::Fill,
+            window::Direction::East,
+            mouse::Interaction::ResizingHorizontally,
+        ),
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill);
+
+    let bottom = row![
+        zone(
+            Length::Fixed(CORNER),
+            Length::Fixed(EDGE),
+            window::Direction::SouthWest,
+            mouse::Interaction::ResizingDiagonallyUp,
+        ),
+        zone(
+            Length::Fill,
+            Length::Fixed(EDGE),
+            window::Direction::South,
+            mouse::Interaction::ResizingVertically,
+        ),
+        zone(
+            Length::Fixed(CORNER),
+            Length::Fixed(EDGE),
+            window::Direction::SouthEast,
+            mouse::Interaction::ResizingDiagonallyDown,
+        ),
+    ]
+    .width(Length::Fill)
+    .height(Length::Fixed(EDGE));
+
+    column![top, middle, bottom]
         .width(Length::Fill)
         .height(Length::Fill)
         .into()

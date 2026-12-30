@@ -303,9 +303,62 @@ fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Elem
         Some(UiMessage::OpenStage(false)),
     );
 
-    let right_controls = row![vinyl_btn, video_btn, lyrics_btn, queue_btn, exit_btn]
-        .spacing(4.0)
-        .align_y(Alignment::Center);
+    let win_divider = container(space())
+        .width(Length::Fixed(1.0))
+        .height(Length::Fixed(16.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color::from_rgba(
+                1.0,
+                1.0,
+                1.0,
+                0.14 * alpha_scale,
+            ))),
+            ..container::Style::default()
+        });
+
+    let win_min_btn = stage_borderless_icon_button(
+        icons::minus(15.0, chrome.ink2).into(),
+        34.0,
+        false,
+        chrome,
+        alpha_scale,
+        Some(UiMessage::WindowMinimize),
+    );
+    let win_max_icon: Element<'a, UiMessage> = if state.window_maximized {
+        icons::copy(13.0, chrome.ink2).into()
+    } else {
+        icons::window_maximize(13.0, chrome.ink2).into()
+    };
+    let win_max_btn = stage_borderless_icon_button(
+        win_max_icon,
+        34.0,
+        false,
+        chrome,
+        alpha_scale,
+        Some(UiMessage::WindowToggleMaximize),
+    );
+    let win_close_btn = stage_borderless_icon_button(
+        icons::close(15.0, chrome.ink2).into(),
+        34.0,
+        false,
+        chrome,
+        alpha_scale,
+        Some(UiMessage::WindowClose),
+    );
+
+    let right_controls = row![
+        vinyl_btn,
+        video_btn,
+        lyrics_btn,
+        queue_btn,
+        exit_btn,
+        container(win_divider).padding([0.0, 4.0]),
+        win_min_btn,
+        win_max_btn,
+        win_close_btn,
+    ]
+    .spacing(4.0)
+    .align_y(Alignment::Center);
 
     let bar_row = row![
         container(source_caption)
@@ -323,17 +376,21 @@ fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Elem
         18.0
     };
 
-    container(bar_row)
-        .width(Length::Fill)
-        .height(Length::Fixed(TOP_BAR_HEIGHT))
-        .align_y(Vertical::Center)
-        .padding(Padding {
-            top: 8.0,
-            right: pad_x,
-            bottom: 4.0,
-            left: pad_x,
-        })
-        .into()
+    mouse_area(
+        container(bar_row)
+            .width(Length::Fill)
+            .height(Length::Fixed(TOP_BAR_HEIGHT))
+            .align_y(Vertical::Center)
+            .padding(Padding {
+                top: 8.0,
+                right: pad_x,
+                bottom: 4.0,
+                left: pad_x,
+            }),
+    )
+    .on_press(UiMessage::WindowDrag)
+    .on_right_press(UiMessage::WindowShowSystemMenu)
+    .into()
 }
 
 fn build_source_caption<'a>(state: &'a UiState, chrome: Palette) -> Element<'a, UiMessage> {

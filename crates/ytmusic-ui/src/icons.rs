@@ -103,6 +103,9 @@ pub fn maximize<'a>(size: f32, color: Color) -> Text<'a, Theme> {
 pub fn minimize<'a>(size: f32, color: Color) -> Text<'a, Theme> {
     styled(lc::icon_minimize_2(), size, color)
 }
+pub fn window_maximize<'a>(size: f32, color: Color) -> Text<'a, Theme> {
+    styled(lc::icon_square(), size, color)
+}
 pub fn close<'a>(size: f32, color: Color) -> Text<'a, Theme> {
     styled(lc::icon_x(), size, color)
 }
