@@ -3,7 +3,7 @@ use crate::types::{
     BarPoint, BrowseTarget, DownloadedCollection, DownloadedTrack, EQ_FREQUENCIES, EqPreset,
     ItemKind, Link, ListeningSummary, Lyrics, Page, PinnedItem, PlayRecord, RankedItem, StatsRange,
 };
-use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, Timelike, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -198,10 +198,12 @@ impl Storage {
         Ok(())
     }
 
-    /// Computes listening statistics, time-series bars, and top tracks/artists/albums for `range`.
+    /// Computes listening statistics, time-series bars, 24-hour time-of-day buckets, and top
+    /// tracks/artists/albums for `range`.
     ///
     /// Both headline totals and chart buckets share the exact same UTC calendar window boundary
-    /// so `bars.iter().map(|b| b.seconds).sum::<u64>()` always equals `total_seconds`.
+    /// so `bars.iter().map(|b| b.seconds).sum::<u64>()` and
+    /// `hour_bars.iter().map(|b| b.seconds).sum::<u64>()` always equal `total_seconds`.
     pub fn listening_summary(
         &self,
         range: StatsRange,
@@ -249,6 +251,7 @@ impl Storage {
         let mut total_plays: u64 = 0;
 
         let mut bucket_seconds: HashMap<i64, u64> = HashMap::new();
+        let mut hour_seconds: [u64; 24] = [0; 24];
         let mut min_play_ym: Option<i32> = None;
         let mut max_play_ym: Option<i32> = None;
 
@@ -263,6 +266,8 @@ impl Storage {
 
             let dt = millis_to_utc(row.at_ms);
             let date = dt.date_naive();
+            let local_hour = (dt.with_timezone(&Local).hour() as usize).min(23);
+            hour_seconds[local_hour] = hour_seconds[local_hour].saturating_add(secs);
 
             match window {
                 RangeWindow::Daily { start_date, .. } => {
@@ -322,6 +327,7 @@ impl Storage {
             max_play_ym,
             &bucket_seconds,
         );
+        let hour_bars = build_hour_bars(&hour_seconds);
 
         let unique_tracks = tracks.len();
         let unique_artists = artists.len();
@@ -358,6 +364,7 @@ impl Storage {
             has_any_plays,
             has_podcasts,
             bars,
+            hour_bars,
             top_tracks,
             top_artists,
             top_albums,
@@ -1379,6 +1386,23 @@ fn build_bars(
     }
 }
 
+fn build_hour_bars(hour_seconds: &[u64; 24]) -> Vec<BarPoint> {
+    hour_seconds
+        .iter()
+        .enumerate()
+        .map(|(h, &seconds)| BarPoint {
+            key: format!("{h:02}"),
+            label: if h % 6 == 0 {
+                format!("{h:02}:00")
+            } else {
+                String::new()
+            },
+            tooltip: format!("{h:02}:00 to {:02}:00", (h + 1) % 24),
+            seconds,
+        })
+        .collect()
+}
+
 struct TrackAccumulator {
     title: String,
     artists: Vec<Link>,
@@ -1970,6 +1994,11 @@ mod tests {
         assert_eq!(summary.top_tracks.len(), 10);
         assert_eq!(summary.top_artists.len(), 10);
         assert_eq!(summary.top_albums.len(), 10);
+        assert_eq!(summary.hour_bars.len(), 24);
+        assert_eq!(
+            summary.hour_bars.iter().map(|b| b.seconds).sum::<u64>(),
+            summary.total_seconds
+        );
 
         // Among the 200s tracks: more plays first, then more recent, then older.
         assert_eq!(summary.top_tracks[0].key, "t_tie_more_plays");
@@ -2090,6 +2119,20 @@ mod tests {
         let bar_sum: u64 = summary.bars.iter().map(|b| b.seconds).sum();
         assert_eq!(summary.total_seconds, 180 + 240 + 120 + 360);
         assert_eq!(bar_sum, summary.total_seconds);
+        assert_eq!(summary.hour_bars.len(), 24);
+        assert_eq!(
+            summary.hour_bars.iter().map(|b| b.seconds).sum::<u64>(),
+            summary.total_seconds
+        );
+        assert_eq!(summary.hour_bars[0].label, "00:00");
+        assert_eq!(summary.hour_bars[1].label, "");
+        assert_eq!(summary.hour_bars[6].label, "06:00");
+        assert_eq!(summary.hour_bars[12].label, "12:00");
+        assert_eq!(summary.hour_bars[18].label, "18:00");
+        assert_eq!(summary.hour_bars[0].tooltip, "00:00 to 01:00");
+        assert_eq!(summary.hour_bars[23].tooltip, "23:00 to 00:00");
+        let jun_play_hour = millis_to_utc(jun_play).with_timezone(&Local).hour() as usize;
+        assert!(summary.hour_bars[jun_play_hour].seconds >= 300);
         assert_eq!(summary.total_plays, 5);
         assert_eq!(summary.unique_tracks, 3);
         assert_eq!(summary.unique_artists, 3);
@@ -2105,13 +2148,18 @@ mod tests {
         assert_eq!(summary.top_tracks[1].plays, 2);
         assert_eq!(summary.top_tracks[2].key, "v2");
 
-        // Week, Month, and All also preserve bar_sum == total_seconds
+        // Week, Month, and All also preserve bar_sum == total_seconds and 24-hour buckets
         let week = storage
             .listening_summary(StatsRange::Week, false, now_ms)
             .expect("week summary");
         assert_eq!(week.bars.len(), 7);
         assert_eq!(
             week.bars.iter().map(|b| b.seconds).sum::<u64>(),
+            week.total_seconds
+        );
+        assert_eq!(week.hour_bars.len(), 24);
+        assert_eq!(
+            week.hour_bars.iter().map(|b| b.seconds).sum::<u64>(),
             week.total_seconds
         );
 
@@ -2123,6 +2171,11 @@ mod tests {
             month.bars.iter().map(|b| b.seconds).sum::<u64>(),
             month.total_seconds
         );
+        assert_eq!(month.hour_bars.len(), 24);
+        assert_eq!(
+            month.hour_bars.iter().map(|b| b.seconds).sum::<u64>(),
+            month.total_seconds
+        );
 
         let all = storage
             .listening_summary(StatsRange::All, false, now_ms)
@@ -2131,6 +2184,11 @@ mod tests {
         assert_eq!(all.bars.last().unwrap().key, "2026-07");
         assert_eq!(
             all.bars.iter().map(|b| b.seconds).sum::<u64>(),
+            all.total_seconds
+        );
+        assert_eq!(all.hour_bars.len(), 24);
+        assert_eq!(
+            all.hour_bars.iter().map(|b| b.seconds).sum::<u64>(),
             all.total_seconds
         );
     }
@@ -2188,6 +2246,15 @@ mod tests {
             without_pods.bars.iter().map(|b| b.seconds).sum::<u64>(),
             210
         );
+        assert_eq!(without_pods.hour_bars.len(), 24);
+        assert_eq!(
+            without_pods
+                .hour_bars
+                .iter()
+                .map(|b| b.seconds)
+                .sum::<u64>(),
+            210
+        );
 
         let with_pods = storage
             .listening_summary(StatsRange::Week, true, now_ms)
@@ -2199,6 +2266,11 @@ mod tests {
         assert_eq!(with_pods.unique_tracks, 2);
         assert_eq!(with_pods.top_tracks[0].key, "pod_recent");
         assert_eq!(with_pods.bars.iter().map(|b| b.seconds).sum::<u64>(), 1110);
+        assert_eq!(with_pods.hour_bars.len(), 24);
+        assert_eq!(
+            with_pods.hour_bars.iter().map(|b| b.seconds).sum::<u64>(),
+            1110
+        );
 
         // If only podcasts exist in range and include_podcasts == false, has_any_plays & has_podcasts remain true.
         let pod_only_db = Storage::open_in_memory().unwrap();
@@ -2221,6 +2293,8 @@ mod tests {
         assert_eq!(excluded.total_seconds, 0);
         assert_eq!(excluded.total_plays, 0);
         assert!(excluded.bars.is_empty());
+        assert_eq!(excluded.hour_bars.len(), 24);
+        assert_eq!(excluded.hour_bars.iter().map(|b| b.seconds).sum::<u64>(), 0);
     }
 
     #[test]

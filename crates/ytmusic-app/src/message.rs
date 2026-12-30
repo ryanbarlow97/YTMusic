@@ -5,7 +5,7 @@ use ytmusic_audio::AudioEvent;
 use ytmusic_auth::AuthCookies;
 use ytmusic_core::{
     AccountInfo, DownloadSnapshot, ListeningSummary, Lyrics, Page, ParsedQueue, PlaylistOption,
-    ResolvedStream, Route, SearchSuggestion, StatsRange, UpdateInfo,
+    ResolvedStream, Route, SearchSuggestion, SidebarLibraryTab, StatsRange, UpdateInfo,
 };
 use ytmusic_integrations::IntegrationEvent;
 use ytmusic_ui::UiMessage;
@@ -51,6 +51,10 @@ pub enum AppMessage {
         result: Result<Vec<SearchSuggestion>, String>,
     },
     AccountLoaded(AccountInfo),
+    SidebarLibraryLoaded {
+        tab: SidebarLibraryTab,
+        result: Result<Page, String>,
+    },
     QueueLoaded {
         generation: u64,
         parsed: ParsedQueue,

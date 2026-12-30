@@ -3,9 +3,9 @@
 //! 1. [`BarChart`] / [`bar_chart`] — Open-canvas, borderless Listening Stats bar chart matching
 //!    `BarChart.vue`: clean empty top strip when idle, crisp hover tooltip readout above hovered
 //!    bar, `9%` horizontal grid hairlines, `22%` bottom baseline, left-aligned Y-axis labels at
-//!    `plot_right + 10px` inside a `72px` right gutter, translucent vertical-gradient accent bars
-//!    capped at `26px` with `4px` rounded tops, `0.42` sibling dimming only on non-zero hovers,
-//!    and overlap-free X-axis label thinning.
+//!    `plot_right + 10px` inside a `72px` right gutter, crisp solid accent bars capped at `26px`
+//!    with `4px` rounded tops, `0.42` sibling dimming only on non-zero hovers, and overlap-free
+//!    X-axis label thinning.
 //! 2. [`RecordPlayer`] / [`record_player`] — Glossy dark pressed-vinyl platter (`80.8%` diameter)
 //!    with fine concentric microgrooves and track-gap bands, smooth 20-layer raised-cosine
 //!    stationary diagonal specular reflections, `5px` dark collar around the `47%` center label
@@ -114,9 +114,9 @@ const BAR_SIBLING_DIM_ALPHA: f32 = 0.42;
 ///
 /// Renders directly on a transparent, borderless canvas with subtle `9%` horizontal hairlines,
 /// a `22%` bottom baseline hairline, left-aligned Y-axis labels `10px` outside the plot inside
-/// a `72px` right gutter, translucent vertical-gradient accent bars capped at `26px` width with
-/// `4px` top corners, sibling dimming (`0.42`) only when hovering a non-zero bar, and a crisp
-/// hover tooltip readout that stays completely quiet at rest.
+/// a `72px` right gutter, crisp solid accent bars capped at `26px` width with `4px` top corners,
+/// sibling dimming (`0.42`) only when hovering a non-zero bar, and a crisp hover tooltip readout
+/// that stays completely quiet at rest.
 pub fn bar_chart<'a, M: 'a>(bars: &'a [BarPoint], palette: Palette, height: f32) -> Element<'a, M> {
     let safe_height = if height.is_finite() {
         height.max(1.0)
@@ -147,6 +147,17 @@ impl<'a> BarChart<'a> {
     #[must_use]
     pub fn new(bars: &'a [BarPoint], palette: Palette) -> Self {
         Self { bars, palette }
+    }
+}
+
+#[inline]
+fn bar_fill_color(p: Palette, is_hovered: bool, dim_sibling: bool) -> Color {
+    if is_hovered {
+        p.accent_hover
+    } else if dim_sibling {
+        with_alpha(p.accent, BAR_SIBLING_DIM_ALPHA)
+    } else {
+        p.accent
     }
 }
 
@@ -272,27 +283,54 @@ impl BarChartLayout {
         Some(idx.min(count - 1))
     }
 
-    /// Chooses non-overlapping X-axis label indices, always preserving the first and last
-    /// columns when space permits so dense 30-day charts remain crisp and legible.
+    /// Chooses non-overlapping X-axis label indices.
+    ///
+    /// Preserves sparse pre-thinned labels (such as 24-hour `"00:00"`, `"06:00"`, `"12:00"`,
+    /// `"18:00"` buckets) without dropping them to a fixed stride, while thinning dense
+    /// every-column labels (always keeping the first and last columns when space permits).
     fn x_label_indices(self, bars: &[BarPoint]) -> Vec<usize> {
         let count = bars.len();
         if count == 0 {
             return Vec::new();
         }
-        if count == 1 {
-            return vec![0];
+
+        let labeled: Vec<usize> = bars
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, b)| (!b.label.trim().is_empty()).then_some(idx))
+            .collect();
+        if labeled.is_empty() {
+            return Vec::new();
+        }
+        if labeled.len() == 1 {
+            return labeled;
         }
 
-        let max_chars = bars
+        let max_chars = labeled
             .iter()
-            .map(|b| b.label.chars().count())
+            .map(|&idx| bars[idx].label.trim().chars().count())
             .max()
             .unwrap_or(1)
             .max(1);
         let slot_w = self.slot_width(count);
         let min_label_pitch = (max_chars as f32 * 7.0 + 14.0).max(40.0);
-        let step = (min_label_pitch / slot_w.max(1.0)).ceil().max(1.0) as usize;
 
+        // Pre-thinned / sparse labels (e.g. Time-of-day `"00:00"`, `"06:00"`, `"12:00"`, `"18:00"`):
+        // greedily keep every labeled bucket whose center stays at least `min_label_pitch` apart.
+        if labeled.len() < count {
+            let mut indices = Vec::with_capacity(labeled.len());
+            let mut last_x: Option<f32> = None;
+            for idx in labeled {
+                let cx = self.bar_center_x(idx, count);
+                if last_x.is_none_or(|prev| cx - prev >= min_label_pitch) {
+                    indices.push(idx);
+                    last_x = Some(cx);
+                }
+            }
+            return indices;
+        }
+
+        let step = (min_label_pitch / slot_w.max(1.0)).ceil().max(1.0) as usize;
         let last = count - 1;
         let mut indices = Vec::with_capacity((count / step) + 2);
         let mut i = 0;
@@ -448,8 +486,9 @@ impl<M> canvas::Program<M> for BarChart<'_> {
             return vec![frame.into_geometry()];
         }
 
-        // 3. Refined translucent vertical-gradient accent bars capped at 26px width with
-        //    4px top corners & flat bottom. Hovering a 0-second column NEVER dims non-zero bars.
+        // 3. Crisp solid `palette.accent` bars capped at 26px width with 4px rounded top corners
+        //    and flat bottom (matching `BarChart.vue`): lifts cleanly to `palette.accent_hover`
+        //    when hovered and dims siblings to `0.42` opacity only when hovering a non-zero bar.
         let hovered_has_value =
             hovered.is_some_and(|idx| self.bars.get(idx).is_some_and(|b| b.seconds > 0));
 
@@ -483,42 +522,8 @@ impl<M> canvas::Program<M> for BarChart<'_> {
                 },
             );
 
-            let dim_scale = if hovered_has_value && !is_hovered {
-                BAR_SIBLING_DIM_ALPHA
-            } else {
-                1.0
-            };
-
-            let (top_alpha, mid_alpha, bot_alpha) = if is_hovered {
-                if p.dark {
-                    (0.95, 0.82, 0.56)
-                } else {
-                    (0.96, 0.86, 0.64)
-                }
-            } else if p.dark {
-                (0.76, 0.62, 0.36)
-            } else {
-                (0.84, 0.72, 0.48)
-            };
-
-            let top_tint = if is_hovered && p.dark {
-                lerp_color(p.accent, Color::WHITE, 0.10)
-            } else {
-                p.accent
-            };
-
-            if bar_h >= 4.0 {
-                let grad = canvas::gradient::Linear::new(
-                    Point::new(bar_x, bar_top),
-                    Point::new(bar_x, layout.plot_bottom),
-                )
-                .add_stop(0.0, with_alpha(top_tint, top_alpha * dim_scale))
-                .add_stop(0.55, with_alpha(p.accent, mid_alpha * dim_scale))
-                .add_stop(1.0, with_alpha(p.accent, bot_alpha * dim_scale));
-                frame.fill(&bar_path, grad);
-            } else {
-                frame.fill(&bar_path, with_alpha(top_tint, top_alpha * dim_scale));
-            }
+            let dim_sibling = hovered_has_value && !is_hovered;
+            frame.fill(&bar_path, bar_fill_color(p, is_hovered, dim_sibling));
         }
 
         // 4. Crisp floating hover tooltip readout positioned above the hovered bar
@@ -2168,6 +2173,52 @@ mod tests {
             assert!(scale_top >= max_secs);
             assert!((1..=3).contains(&scale_lines.len()));
             assert_eq!(*scale_lines.last().expect("non-empty scale"), scale_top);
+        }
+    }
+
+    #[test]
+    fn bar_chart_uses_solid_accent_and_dims_siblings_to_42_percent() {
+        for dark in [true, false] {
+            let p = Palette::build(crate::theme::Seed::DEFAULT, dark);
+
+            let rest = bar_fill_color(p, false, false);
+            assert_eq!(rest, p.accent);
+            assert!((rest.a - 1.0).abs() < 1e-6);
+
+            let hovered = bar_fill_color(p, true, false);
+            assert_eq!(hovered, p.accent_hover);
+            assert!((hovered.a - 1.0).abs() < 1e-6);
+
+            let dimmed = bar_fill_color(p, false, true);
+            assert!((dimmed.r - p.accent.r).abs() < 1e-6);
+            assert!((dimmed.g - p.accent.g).abs() < 1e-6);
+            assert!((dimmed.b - p.accent.b).abs() < 1e-6);
+            assert!((dimmed.a - BAR_SIBLING_DIM_ALPHA).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn bar_chart_preserves_sparse_hour_labels() {
+        let hour_bars: Vec<BarPoint> = (0..24)
+            .map(|h| BarPoint {
+                key: format!("{h:02}"),
+                label: if h % 6 == 0 {
+                    format!("{h:02}:00")
+                } else {
+                    String::new()
+                },
+                tooltip: format!("{h:02}:00 to {:02}:00", (h + 1) % 24),
+                seconds: if h == 12 { 3600 } else { 0 },
+            })
+            .collect();
+
+        for width in [340.0_f32, 440.0, 520.0, 720.0] {
+            let layout = BarChartLayout::compute(Size::new(width, 176.0)).expect("valid layout");
+            assert_eq!(
+                layout.x_label_indices(&hour_bars),
+                vec![0, 6, 12, 18],
+                "sparse hour labels dropped at width {width}"
+            );
         }
     }
 

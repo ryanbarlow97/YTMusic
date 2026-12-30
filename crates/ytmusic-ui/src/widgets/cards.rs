@@ -6,13 +6,14 @@ use std::borrow::Cow;
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, Stack, button, column, container, hover, image, mouse_area, row, scrollable,
+    Column, Id, Row, Stack, button, column, container, hover, image, mouse_area, row, scrollable,
     space, stack, text,
 };
 use iced::{
     Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Radians, Shadow,
     Theme, Vector, border, gradient,
 };
+use lucide_icons::iced as lc;
 use ytmusic_core::{
     CollectionDownloadProgress, CollectionDownloadState, Item, ItemKind, best_thumbnail,
 };
@@ -22,8 +23,12 @@ use crate::image_cache::ImageCache;
 use crate::theme::{
     FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette, oklch_to_color,
 };
-use crate::widgets::controls::play_disc_button;
+use crate::widgets::controls::{play_disc_button, solid_pause_glyph, solid_play_glyph};
 use crate::widgets::media::fit_title;
+
+/// Maximum total width (`248px`) for 16:9 wide music-video cards so ~3 wide
+/// cards fit cleanly across a desktop shelf instead of oversized billboards.
+const MAX_WIDE_CARD_WIDTH: f32 = 248.0;
 
 /// Always-dark hero base surface (`#1b1718`) for editorial feature cards.
 const FEATURE_BASE: Color = Color::from_rgba(27.0 / 255.0, 23.0 / 255.0, 24.0 / 255.0, 1.0);
@@ -266,6 +271,238 @@ pub fn card<'a, M: Clone + 'a>(
         )
         .width(Length::Fixed(card_width))
         .height(Length::Fixed(CARD_PAD + art_size))
+        .padding(Padding {
+            top: CARD_PAD,
+            right: CARD_PAD,
+            bottom: 0.0,
+            left: CARD_PAD,
+        });
+
+        hover(base_card, overlay)
+    } else {
+        base_card
+    };
+
+    if let Some(menu_msg) = actions.on_menu {
+        mouse_area(interactive_card).on_right_press(menu_msg).into()
+    } else {
+        interactive_card
+    }
+}
+
+/// Borderless fixed-width `16:9` music video browsing card matching `Card.vue`
+/// `:wide="true"`, capped at `248px` total width (`12px` padding, `10px` cover
+/// radius, `--shadow-sleeve`, hover-only `30px` overflow menu button and accent
+/// play disc).
+#[allow(clippy::too_many_arguments)]
+pub fn wide_card<'a, M: Clone + 'a>(
+    item: &'a Item,
+    width: f32,
+    is_current: bool,
+    is_playing: bool,
+    is_downloaded: bool,
+    images: &'a ImageCache,
+    palette: Palette,
+    actions: CardActions<M>,
+) -> Element<'a, M> {
+    const CARD_PAD: f32 = 12.0;
+
+    let card_width = if width.is_finite() {
+        width.clamp(200.0, MAX_WIDE_CARD_WIDTH)
+    } else {
+        MAX_WIDE_CARD_WIDTH
+    };
+    let art_w = (card_width - CARD_PAD * 2.0).max(160.0);
+    let art_h = (art_w * 9.0 / 16.0).round();
+    let thumb_url = best_thumbnail(&item.thumbs, (art_w.ceil() as u32).max(400));
+    let play_diameter = 42.0_f32.min((art_h * 0.36).round()).max(34.0);
+
+    let artwork = container(borderless_cover(
+        thumb_url,
+        art_w,
+        art_h,
+        border::radius(10.0),
+        false,
+        images,
+        palette,
+    ))
+    .width(Length::Fixed(art_w))
+    .height(Length::Fixed(art_h))
+    .style(move |_theme| container::Style {
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 10.0.into(),
+        },
+        shadow: sleeve_shadow(palette.dark),
+        ..container::Style::default()
+    });
+
+    let mut art_layers: Stack<'a, M> = stack![artwork];
+
+    if is_downloaded {
+        art_layers = art_layers.push(
+            container(download_artwork_badge())
+                .width(Length::Fixed(art_w))
+                .height(Length::Fixed(art_h))
+                .align_x(Horizontal::Left)
+                .align_y(Vertical::Bottom)
+                .padding(8.0),
+        );
+    }
+
+    let artwork_box = art_layers
+        .width(Length::Fixed(art_w))
+        .height(Length::Fixed(art_h));
+
+    let title_color = if item.unavailable {
+        palette.ink3
+    } else if is_current {
+        palette.accent
+    } else {
+        palette.ink
+    };
+
+    let title_label = ellipsize_for_width(&item.title, art_w, 15.0);
+    let title_row = container(
+        text(title_label)
+            .size(15.0)
+            .font(FONT_SEMIBOLD)
+            .line_height(1.3)
+            .color(title_color)
+            .shaping(text::Shaping::Auto)
+            .wrapping(text::Wrapping::None),
+    )
+    .width(Length::Fixed(art_w))
+    .height(Length::Fixed(21.0))
+    .align_x(Horizontal::Left)
+    .align_y(Vertical::Center)
+    .clip(true);
+
+    let subtitle_raw = item_subtitle(item);
+    let sub_color = if item.unavailable {
+        palette.ink3.scale_alpha(0.75)
+    } else {
+        palette.ink2
+    };
+    let sub_budget = if item.explicit {
+        (art_w - 20.0).max(24.0)
+    } else {
+        art_w
+    };
+    let subtitle_label = ellipsize_for_width(&subtitle_raw, sub_budget, 13.0).into_owned();
+    let subtitle_text = text(subtitle_label)
+        .size(13.0)
+        .line_height(1.38)
+        .color(sub_color)
+        .shaping(text::Shaping::Auto)
+        .wrapping(text::Wrapping::None);
+
+    let subtitle_content: Element<'a, M> = if item.explicit {
+        row![explicit_badge(palette), subtitle_text]
+            .spacing(5.0)
+            .align_y(Vertical::Center)
+            .into()
+    } else {
+        subtitle_text.into()
+    };
+
+    let subtitle_row = container(subtitle_content)
+        .width(Length::Fixed(art_w))
+        .height(Length::Fixed(19.0))
+        .align_x(Horizontal::Left)
+        .align_y(Vertical::Center)
+        .clip(true);
+
+    let card_body = column![
+        artwork_box,
+        column![title_row, subtitle_row]
+            .spacing(2.0)
+            .width(Length::Fixed(art_w)),
+    ]
+    .spacing(12.0)
+    .width(Length::Fixed(art_w));
+
+    let card_button = button(card_body)
+        .width(Length::Fixed(card_width))
+        .padding(Padding::from(CARD_PAD))
+        .style(card_surface_style(palette))
+        .on_press(actions.on_open);
+
+    let show_persistent_play = is_current && actions.on_play.is_some();
+    let show_hover_play = !is_current && actions.on_play.is_some();
+    let show_hover_menu = actions.on_menu.is_some();
+
+    let base_card: Element<'a, M> =
+        if show_persistent_play && let Some(play_msg) = actions.on_play.clone() {
+            let persistent_play = container(
+                container(card_play_button(
+                    is_playing,
+                    play_diameter,
+                    palette,
+                    (!item.unavailable).then_some(play_msg),
+                ))
+                .width(Length::Fixed(art_w))
+                .height(Length::Fixed(art_h))
+                .align_x(Horizontal::Right)
+                .align_y(Vertical::Bottom)
+                .padding(10.0),
+            )
+            .width(Length::Fixed(card_width))
+            .height(Length::Fixed(CARD_PAD + art_h))
+            .padding(Padding {
+                top: CARD_PAD,
+                right: CARD_PAD,
+                bottom: 0.0,
+                left: CARD_PAD,
+            });
+
+            stack![card_button, persistent_play].into()
+        } else {
+            card_button.into()
+        };
+
+    let interactive_card: Element<'a, M> = if show_hover_play || show_hover_menu {
+        let mut overlay_layers: Stack<'a, M> = stack![
+            space()
+                .width(Length::Fixed(art_w))
+                .height(Length::Fixed(art_h))
+        ];
+
+        if let Some(menu_msg) = actions.on_menu.clone() {
+            overlay_layers = overlay_layers.push(
+                container(artwork_menu_button(menu_msg))
+                    .width(Length::Fixed(art_w))
+                    .height(Length::Fixed(art_h))
+                    .align_x(Horizontal::Right)
+                    .align_y(Vertical::Top)
+                    .padding(8.0),
+            );
+        }
+
+        if show_hover_play && let Some(play_msg) = actions.on_play {
+            overlay_layers = overlay_layers.push(
+                container(card_play_button(
+                    false,
+                    play_diameter,
+                    palette,
+                    (!item.unavailable).then_some(play_msg),
+                ))
+                .width(Length::Fixed(art_w))
+                .height(Length::Fixed(art_h))
+                .align_x(Horizontal::Right)
+                .align_y(Vertical::Bottom)
+                .padding(10.0),
+            );
+        }
+
+        let overlay = container(
+            overlay_layers
+                .width(Length::Fixed(art_w))
+                .height(Length::Fixed(art_h)),
+        )
+        .width(Length::Fixed(card_width))
+        .height(Length::Fixed(CARD_PAD + art_h))
         .padding(Padding {
             top: CARD_PAD,
             right: CARD_PAD,
@@ -584,6 +821,172 @@ pub fn feature_card<'a, M: Clone + 'a>(
     mouse_area(card_btn).on_right_press(on_menu).into()
 }
 
+/// Vertical editorial poster card matching `Feature.vue` (e.g. Home's lead
+/// playlist/album shelf such as `"Hits by decade"`): `18px` corner radius,
+/// always-dark `#1b1718` surface, zero border, `--shadow-sleeve`, full-bleed
+/// square artwork fading smoothly into the dark base, `18px` ExtraBold white
+/// title, `13px` `white @ 0.72` detail copy, and a `42px` white circular play
+/// disc anchored bottom-right (`14px` inset) on hover or while actively
+/// playing/current.
+#[allow(clippy::too_many_arguments)]
+pub fn vertical_feature_card<'a, M: Clone + 'a>(
+    item: &'a Item,
+    width: f32,
+    is_current: bool,
+    is_playing: bool,
+    images: &'a ImageCache,
+    dark_palette: Palette,
+    actions: CardActions<M>,
+) -> Element<'a, M> {
+    let dark = Palette::forced_dark(dark_palette.seed);
+    let card_w = if width.is_finite() {
+        width.clamp(200.0, 270.0)
+    } else {
+        240.0
+    };
+    let thumb_url = best_thumbnail(&item.thumbs, (card_w.ceil() as u32).max(400));
+
+    let art_top_radius = border::Radius {
+        top_left: 18.0,
+        top_right: 18.0,
+        bottom_right: 0.0,
+        bottom_left: 0.0,
+    };
+
+    let artwork = feature_cover(
+        thumb_url,
+        card_w,
+        card_w,
+        art_top_radius,
+        item.kind == ItemKind::Artist,
+        images,
+    );
+
+    // Smooth dark bottom scrim melting the square artwork seamlessly into `#1b1718`.
+    let fade_scrim = container(
+        space()
+            .width(Length::Fixed(card_w))
+            .height(Length::Fixed(card_w)),
+    )
+    .width(Length::Fixed(card_w))
+    .height(Length::Fixed(card_w))
+    .style(|_theme| {
+        let grad = gradient::Linear::new(Radians(std::f32::consts::PI))
+            .add_stop(0.0, Color::TRANSPARENT)
+            .add_stop(0.54, Color::TRANSPARENT)
+            .add_stop(0.76, FEATURE_BASE.scale_alpha(0.44))
+            .add_stop(0.90, FEATURE_BASE.scale_alpha(0.86))
+            .add_stop(1.0, FEATURE_BASE);
+        container::Style {
+            background: Some(Background::Gradient(Gradient::Linear(grad))),
+            border: Border::default(),
+            ..container::Style::default()
+        }
+    });
+
+    let art_stack = stack![artwork, fade_scrim]
+        .width(Length::Fixed(card_w))
+        .height(Length::Fixed(card_w));
+
+    let has_play = actions.on_play.is_some();
+    let title_color = if item.unavailable {
+        Color::from_rgba(1.0, 1.0, 1.0, 0.48)
+    } else if is_current {
+        dark.accent
+    } else {
+        Color::WHITE
+    };
+
+    let title_budget = (card_w - 36.0).max(80.0);
+    let title_label = ellipsize_for_width(&item.title, title_budget, 18.0);
+    let title_row = container(
+        text(title_label)
+            .size(18.0)
+            .font(FONT_EXTRABOLD)
+            .line_height(1.2)
+            .color(title_color)
+            .shaping(text::Shaping::Auto)
+            .wrapping(text::Wrapping::None),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(23.0))
+    .align_y(Vertical::Center)
+    .clip(true);
+
+    let detail_str = item_vertical_feature_detail(item);
+    let detail_row = container(
+        text(detail_str)
+            .size(13.0)
+            .line_height(1.32)
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72))
+            .shaping(text::Shaping::Auto)
+            .wrapping(text::Wrapping::WordOrGlyph),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(35.0))
+    .padding(Padding {
+        top: 0.0,
+        right: if has_play { 54.0 } else { 0.0 },
+        bottom: 0.0,
+        left: 0.0,
+    })
+    .clip(true);
+
+    let words = container(
+        column![title_row, detail_row]
+            .spacing(4.0)
+            .width(Length::Fill),
+    )
+    .width(Length::Fixed(card_w))
+    .padding(Padding {
+        top: 10.0,
+        right: 18.0,
+        bottom: 18.0,
+        left: 18.0,
+    });
+
+    let card_body = column![art_stack, words]
+        .spacing(0.0)
+        .width(Length::Fixed(card_w));
+
+    let card_btn = button(card_body)
+        .width(Length::Fixed(card_w))
+        .padding(Padding::ZERO)
+        .clip(true)
+        .style(vertical_feature_card_style(dark))
+        .on_press(actions.on_open);
+
+    let interactive: Element<'a, M> = if let Some(play_msg) = actions.on_play {
+        let play_disc = white_play_disc_button(
+            is_current && is_playing,
+            42.0,
+            (!item.unavailable).then_some(play_msg),
+        );
+        let play_overlay = container(play_disc)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Horizontal::Right)
+            .align_y(Vertical::Bottom)
+            .padding(14.0);
+
+        if is_current {
+            stack![card_btn, play_overlay]
+                .width(Length::Fixed(card_w))
+                .into()
+        } else {
+            hover(card_btn, play_overlay)
+        }
+    } else {
+        card_btn.into()
+    };
+
+    if let Some(menu_msg) = actions.on_menu {
+        mouse_area(interactive).on_right_press(menu_msg).into()
+    } else {
+        interactive
+    }
+}
+
 /// Borderless Moods & Genres tile matching `Sections.vue`'s `.mood`: `92px`
 /// tall, `14px` radius, `14px 16px` padding, full-bleed `150deg` OKLCH tinted
 /// gradient darkened toward the bottom for crisp bottom-left `17px` bold white
@@ -631,6 +1034,21 @@ pub fn section_header<'a, M: Clone + 'a>(
     title: &'a str,
     more_label: Option<&'a str>,
     on_more: Option<M>,
+    palette: Palette,
+) -> Element<'a, M> {
+    shelf_header_with_nav(strapline, title, more_label, on_more, None, None, palette)
+}
+
+/// Editorial shelf heading matching `Shelf.vue` + `Sections.vue` with optional
+/// right-aligned `"Show all"` button and crisp `32×32` circular `<` `>` scroll
+/// arrow buttons (`ink @ 0.09` fill, `ink2 -> ink` chevrons, `6px` gap).
+pub fn shelf_header_with_nav<'a, M: Clone + 'a>(
+    strapline: Option<&'a str>,
+    title: &'a str,
+    more_label: Option<&'a str>,
+    on_more: Option<M>,
+    on_scroll_prev: Option<M>,
+    on_scroll_next: Option<M>,
     palette: Palette,
 ) -> Element<'a, M> {
     let clean_title = title.trim();
@@ -713,13 +1131,71 @@ pub fn section_header<'a, M: Clone + 'a>(
         header_row = header_row.push(more_btn);
     }
 
+    if on_scroll_prev.is_some() || on_scroll_next.is_some() {
+        header_row = header_row.push(shelf_nav_arrows(on_scroll_prev, on_scroll_next, palette));
+    }
+
     header_row.into()
+}
+
+/// Pair of crisp borderless `32×32` circular `<` `>` horizontal shelf scroll
+/// buttons matching `Shelf.vue` (`ink @ 0.09` rest fill, `ink @ 0.15` hover,
+/// `ink2 -> ink` chevron, `6px` gap).
+pub fn shelf_nav_arrows<'a, M: Clone + 'a>(
+    on_prev: Option<M>,
+    on_next: Option<M>,
+    palette: Palette,
+) -> Element<'a, M> {
+    let prev_btn = button(
+        container(lc::icon_chevron_left().size(16.0))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(Length::Fixed(32.0))
+    .height(Length::Fixed(32.0))
+    .padding(Padding::ZERO)
+    .style(shelf_arrow_button_style(palette))
+    .on_press_maybe(on_prev);
+
+    let next_btn = button(
+        container(lc::icon_chevron_right().size(16.0))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(Length::Fixed(32.0))
+    .height(Length::Fixed(32.0))
+    .padding(Padding::ZERO)
+    .style(shelf_arrow_button_style(palette))
+    .on_press_maybe(on_next);
+
+    row![prev_btn, next_btn]
+        .spacing(6.0)
+        .align_y(Vertical::Center)
+        .into()
 }
 
 /// Horizontally scrollable card shelf with a completely hidden scrollbar
 /// (`scrollbar-width: none` parity with `Shelf.vue`) and generous bottom
 /// clearance so `--shadow-sleeve` never clips.
 pub fn card_shelf<'a, M: 'a>(cards: Vec<Element<'a, M>>, spacing: f32) -> Element<'a, M> {
+    card_shelf_inner(cards, spacing, None)
+}
+
+/// Horizontally scrollable card shelf with a deterministic [`Id`] so shelf
+/// header `<` / `>` buttons can scroll the rail programmatically.
+pub fn card_shelf_with_id<'a, M: 'a>(
+    id: impl Into<Id>,
+    cards: Vec<Element<'a, M>>,
+    spacing: f32,
+) -> Element<'a, M> {
+    card_shelf_inner(cards, spacing, Some(id.into()))
+}
+
+fn card_shelf_inner<'a, M: 'a>(
+    cards: Vec<Element<'a, M>>,
+    spacing: f32,
+    id: Option<Id>,
+) -> Element<'a, M> {
     if cards.is_empty() {
         return space().height(Length::Fixed(0.0)).into();
     }
@@ -736,11 +1212,11 @@ pub fn card_shelf<'a, M: 'a>(cards: Vec<Element<'a, M>>, spacing: f32) -> Elemen
         .padding(Padding {
             top: 4.0,
             right: 4.0,
-            bottom: 16.0,
+            bottom: 20.0,
             left: 4.0,
         });
 
-    scrollable(strip)
+    let mut scroller = scrollable(strip)
         .direction(scrollable::Direction::Horizontal(
             scrollable::Scrollbar::new()
                 .width(0.0)
@@ -748,8 +1224,13 @@ pub fn card_shelf<'a, M: 'a>(cards: Vec<Element<'a, M>>, spacing: f32) -> Elemen
                 .scroller_width(0.0),
         ))
         .width(Length::Fill)
-        .style(shelf_scrollable_style)
-        .into()
+        .style(shelf_scrollable_style);
+
+    if let Some(widget_id) = id {
+        scroller = scroller.id(widget_id);
+    }
+
+    scroller.into()
 }
 
 /// Responsive multi-column grid that pads partial final rows with invisible
@@ -1331,9 +1812,9 @@ fn card_play_button<'a, M: Clone + 'a>(
     };
 
     let glyph: Element<'a, M> = if playing {
-        icons::pause(icon_size, icon_color).into()
+        solid_pause_glyph(icon_size, icon_color)
     } else {
-        icons::play_optical(icon_size, icon_color)
+        solid_play_glyph(icon_size, icon_color)
     };
 
     let shadow = Shadow {
@@ -1406,9 +1887,9 @@ fn tile_play_button<'a, M: Clone + 'a>(
     };
 
     let glyph: Element<'a, M> = if playing {
-        icons::pause(18.0, icon_color).into()
+        solid_pause_glyph(18.0, icon_color)
     } else {
-        icons::play_optical(18.0, icon_color)
+        solid_play_glyph(18.0, icon_color)
     };
 
     button(container(glyph).center(Length::Fill))
@@ -1457,13 +1938,13 @@ fn tile_play_button<'a, M: Clone + 'a>(
 }
 
 /// Inverted crisp monochrome white play/pause disc (`#fff` / `#000`, `20px`
-/// glyph, zero shadow) used on dark editorial feature hero cards (`Feature.vue`).
+/// solid filled glyph) used on dark editorial feature cards (`Feature.vue`).
 fn white_play_disc_button<'a, M: Clone + 'a>(
     playing: bool,
     diameter: f32,
     on_press: Option<M>,
 ) -> Element<'a, M> {
-    let icon_size = (diameter * 0.48).round().clamp(16.0, 24.0);
+    let icon_size = (diameter * 0.46).round().clamp(16.0, 24.0);
     let icon_color = if on_press.is_some() {
         Color::BLACK
     } else {
@@ -1471,9 +1952,9 @@ fn white_play_disc_button<'a, M: Clone + 'a>(
     };
 
     let glyph: Element<'a, M> = if playing {
-        icons::pause(icon_size, icon_color).into()
+        solid_pause_glyph(icon_size, icon_color)
     } else {
-        icons::play_optical(icon_size, icon_color)
+        solid_play_glyph(icon_size, icon_color)
     };
 
     button(container(glyph).center(Length::Fill))
@@ -1495,6 +1976,11 @@ fn white_play_disc_button<'a, M: Clone + 'a>(
                     color: Color::TRANSPARENT,
                     width: 0.0,
                     radius: 999.0.into(),
+                },
+                shadow: Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.30),
+                    offset: Vector::new(0.0, 4.0),
+                    blur_radius: 12.0,
                 },
                 ..button::Style::default()
             }
@@ -1980,6 +2466,115 @@ fn feature_card_style(dark: Palette) -> impl Fn(&Theme, button::Status) -> butto
     }
 }
 
+fn vertical_feature_card_style(dark: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let tint_chroma = if dark.seed.vivid {
+        dark.seed.chroma.clamp(0.04, 0.08)
+    } else {
+        (dark.seed.chroma * 0.75).clamp(0.018, 0.036)
+    };
+    let hue = dark.seed.hue;
+    let angle = Radians(std::f32::consts::PI);
+
+    // Keep `0.0..=0.78` anchored to exact `FEATURE_BASE` so the square cover's
+    // bottom fade scrim melts seamlessly into the card base with zero seam.
+    let active_grad = gradient::Linear::new(angle)
+        .add_stop(0.0, FEATURE_BASE)
+        .add_stop(0.78, FEATURE_BASE)
+        .add_stop(1.0, FEATURE_DEEP);
+
+    let hover_grad = gradient::Linear::new(angle)
+        .add_stop(0.0, FEATURE_BASE)
+        .add_stop(0.78, FEATURE_BASE)
+        .add_stop(1.0, oklch_to_color(0.185, tint_chroma, hue, 1.0));
+
+    let press_grad = gradient::Linear::new(angle)
+        .add_stop(0.0, FEATURE_BASE)
+        .add_stop(0.78, FEATURE_BASE)
+        .add_stop(1.0, FEATURE_DEEP);
+
+    let shadow = sleeve_shadow(true);
+
+    move |_theme, status| {
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 18.0.into(),
+        };
+
+        match status {
+            button::Status::Active => button::Style {
+                background: Some(Background::Gradient(Gradient::Linear(active_grad))),
+                text_color: Color::WHITE,
+                border,
+                shadow,
+                ..button::Style::default()
+            },
+            button::Status::Hovered => button::Style {
+                background: Some(Background::Gradient(Gradient::Linear(hover_grad))),
+                text_color: Color::WHITE,
+                border,
+                shadow,
+                ..button::Style::default()
+            },
+            button::Status::Pressed => button::Style {
+                background: Some(Background::Gradient(Gradient::Linear(press_grad))),
+                text_color: Color::WHITE,
+                border,
+                shadow: Shadow {
+                    offset: Vector::new(0.0, 5.0),
+                    blur_radius: 16.0,
+                    ..shadow
+                },
+                ..button::Style::default()
+            },
+            button::Status::Disabled => button::Style {
+                background: Some(Background::Color(FEATURE_BASE)),
+                text_color: Color::from_rgba(1.0, 1.0, 1.0, 0.45),
+                border,
+                shadow: Shadow::default(),
+                ..button::Style::default()
+            },
+        }
+    }
+}
+
+fn shelf_arrow_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 999.0.into(),
+        };
+
+        match status {
+            button::Status::Active => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.09))),
+                text_color: p.ink2,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Hovered => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.15))),
+                text_color: p.ink,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Pressed => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.21))),
+                text_color: p.ink,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Disabled => button::Style {
+                background: Some(Background::Color(p.ink.scale_alpha(0.05))),
+                text_color: p.ink3.scale_alpha(0.38),
+                border,
+                ..button::Style::default()
+            },
+        }
+    }
+}
+
 fn mood_tile_style(
     _p: Palette,
     accent_index: usize,
@@ -2243,6 +2838,39 @@ fn item_feature_subtitle(item: &Item) -> String {
     }
 }
 
+fn item_vertical_feature_detail(item: &Item) -> String {
+    let artists = item
+        .artists
+        .iter()
+        .map(|link| link.text.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if !artists.is_empty() {
+        return artists;
+    }
+
+    let details = item
+        .details
+        .iter()
+        .map(|link| link.text.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if !details.is_empty() {
+        return details;
+    }
+
+    if let Some(album) = &item.album {
+        let text = album.text.trim();
+        if !text.is_empty() {
+            return text.to_string();
+        }
+    }
+
+    String::new()
+}
+
 /// Estimates single-line glyph advance and appends `…` when text would exceed
 /// `max_width_px`. Always paired with `text::Wrapping::None` + `clip(true)` so
 /// cards never wrap, jump, or overflow regardless of script or font metrics.
@@ -2470,6 +3098,16 @@ mod tests {
                 assert_eq!(feat_fn(&theme, status).border.width, 0.0);
             }
 
+            let vfeat_fn = vertical_feature_card_style(Palette::forced_dark(seed));
+            for status in statuses {
+                assert_eq!(vfeat_fn(&theme, status).border.width, 0.0);
+            }
+
+            let arrow_fn = shelf_arrow_button_style(p);
+            for status in statuses {
+                assert_eq!(arrow_fn(&theme, status).border.width, 0.0);
+            }
+
             let mood_fn = mood_tile_style(p, 0);
             for status in statuses {
                 assert_eq!(mood_fn(&theme, status).border.width, 0.0);
@@ -2587,6 +3225,35 @@ mod tests {
                 },
             );
             let _shelf = card_shelf(vec![c1, c2], 14.0);
+            let wc = wide_card(
+                &video,
+                248.0,
+                false,
+                false,
+                false,
+                &images,
+                p,
+                CardActions {
+                    on_open: Msg::Open,
+                    on_play: Some(Msg::Play),
+                    on_menu: Some(Msg::Menu),
+                },
+            );
+            let vf = vertical_feature_card(
+                &album,
+                240.0,
+                false,
+                false,
+                &images,
+                p,
+                CardActions {
+                    on_open: Msg::Open,
+                    on_play: Some(Msg::Play),
+                    on_menu: Some(Msg::Menu),
+                },
+            );
+            let _id_shelf =
+                card_shelf_with_id("ytmusic-shelf-test".to_string(), vec![wc, vf], 14.0);
 
             let qt_idle = quick_tile(&album, false, false, &images, p, Msg::Play, Msg::Menu);
             let qt_curr = quick_tile(&album, true, true, &images, p, Msg::Play, Msg::Menu);
@@ -2621,6 +3288,15 @@ mod tests {
                 "Listen Again",
                 Some("More all"),
                 Some(Msg::More),
+                p,
+            );
+            let _hdr_nav = shelf_header_with_nav(
+                Some("The biggest tracks from your favourite eras"),
+                "Hits by decade",
+                Some("Show all"),
+                Some(Msg::More),
+                Some(Msg::Open),
+                Some(Msg::Play),
                 p,
             );
 

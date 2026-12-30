@@ -52,7 +52,10 @@ use crate::shaders::{FlowShader, flow_widget_with_grids};
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::widgets::canvas::{RecordPlayerProps, record_player};
-use crate::widgets::controls::{SeekBarProps, dock_play_button, icon_button, seek_bar};
+use crate::widgets::controls::{
+    SeekBarProps, dock_play_button, icon_button, seek_bar, solid_skip_next_glyph,
+    solid_skip_prev_glyph,
+};
 use crate::widgets::media::{cover, empty_state, playing_bars};
 
 /// Stable scrollable widget ID for Stage synced lyrics auto-scrolling.
@@ -1851,7 +1854,7 @@ fn bottom_transport<'a>(
     );
 
     let prev_btn = stage_borderless_icon_button(
-        icons::skip_back(22.5, chrome.ink).into(),
+        solid_skip_prev_glyph(22.5, chrome.ink),
         42.0,
         false,
         chrome,
@@ -1867,7 +1870,7 @@ fn bottom_transport<'a>(
     );
 
     let next_btn = stage_borderless_icon_button(
-        icons::skip_forward(22.5, chrome.ink).into(),
+        solid_skip_next_glyph(22.5, chrome.ink),
         42.0,
         false,
         chrome,

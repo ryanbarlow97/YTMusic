@@ -2,9 +2,10 @@ use crate::message::AppMessage;
 use crate::services;
 use futures_util::Stream;
 use iced::event::{self, Event, Status};
-use iced::{Subscription, keyboard, system, time, window};
+use iced::{Subscription, keyboard, mouse, system, time, window};
 use std::pin::Pin;
 use std::time::Duration;
+use ytmusic_ui::UiMessage;
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 struct StreamKey(u8);
@@ -43,6 +44,20 @@ fn filter_keyboard_event(
     status: Status,
     _window_id: window::Id,
 ) -> Option<AppMessage> {
+    // Hardware mouse Back / Forward buttons (Linux Wayland/X11, Windows, macOS)
+    // should always navigate history even when hovering interactive widgets.
+    if let Event::Mouse(mouse::Event::ButtonPressed(button)) = event {
+        return match button {
+            mouse::Button::Back | mouse::Button::Other(8) => {
+                Some(AppMessage::Ui(UiMessage::GoBack))
+            }
+            mouse::Button::Forward | mouse::Button::Other(9) => {
+                Some(AppMessage::Ui(UiMessage::GoForward))
+            }
+            _ => None,
+        };
+    }
+
     if status == Status::Captured {
         // Still allow Escape and Ctrl/Cmd shortcuts even if a text input captured regular typing
         if let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event {

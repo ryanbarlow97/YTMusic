@@ -8,8 +8,8 @@ use ytmusic_audio::{SpectrumFrame, VideoFrame};
 use ytmusic_core::{
     AccountInfo, AppConfig, AppearanceScheme, AudioQuality, BrowseTarget, DownloadQuality,
     DownloadSnapshot, EqPreset, Item, LibraryTab, LikeStatus, ListeningSummary, Lyrics, Page,
-    PanelTab, PinnedItem, PlayerSnapshot, Route, SearchSuggestion, SettingsTab, StatsRange,
-    TrayIconStyle, UpdateInfo, VideoQuality, WatchEndpoint,
+    PanelTab, PinnedItem, PlayerSnapshot, Route, SearchSuggestion, SettingsTab, SidebarLibraryTab,
+    StatsRange, TrayIconStyle, UpdateInfo, VideoQuality, WatchEndpoint,
 };
 
 /// Active right-hand or global floating drawer/overlay state.
@@ -91,6 +91,29 @@ impl Default for StageState {
             glow_blend: 1.0,
             prev_flow_grid: None,
             target_flow_grid: None,
+        }
+    }
+}
+
+/// Sidebar library browser state (Playlists, Albums, and Artists tabs + inline filter).
+#[derive(Debug, Clone, Default)]
+pub struct SidebarLibraryState {
+    pub tab: SidebarLibraryTab,
+    pub playlists: Vec<Item>,
+    pub albums: Vec<Item>,
+    pub artists: Vec<Item>,
+    pub loading: bool,
+    pub filtering: bool,
+    pub filter: String,
+}
+
+impl SidebarLibraryState {
+    /// Returns the items for the currently selected sidebar library tab.
+    pub fn active_items(&self) -> &[Item] {
+        match self.tab {
+            SidebarLibraryTab::Playlists => &self.playlists,
+            SidebarLibraryTab::Albums => &self.albums,
+            SidebarLibraryTab::Artists => &self.artists,
         }
     }
 }
@@ -218,6 +241,7 @@ pub struct UiState {
     pub show_inline_video: bool,
 
     // Sub-states
+    pub sidebar_library: SidebarLibraryState,
     pub search: SearchUiState,
     pub lyrics: LyricsState,
     pub sound: SoundUiState,
@@ -275,6 +299,7 @@ impl Default for UiState {
             spectrum: SpectrumFrame::default(),
             video_frame: None,
             show_inline_video: false,
+            sidebar_library: SidebarLibraryState::default(),
             search: SearchUiState::default(),
             lyrics: LyricsState::default(),
             sound: SoundUiState::default(),
@@ -358,6 +383,13 @@ pub enum UiMessage {
     RefreshPage,
     LoadMorePage,
     ToggleSidebarSlim,
+    SidebarSetTab(SidebarLibraryTab),
+    SidebarToggleFilter,
+    SidebarFilterChanged(String),
+    ShelfScroll {
+        id: String,
+        delta: f32,
+    },
     ToggleSidePanel,
     SelectPanelTab(PanelTab),
     OpenStage(bool),

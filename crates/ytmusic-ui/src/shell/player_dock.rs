@@ -38,7 +38,7 @@ use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette};
-use crate::widgets::controls::{SeekBarProps, dock_play_button, icon_button, seek_bar};
+use crate::widgets::controls::{self, SeekBarProps, dock_play_button, icon_button, seek_bar};
 use crate::widgets::media::cover;
 
 /// Fixed height of the floating detached player dock pill in logical pixels.
@@ -632,7 +632,7 @@ fn build_center_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element
     );
 
     let prev_btn = icon_button(
-        icons::skip_back(20.0, skip_color).into(),
+        controls::solid_skip_prev_glyph(20.0, skip_color),
         transport_btn_size,
         false,
         palette,
@@ -648,7 +648,7 @@ fn build_center_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element
     .padding(Padding::from([0.0_f32, 4.0_f32]));
 
     let next_btn = icon_button(
-        icons::skip_forward(20.0, skip_color).into(),
+        controls::solid_skip_next_glyph(20.0, skip_color),
         transport_btn_size,
         false,
         palette,
@@ -1458,9 +1458,9 @@ fn velvet_glass_bg(palette: Palette) -> Color {
 fn velvet_glass_style(palette: Palette, radius: f32) -> container::Style {
     let bg = velvet_glass_bg(palette);
     let rim = if palette.dark {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.09)
+        Color::from_rgba(1.0, 1.0, 1.0, 0.07)
     } else {
-        Color::from_rgba(0.0, 0.0, 0.0, 0.06)
+        Color::from_rgba(0.0, 0.0, 0.0, 0.05)
     };
     let shadow = Shadow {
         color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.55 } else { 0.20 }),
@@ -1673,7 +1673,7 @@ mod tests {
         assert_eq!(dark_style.border.width, 1.0);
         assert_eq!(
             dark_style.border.color,
-            Color::from_rgba(1.0, 1.0, 1.0, 0.09)
+            Color::from_rgba(1.0, 1.0, 1.0, 0.07)
         );
         assert_eq!(dark_style.border.radius.top_left, DOCK_RADIUS);
         assert_eq!(
@@ -1693,7 +1693,7 @@ mod tests {
         assert_eq!(light_style.border.width, 1.0);
         assert_eq!(
             light_style.border.color,
-            Color::from_rgba(0.0, 0.0, 0.0, 0.06)
+            Color::from_rgba(0.0, 0.0, 0.0, 0.05)
         );
         assert_eq!(light_style.border.radius.top_left, DOCK_RADIUS);
         assert_eq!(

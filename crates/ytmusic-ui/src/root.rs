@@ -21,6 +21,13 @@ use ytmusic_core::{
 
 pub const MAIN_SCROLLABLE_ID: &str = "ytmusic-main-content-scroll";
 
+const ROOM_AMBIENT_OPACITY_DARK: f32 = 0.78_f32;
+const ROOM_AMBIENT_OPACITY_LIGHT: f32 = 0.45_f32;
+const PAGE_WASH_OPACITY_DARK: f32 = 0.82_f32;
+const PAGE_WASH_OPACITY_LIGHT: f32 = 0.24_f32;
+const SIDE_PANE_OPACITY: f32 = 0.72_f32;
+const CENTER_PANE_OPACITY: f32 = 0.82_f32;
+
 /// Renders the complete Main Window UI tree (adaptive backdrop, shell chrome,
 /// active route view, optional Stage fullscreen showcase, and floating overlays).
 pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
@@ -61,7 +68,11 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .content_fit(ContentFit::Cover)
-                .opacity(if p.dark { 0.60_f32 } else { 0.40_f32 })
+                .opacity(if p.dark {
+                    ROOM_AMBIENT_OPACITY_DARK
+                } else {
+                    ROOM_AMBIENT_OPACITY_LIGHT
+                })
                 .into()
         } else {
             glow_widget::<UiMessage>(GlowShader {
@@ -129,7 +140,17 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
                     .width(Length::Fill)
                     .height(Length::Fixed(640.0))
                     .content_fit(ContentFit::Cover)
-                    .opacity(if p.dark { 0.62_f32 } else { 0.24_f32 }),
+                    .border_radius(iced::border::Radius {
+                        top_left: 16.0,
+                        top_right: 16.0,
+                        bottom_right: 0.0,
+                        bottom_left: 0.0,
+                    })
+                    .opacity(if p.dark {
+                        PAGE_WASH_OPACITY_DARK
+                    } else {
+                        PAGE_WASH_OPACITY_LIGHT
+                    }),
             )
             .width(Length::Fill)
             .height(Length::Fill)
@@ -145,13 +166,13 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
 
         let left_pane = container(sidebar::sidebar(state))
             .height(Length::Fill)
-            .style(move |_| theme::pane_style(p, 0.72))
+            .style(move |_| theme::pane_style(p, SIDE_PANE_OPACITY))
             .clip(true);
 
         let center_pane = container(center_content)
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(move |_| theme::pane_style(p, 0.84))
+            .style(move |_| theme::pane_style(p, CENTER_PANE_OPACITY))
             .clip(true);
 
         let mut middle = row![left_pane, center_pane]
@@ -162,7 +183,7 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         if state.config.appearance.panel_open && state.viewport_w >= 880.0 {
             let right_pane = container(side_panel::side_panel(state))
                 .height(Length::Fill)
-                .style(move |_| theme::pane_style(p, 0.72))
+                .style(move |_| theme::pane_style(p, SIDE_PANE_OPACITY))
                 .clip(true);
             middle = middle.push(right_pane);
         }
@@ -949,6 +970,12 @@ mod tests {
     #[test]
     fn main_window_view_builds_floating_glass_shell_in_dark_and_light() {
         assert_eq!(MAIN_SCROLLABLE_ID, "ytmusic-main-content-scroll");
+        assert_eq!(ROOM_AMBIENT_OPACITY_DARK, 0.78_f32);
+        assert_eq!(ROOM_AMBIENT_OPACITY_LIGHT, 0.45_f32);
+        assert_eq!(PAGE_WASH_OPACITY_DARK, 0.82_f32);
+        assert_eq!(PAGE_WASH_OPACITY_LIGHT, 0.24_f32);
+        assert_eq!(SIDE_PANE_OPACITY, 0.72_f32);
+        assert_eq!(CENTER_PANE_OPACITY, 0.82_f32);
 
         for dark in [true, false] {
             let mut state = UiState {

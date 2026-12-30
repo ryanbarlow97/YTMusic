@@ -17,9 +17,9 @@ use ytmusic_core::{
     LEVEL_BANDS, LikeStatus, Link, ListeningSummary, LyricLine, Lyrics, Page, PanelTab,
     ParsedQueue, PinnedItem, PlayRecord, PlaybackState, PrevAction, QueueItem, QueueManager,
     RankedItem, RepeatMode, Route, Section, SectionLayout, Segment, SettingsTab, Settler,
-    SleepTick, SleepTimer, StatsRange, Thumbnail, Track, VideoType, WatchEndpoint,
-    active_line_index, best_thumbnail, builtin_eq_presets, clock, fast_endpoint, is_podcast_track,
-    line_up_video_offset, load_config, normalize_playlist_id, nudge_offset_wide,
+    SidebarLibraryTab, SleepTick, SleepTimer, StatsRange, Thumbnail, Track, VideoType,
+    WatchEndpoint, active_line_index, best_thumbnail, builtin_eq_presets, clock, fast_endpoint,
+    is_podcast_track, line_up_video_offset, load_config, normalize_playlist_id, nudge_offset_wide,
     parse_duration_str, parse_ytm_url, safe_filename, save_config,
 };
 use ytmusic_integrations::{IntegrationEvent, IntegrationManager, PairingDecision};
@@ -521,8 +521,27 @@ impl YtMusicApp {
                 if let Some(url) = account.avatar.as_deref() {
                     self.enqueue_image_fetch(url.to_owned(), false, false, &mut tasks);
                 }
+                let signed_in = account.signed_in;
                 self.ui.account = account;
+                if signed_in {
+                    tasks.push(self.fetch_all_sidebar_library());
+                } else {
+                    self.ui.sidebar_library.playlists.clear();
+                    self.ui.sidebar_library.albums.clear();
+                    self.ui.sidebar_library.artists.clear();
+                    self.ui.sidebar_library.loading = false;
+                }
                 batch_tasks(tasks)
+            }
+
+            AppMessage::SidebarLibraryLoaded { tab, result } => {
+                self.ui.sidebar_library.loading = false;
+                if let Ok(page) = result {
+                    let mut tasks = Vec::new();
+                    self.apply_sidebar_library_page(tab, &page, &mut tasks);
+                    return batch_tasks(tasks);
+                }
+                Task::none()
             }
 
             AppMessage::QueueLoaded { generation, parsed } => {
@@ -617,7 +636,11 @@ impl YtMusicApp {
                             self.push_info_toast(msg);
                         }
                         if refresh_page {
-                            return self.refresh_current_route(true);
+                            let mut tasks = vec![self.refresh_current_route(true)];
+                            if self.ui.account.signed_in {
+                                tasks.push(self.fetch_all_sidebar_library());
+                            }
+                            return batch_tasks(tasks);
                         }
                     }
                     Err(err) => match self.ui.modal.as_mut() {
@@ -645,6 +668,11 @@ impl YtMusicApp {
                     && self.ui.listening.include_podcasts == include_podcasts
                 {
                     let mut tasks = Vec::new();
+                    let top_thumb = summary
+                        .top_tracks
+                        .first()
+                        .and_then(|t| t.thumb.as_deref())
+                        .map(str::to_owned);
                     for ranked in summary
                         .top_tracks
                         .iter()
@@ -652,7 +680,13 @@ impl YtMusicApp {
                         .chain(summary.top_albums.iter())
                     {
                         if let Some(url) = ranked.thumb.as_deref() {
-                            self.enqueue_image_fetch(url.to_owned(), false, false, &mut tasks);
+                            let is_page_cover = top_thumb.as_deref() == Some(url);
+                            self.enqueue_image_fetch(
+                                url.to_owned(),
+                                false,
+                                is_page_cover,
+                                &mut tasks,
+                            );
                         }
                     }
                     self.ui.listening.summary = summary;
@@ -842,6 +876,34 @@ impl YtMusicApp {
                 self.ui.config.appearance.sidebar_slim = !self.ui.config.appearance.sidebar_slim;
                 self.persist_config();
                 Task::none()
+            }
+
+            UiMessage::SidebarSetTab(tab) => {
+                self.ui.sidebar_library.tab = tab;
+                if self.ui.account.signed_in
+                    && self.ui.sidebar_library.active_items().is_empty()
+                    && !self.ui.sidebar_library.loading
+                {
+                    return self.fetch_sidebar_library_tab(tab);
+                }
+                Task::none()
+            }
+
+            UiMessage::SidebarToggleFilter => {
+                self.ui.sidebar_library.filtering = !self.ui.sidebar_library.filtering;
+                if !self.ui.sidebar_library.filtering {
+                    self.ui.sidebar_library.filter.clear();
+                }
+                Task::none()
+            }
+
+            UiMessage::SidebarFilterChanged(value) => {
+                self.ui.sidebar_library.filter = value;
+                Task::none()
+            }
+
+            UiMessage::ShelfScroll { id, delta } => {
+                operation::scroll_by(widget::Id::from(id), AbsoluteOffset { x: delta, y: 0.0 })
             }
 
             UiMessage::ToggleSidePanel => {
@@ -1919,6 +1981,12 @@ impl YtMusicApp {
                 self.services.client.set_cookie_header(None);
                 let _ = self.services.storage.clear_page_cache();
                 self.ui.account = AccountInfo::default();
+                self.ui.sidebar_library.playlists.clear();
+                self.ui.sidebar_library.albums.clear();
+                self.ui.sidebar_library.artists.clear();
+                self.ui.sidebar_library.loading = false;
+                self.ui.sidebar_library.filtering = false;
+                self.ui.sidebar_library.filter.clear();
                 self.ui.like_overrides.clear();
                 self.push_info_toast("Signed out of YouTube Music");
                 self.refresh_current_route(true)
@@ -2921,6 +2989,58 @@ impl YtMusicApp {
                 let mut tasks = Vec::new();
                 let is_browse = matches!(route, Route::Browse { .. });
                 self.enqueue_page_images(&page, is_browse, &mut tasks);
+
+                // Light Home / Explore / Charts / Moods / History top 640px wash from
+                // the page's leading artwork (matching Electron BrowseView.vue `:light`).
+                if !is_browse
+                    && page.header.is_none()
+                    && matches!(
+                        route,
+                        Route::Home
+                            | Route::Explore
+                            | Route::NewReleases
+                            | Route::Charts
+                            | Route::Moods
+                            | Route::History
+                    )
+                    && let Some(light_url) = page
+                        .sections
+                        .iter()
+                        .flat_map(|s| s.items.iter())
+                        .take(6)
+                        .find_map(|item| best_thumbnail(&item.thumbs, 320).map(str::to_owned))
+                {
+                    self.enqueue_image_fetch(light_url, false, true, &mut tasks);
+                }
+
+                // Keep sidebar library browser synced whenever Library tabs load.
+                if let Route::Library { tab } = route {
+                    match tab {
+                        ytmusic_core::LibraryTab::Playlists => {
+                            self.apply_sidebar_library_page(
+                                SidebarLibraryTab::Playlists,
+                                &page,
+                                &mut tasks,
+                            );
+                        }
+                        ytmusic_core::LibraryTab::Albums => {
+                            self.apply_sidebar_library_page(
+                                SidebarLibraryTab::Albums,
+                                &page,
+                                &mut tasks,
+                            );
+                        }
+                        ytmusic_core::LibraryTab::Artists => {
+                            self.apply_sidebar_library_page(
+                                SidebarLibraryTab::Artists,
+                                &page,
+                                &mut tasks,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+
                 self.ui.current_page = Some(page);
                 batch_tasks(tasks)
             }
@@ -3015,14 +3135,14 @@ impl YtMusicApp {
                 self.ui.current_ambient_url = Some(url.clone());
                 self.apply_track_flow_grid(&url);
             }
-            if is_page_cover && matches!(self.ui.route, Route::Browse { .. }) {
+            if is_page_cover {
                 self.ui.page_ambient_url = Some(url.clone());
             }
             if let Some(seed) = seed_from_image_bytes(&cached_bytes) {
                 if is_track_cover {
                     self.apply_track_seed(seed);
                 }
-                if is_page_cover {
+                if is_page_cover && matches!(self.ui.route, Route::Browse { .. }) {
                     self.ui.page_seed = seed;
                     self.rebuild_palette();
                 }
@@ -3040,7 +3160,7 @@ impl YtMusicApp {
                     self.ui.current_ambient_url = Some(url.clone());
                     self.apply_track_flow_grid(&url);
                 }
-                if is_page_cover && matches!(self.ui.route, Route::Browse { .. }) {
+                if is_page_cover {
                     self.ui.page_ambient_url = Some(url.clone());
                 }
                 if let Ok(bytes) = std::fs::read(local_path)
@@ -3216,7 +3336,7 @@ impl YtMusicApp {
                 self.ui.current_ambient_url = Some(url.clone());
                 self.apply_track_flow_grid(&url);
             }
-            if is_page_cover && matches!(self.ui.route, Route::Browse { .. }) {
+            if is_page_cover {
                 self.ui.page_ambient_url = Some(url.clone());
             }
 
@@ -3307,6 +3427,64 @@ impl YtMusicApp {
             self.ui.system_dark,
             self.ui.config.appearance.colour_from_artwork,
         );
+    }
+
+    fn fetch_sidebar_library_tab(&mut self, tab: SidebarLibraryTab) -> Task<AppMessage> {
+        if !self.ui.account.signed_in || self.ui.config.downloads.offline_mode {
+            return Task::none();
+        }
+        self.ui.sidebar_library.loading = true;
+        let client = self.services.client.clone();
+        let storage = self.services.storage.clone();
+        let lib_tab = match tab {
+            SidebarLibraryTab::Playlists => ytmusic_core::LibraryTab::Playlists,
+            SidebarLibraryTab::Albums => ytmusic_core::LibraryTab::Albums,
+            SidebarLibraryTab::Artists => ytmusic_core::LibraryTab::Artists,
+        };
+        Task::perform(
+            services::fetch_page_for_route(client, storage, Route::Library { tab: lib_tab }, false),
+            move |result| AppMessage::SidebarLibraryLoaded { tab, result },
+        )
+    }
+
+    fn fetch_all_sidebar_library(&mut self) -> Task<AppMessage> {
+        if !self.ui.account.signed_in || self.ui.config.downloads.offline_mode {
+            return Task::none();
+        }
+        Task::batch([
+            self.fetch_sidebar_library_tab(SidebarLibraryTab::Playlists),
+            self.fetch_sidebar_library_tab(SidebarLibraryTab::Albums),
+            self.fetch_sidebar_library_tab(SidebarLibraryTab::Artists),
+        ])
+    }
+
+    fn apply_sidebar_library_page(
+        &mut self,
+        tab: SidebarLibraryTab,
+        page: &Page,
+        tasks: &mut Vec<Task<AppMessage>>,
+    ) {
+        let mut seen = std::collections::HashSet::new();
+        let mut items = Vec::new();
+        for section in &page.sections {
+            for item in &section.items {
+                let Some(browse) = item.browse.as_ref() else {
+                    continue;
+                };
+                if browse.id.is_empty() || !seen.insert(browse.id.clone()) {
+                    continue;
+                }
+                if let Some(url) = best_thumbnail(&item.thumbs, 120) {
+                    self.enqueue_image_fetch(url.to_owned(), false, false, tasks);
+                }
+                items.push(item.clone());
+            }
+        }
+        match tab {
+            SidebarLibraryTab::Playlists => self.ui.sidebar_library.playlists = items,
+            SidebarLibraryTab::Albums => self.ui.sidebar_library.albums = items,
+            SidebarLibraryTab::Artists => self.ui.sidebar_library.artists = items,
+        }
     }
 
     fn apply_track_flow_grid(&mut self, url: &str) {
@@ -5672,6 +5850,73 @@ impl YtMusicApp {
             },
         ];
 
+        self.ui.sidebar_library.playlists = vec![
+            Item {
+                key: "lib_liked".to_owned(),
+                kind: ItemKind::Playlist,
+                title: "Liked Music".to_owned(),
+                artists: Vec::new(),
+                album: None,
+                details: vec![Link {
+                    text: "Auto playlist".to_owned(),
+                    browse: None,
+                }],
+                thumbs: Vec::new(),
+                duration: None,
+                plays: None,
+                explicit: false,
+                unavailable: false,
+                video_id: None,
+                playlist_id: Some("LM".to_owned()),
+                set_video_id: None,
+                play: None,
+                shuffle: None,
+                radio: None,
+                browse: Some(BrowseTarget {
+                    id: "VLLM".to_owned(),
+                    params: None,
+                    kind: Some(ItemKind::Playlist),
+                }),
+                like_status: None,
+                in_library: Some(true),
+                library_tokens: None,
+            },
+            Item {
+                key: "lib_recap_2026".to_owned(),
+                kind: ItemKind::Playlist,
+                title: "2026 Recap".to_owned(),
+                artists: Vec::new(),
+                album: None,
+                details: vec![Link {
+                    text: "100 tracks".to_owned(),
+                    browse: None,
+                }],
+                thumbs: vec![Thumbnail {
+                    url: "verify://cover_4".to_owned(),
+                    width: 160,
+                    height: 160,
+                }],
+                duration: None,
+                plays: None,
+                explicit: false,
+                unavailable: false,
+                video_id: None,
+                playlist_id: Some("PL_recap_2026".to_owned()),
+                set_video_id: None,
+                play: None,
+                shuffle: None,
+                radio: None,
+                browse: Some(BrowseTarget {
+                    id: "VLPL_recap_2026".to_owned(),
+                    params: None,
+                    kind: Some(ItemKind::Playlist),
+                }),
+                like_status: None,
+                in_library: Some(true),
+                library_tokens: None,
+            },
+        ];
+
         // 3. Active playing track + queue + live 48-band spectrum + synced lyrics
         let sample_tracks = build_verify_tracks();
         let active_track = sample_tracks[0].clone();
@@ -6925,6 +7170,25 @@ fn build_verify_listening_summary() -> ListeningSummary {
         },
     ];
 
+    let hourly_weights: [u64; 24] = [
+        1_200, 600, 300, 0, 0, 400, 1_800, 4_200, 7_600, 9_400, 11_200, 10_800, 12_400, 11_600,
+        13_100, 14_800, 16_200, 15_400, 13_900, 11_200, 9_800, 6_500, 2_800, 1_000,
+    ];
+    let hour_bars: Vec<BarPoint> = hourly_weights
+        .into_iter()
+        .enumerate()
+        .map(|(h, seconds)| BarPoint {
+            key: format!("{h:02}"),
+            label: if h % 6 == 0 {
+                format!("{h:02}:00")
+            } else {
+                String::new()
+            },
+            tooltip: format!("{h:02}:00 to {:02}:00", (h + 1) % 24),
+            seconds,
+        })
+        .collect();
+
     ListeningSummary {
         total_seconds,
         total_plays: 742,
@@ -6933,6 +7197,7 @@ fn build_verify_listening_summary() -> ListeningSummary {
         has_any_plays: true,
         has_podcasts: true,
         bars,
+        hour_bars,
         top_tracks,
         top_artists,
         top_albums,

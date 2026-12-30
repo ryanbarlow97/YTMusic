@@ -20,14 +20,19 @@
 //!   `tokens.css` `.icon-button` (`36px` default, transparent rest state,
 //!   `palette.ink @ 0.09` hover, `palette.ink @ 0.15` press, `palette.accent`
 //!   when active, zero rings or borders).
+//! - [`solid_play_glyph`], [`solid_pause_glyph`], [`solid_skip_prev_glyph`],
+//!   [`solid_skip_next_glyph`]: Pure-Iced `canvas::Program` solid filled vector
+//!   transport glyphs (`▶ ⏸ ⏮ ⏭`) matching Electron's Phosphor `weight="fill"`
+//!   icons.
 //! - [`play_disc_button`]: Bold circular accent play/pause button matching
 //!   `tokens.css` `.play-disc` (`58px` default, `palette.accent` fill,
 //!   `palette.on_accent` icon, soft `0 10px 26px rgba(0,0,0,0.35)` elevation
-//!   shadow) using [`crate::icons::play_optical`] and [`crate::icons::pause`].
+//!   shadow) using [`solid_play_glyph`] and [`solid_pause_glyph`].
 //! - [`dock_play_button`]: Crisp `palette.ink` circular play/pause button
 //!   matching `PlayerDock.vue` `.play` (`38px` default, `palette.well` icon,
-//!   optical play alignment, `--press` disabled disc) for transport docks, stage
-//!   controls, and miniplayer.
+//!   optical play alignment, `--press` disabled disc) using [`solid_play_glyph`]
+//!   and [`solid_pause_glyph`] for transport docks, stage controls, and
+//!   miniplayer.
 //! - [`keybind_chip`] & [`format_keybind`]: Settings shortcut row matching
 //!   `KeybindInput.vue` (borderless `10px`-radius `palette.ink @ 0.09` field with
 //!   split `<kbd>` keycap pills, `palette.accent` tint + `2px` outline while
@@ -1576,13 +1581,318 @@ fn icon_button_style(
 }
 
 // ---------------------------------------------------------------------------
-// 5. play_disc_button & dock_play_button
+// 5. Solid Filled Vector Transport Glyphs (`▶ ⏸ ⏮ ⏭`)
+// ---------------------------------------------------------------------------
+
+/// Optically centered (`+0.07 * size` x-offset) crisp rounded-corner solid
+/// filled right-pointing Play triangle (`▶`) matching Phosphor `weight="fill"`.
+pub fn solid_play_glyph<'a, M: 'a>(size: f32, color: Color) -> Element<'a, M> {
+    solid_transport_glyph(SolidTransportGlyphKind::Play, size, color)
+}
+
+/// Two crisp rounded vertical solid filled Pause bars (`⏸`) matching Phosphor
+/// `weight="fill"`.
+pub fn solid_pause_glyph<'a, M: 'a>(size: f32, color: Color) -> Element<'a, M> {
+    solid_transport_glyph(SolidTransportGlyphKind::Pause, size, color)
+}
+
+/// Crisp solid vertical bar + solid left-pointing rounded triangle (`⏮`)
+/// matching Phosphor `PhSkipBack` `weight="fill"`.
+pub fn solid_skip_prev_glyph<'a, M: 'a>(size: f32, color: Color) -> Element<'a, M> {
+    solid_transport_glyph(SolidTransportGlyphKind::SkipPrev, size, color)
+}
+
+/// Crisp solid right-pointing rounded triangle + solid vertical bar (`⏭`)
+/// matching Phosphor `PhSkipForward` `weight="fill"`.
+pub fn solid_skip_next_glyph<'a, M: 'a>(size: f32, color: Color) -> Element<'a, M> {
+    solid_transport_glyph(SolidTransportGlyphKind::SkipNext, size, color)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SolidTransportGlyphKind {
+    Play,
+    Pause,
+    SkipPrev,
+    SkipNext,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SolidTransportGlyph {
+    kind: SolidTransportGlyphKind,
+    color: Color,
+}
+
+fn sanitize_glyph_size(size: f32) -> f32 {
+    if size.is_finite() && size > 0.0 {
+        size
+    } else {
+        18.0
+    }
+}
+
+fn solid_transport_glyph<'a, M: 'a>(
+    kind: SolidTransportGlyphKind,
+    size: f32,
+    color: Color,
+) -> Element<'a, M> {
+    let dim = sanitize_glyph_size(size);
+    canvas(SolidTransportGlyph { kind, color })
+        .width(Length::Fixed(dim))
+        .height(Length::Fixed(dim))
+        .into()
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RoundedCorner {
+    entry: Point,
+    ctrl1: Point,
+    ctrl2: Point,
+    exit: Point,
+}
+
+fn rounded_triangle_corners(vertices: [Point; 3], corner_trim: f32) -> [RoundedCorner; 3] {
+    let trim = if corner_trim.is_finite() {
+        corner_trim.max(0.0)
+    } else {
+        0.0
+    };
+
+    std::array::from_fn(|i| {
+        let prev = vertices[(i + 2) % 3];
+        let curr = vertices[i];
+        let next = vertices[(i + 1) % 3];
+
+        let in_dx = prev.x - curr.x;
+        let in_dy = prev.y - curr.y;
+        let in_len = in_dx.hypot(in_dy);
+
+        let out_dx = next.x - curr.x;
+        let out_dy = next.y - curr.y;
+        let out_len = out_dx.hypot(out_dy);
+
+        if in_len <= 1e-4 || out_len <= 1e-4 || trim <= 1e-4 {
+            return RoundedCorner {
+                entry: curr,
+                ctrl1: curr,
+                ctrl2: curr,
+                exit: curr,
+            };
+        }
+
+        let d = trim.min(in_len * 0.45).min(out_len * 0.45);
+        let entry = Point::new(curr.x + (in_dx / in_len) * d, curr.y + (in_dy / in_len) * d);
+        let exit = Point::new(
+            curr.x + (out_dx / out_len) * d,
+            curr.y + (out_dy / out_len) * d,
+        );
+
+        let k = 2.0_f32 / 3.0_f32;
+        let ctrl1 = Point::new(
+            entry.x + (curr.x - entry.x) * k,
+            entry.y + (curr.y - entry.y) * k,
+        );
+        let ctrl2 = Point::new(
+            exit.x + (curr.x - exit.x) * k,
+            exit.y + (curr.y - exit.y) * k,
+        );
+
+        RoundedCorner {
+            entry,
+            ctrl1,
+            ctrl2,
+            exit,
+        }
+    })
+}
+
+fn rounded_triangle_path(vertices: [Point; 3], corner_trim: f32) -> canvas::Path {
+    let corners = rounded_triangle_corners(vertices, corner_trim);
+    canvas::Path::new(|b| {
+        b.move_to(corners[0].entry);
+        for (idx, corner) in corners.iter().enumerate() {
+            if idx > 0 {
+                b.line_to(corner.entry);
+            }
+            b.bezier_curve_to(corner.ctrl1, corner.ctrl2, corner.exit);
+        }
+        b.close();
+    })
+}
+
+fn play_triangle_vertices(size: Size) -> ([Point; 3], f32) {
+    let s = size.width.min(size.height);
+    let cx = size.width * 0.5 + 0.07 * s;
+    let cy = size.height * 0.5;
+    let half_w = 0.34 * s;
+    let half_h = 0.40 * s;
+    let left_x = cx - half_w;
+    let right_x = cx + half_w;
+    let vertices = [
+        Point::new(left_x, cy - half_h),
+        Point::new(right_x, cy),
+        Point::new(left_x, cy + half_h),
+    ];
+    (vertices, 0.10 * s)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RoundedBar {
+    origin: Point,
+    size: Size,
+    radius: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SkipGlyphGeometry {
+    bar: RoundedBar,
+    triangle: [Point; 3],
+    corner_trim: f32,
+}
+
+fn pause_bar_rects(size: Size) -> [RoundedBar; 2] {
+    let s = size.width.min(size.height);
+    let cx = size.width * 0.5;
+    let cy = size.height * 0.5;
+    let bar_w = 0.24 * s;
+    let bar_h = 0.66 * s;
+    let gap = 0.18 * s;
+    let total_w = bar_w * 2.0 + gap;
+    let left_x = cx - total_w * 0.5;
+    let right_x = left_x + bar_w + gap;
+    let top_y = cy - bar_h * 0.5;
+    let radius = bar_w * 0.28;
+    let bar_size = Size::new(bar_w, bar_h);
+    [
+        RoundedBar {
+            origin: Point::new(left_x, top_y),
+            size: bar_size,
+            radius,
+        },
+        RoundedBar {
+            origin: Point::new(right_x, top_y),
+            size: bar_size,
+            radius,
+        },
+    ]
+}
+
+fn skip_glyph_geometry(size: Size, forward: bool) -> SkipGlyphGeometry {
+    let s = size.width.min(size.height);
+    let cx = size.width * 0.5;
+    let cy = size.height * 0.5;
+    let span_half = 0.33 * s;
+    let bar_w = 0.13 * s;
+    let bar_h = 0.66 * s;
+    let bar_y = cy - bar_h * 0.5;
+    let bar_radius = bar_w * 0.45;
+    let tri_half_h = 0.365 * s;
+    let corner_trim = 0.09 * s;
+    let left_edge = cx - span_half;
+    let right_edge = cx + span_half;
+
+    if forward {
+        let bar_x = right_edge - bar_w;
+        let tip_x = bar_x + 0.02 * s;
+        SkipGlyphGeometry {
+            bar: RoundedBar {
+                origin: Point::new(bar_x, bar_y),
+                size: Size::new(bar_w, bar_h),
+                radius: bar_radius,
+            },
+            triangle: [
+                Point::new(left_edge, cy - tri_half_h),
+                Point::new(tip_x, cy),
+                Point::new(left_edge, cy + tri_half_h),
+            ],
+            corner_trim,
+        }
+    } else {
+        let bar_x = left_edge;
+        let tip_x = bar_x + bar_w - 0.02 * s;
+        SkipGlyphGeometry {
+            bar: RoundedBar {
+                origin: Point::new(bar_x, bar_y),
+                size: Size::new(bar_w, bar_h),
+                radius: bar_radius,
+            },
+            triangle: [
+                Point::new(right_edge, cy - tri_half_h),
+                Point::new(tip_x, cy),
+                Point::new(right_edge, cy + tri_half_h),
+            ],
+            corner_trim,
+        }
+    }
+}
+
+impl<M> canvas::Program<M> for SolidTransportGlyph {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        if bounds.width <= 0.5 || bounds.height <= 0.5 {
+            return vec![frame.into_geometry()];
+        }
+
+        match self.kind {
+            SolidTransportGlyphKind::Play => {
+                let (vertices, trim) = play_triangle_vertices(bounds.size());
+                let path = rounded_triangle_path(vertices, trim);
+                frame.fill(&path, self.color);
+            }
+            SolidTransportGlyphKind::Pause => {
+                for bar in pause_bar_rects(bounds.size()) {
+                    let path = canvas::Path::rounded_rectangle(
+                        bar.origin,
+                        bar.size,
+                        border::Radius::from(bar.radius),
+                    );
+                    frame.fill(&path, self.color);
+                }
+            }
+            SolidTransportGlyphKind::SkipPrev => {
+                let geom = skip_glyph_geometry(bounds.size(), false);
+                let bar = canvas::Path::rounded_rectangle(
+                    geom.bar.origin,
+                    geom.bar.size,
+                    border::Radius::from(geom.bar.radius),
+                );
+                frame.fill(&bar, self.color);
+                let tri = rounded_triangle_path(geom.triangle, geom.corner_trim);
+                frame.fill(&tri, self.color);
+            }
+            SolidTransportGlyphKind::SkipNext => {
+                let geom = skip_glyph_geometry(bounds.size(), true);
+                let tri = rounded_triangle_path(geom.triangle, geom.corner_trim);
+                frame.fill(&tri, self.color);
+                let bar = canvas::Path::rounded_rectangle(
+                    geom.bar.origin,
+                    geom.bar.size,
+                    border::Radius::from(geom.bar.radius),
+                );
+                frame.fill(&bar, self.color);
+            }
+        }
+
+        vec![frame.into_geometry()]
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. play_disc_button & dock_play_button
 // ---------------------------------------------------------------------------
 
 /// Signature circular accent play/pause button matching `tokens.css`
 /// `.play-disc` (`58px` fallback, `palette.accent` fill, `palette.on_accent`
 /// glyph, soft `0 10px 26px rgba(0,0,0,0.35)` elevation shadow) using
-/// [`icons::play_optical`] when paused and [`icons::pause`] when playing.
+/// [`solid_play_glyph`] when paused and [`solid_pause_glyph`] when playing.
 pub fn play_disc_button<'a, M: Clone + 'a>(
     playing: bool,
     diameter: f32,
@@ -1602,9 +1912,9 @@ pub fn play_disc_button<'a, M: Clone + 'a>(
     };
 
     let glyph: Element<'a, M> = if playing {
-        icons::pause(icon_size, icon_color).into()
+        solid_pause_glyph(icon_size, icon_color)
     } else {
-        icons::play_optical(icon_size, icon_color)
+        solid_play_glyph(icon_size, icon_color)
     };
 
     button(container(glyph).center(Length::Fill))
@@ -1696,9 +2006,9 @@ pub fn dock_play_button<'a, M: Clone + 'a>(
     };
 
     let glyph: Element<'a, M> = if playing {
-        icons::pause(icon_size, icon_color).into()
+        solid_pause_glyph(icon_size, icon_color)
     } else {
-        icons::play_optical(icon_size, icon_color)
+        solid_play_glyph(icon_size, icon_color)
     };
 
     button(container(glyph).center(Length::Fill))
@@ -1766,7 +2076,7 @@ fn mix_color(a: Color, b: Color, t: f32) -> Color {
 }
 
 // ---------------------------------------------------------------------------
-// 6. keybind_chip & format_keybind
+// 7. keybind_chip & format_keybind
 // ---------------------------------------------------------------------------
 
 /// Clean Settings shortcut row matching `KeybindInput.vue`: action label on the
@@ -2512,6 +2822,11 @@ mod tests {
             let _pb2: Element<'_, Msg> = play_disc_button(true, 40.0, p, None);
             let _dpb1: Element<'_, Msg> = dock_play_button(false, 40.0, p, Some(Msg::Press));
             let _dpb2: Element<'_, Msg> = dock_play_button(true, 40.0, p, None);
+            let _g_play: Element<'_, NonCloneMsg> = solid_play_glyph(18.0, p.well);
+            let _g_pause: Element<'_, NonCloneMsg> = solid_pause_glyph(18.0, p.well);
+            let _g_prev: Element<'_, NonCloneMsg> = solid_skip_prev_glyph(20.0, p.ink);
+            let _g_next: Element<'_, NonCloneMsg> = solid_skip_next_glyph(20.0, p.ink);
+            let _g_nan: Element<'_, Msg> = solid_play_glyph(f32::NAN, p.ink);
             let _kb1: Element<'_, Msg> = keybind_chip(
                 "Play / Pause",
                 Some("Ctrl+Alt+P"),
@@ -2581,5 +2896,56 @@ mod tests {
         assert!((slider_locate(110.0, bounds, 0.5, 2.0, 0.05) - 2.0).abs() < 1e-5);
         assert!((slider_stepped(1.0, 1.0, 0.5, 2.0, 0.05) - 1.05).abs() < 1e-5);
         assert!((slider_stepped(0.5, -1.0, 0.5, 2.0, 0.05) - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn solid_transport_glyph_geometry_is_centered_symmetric_and_in_bounds() {
+        let size = Size::new(20.0, 20.0);
+
+        // Play triangle is optically shifted right by +0.07 * size and fits strictly inside bounds.
+        let (play_verts, play_trim) = play_triangle_vertices(size);
+        let bbox_cx = (play_verts[0].x + play_verts[1].x) * 0.5;
+        assert!((bbox_cx - (10.0 + 0.07 * 20.0)).abs() < 1e-4);
+        assert!(play_trim > 0.0);
+        for pt in play_verts {
+            assert!(pt.x > 0.0 && pt.x < size.width);
+            assert!(pt.y > 0.0 && pt.y < size.height);
+        }
+
+        // Pause bars match 0.24 * size width, 0.66 * size height, 0.18 * size gap, centered.
+        let [left_bar, right_bar] = pause_bar_rects(size);
+        assert!((left_bar.size.width - 0.24 * 20.0).abs() < 1e-4);
+        assert!((left_bar.size.height - 0.66 * 20.0).abs() < 1e-4);
+        assert_eq!(left_bar.size, right_bar.size);
+        assert_eq!(left_bar.radius, right_bar.radius);
+        assert!(
+            ((right_bar.origin.x - (left_bar.origin.x + left_bar.size.width)) - 0.18 * 20.0).abs()
+                < 1e-4
+        );
+        assert!(
+            ((left_bar.origin.x + right_bar.origin.x + right_bar.size.width) * 0.5 - 10.0).abs()
+                < 1e-4
+        );
+
+        // Skip prev & skip next are exact horizontal mirrors with 0.13 * size solid bars.
+        let prev = skip_glyph_geometry(size, false);
+        let next = skip_glyph_geometry(size, true);
+        assert!((prev.bar.size.width - 0.13 * 20.0).abs() < 1e-4);
+        assert_eq!(prev.bar.size, next.bar.size);
+        assert!(
+            ((prev.bar.origin.x + next.bar.origin.x + next.bar.size.width) - 20.0).abs() < 1e-4
+        );
+        for (p, n) in prev.triangle.iter().zip(next.triangle.iter()) {
+            assert!(((p.x + n.x) - 20.0).abs() < 1e-4);
+            assert!((p.y - n.y).abs() < 1e-4);
+            assert!(p.x > 0.0 && p.x < size.width);
+            assert!(p.y > 0.0 && p.y < size.height);
+        }
+
+        // Degenerate sizes sanitize safely.
+        assert_eq!(sanitize_glyph_size(0.0), 18.0);
+        assert_eq!(sanitize_glyph_size(-5.0), 18.0);
+        assert_eq!(sanitize_glyph_size(f32::NAN), 18.0);
+        assert_eq!(sanitize_glyph_size(24.0), 24.0);
     }
 }

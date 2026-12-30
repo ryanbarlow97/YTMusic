@@ -5,14 +5,16 @@
 //! main shell, using pure typographic tabs, borderless controls, generous
 //! floating-dock scroll clearance, and color-only synced lyric transitions.
 
+use iced::advanced::widget::Operation;
+use iced::advanced::widget::tree::{self, Tree};
+use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, overlay, renderer};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, button, column, container, hover, image, opaque, row, scrollable, space, stack,
-    text,
+    Column, Row, button, column, container, hover, image, opaque, row, scrollable, space, text,
 };
 use iced::{
-    Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Radians, Shadow,
-    Theme, Vector, border, gradient,
+    Background, Border, Color, ContentFit, Element, Event, Length, Padding, Rectangle, Renderer,
+    Shadow, Size, Theme, Vector, border, mouse,
 };
 use lucide_icons::iced as lc;
 use ytmusic_audio::VideoFrame;
@@ -40,6 +42,10 @@ const PANEL_HEADER_HEIGHT: f32 = 56.0;
 const DOCK_SCROLL_CLEARANCE: f32 = 114.0;
 /// `calc(var(--dock) + 24px)` = `80px + 24px` matching `LyricsView.vue`'s floating `.bar`.
 const DOCK_TOOLBAR_CLEARANCE: f32 = 104.0;
+const SIDE_LYRICS_FADE_START: f32 = 0.68;
+const SIDE_LYRICS_FADE_END: f32 = 0.88;
+const LARGE_LYRICS_TOP_FADE_END: f32 = 0.22;
+const UNSURE_LYRICS_HINT: &str = "The video is not timed like the song these lyrics are from. Click the line you hear and the rest will follow.";
 const QUEUE_ROW_HEIGHT: f32 = 60.0;
 const QUEUE_CURRENT_ROW_HEIGHT: f32 = 64.0;
 const RELATED_CARD_WIDTH: f32 = 136.0;
@@ -102,14 +108,27 @@ pub fn lyrics_lines_view<'a>(
     large: bool,
     scroll_id: &'static str,
 ) -> Element<'a, UiMessage> {
+    let empty_lyrics_note = |msg: &'static str| -> Element<'a, UiMessage> {
+        let size = if large { 20.0 } else { 15.0 };
+        let pad = if large {
+            Padding::from([24.0, 0.0])
+        } else {
+            Padding::from([12.0, 20.0])
+        };
+        container(
+            text(msg)
+                .size(size)
+                .color(palette.ink2)
+                .shaping(text::Shaping::Auto),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(pad)
+        .into()
+    };
+
     if state.player.track.is_none() {
-        return empty_state(
-            icons::lyrics(26.0, palette.ink3),
-            "Nothing playing yet",
-            "Lyrics show up here once something plays.",
-            None,
-            palette,
-        );
+        return empty_lyrics_note("Lyrics show up here once something plays.");
     }
 
     if state.lyrics.loading {
@@ -117,13 +136,7 @@ pub fn lyrics_lines_view<'a>(
     }
 
     let Some(lyrics) = state.lyrics.lyrics.as_ref() else {
-        return empty_state(
-            icons::lyrics(26.0, palette.ink3),
-            "No lyrics available",
-            "There are no lyrics for this track.",
-            None,
-            palette,
-        );
+        return empty_lyrics_note("There are no lyrics for this track.");
     };
 
     let has_synced = !lyrics.lines.is_empty();
@@ -134,13 +147,7 @@ pub fn lyrics_lines_view<'a>(
         .filter(|s| !s.is_empty());
 
     if !has_synced && plain_text.is_none() {
-        return empty_state(
-            icons::lyrics(26.0, palette.ink3),
-            "No lyrics available",
-            "There are no lyrics for this track.",
-            None,
-            palette,
-        );
+        return empty_lyrics_note("There are no lyrics for this track.");
     }
 
     let active_idx = if has_synced {
@@ -173,9 +180,18 @@ pub fn lyrics_lines_view<'a>(
         });
     let mut has_banner = false;
 
-    if has_synced && state.lyrics.lining_up {
+    let show_unsure_hint = has_synced
+        && (lyrics_status_caption(lyrics, state.lyrics.offset_secs).is_some()
+            || state.lyrics.lining_up);
+
+    if show_unsure_hint {
         has_banner = true;
-        top_banners = top_banners.push(line_up_banner(palette));
+        top_banners = top_banners.push(lyrics_hint_banner(
+            UNSURE_LYRICS_HINT,
+            state.lyrics.lining_up,
+            large,
+            palette,
+        ));
     } else if state.lyrics.card_picker_open {
         has_banner = true;
         top_banners = top_banners.push(card_picker_banner(
@@ -183,13 +199,6 @@ pub fn lyrics_lines_view<'a>(
             state.lyrics.card_exporting,
             palette,
         ));
-    }
-
-    if let Some(caption) = lyrics_status_caption(lyrics, state.lyrics.offset_secs) {
-        has_banner = true;
-        let is_unsure_hint = lyrics.unsure && state.lyrics.offset_secs.abs() < 0.005;
-        top_banners =
-            top_banners.push(lyrics_info_caption(caption, is_unsure_hint, large, palette));
     }
 
     if has_synced
@@ -214,92 +223,23 @@ pub fn lyrics_lines_view<'a>(
         space().into()
     };
 
-    let viewport = scrollable(scroll_body)
-        .id(scroll_id)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .direction(hidden_vertical_scrollbar())
-        .style(hidden_scrollable_style(palette))
-        .on_scroll(|vp| UiMessage::LyricsScrolled(vp.absolute_offset().y));
-
-    let masked_viewport: Element<'a, UiMessage> = if large {
-        let stage_edge = palette.well;
-        let top_fade = container(
-            container(space())
-                .width(Length::Fill)
-                .height(Length::Fixed(64.0))
-                .style(move |_theme: &Theme| {
-                    let grad = gradient::Linear::new(Radians(std::f32::consts::PI))
-                        .add_stop(0.0, stage_edge.scale_alpha(0.76))
-                        .add_stop(0.38, stage_edge.scale_alpha(0.38))
-                        .add_stop(0.72, stage_edge.scale_alpha(0.12))
-                        .add_stop(1.0, Color::TRANSPARENT);
-                    container::Style {
-                        background: Some(Background::Gradient(Gradient::Linear(grad))),
-                        ..container::Style::default()
-                    }
-                }),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_y(Vertical::Top);
-
-        let bottom_fade = container(
-            container(space())
-                .width(Length::Fill)
-                .height(Length::Fixed(112.0))
-                .style(move |_theme: &Theme| {
-                    let grad = gradient::Linear::new(Radians(std::f32::consts::PI))
-                        .add_stop(0.0, Color::TRANSPARENT)
-                        .add_stop(0.30, stage_edge.scale_alpha(0.24))
-                        .add_stop(0.68, stage_edge.scale_alpha(0.68))
-                        .add_stop(1.0, stage_edge.scale_alpha(0.94));
-                    container::Style {
-                        background: Some(Background::Gradient(Gradient::Linear(grad))),
-                        ..container::Style::default()
-                    }
-                }),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_y(Vertical::Bottom);
-
-        stack![viewport, top_fade, bottom_fade]
+    // Zero-width hidden scrollbar + `clip(true)` wrapper so `SideLyricsFadeLine`
+    // always receives the exact visible lyrics viewport rectangle even on short
+    // lyrics, producing a seam-free per-line bottom fade over the glass pane.
+    let viewport = container(
+        scrollable(scroll_body)
+            .id(scroll_id)
             .width(Length::Fill)
             .height(Length::Fill)
-            .into()
-    } else {
-        // Matches `LyricsView.vue`'s `mask-image: linear-gradient(#000 70%, transparent 88%)`
-        // blended seamlessly into the 0.72-opacity glass side panel pane.
-        let panel_surface = lerp_color(palette.well, palette.ground, 0.72);
-        let bottom_fade = container(
-            container(space())
-                .width(Length::Fill)
-                .height(Length::Fixed(196.0))
-                .style(move |_theme: &Theme| {
-                    let grad = gradient::Linear::new(Radians(std::f32::consts::PI))
-                        .add_stop(0.0, Color::TRANSPARENT)
-                        .add_stop(0.30, panel_surface.scale_alpha(0.32))
-                        .add_stop(0.58, panel_surface.scale_alpha(0.86))
-                        .add_stop(0.78, panel_surface.scale_alpha(0.98))
-                        .add_stop(1.0, panel_surface);
-                    container::Style {
-                        background: Some(Background::Gradient(Gradient::Linear(grad))),
-                        ..container::Style::default()
-                    }
-                }),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_y(Vertical::Bottom);
+            .direction(hidden_vertical_scrollbar())
+            .style(hidden_scrollable_style(palette))
+            .on_scroll(|vp| UiMessage::LyricsScrolled(vp.absolute_offset().y)),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .clip(true);
 
-        stack![viewport, bottom_fade]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
-    };
-
-    root.push(masked_viewport).into()
+    root.push(viewport).into()
 }
 
 // ---------------------------------------------------------------------------
@@ -1315,8 +1255,9 @@ fn lyrics_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage
     .width(Length::Fill)
     .height(Length::Fill);
 
-    // Sleek frosted `Sync` + `Make a card` floating toolbar pinned unmasked above
-    // the bottom fade vignette and PlayerDock (exact `LyricsView.vue` `.bar`).
+    // Hover-only frosted `Sync` + `Make a card` floating toolbar pinned at
+    // `right: 16px, bottom: 104px` (`calc(var(--dock) + 24px)`), matching
+    // `LyricsView.vue`'s `.lyrics-wrap:hover .bar` (completely invisible at rest).
     if show_toolbar {
         let floating_bar = container(opaque(lyrics_sync_toolbar(state, palette, has_synced)))
             .width(Length::Fill)
@@ -1330,10 +1271,7 @@ fn lyrics_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage
                 left: 16.0,
             });
 
-        stack![viewport, floating_bar]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        hover(viewport, floating_bar)
     } else {
         viewport.into()
     }
@@ -1408,9 +1346,9 @@ fn lyrics_sync_toolbar<'a>(
 
     let make_card_btn = button(
         row![
-            lc::icon_quote().size(14.0),
+            lc::icon_quote().size(15.0),
             text("Make a card")
-                .size(13.0)
+                .size(14.0)
                 .font(FONT_SEMIBOLD)
                 .wrapping(text::Wrapping::None),
         ]
@@ -1496,7 +1434,8 @@ fn synced_lyrics_list<'a>(
         };
 
         // Pure color-only active transition: identical font size (25px / 34px),
-        // ExtraBold weight, 1.18 line height, and 9px 0 padding across all lines.
+        // ExtraBold weight, 1.18 line height, and 9px 0 padding across all lines,
+        // faded cleanly per-line at the bottom viewport edge by `SideLyricsFadeLine`.
         let line_el = text(display_text)
             .size(font_size)
             .font(line_font)
@@ -1505,7 +1444,10 @@ fn synced_lyrics_list<'a>(
             .wrapping(text::Wrapping::WordOrGlyph)
             .width(Length::Fill);
 
-        let line_btn = button(line_el)
+        let faded_line: Element<'a, UiMessage> =
+            SideLyricsFadeLine::new(line_el, large, None).into();
+
+        let line_btn = button(faded_line)
             .width(Length::Fill)
             .padding(btn_pad)
             .style(lyric_line_button_style(
@@ -1514,7 +1456,7 @@ fn synced_lyrics_list<'a>(
                 hover_inactive_color,
                 is_active && !card_picker,
                 is_selected,
-                needs_line_up && !card_picker,
+                lining_up && !card_picker,
             ))
             .on_press(on_click);
 
@@ -1522,21 +1464,18 @@ fn synced_lyrics_list<'a>(
     }
 
     if let Some(attribution) = format_lyrics_source(lyrics.source.as_deref()) {
-        lines_col = lines_col.push(
-            container(
-                text(attribution)
-                    .size(13.0)
-                    .color(palette.ink3)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::WordOrGlyph),
-            )
-            .padding(Padding {
-                top: 24.0,
-                right: 0.0,
-                bottom: 0.0,
-                left: 0.0,
-            }),
-        );
+        let source_text = text(attribution)
+            .size(13.0)
+            .shaping(text::Shaping::Auto)
+            .wrapping(text::Wrapping::WordOrGlyph);
+        let faded_source: Element<'a, UiMessage> =
+            SideLyricsFadeLine::new(source_text, large, Some(palette.ink3)).into();
+        lines_col = lines_col.push(container(faded_source).padding(Padding {
+            top: 24.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        }));
     }
 
     lines_col.into()
@@ -1554,10 +1493,17 @@ fn plain_lyrics_list<'a>(
     let pad_right = if large { 16.0 } else { 20.0 };
     let pad_top = if large { 84.0 } else { 8.0 };
     let pad_bottom = if large { 320.0 } else { 260.0 };
+    let card_picker = state.lyrics.card_picker_open;
 
     let mut col = Column::new()
         .width(Length::Fill)
-        .spacing(if large { 10.0 } else { 6.0 })
+        .spacing(if card_picker {
+            if large { 10.0 } else { 6.0 }
+        } else if large {
+            6.0
+        } else {
+            2.0
+        })
         .padding(Padding {
             top: pad_top,
             right: pad_right,
@@ -1565,112 +1511,124 @@ fn plain_lyrics_list<'a>(
             left: pad_left,
         });
 
-    if state.lyrics.card_picker_open {
-        let unselected_color = palette.ink.scale_alpha(0.55);
-        let hover_color = palette.ink.scale_alpha(0.82);
-        for (idx, raw_line) in plain.lines().enumerate() {
-            let trimmed = raw_line.trim();
-            if trimmed.is_empty() {
-                col = col.push(space().height(Length::Fixed(10.0)));
-                continue;
-            }
+    let unselected_color = palette.ink.scale_alpha(0.55);
+    let hover_color = palette.ink.scale_alpha(0.82);
+
+    for (idx, raw_line) in plain.lines().enumerate() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            col = col.push(space().height(Length::Fixed(if large { 14.0 } else { 10.0 })));
+            continue;
+        }
+
+        let raw_text = text(trimmed)
+            .size(font_size)
+            .font(FONT_MEDIUM)
+            .line_height(1.65_f32)
+            .shaping(text::Shaping::Auto)
+            .wrapping(text::Wrapping::WordOrGlyph)
+            .width(Length::Fill);
+
+        if card_picker {
             let is_selected = state.lyrics.card_selected_lines.contains(&idx);
             let base_color = if is_selected {
                 palette.ink
             } else {
                 unselected_color
             };
-            let line_btn = button(
-                text(trimmed)
-                    .size(font_size)
-                    .font(FONT_MEDIUM)
-                    .line_height(1.65_f32)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::WordOrGlyph)
-                    .width(Length::Fill),
-            )
-            .width(Length::Fill)
-            .padding([3.0, 6.0])
-            .style(lyric_line_button_style(
-                palette,
-                base_color,
-                hover_color,
-                false,
-                is_selected,
-                false,
-            ))
-            .on_press(UiMessage::LyricsToggleCardLine(idx));
+            let faded: Element<'a, UiMessage> =
+                SideLyricsFadeLine::new(raw_text, large, None).into();
+            let line_btn = button(faded)
+                .width(Length::Fill)
+                .padding([3.0, 6.0])
+                .style(lyric_line_button_style(
+                    palette,
+                    base_color,
+                    hover_color,
+                    false,
+                    is_selected,
+                    false,
+                ))
+                .on_press(UiMessage::LyricsToggleCardLine(idx));
 
             col = col.push(line_btn);
+        } else {
+            let faded: Element<'a, UiMessage> =
+                SideLyricsFadeLine::new(raw_text, large, Some(palette.ink)).into();
+            col = col.push(faded);
         }
-    } else {
-        col = col.push(
-            text(plain)
-                .size(font_size)
-                .font(FONT_MEDIUM)
-                .line_height(1.65_f32)
-                .color(palette.ink)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::WordOrGlyph)
-                .width(Length::Fill),
-        );
     }
 
     if let Some(attribution) = format_lyrics_source(lyrics.source.as_deref()) {
-        col = col.push(
-            container(
-                text(attribution)
-                    .size(13.0)
-                    .color(palette.ink3)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::WordOrGlyph),
-            )
-            .padding(Padding {
-                top: 24.0,
-                right: 0.0,
-                bottom: 0.0,
-                left: 0.0,
-            }),
-        );
+        let source_text = text(attribution)
+            .size(13.0)
+            .shaping(text::Shaping::Auto)
+            .wrapping(text::Wrapping::WordOrGlyph);
+        let faded_source: Element<'a, UiMessage> =
+            SideLyricsFadeLine::new(source_text, large, Some(palette.ink3)).into();
+        col = col.push(container(faded_source).padding(Padding {
+            top: 24.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        }));
     }
 
     col.into()
 }
 
-fn line_up_banner<'a>(palette: Palette) -> Element<'a, UiMessage> {
-    let banner_row = row![
-        lc::icon_ear().size(14.5).color(palette.accent),
-        text("Tap the line you hear right now")
-            .size(13.0)
-            .font(FONT_SEMIBOLD)
-            .color(palette.ink)
-            .wrapping(text::Wrapping::WordOrGlyph)
-            .width(Length::Fill),
-        borderless_icon_button(
-            lc::icon_x().size(13.0).into(),
-            26.0,
-            false,
-            palette,
-            Some(UiMessage::LyricsToggleLineUp),
-        ),
-    ]
-    .spacing(8.0)
-    .align_y(Vertical::Center)
-    .width(Length::Fill);
+fn lyrics_hint_banner<'a>(
+    caption: &'static str,
+    dismissible: bool,
+    large: bool,
+    palette: Palette,
+) -> Element<'a, UiMessage> {
+    // Matches `LyricsView.vue`'s `.hint` rounded banner for unsure / manual line-up lyrics.
+    let hint_text = text(caption)
+        .size(if large { 15.0 } else { 13.0 })
+        .line_height(1.38_f32)
+        .color(palette.ink)
+        .shaping(text::Shaping::Auto)
+        .wrapping(text::Wrapping::WordOrGlyph)
+        .width(Length::Fill);
 
-    container(banner_row)
+    let content: Element<'a, UiMessage> = if dismissible {
+        row![
+            hint_text,
+            borderless_icon_button(
+                lc::icon_x().size(13.0).into(),
+                26.0,
+                false,
+                palette,
+                Some(UiMessage::LyricsToggleLineUp),
+            ),
+        ]
+        .spacing(8.0)
+        .align_y(Vertical::Center)
         .width(Length::Fill)
-        .padding([10.0, 14.0])
+        .into()
+    } else {
+        hint_text.into()
+    };
+
+    let mut box_el = container(content)
+        .width(Length::Fill)
+        .padding([12.0, 14.0])
         .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(palette.ink.scale_alpha(0.14))),
+            background: Some(Background::Color(palette.ink.scale_alpha(0.15))),
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
                 radius: 14.0.into(),
             },
             ..container::Style::default()
-        })
-        .into()
+        });
+
+    if large {
+        box_el = box_el.max_width(520.0);
+    }
+
+    box_el.into()
 }
 
 fn card_picker_banner<'a>(
@@ -1730,69 +1688,6 @@ fn card_picker_banner<'a>(
             color: Color::TRANSPARENT,
             width: 0.0,
             radius: 14.0.into(),
-        },
-        ..container::Style::default()
-    })
-    .into()
-}
-
-fn lyrics_info_caption<'a>(
-    caption: &'static str,
-    is_unsure_hint: bool,
-    large: bool,
-    palette: Palette,
-) -> Element<'a, UiMessage> {
-    if is_unsure_hint {
-        // Matches `LyricsView.vue`'s `.hint` banner for unsure music-video lyrics.
-        let mut box_el = container(
-            text(caption)
-                .size(if large { 15.0 } else { 13.0 })
-                .line_height(1.38_f32)
-                .color(palette.ink)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::WordOrGlyph)
-                .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .padding([12.0, 14.0])
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(palette.ink.scale_alpha(0.15))),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 14.0.into(),
-            },
-            ..container::Style::default()
-        });
-
-        if large {
-            box_el = box_el.max_width(520.0);
-        }
-
-        return box_el.into();
-    }
-
-    container(
-        row![
-            icons::info(13.0, palette.ink3),
-            text(caption)
-                .size(12.0)
-                .color(palette.ink2)
-                .wrapping(text::Wrapping::WordOrGlyph)
-                .width(Length::Fill),
-        ]
-        .spacing(8.0)
-        .align_y(Vertical::Center)
-        .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding([9.0, 12.0])
-    .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(palette.ink.scale_alpha(0.08))),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 12.0.into(),
         },
         ..container::Style::default()
     })
@@ -2593,19 +2488,7 @@ fn sync_pill_label(offset_secs: f64) -> String {
 
 fn lyrics_status_caption(lyrics: &Lyrics, offset_secs: f64) -> Option<&'static str> {
     if lyrics.unsure && offset_secs.abs() < 0.005 {
-        Some(
-            "The video isn't timed like the studio song. Click the line you hear and the rest will follow.",
-        )
-    } else if lyrics.borrowed {
-        if lyrics
-            .source
-            .as_deref()
-            .is_some_and(|s| s.contains("SponsorBlock"))
-        {
-            Some("Synced from studio version · aligned by SponsorBlock")
-        } else {
-            Some("Synced from studio version")
-        }
+        Some(UNSURE_LYRICS_HINT)
     } else {
         None
     }
@@ -2631,14 +2514,226 @@ fn is_wide_thumbnail(track: &Track) -> bool {
         .is_some_and(|t| t.height > 0 && f64::from(t.width) > f64::from(t.height) * 1.5)
 }
 
-fn lerp_color(a: Color, b: Color, t: f32) -> Color {
-    let t = t.clamp(0.0, 1.0);
-    Color::from_rgba(
-        a.r + (b.r - a.r) * t,
-        a.g + (b.g - a.g) * t,
-        a.b + (b.b - a.b) * t,
-        a.a + (b.a - a.a) * t,
-    )
+/// Computes the per-line opacity mask inside the visible lyrics viewport clip
+/// rectangle, matching `LyricsView.vue`'s `mask-image: linear-gradient(#000 70%, transparent 88%)`:
+/// - Above `68%` of viewport height (`y_frac <= 0.68`): full opacity `1.0`.
+/// - Between `68%` and `88%` (`0.68..=0.88`): smoothstep fade from `1.0` to `0.0`.
+/// - Below `88%` (`y_frac > 0.88`): `0.0` (completely hidden so lines never
+///   collide with `PlayerDock` or get sliced in half at the bottom).
+///
+/// When `fade_top` is enabled (`large` mode), also fades lines softly across the
+/// top `22%` edge and hides lines clipped across the top boundary.
+fn side_lyrics_fade_alpha(bounds: Rectangle, viewport: Rectangle, fade_top: bool) -> f32 {
+    if !viewport.height.is_finite()
+        || viewport.height <= 40.0
+        || !bounds.height.is_finite()
+        || bounds.height <= 0.0
+    {
+        return 1.0;
+    }
+
+    let vp_top = viewport.y;
+    let vp_bottom = viewport.y + viewport.height;
+    let line_top = bounds.y;
+    let line_bottom = bounds.y + bounds.height;
+
+    if line_bottom <= vp_top || line_top >= vp_bottom {
+        return 0.0;
+    }
+
+    let y_frac = (line_bottom - vp_top) / viewport.height;
+    let bottom_alpha = if y_frac <= SIDE_LYRICS_FADE_START {
+        1.0
+    } else if y_frac >= SIDE_LYRICS_FADE_END {
+        0.0
+    } else {
+        1.0 - smoothstep(SIDE_LYRICS_FADE_START, SIDE_LYRICS_FADE_END, y_frac)
+    };
+
+    if !fade_top {
+        return bottom_alpha;
+    }
+
+    if line_top < vp_top - 0.5 {
+        return 0.0;
+    }
+    let top_frac = (line_top - vp_top) / viewport.height;
+    let top_alpha = smoothstep(0.0, LARGE_LYRICS_TOP_FADE_END, top_frac);
+    bottom_alpha.min(top_alpha)
+}
+
+#[inline]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    if edge1 <= edge0 {
+        return if x >= edge1 { 1.0 } else { 0.0 };
+    }
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Lightweight custom wrapper around a lyric text element that multiplies its
+/// text color alpha by [`side_lyrics_fade_alpha`], creating a seamless bottom
+/// fade over any translucent glass pane without solid painted overlay seams.
+struct SideLyricsFadeLine<'a, M> {
+    content: Element<'a, M>,
+    fade_top: bool,
+    override_color: Option<Color>,
+}
+
+impl<'a, M> SideLyricsFadeLine<'a, M> {
+    fn new(
+        content: impl Into<Element<'a, M>>,
+        fade_top: bool,
+        override_color: Option<Color>,
+    ) -> Self {
+        Self {
+            content: content.into(),
+            fade_top,
+            override_color,
+        }
+    }
+}
+
+impl<M> Widget<M, Theme, Renderer> for SideLyricsFadeLine<'_, M> {
+    fn tag(&self) -> tree::Tag {
+        struct SideLyricsFadeLineTag;
+        tree::Tag::of::<SideLyricsFadeLineTag>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::None
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let fade_alpha = side_lyrics_fade_alpha(layout.bounds(), *viewport, self.fade_top);
+        if fade_alpha < 0.01 {
+            return;
+        }
+        let base_color = self.override_color.unwrap_or(style.text_color);
+        let faded_style = renderer::Style {
+            text_color: base_color.scale_alpha(fade_alpha),
+        };
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            &faded_style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, Theme, Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+impl<'a, M: 'a> From<SideLyricsFadeLine<'a, M>> for Element<'a, M> {
+    fn from(line: SideLyricsFadeLine<'a, M>) -> Self {
+        Self::new(line)
+    }
 }
 
 fn hidden_vertical_scrollbar() -> scrollable::Direction {
@@ -3493,11 +3588,19 @@ mod tests {
                 let _el = side_panel(&state);
             }
 
-            // Lyric card picker mode & plain lyrics fallback
+            // Normal studio-borrowed synced lyrics (no top banner)
             state.lyrics.lining_up = false;
+            state.lyrics.offset_secs = 0.0;
+            if let Some(lyrics) = state.lyrics.lyrics.as_mut() {
+                lyrics.borrowed = true;
+                lyrics.unsure = false;
+            }
+            state.config.appearance.panel_tab = PanelTab::Lyrics;
+            let _ = side_panel(&state);
+
+            // Lyric card picker mode & plain lyrics fallback
             state.lyrics.card_picker_open = true;
             state.lyrics.card_selected_lines = vec![0];
-            state.config.appearance.panel_tab = PanelTab::Lyrics;
             let _ = side_panel(&state);
 
             state.lyrics.lyrics = Some(Lyrics {
@@ -3567,5 +3670,128 @@ mod tests {
                 Background::Color(Color::TRANSPARENT)
             );
         }
+    }
+
+    #[test]
+    fn lyrics_status_caption_only_shows_hint_when_unsure() {
+        let base_lines = vec![LyricLine {
+            start_secs: 0.0,
+            end_secs: 4.0,
+            text: "City lights blur in the rain".to_owned(),
+        }];
+
+        let borrowed_sure = Lyrics {
+            lines: base_lines.clone(),
+            plain: None,
+            source: Some("SponsorBlock · LRCLIB".to_owned()),
+            borrowed: true,
+            unsure: false,
+        };
+        assert_eq!(lyrics_status_caption(&borrowed_sure, 0.0), None);
+        assert_eq!(lyrics_status_caption(&borrowed_sure, 0.25), None);
+
+        let direct = Lyrics {
+            lines: base_lines.clone(),
+            plain: None,
+            source: Some("LyricFind".to_owned()),
+            borrowed: false,
+            unsure: false,
+        };
+        assert_eq!(lyrics_status_caption(&direct, 0.0), None);
+
+        let unsure = Lyrics {
+            lines: base_lines,
+            plain: None,
+            source: Some("LRCLIB".to_owned()),
+            borrowed: true,
+            unsure: true,
+        };
+        assert_eq!(
+            lyrics_status_caption(&unsure, 0.0),
+            Some(UNSURE_LYRICS_HINT)
+        );
+        assert_eq!(lyrics_status_caption(&unsure, 0.5), None);
+    }
+
+    #[test]
+    fn side_lyrics_fade_alpha_matches_68_to_88_percent_bottom_mask() {
+        let vp = Rectangle {
+            x: 0.0,
+            y: 100.0,
+            width: 344.0,
+            height: 1000.0,
+        };
+
+        // Above 68% of viewport height stays full opacity 1.0.
+        let top_line = Rectangle {
+            x: 0.0,
+            y: 108.0,
+            width: 300.0,
+            height: 30.0,
+        };
+        assert_eq!(side_lyrics_fade_alpha(top_line, vp, false), 1.0);
+
+        let at_67_pct = Rectangle {
+            x: 0.0,
+            y: 740.0,
+            width: 300.0,
+            height: 30.0,
+        };
+        assert_eq!(side_lyrics_fade_alpha(at_67_pct, vp, false), 1.0);
+
+        let at_68_pct = Rectangle {
+            x: 0.0,
+            y: 750.0,
+            width: 300.0,
+            height: 30.0,
+        };
+        assert!((side_lyrics_fade_alpha(at_68_pct, vp, false) - 1.0).abs() < 1e-6);
+
+        // Midpoint of 68%..=88% (78%) smoothsteps cleanly to 0.5.
+        let at_78_pct = Rectangle {
+            x: 0.0,
+            y: 850.0,
+            width: 300.0,
+            height: 30.0,
+        };
+        let mid_alpha = side_lyrics_fade_alpha(at_78_pct, vp, false);
+        assert!((mid_alpha - 0.5).abs() < 1e-4);
+
+        // At and below 88% is completely hidden (0.0) so lines never collide with PlayerDock.
+        let at_88_pct = Rectangle {
+            x: 0.0,
+            y: 950.0,
+            width: 300.0,
+            height: 30.0,
+        };
+        assert!(side_lyrics_fade_alpha(at_88_pct, vp, false) <= 1e-6);
+
+        let at_92_pct = Rectangle {
+            x: 0.0,
+            y: 990.0,
+            width: 300.0,
+            height: 30.0,
+        };
+        assert_eq!(side_lyrics_fade_alpha(at_92_pct, vp, false), 0.0);
+
+        // Completely outside viewport bounds returns 0.0.
+        let above_vp = Rectangle {
+            x: 0.0,
+            y: 40.0,
+            width: 300.0,
+            height: 30.0,
+        };
+        assert_eq!(side_lyrics_fade_alpha(above_vp, vp, false), 0.0);
+
+        // Large mode (`fade_top = true`) also fades entering the top 22% and hides top-clipped lines.
+        let near_top_large = side_lyrics_fade_alpha(top_line, vp, true);
+        assert!(near_top_large > 0.0 && near_top_large < 1.0);
+        let clipped_top = Rectangle {
+            x: 0.0,
+            y: 90.0,
+            width: 300.0,
+            height: 30.0,
+        };
+        assert_eq!(side_lyrics_fade_alpha(clipped_top, vp, true), 0.0);
     }
 }

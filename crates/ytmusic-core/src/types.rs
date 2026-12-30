@@ -681,6 +681,8 @@ pub struct ListeningSummary {
     pub has_any_plays: bool,
     pub has_podcasts: bool,
     pub bars: Vec<BarPoint>,
+    #[serde(default)]
+    pub hour_bars: Vec<BarPoint>,
     pub top_tracks: Vec<RankedItem>,
     pub top_artists: Vec<RankedItem>,
     pub top_albums: Vec<RankedItem>,
@@ -885,11 +887,41 @@ impl LibraryTab {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarLibraryTab {
+    #[default]
+    Playlists,
+    Albums,
+    Artists,
+}
+
+impl SidebarLibraryTab {
+    pub const ALL: [Self; 3] = [Self::Playlists, Self::Albums, Self::Artists];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Playlists => "Playlists",
+            Self::Albums => "Albums",
+            Self::Artists => "Artists",
+        }
+    }
+
+    pub fn browse_id(self) -> &'static str {
+        match self {
+            Self::Playlists => "FEmusic_liked_playlists",
+            Self::Albums => "FEmusic_liked_albums",
+            Self::Artists => "FEmusic_library_corpus_track_artists",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SettingsTab {
     #[default]
     General,
+    Look,
     Playback,
     Downloads,
     Integrations,
@@ -898,8 +930,9 @@ pub enum SettingsTab {
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::General,
+        Self::Look,
         Self::Playback,
         Self::Downloads,
         Self::Integrations,
@@ -910,6 +943,7 @@ impl SettingsTab {
     pub fn label(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::Look => "Look",
             Self::Playback => "Playback",
             Self::Downloads => "Downloads",
             Self::Integrations => "Integrations",

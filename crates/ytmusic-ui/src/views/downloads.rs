@@ -1,27 +1,30 @@
 //! Offline Downloads view (`views/downloads.rs`) for `ytmusic-ui`.
 //!
 //! Renders an open borderless downloads canvas matching Electron's
-//! `DownloadsView.vue`: `34px` ExtraBold header, sleek `38px` action pills
-//! (`.button.primary` `Play all`, `.button` `Shuffle`, `Offline mode`,
-//! `.button.quiet` `Open folder`), whisper-subtle borderless queue rows
-//! (`ink @ 0.05` surface, transparent rows, zero heavy dark boxes or borders),
-//! crisp `Albums & playlists` 1:1 cover grid, unified sortable `track_table`,
+//! `DownloadsView.vue`: single-row `34px` ExtraBold header with inline right
+//! actions (`.button.primary` `Play all`, `.button` `Shuffle`, `Offline mode`,
+//! and a `36×36` borderless folder icon button), whisper-subtle borderless queue
+//! rows (`ink @ 0.05` surface, transparent rows, zero heavy dark boxes or borders),
+//! crisp `Albums & playlists` 1:1 cover grid, clean borderless downloaded track
+//! rows with `12px` accent download marks and inline file sizes beside duration,
 //! and `132px` bottom clearance above `PlayerDock`.
 
 use std::path::Path;
+use std::time::Duration;
 
 use iced::advanced::layout::{self, Layout};
-use iced::advanced::renderer;
+use iced::advanced::overlay;
+use iced::advanced::renderer::{self, Quad, Renderer as _};
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, Stack, button, column, container, hover, row, rule, scrollable, space, stack,
-    text, text_input,
+    Column, Row, Space, Stack, button, column, container, hover, row, rule, scrollable, space,
+    stack, text, text_input, tooltip,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Event, Length, Padding, Rectangle, Shadow, Size,
-    Theme, Vector, mouse,
+    Theme, Vector, mouse, touch, window,
 };
 use ytmusic_core::{
     DownloadJob, DownloadJobStatus, DownloadedCollection, DownloadedTrack, Item, ItemKind,
@@ -32,13 +35,11 @@ use ytmusic_core::{
 use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
-use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_SEMIBOLD, Palette};
+use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::widgets::cards::card_grid;
 use crate::widgets::controls::{icon_button, play_disc_button};
-use crate::widgets::media::{cover, empty_state};
-use crate::widgets::track_table::{
-    TrackRowCallbacks, TrackRowState, TrackTableConfig, sort_track_indices, track_table,
-};
+use crate::widgets::media::{cover, empty_state, playing_bars};
+use crate::widgets::track_table::sort_track_indices;
 
 const PAGE_PADDING: Padding = Padding {
     top: 28.0,
@@ -377,7 +378,7 @@ fn header_section<'a>(
             .align_y(Vertical::Center),
         )
         .height(Length::Fixed(38.0))
-        .padding([0.0, 18.0])
+        .padding([0.0, 16.0])
         .style(theme::primary_button_style(p))
         .on_press(UiMessage::PlayDownloadedCollection {
             collection_id: None,
@@ -403,7 +404,7 @@ fn header_section<'a>(
             .align_y(Vertical::Center),
         )
         .height(Length::Fixed(38.0))
-        .padding([0.0, 18.0])
+        .padding([0.0, 16.0])
         .style(theme::secondary_button_style(p))
         .on_press(UiMessage::PlayDownloadedCollection {
             collection_id: None,
@@ -429,7 +430,7 @@ fn header_section<'a>(
             .align_y(Vertical::Center),
         )
         .height(Length::Fixed(38.0))
-        .padding([0.0, 18.0])
+        .padding([0.0, 16.0])
         .style(offline_active_pill_style(p))
         .on_press(UiMessage::ToggleOfflineMode(false))
         .into()
@@ -450,32 +451,38 @@ fn header_section<'a>(
             .align_y(Vertical::Center),
         )
         .height(Length::Fixed(38.0))
-        .padding([0.0, 18.0])
+        .padding([0.0, 16.0])
         .style(theme::secondary_button_style(p))
         .on_press(UiMessage::ToggleOfflineMode(true))
         .into()
     };
     actions = actions.push(offline_pill);
 
-    let open_folder_btn = button(
-        container(
-            row![
-                icons::folder(14.5, p.ink2),
-                text("Open folder")
-                    .size(13.5)
-                    .font(FONT_SEMIBOLD)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(7.0)
-            .align_y(Alignment::Center),
-        )
-        .height(Length::Fill)
-        .align_y(Vertical::Center),
+    let folder_tip = container(
+        text("Open downloads folder")
+            .size(12.0)
+            .font(FONT_MEDIUM)
+            .color(p.ink)
+            .shaping(text::Shaping::Auto)
+            .wrapping(text::Wrapping::None),
     )
-    .height(Length::Fixed(38.0))
-    .padding([0.0, 14.0])
-    .style(quiet_pill_button_style(p))
-    .on_press(UiMessage::OpenDownloadsFolder);
+    .padding(Padding::from([5.0_f32, 10.0_f32]));
+
+    let open_folder_btn = tooltip(
+        icon_button(
+            icons::folder(18.0, p.ink2).into(),
+            36.0,
+            false,
+            p,
+            Some(UiMessage::OpenDownloadsFolder),
+        ),
+        folder_tip,
+        tooltip::Position::Bottom,
+    )
+    .gap(8.0)
+    .padding(0.0)
+    .delay(Duration::from_millis(350))
+    .style(move |_theme: &Theme| tooltip_box_style(p));
     actions = actions.push(open_folder_btn);
 
     let collection_count = state.downloads.collections.len();
@@ -510,10 +517,9 @@ fn header_section<'a>(
     ]
     .spacing(8.0);
 
-    let single_row_min = if can_play { 740.0 } else { 580.0 };
-    if effective_content_width(state) >= single_row_min {
+    if header_uses_single_row(state) {
         row![title_block, space::horizontal(), actions]
-            .spacing(20.0)
+            .spacing(16.0)
             .align_y(Vertical::Bottom)
             .width(Length::Fill)
             .into()
@@ -1215,8 +1221,11 @@ fn downloaded_collection_card<'a>(
 }
 
 // ---------------------------------------------------------------------------
-// Downloaded Tracks (Borderless Inline Filter + Unified track_table)
+// Downloaded Tracks (Borderless Inline Filter + Electron-Parity Rows)
 // ---------------------------------------------------------------------------
+
+const DOWNLOAD_ROW_HEIGHT: f32 = 58.0;
+const DOWNLOAD_ROW_RADIUS: f32 = 11.0;
 
 fn downloaded_tracks_section<'a>(
     state: &'a UiState,
@@ -1238,6 +1247,11 @@ fn downloaded_tracks_section<'a>(
     );
     let visible_count = visible_indices.len();
     let filter_has_text = !state.collection.filter.is_empty();
+
+    let content_w = effective_content_width(state);
+    let show_album =
+        active_collection.is_none_or(|c| c.kind != ItemKind::Album) && content_w >= 780.0;
+    let show_size = content_w >= 560.0;
 
     let table_body: Element<'a, UiMessage> = if visible_indices.is_empty() {
         let clear_action = button(
@@ -1266,76 +1280,303 @@ fn downloaded_tracks_section<'a>(
         .height(Length::Fixed(240.0))
         .into()
     } else {
-        let row_states: Vec<TrackRowState> = scoped_tracks
-            .iter()
-            .map(|track| {
-                let is_current = state.is_track_current(&track.video_id);
-                let is_liked = state.effective_like(&track.video_id, LikeStatus::Indifferent)
-                    == LikeStatus::Like;
-                TrackRowState {
-                    is_current,
-                    is_playing: is_current && state.is_playing(),
-                    is_downloaded: true,
-                    is_downloading: false,
-                    download_progress: None,
-                    is_liked,
-                    is_selected: false,
-                    phase: state.anim_time,
-                }
-            })
-            .collect();
+        let mut rows = Column::with_capacity(visible_indices.len())
+            .spacing(0.0)
+            .width(Length::Fill);
 
-        let config = TrackTableConfig {
-            numbered: true,
-            show_cover: true,
-            show_album: active_collection.is_none_or(|c| c.kind != ItemKind::Album),
-            show_plays: false,
-            sortable: true,
-            sort: state.collection.sort,
-            dir: state.collection.dir,
-        };
+        for (display_idx, orig_idx) in visible_indices.into_iter().enumerate() {
+            let track = scoped_tracks[orig_idx];
+            let item = items[orig_idx].clone();
+            rows = rows.push(downloaded_track_row(
+                display_idx + 1,
+                track,
+                item,
+                active_collection_id,
+                show_album,
+                show_size,
+                state,
+                p,
+            ));
+        }
 
-        Element::new(OwnedDownloadedTrackTable {
-            items,
-            indices: visible_indices,
-            row_states,
-            config,
-            images: &state.images,
-            palette: p,
-            collection_id: active_collection_id.map(str::to_owned),
-        })
+        rows.into()
     };
 
     if active_collection_id.is_some() {
         return table_body;
     }
 
-    let count_badge = text(if filter_has_text {
-        format!("{visible_count} of {}", scoped_tracks.len())
-    } else {
-        tracks_count_label(scoped_tracks.len())
-    })
-    .size(13.0)
-    .color(p.ink3)
-    .wrapping(text::Wrapping::None);
+    let mut section_top = Row::new()
+        .spacing(12.0)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .push(
+            text("Downloaded tracks")
+                .size(22.0)
+                .font(FONT_BOLD)
+                .color(p.ink),
+        );
 
-    let section_top = row![
-        text("Downloaded tracks")
-            .size(22.0)
-            .font(FONT_BOLD)
-            .color(p.ink),
-        count_badge,
-        space::horizontal(),
-        filter_input_field("Filter downloads", &state.collection.filter, p),
-    ]
-    .spacing(12.0)
-    .align_y(Alignment::Center)
-    .width(Length::Fill);
+    if filter_has_text {
+        section_top = section_top.push(
+            text(format!("{visible_count} of {}", scoped_tracks.len()))
+                .size(13.0)
+                .color(p.ink3)
+                .wrapping(text::Wrapping::None),
+        );
+    }
+
+    section_top = section_top
+        .push(space::horizontal())
+        .push(filter_input_field(
+            "Filter downloads",
+            &state.collection.filter,
+            p,
+        ));
 
     column![section_top, table_body]
         .spacing(14.0)
         .width(Length::Fill)
         .into()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn downloaded_track_row<'a>(
+    row_num: usize,
+    track: &'a DownloadedTrack,
+    item: Item,
+    collection_id: Option<&'a str>,
+    show_album: bool,
+    show_size: bool,
+    state: &'a UiState,
+    p: Palette,
+) -> Element<'a, UiMessage> {
+    let is_current = state.is_track_current(&track.video_id);
+    let is_playing = is_current && state.is_playing();
+    let cover_key = resolve_local_cover_key(
+        track.cover.as_deref(),
+        &state.downloads.directory,
+        &state.images,
+    );
+    let artist_label = downloaded_track_artist_label(track);
+    let size_label = format_bytes(track.size_bytes);
+    let duration_label = downloaded_track_duration_label(track);
+    let album_label = track.album.as_ref().map(|a| a.text.as_str()).unwrap_or("");
+
+    let play_msg = if is_current {
+        UiMessage::TogglePlayPause
+    } else {
+        UiMessage::PlayDownloadedTrack {
+            video_id: track.video_id.clone(),
+            collection_id: collection_id.map(str::to_owned),
+        }
+    };
+
+    let rest = build_downloaded_track_row_content(
+        row_num,
+        track,
+        cover_key.as_deref(),
+        &artist_label,
+        album_label,
+        &size_label,
+        &duration_label,
+        is_current,
+        is_playing,
+        show_album,
+        show_size,
+        false,
+        &item,
+        state,
+        p,
+    );
+    let hovered = build_downloaded_track_row_content(
+        row_num,
+        track,
+        cover_key.as_deref(),
+        &artist_label,
+        album_label,
+        &size_label,
+        &duration_label,
+        is_current,
+        is_playing,
+        show_album,
+        show_size,
+        true,
+        &item,
+        state,
+        p,
+    );
+
+    Element::new(DownloadedTrackRow {
+        rest,
+        hovered,
+        palette: p,
+        on_play: play_msg,
+        menu_item: item,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_downloaded_track_row_content<'a>(
+    row_num: usize,
+    track: &'a DownloadedTrack,
+    cover_key: Option<&str>,
+    artist_label: &str,
+    album_label: &'a str,
+    size_label: &str,
+    duration_label: &str,
+    is_current: bool,
+    is_playing: bool,
+    show_album: bool,
+    show_size: bool,
+    show_hover: bool,
+    menu_item: &Item,
+    state: &'a UiState,
+    p: Palette,
+) -> Element<'a, UiMessage> {
+    let leading: Element<'a, UiMessage> = if show_hover {
+        if is_current && is_playing {
+            icons::pause(16.0, p.ink).into()
+        } else {
+            icons::play_optical(16.0, p.ink)
+        }
+    } else if is_current {
+        playing_bars(state.anim_time, is_playing, p.accent, 14.0)
+    } else {
+        text(row_num.to_string())
+            .size(14.0)
+            .color(p.ink3)
+            .wrapping(text::Wrapping::None)
+            .into()
+    };
+
+    let lead_cell = container(leading)
+        .width(Length::Fixed(36.0))
+        .height(Length::Fixed(36.0))
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center);
+
+    let artwork = cover(cover_key, 44.0, 7.0, false, &state.images, p);
+
+    let title_el = container(
+        text(track.title.as_str())
+            .size(15.0)
+            .font(FONT_SEMIBOLD)
+            .color(if is_current { p.accent } else { p.ink })
+            .shaping(text::Shaping::Auto)
+            .wrapping(text::Wrapping::None),
+    )
+    .width(Length::Fill)
+    .align_y(Vertical::Center)
+    .clip(true);
+
+    // Matches `elec_03_downloads.png`: tiny 12px accent download mark right before artist name.
+    let sub_line = row![
+        icons::circle_arrow_down(12.0, p.accent),
+        container(
+            text(artist_label.to_owned())
+                .size(13.0)
+                .color(p.ink2)
+                .shaping(text::Shaping::Auto)
+                .wrapping(text::Wrapping::None),
+        )
+        .width(Length::Fill)
+        .align_y(Vertical::Center)
+        .clip(true),
+    ]
+    .spacing(5.0)
+    .align_y(Vertical::Center)
+    .width(Length::Fill);
+
+    let words_col = container(
+        column![title_el, sub_line]
+            .spacing(2.0)
+            .width(Length::Fill)
+            .clip(true),
+    )
+    .width(Length::FillPortion(4))
+    .height(Length::Fill)
+    .align_y(Vertical::Center)
+    .clip(true);
+
+    let mut row_el = Row::new()
+        .padding(Padding {
+            top: 0.0,
+            right: 8.0,
+            bottom: 0.0,
+            left: 10.0,
+        })
+        .spacing(12.0)
+        .align_y(Vertical::Center)
+        .width(Length::Fill)
+        .height(Length::Fixed(DOWNLOAD_ROW_HEIGHT))
+        .push(lead_cell)
+        .push(artwork)
+        .push(words_col);
+
+    if show_album {
+        let album_cell = container(
+            text(album_label)
+                .size(13.0)
+                .color(p.ink2)
+                .shaping(text::Shaping::Auto)
+                .wrapping(text::Wrapping::None),
+        )
+        .width(Length::FillPortion(2))
+        .height(Length::Fill)
+        .align_x(Horizontal::Left)
+        .align_y(Vertical::Center)
+        .clip(true);
+        row_el = row_el.push(album_cell);
+    }
+
+    if show_size {
+        let size_cell = container(
+            text(size_label.to_owned())
+                .size(13.0)
+                .color(p.ink3)
+                .wrapping(text::Wrapping::None),
+        )
+        .width(Length::Fixed(68.0))
+        .height(Length::Fill)
+        .align_x(Horizontal::Right)
+        .align_y(Vertical::Center)
+        .clip(true);
+        row_el = row_el.push(size_cell);
+    }
+
+    let duration_cell = container(
+        text(duration_label.to_owned())
+            .size(13.0)
+            .color(p.ink2)
+            .wrapping(text::Wrapping::None),
+    )
+    .width(Length::Fixed(48.0))
+    .height(Length::Fill)
+    .align_x(Horizontal::Right)
+    .align_y(Vertical::Center)
+    .clip(true);
+
+    let more_cell: Element<'a, UiMessage> = if show_hover {
+        icon_button(
+            icons::more(18.0, p.ink2).into(),
+            36.0,
+            false,
+            p,
+            Some(UiMessage::OpenItemContextMenu {
+                item: menu_item.clone(),
+                anchor_x: 0.0,
+                anchor_y: 0.0,
+            }),
+        )
+    } else {
+        Space::new()
+            .width(Length::Fixed(36.0))
+            .height(Length::Fixed(36.0))
+            .into()
+    };
+
+    row_el.push(duration_cell).push(more_cell).into()
 }
 
 fn filter_input_field<'a>(
@@ -1470,94 +1711,44 @@ fn downloads_empty_state<'a>(p: Palette) -> Element<'a, UiMessage> {
 }
 
 // ---------------------------------------------------------------------------
-// Owned Wrapper Around Unified `track_table` (Zero Hand-Rolled Table Copy)
+// Zero-Jitter Interactive Downloaded Track Row Frame
 // ---------------------------------------------------------------------------
 
-struct OwnedDownloadedTrackTableTag;
+#[derive(Debug, Default, Clone, Copy)]
+struct DownloadedTrackRowState {
+    is_hovered: bool,
+    is_pressed: bool,
+}
 
-/// Owns the ephemeral `Vec<Item>` converted from `DownloadedTrack` records so the
-/// unified [`track_table`] widget can borrow `&[Item]` cleanly with zero unsafe code
-/// and full Iced `Tree` state preservation across frames.
-struct OwnedDownloadedTrackTable<'a> {
-    items: Vec<Item>,
-    indices: Vec<usize>,
-    row_states: Vec<TrackRowState>,
-    config: TrackTableConfig,
-    images: &'a ImageCache,
+/// Interactive borderless row matching `DownloadsView.vue` (58px height, zero-jitter
+/// hover play/pause swap, hover `...` reveal, left-click play, and right-click menu).
+struct DownloadedTrackRow<'a> {
+    rest: Element<'a, UiMessage>,
+    hovered: Element<'a, UiMessage>,
     palette: Palette,
-    collection_id: Option<String>,
+    on_play: UiMessage,
+    menu_item: Item,
 }
 
-impl<'a> OwnedDownloadedTrackTable<'a> {
-    fn build_table<'s>(&'s self) -> Element<'s, UiMessage> {
-        let collection_id = self.collection_id.clone();
-        let row_states = &self.row_states;
-
-        let callbacks = TrackRowCallbacks::new(
-            move |idx, item| {
-                let is_current = row_states.get(idx).is_some_and(|s| s.is_current);
-                if is_current {
-                    UiMessage::TogglePlayPause
-                } else {
-                    UiMessage::PlayDownloadedTrack {
-                        video_id: item.video_id.clone().unwrap_or_else(|| item.key.clone()),
-                        collection_id: collection_id.clone(),
-                    }
-                }
-            },
-            move |idx, item| {
-                let video_id = item.video_id.as_deref().unwrap_or(item.key.as_str());
-                let is_liked = row_states.get(idx).is_some_and(|s| s.is_liked);
-                let next = if is_liked {
-                    LikeStatus::Indifferent
-                } else {
-                    LikeStatus::Like
-                };
-                Some(UiMessage::ToggleLikeVideo(video_id.to_owned(), next))
-            },
-            |target| UiMessage::OpenBrowse(target.clone()),
-            |target| UiMessage::OpenBrowse(target.clone()),
-            |_idx, item| UiMessage::OpenItemContextMenu {
-                item: item.clone(),
-                anchor_x: 0.0,
-                anchor_y: 0.0,
-            },
-            UiMessage::CollectionSortClicked,
-        );
-
-        track_table(
-            &self.items,
-            Some(self.indices.as_slice()),
-            self.config,
-            self.images,
-            self.palette,
-            move |idx, _item| row_states.get(idx).copied().unwrap_or_default(),
-            callbacks,
-        )
-    }
-}
-
-impl<'a> Widget<UiMessage, Theme, iced::Renderer> for OwnedDownloadedTrackTable<'a> {
+impl<'a> Widget<UiMessage, Theme, iced::Renderer> for DownloadedTrackRow<'a> {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<OwnedDownloadedTrackTableTag>()
+        tree::Tag::of::<DownloadedTrackRowState>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::None
+        tree::State::new(DownloadedTrackRowState::default())
     }
 
     fn children(&self) -> Vec<Tree> {
-        let table = self.build_table();
-        vec![Tree::new(&table)]
+        vec![Tree::new(&self.rest), Tree::new(&self.hovered)]
     }
 
     fn diff(&self, tree: &mut Tree) {
-        let table = self.build_table();
-        tree.diff_children(std::slice::from_ref(&table));
+        tree.diff_children(&[&self.rest, &self.hovered]);
     }
 
     fn size(&self) -> Size<Length> {
-        Size::new(Length::Fill, Length::Shrink)
+        Size::new(Length::Fill, Length::Fixed(DOWNLOAD_ROW_HEIGHT))
     }
 
     fn layout(
@@ -1566,12 +1757,23 @@ impl<'a> Widget<UiMessage, Theme, iced::Renderer> for OwnedDownloadedTrackTable<
         renderer: &iced::Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        let mut table = self.build_table();
-        if let Some(child_tree) = tree.children.first_mut() {
-            table.as_widget_mut().layout(child_tree, renderer, limits)
-        } else {
-            layout::Node::new(Size::ZERO)
-        }
+        let row_limits = limits
+            .width(Length::Fill)
+            .height(Length::Fixed(DOWNLOAD_ROW_HEIGHT));
+        let rest_node =
+            self.rest
+                .as_widget_mut()
+                .layout(&mut tree.children[0], renderer, &row_limits);
+        let hovered_node =
+            self.hovered
+                .as_widget_mut()
+                .layout(&mut tree.children[1], renderer, &row_limits);
+        let size = row_limits.resolve(
+            Length::Fill,
+            Length::Fixed(DOWNLOAD_ROW_HEIGHT),
+            rest_node.size(),
+        );
+        layout::Node::with_children(size, vec![rest_node, hovered_node])
     }
 
     fn operate(
@@ -1581,12 +1783,23 @@ impl<'a> Widget<UiMessage, Theme, iced::Renderer> for OwnedDownloadedTrackTable<
         renderer: &iced::Renderer,
         operation: &mut dyn Operation,
     ) {
-        let mut table = self.build_table();
-        if let Some(child_tree) = tree.children.first_mut() {
-            table
-                .as_widget_mut()
-                .operate(child_tree, layout, renderer, operation);
-        }
+        operation.container(None, layout.bounds());
+        operation.traverse(&mut |operation| {
+            let mut children = layout.children().zip(&mut tree.children);
+            if let Some((rest_layout, rest_tree)) = children.next() {
+                self.rest
+                    .as_widget_mut()
+                    .operate(rest_tree, rest_layout, renderer, operation);
+            }
+            if let Some((hovered_layout, hovered_tree)) = children.next() {
+                self.hovered.as_widget_mut().operate(
+                    hovered_tree,
+                    hovered_layout,
+                    renderer,
+                    operation,
+                );
+            }
+        });
     }
 
     fn update(
@@ -1600,11 +1813,134 @@ impl<'a> Widget<UiMessage, Theme, iced::Renderer> for OwnedDownloadedTrackTable<
         shell: &mut Shell<'_, UiMessage>,
         viewport: &Rectangle,
     ) {
-        let mut table = self.build_table();
-        if let Some(child_tree) = tree.children.first_mut() {
-            table.as_widget_mut().update(
-                child_tree, event, layout, cursor, renderer, clipboard, shell, viewport,
+        let bounds = layout.bounds();
+        let is_hovered = cursor.is_over(bounds);
+
+        let (was_hovered, was_pressed) = {
+            let state = tree.state.downcast_mut::<DownloadedTrackRowState>();
+            let prev_hovered = state.is_hovered;
+            let prev_pressed = state.is_pressed;
+            if prev_hovered != is_hovered {
+                state.is_hovered = is_hovered;
+                shell.request_redraw();
+            }
+            (prev_hovered, prev_pressed)
+        };
+
+        let mut children = layout.children().zip(&mut tree.children);
+        let (rest_layout, rest_tree) = children.next().expect("rest row child layout");
+        let (hovered_layout, hovered_tree) = children.next().expect("hovered row child layout");
+
+        if matches!(event, Event::Window(window::Event::RedrawRequested(_))) {
+            self.rest.as_widget_mut().update(
+                rest_tree,
+                event,
+                rest_layout,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
             );
+            self.hovered.as_widget_mut().update(
+                hovered_tree,
+                event,
+                hovered_layout,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+            return;
+        }
+
+        let is_release = matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonReleased(_))
+                | Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. })
+        );
+        let is_cursor_change = matches!(
+            event,
+            Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft)
+        );
+
+        if is_hovered || (was_hovered && (is_cursor_change || is_release)) || is_release {
+            let prev_redraw = shell.redraw_request();
+            self.hovered.as_widget_mut().update(
+                hovered_tree,
+                event,
+                hovered_layout,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+            if !is_hovered && !was_hovered {
+                Shell::replace_redraw_request(shell, prev_redraw);
+            }
+        } else if !is_hovered && is_cursor_change {
+            self.rest.as_widget_mut().update(
+                rest_tree,
+                event,
+                rest_layout,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+        }
+
+        if shell.is_event_captured() {
+            if was_pressed {
+                let state = tree.state.downcast_mut::<DownloadedTrackRowState>();
+                state.is_pressed = false;
+                shell.request_redraw();
+            }
+            return;
+        }
+
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+            | Event::Touch(touch::Event::FingerPressed { .. }) => {
+                if is_hovered {
+                    let state = tree.state.downcast_mut::<DownloadedTrackRowState>();
+                    state.is_pressed = true;
+                    shell.capture_event();
+                    shell.request_redraw();
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+            | Event::Touch(touch::Event::FingerLifted { .. }) => {
+                let state = tree.state.downcast_mut::<DownloadedTrackRowState>();
+                if state.is_pressed {
+                    state.is_pressed = false;
+                    shell.request_redraw();
+                    if is_hovered {
+                        shell.publish(self.on_play.clone());
+                    }
+                    shell.capture_event();
+                }
+            }
+            Event::Touch(touch::Event::FingerLost { .. }) => {
+                let state = tree.state.downcast_mut::<DownloadedTrackRowState>();
+                if state.is_pressed {
+                    state.is_pressed = false;
+                    shell.request_redraw();
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) if is_hovered => {
+                let (anchor_x, anchor_y) = cursor.position().map_or((0.0, 0.0), |pt| (pt.x, pt.y));
+                shell.publish(UiMessage::OpenItemContextMenu {
+                    item: self.menu_item.clone(),
+                    anchor_x,
+                    anchor_y,
+                });
+                shell.capture_event();
+            }
+            _ => {}
         }
     }
 
@@ -1616,11 +1952,35 @@ impl<'a> Widget<UiMessage, Theme, iced::Renderer> for OwnedDownloadedTrackTable<
         viewport: &Rectangle,
         renderer: &iced::Renderer,
     ) -> mouse::Interaction {
-        let table = self.build_table();
-        if let Some(child_tree) = tree.children.first() {
-            table
-                .as_widget()
-                .mouse_interaction(child_tree, layout, cursor, viewport, renderer)
+        let bounds = layout.bounds();
+        let is_hovered = cursor.is_over(bounds);
+
+        let mut children = layout.children().zip(&tree.children);
+        let (rest_layout, rest_tree) = children.next().expect("rest row child layout");
+        let (hovered_layout, hovered_tree) = children.next().expect("hovered row child layout");
+
+        let child_interaction = if is_hovered {
+            self.hovered.as_widget().mouse_interaction(
+                hovered_tree,
+                hovered_layout,
+                cursor,
+                viewport,
+                renderer,
+            )
+        } else {
+            self.rest.as_widget().mouse_interaction(
+                rest_tree,
+                rest_layout,
+                cursor,
+                viewport,
+                renderer,
+            )
+        };
+
+        if child_interaction != mouse::Interaction::None {
+            child_interaction
+        } else if is_hovered {
+            mouse::Interaction::Pointer
         } else {
             mouse::Interaction::None
         }
@@ -1636,12 +1996,87 @@ impl<'a> Widget<UiMessage, Theme, iced::Renderer> for OwnedDownloadedTrackTable<
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        let table = self.build_table();
-        if let Some(child_tree) = tree.children.first() {
-            table
-                .as_widget()
-                .draw(child_tree, renderer, theme, style, layout, cursor, viewport);
+        let bounds = layout.bounds();
+        let state = tree.state.downcast_ref::<DownloadedTrackRowState>();
+        let is_hovered = cursor.is_over(bounds);
+        let is_pressed = state.is_pressed;
+
+        let bg = if is_pressed {
+            Some(self.palette.ink.scale_alpha(0.15))
+        } else if is_hovered {
+            Some(self.palette.ink.scale_alpha(0.09))
+        } else {
+            None
+        };
+
+        if let Some(color) = bg {
+            renderer.fill_quad(
+                Quad {
+                    bounds,
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: DOWNLOAD_ROW_RADIUS.into(),
+                    },
+                    shadow: Shadow::default(),
+                    ..Quad::default()
+                },
+                Background::Color(color),
+            );
         }
+
+        let mut children = layout.children().zip(&tree.children);
+        let (rest_layout, rest_tree) = children.next().expect("rest row child layout");
+        let (hovered_layout, hovered_tree) = children.next().expect("hovered row child layout");
+
+        if is_hovered {
+            self.hovered.as_widget().draw(
+                hovered_tree,
+                renderer,
+                theme,
+                style,
+                hovered_layout,
+                cursor,
+                viewport,
+            );
+        } else {
+            self.rest.as_widget().draw(
+                rest_tree,
+                renderer,
+                theme,
+                style,
+                rest_layout,
+                cursor,
+                viewport,
+            );
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, UiMessage, Theme, iced::Renderer>> {
+        let mut children = layout.children().zip(&mut tree.children);
+        let (rest_layout, rest_tree) = children.next()?;
+        let (hovered_layout, hovered_tree) = children.next()?;
+
+        if let Some(overlay) = self.hovered.as_widget_mut().overlay(
+            hovered_tree,
+            hovered_layout,
+            renderer,
+            viewport,
+            translation,
+        ) {
+            return Some(overlay);
+        }
+
+        self.rest
+            .as_widget_mut()
+            .overlay(rest_tree, rest_layout, renderer, viewport, translation)
     }
 }
 
@@ -1795,6 +2230,35 @@ fn downloaded_track_to_item(
     }
 }
 
+fn downloaded_track_artist_label(track: &DownloadedTrack) -> String {
+    let joined = track
+        .artists
+        .iter()
+        .map(|a| a.text.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if joined.is_empty() {
+        "Unknown artist".to_owned()
+    } else {
+        joined
+    }
+}
+
+fn downloaded_track_duration_label(track: &DownloadedTrack) -> String {
+    if !track.duration_text.trim().is_empty() {
+        track.duration_text.trim().to_owned()
+    } else if track.duration_seconds > 0 {
+        clock(f64::from(track.duration_seconds))
+    } else {
+        String::new()
+    }
+}
+
+fn header_uses_single_row(state: &UiState) -> bool {
+    state.viewport_w >= 780.0 && effective_content_width(state) >= 560.0
+}
+
 fn tracks_count_label(count: usize) -> String {
     if count == 1 {
         "1 track".to_owned()
@@ -1859,6 +2323,28 @@ fn collection_card_art_size(content_w: f32, cols: usize) -> f32 {
 // ---------------------------------------------------------------------------
 // Component Styles (100% Borderless)
 // ---------------------------------------------------------------------------
+
+fn tooltip_box_style(palette: Palette) -> container::Style {
+    container::Style {
+        text_color: Some(palette.ink),
+        background: Some(Background::Color(if palette.dark {
+            palette.raise2
+        } else {
+            palette.surface
+        })),
+        border: Border {
+            color: palette.border_strong,
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.40 } else { 0.14 }),
+            offset: Vector::new(0.0, 4.0),
+            blur_radius: 12.0,
+        },
+        ..container::Style::default()
+    }
+}
 
 fn subtle_queue_surface_style(p: Palette, failed_tint: bool) -> container::Style {
     let bg = if failed_tint {
@@ -2119,6 +2605,68 @@ mod tests {
     }
 
     #[test]
+    fn downloads_header_stays_single_row_on_desktop_and_wraps_below_780px() {
+        let desktop = UiState::default();
+        assert!(header_uses_single_row(&desktop));
+
+        let laptop = UiState {
+            viewport_w: 1280.0,
+            ..UiState::default()
+        };
+        assert!(header_uses_single_row(&laptop));
+
+        let narrow = UiState {
+            viewport_w: 760.0,
+            ..UiState::default()
+        };
+        assert!(!header_uses_single_row(&narrow));
+    }
+
+    #[test]
+    fn downloaded_track_artist_and_duration_labels_format_cleanly() {
+        let track = DownloadedTrack {
+            video_id: "v1".to_owned(),
+            title: "Song".to_owned(),
+            artists: vec![
+                Link {
+                    text: "Demi Lovato".to_owned(),
+                    browse: None,
+                },
+                Link {
+                    text: "Speed Radio".to_owned(),
+                    browse: None,
+                },
+            ],
+            album: None,
+            duration_seconds: 192,
+            duration_text: String::new(),
+            file: "song.m4a".to_owned(),
+            cover: None,
+            size_bytes: 3_040_870,
+            format: "m4a".to_owned(),
+            bitrate_kbps: Some(256),
+            added_at_ms: 0,
+            collection_ids: Vec::new(),
+        };
+        assert_eq!(
+            downloaded_track_artist_label(&track),
+            "Demi Lovato, Speed Radio"
+        );
+        assert_eq!(downloaded_track_duration_label(&track), "3:12");
+
+        let unknown_artist = DownloadedTrack {
+            artists: Vec::new(),
+            duration_text: "3:32".to_owned(),
+            ..track
+        };
+        assert_eq!(
+            downloaded_track_artist_label(&unknown_artist),
+            "Unknown artist"
+        );
+        assert_eq!(downloaded_track_duration_label(&unknown_artist), "3:32");
+    }
+
+    #[test]
     fn downloads_view_builds_across_empty_active_failed_and_collection_states() {
         for dark in [true, false] {
             let empty = UiState {
@@ -2194,6 +2742,9 @@ mod tests {
 
             let _ = downloads_view(&populated, None);
             let _ = downloads_view(&populated, Some("col1"));
+
+            populated.viewport_w = 720.0;
+            let _ = downloads_view(&populated, None);
         }
     }
 }

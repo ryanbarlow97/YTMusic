@@ -42,7 +42,10 @@ use crate::state::{UiMessage, UiState};
 use crate::theme::{
     FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette, Seed, oklch_to_color,
 };
-use crate::widgets::controls::{SeekBarProps, seek_bar};
+use crate::widgets::controls::{
+    SeekBarProps, seek_bar, solid_pause_glyph, solid_play_glyph, solid_skip_next_glyph,
+    solid_skip_prev_glyph,
+};
 
 const STRIP_MAX_HEIGHT: f32 = 140.0;
 const COMPACT_MAX_WIDTH: f32 = 270.0;
@@ -568,9 +571,9 @@ fn mini_play_button<'a>(
     };
 
     let glyph: Element<'a, UiMessage> = if playing {
-        icons::pause(icon_size, icon_color).into()
+        solid_pause_glyph(icon_size, icon_color)
     } else {
-        icons::play_optical(icon_size, icon_color)
+        solid_play_glyph(icon_size, icon_color)
     };
 
     button(container(glyph).center(Length::Fill))
@@ -898,7 +901,7 @@ fn strip_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
         .spacing(2.0)
         .align_y(Alignment::Center)
         .push(mini_icon_button(
-            icons::skip_back(skip_icon_size, icon_white).into(),
+            solid_skip_prev_glyph(skip_icon_size, icon_white),
             transport_btn_size,
             false,
             dark,
@@ -910,7 +913,7 @@ fn strip_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
             Some(UiMessage::TogglePlayPause),
         ))
         .push(mini_icon_button(
-            icons::skip_forward(skip_icon_size, icon_white).into(),
+            solid_skip_next_glyph(skip_icon_size, icon_white),
             transport_btn_size,
             false,
             dark,
@@ -1072,7 +1075,7 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
             ))
             .push(space().width(Length::Fill))
             .push(mini_icon_button(
-                icons::skip_back(18.5, control_white).into(),
+                solid_skip_prev_glyph(18.5, control_white),
                 34.0,
                 false,
                 dark,
@@ -1086,7 +1089,7 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
             ))
             .push(space().width(Length::Fill))
             .push(mini_icon_button(
-                icons::skip_forward(18.5, control_white).into(),
+                solid_skip_next_glyph(18.5, control_white),
                 34.0,
                 false,
                 dark,
@@ -1101,7 +1104,7 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
                 .spacing(12.0)
                 .align_y(Alignment::Center)
                 .push(mini_icon_button(
-                    icons::skip_back(17.5, control_white).into(),
+                    solid_skip_prev_glyph(17.5, control_white),
                     34.0,
                     false,
                     dark,
@@ -1113,7 +1116,7 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
                     Some(UiMessage::TogglePlayPause),
                 ))
                 .push(mini_icon_button(
-                    icons::skip_forward(17.5, control_white).into(),
+                    solid_skip_next_glyph(17.5, control_white),
                     34.0,
                     false,
                     dark,
@@ -1239,7 +1242,7 @@ fn standard_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
         Some(UiMessage::ToggleLikeCurrent),
     );
     let prev_btn = mini_icon_button(
-        icons::skip_back(19.0, icon_bright).into(),
+        solid_skip_prev_glyph(19.0, icon_bright),
         36.0,
         false,
         dark,
@@ -1247,7 +1250,7 @@ fn standard_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
     );
     let play_btn = mini_play_button(ctx.playing, 42.0, Some(UiMessage::TogglePlayPause));
     let next_btn = mini_icon_button(
-        icons::skip_forward(19.0, icon_bright).into(),
+        solid_skip_next_glyph(19.0, icon_bright),
         36.0,
         false,
         dark,
@@ -1373,7 +1376,7 @@ fn wide_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
             Some(UiMessage::ToggleLikeCurrent),
         ))
         .push(mini_icon_button(
-            icons::skip_back(19.5, icon_bright).into(),
+            solid_skip_prev_glyph(19.5, icon_bright),
             36.0,
             false,
             dark,
@@ -1385,7 +1388,7 @@ fn wide_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
             Some(UiMessage::TogglePlayPause),
         ))
         .push(mini_icon_button(
-            icons::skip_forward(19.5, icon_bright).into(),
+            solid_skip_next_glyph(19.5, icon_bright),
             36.0,
             false,
             dark,

@@ -12,8 +12,8 @@ use iced::widget::{
     stack, text,
 };
 use iced::{
-    Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Radians, Shadow,
-    Theme, Vector, border, gradient,
+    Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Radians, Theme,
+    border, gradient,
 };
 use ytmusic_core::{
     BrowseTarget, Item, ItemKind, LikeStatus, Page, Route, Section, SectionLayout, WatchEndpoint,
@@ -23,7 +23,10 @@ use ytmusic_core::{
 use crate::icons;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette, oklch_to_color};
-use crate::widgets::cards::{CardActions, card, card_grid, card_shelf, feature_card};
+use crate::widgets::cards::{
+    CardActions, card, card_grid, card_shelf, card_shelf_with_id, feature_card, shelf_nav_arrows,
+    vertical_feature_card, wide_card,
+};
 use crate::widgets::controls::play_disc_button;
 use crate::widgets::media::{chips_bar, empty_state, skeleton_cards, skeleton_rows};
 use crate::widgets::track_table::{
@@ -40,6 +43,7 @@ const SLIM_SIDEBAR_WIDTH: f32 = 72.0;
 const DEFAULT_PANEL_WIDTH: f32 = 344.0;
 
 const SECTION_GAP: f32 = 46.0;
+const SHELF_SCROLL_STEP: f32 = 420.0;
 const JUMP_BACK_HEIGHT: f32 = 72.0;
 const JUMP_BACK_RADIUS: f32 = 12.0;
 const JUMP_BACK_PLAY_DIAMETER: f32 = 42.0;
@@ -51,13 +55,13 @@ const HOME_TILE_PLAY_DIAMETER: f32 = 38.0;
 const HOME_TILE_ROWS: usize = 3;
 
 const CARD_WIDTH: f32 = 168.0;
+const CARD_MAX_WIDTH: f32 = 182.0;
+const WIDE_CARD_MIN_WIDTH: f32 = 216.0;
+const WIDE_CARD_MAX_WIDTH: f32 = 248.0;
 const FEATURE_GAP: f32 = 18.0;
 const GRID_SPACING: f32 = 12.0;
 const GRID_COL_STRIDE: f32 = 188.0;
 const TILE_SPACING: f32 = 12.0;
-
-/// Always-dark surface base (`#1b1718`) matching `Feature.vue`.
-const FEATURE_BASE: Color = Color::from_rgba(27.0 / 255.0, 23.0 / 255.0, 24.0 / 255.0, 1.0);
 
 /// Unified browse view for `Home`, `Explore`, `NewReleases`, `Charts`, `Moods`,
 /// and `History`.
@@ -73,12 +77,7 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     let is_home_root = matches!(state.route, Route::Home);
     let is_filtered_home =
         matches!(&state.route, Route::Browse { target } if target.id == "FEmusic_home");
-    let show_page_h1 = !(is_filtered_home
-        && state
-            .current_page
-            .as_ref()
-            .and_then(|pg| pg.header.as_ref())
-            .is_none());
+    let show_page_h1 = should_show_page_h1(state);
     let heading = page_heading(state);
 
     // 1. Offline mode friendly state when no cached page is available.
@@ -132,13 +131,12 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             p,
         );
 
-        let header = build_page_header(state, heading, p);
-        return Column::new()
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .push(padded_header(header, pad_x))
-            .push(offline_body)
-            .into();
+        let mut offline_col = Column::new().width(Length::Fill).height(Length::Fill);
+        if show_page_h1 {
+            offline_col =
+                offline_col.push(padded_header(build_page_header(state, heading, p), pad_x));
+        }
+        return offline_col.push(offline_body).into();
     }
 
     // 2. Signed-out History gate (BrowseView.vue hides chips and shows Sign in invite).
@@ -204,7 +202,7 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
                         }))
                         .width(Length::Fill)
                         .padding(Padding {
-                            top: 24.0,
+                            top: if show_page_h1 { 24.0 } else { PAGE_PAD_TOP },
                             right: pad_x,
                             bottom: 0.0,
                             left: pad_x,
@@ -240,7 +238,7 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     if is_home_root && jump_back_entries.len() > 3 {
         let jump_back_block = Column::new()
             .width(Length::Fill)
-            .spacing(22.0)
+            .spacing(24.0)
             .push(build_page_header(state, heading, p))
             .push(render_jump_back_grid(state, jump_back_entries, p));
 
@@ -451,6 +449,10 @@ struct JumpBackEntry {
 }
 
 fn collect_jump_back_entries(state: &UiState) -> Vec<JumpBackEntry> {
+    if !state.account.signed_in {
+        return Vec::new();
+    }
+
     let mut entries: Vec<JumpBackEntry> = Vec::with_capacity(MAX_JUMP_BACK_ITEMS);
     let mut seen_ids: HashSet<String> = HashSet::new();
     let mut seen_titles: HashSet<String> = HashSet::new();
@@ -536,7 +538,27 @@ fn collect_jump_back_entries(state: &UiState) -> Vec<JumpBackEntry> {
         });
     }
 
-    // 2. Downloaded collections (most recently updated first).
+    // 2. User library playlists & albums (matching JumpBack.vue).
+    for item in state
+        .sidebar_library
+        .playlists
+        .iter()
+        .chain(state.sidebar_library.albums.iter())
+    {
+        let Some(browse) = item.browse.clone() else {
+            continue;
+        };
+        let thumb = best_thumbnail(&item.thumbs, 226).map(str::to_owned);
+        push_unique(JumpBackEntry {
+            title: item.title.clone(),
+            thumb,
+            browse,
+            playlist_id: item.playlist_id.clone(),
+            item: item.clone(),
+        });
+    }
+
+    // 3. Downloaded collections (most recently updated first).
     let mut downloaded: Vec<&ytmusic_core::DownloadedCollection> =
         state.downloads.collections.values().collect();
     downloaded.sort_by_key(|a| std::cmp::Reverse(a.updated_at_ms));
@@ -687,14 +709,43 @@ fn build_jump_back_tile<'a>(
         bottom_right: 0.0,
         bottom_left: JUMP_BACK_RADIUS,
     };
-    let artwork = render_cover_handle(
-        cover_handle,
-        JUMP_BACK_HEIGHT,
-        JUMP_BACK_HEIGHT,
-        art_radius,
-        false,
-        p,
-    );
+    let artwork = if entry.browse.id == "VLLM" && cover_handle.is_none() {
+        let grad_end = if p.dark {
+            Color::from_rgb(
+                p.accent.r * 0.55 + p.glow[0].r * 0.45,
+                p.accent.g * 0.55 + p.glow[0].g * 0.45,
+                p.accent.b * 0.55 + p.glow[0].b * 0.45,
+            )
+        } else {
+            Color::from_rgb(p.accent.r * 0.72, p.accent.g * 0.72, p.accent.b * 0.72)
+        };
+        let bg = iced::gradient::Linear::new(iced::Radians(140.0_f32.to_radians()))
+            .add_stop(0.0, p.accent)
+            .add_stop(1.0, grad_end);
+        container(icons::heart(26.0, p.on_accent))
+            .width(Length::Fixed(JUMP_BACK_HEIGHT))
+            .height(Length::Fixed(JUMP_BACK_HEIGHT))
+            .center(Length::Fixed(JUMP_BACK_HEIGHT))
+            .style(move |_theme: &Theme| container::Style {
+                background: Some(Background::Gradient(iced::Gradient::Linear(bg))),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: art_radius,
+                },
+                ..container::Style::default()
+            })
+            .into()
+    } else {
+        render_cover_handle(
+            cover_handle,
+            JUMP_BACK_HEIGHT,
+            JUMP_BACK_HEIGHT,
+            art_radius,
+            false,
+            p,
+        )
+    };
 
     let title_color = if is_current { p.accent } else { p.ink };
     let title_box = container(
@@ -859,6 +910,24 @@ fn greeting_for_hour(hour: u32) -> &'static str {
         12..=17 => "Good afternoon",
         _ => "Good evening",
     }
+}
+
+fn should_show_page_h1(state: &UiState) -> bool {
+    // Electron BrowseView.vue: Home never renders a standalone page H1; the
+    // time-of-day greeting H1 only appears inside JumpBack when JumpBack has items.
+    if matches!(state.route, Route::Home) {
+        return false;
+    }
+    let is_filtered_home =
+        matches!(&state.route, Route::Browse { target } if target.id == "FEmusic_home");
+    if is_filtered_home {
+        return state
+            .current_page
+            .as_ref()
+            .and_then(|pg| pg.header.as_ref())
+            .is_some_and(|h| !h.title.trim().is_empty());
+    }
+    true
 }
 
 fn page_heading(state: &UiState) -> &str {
@@ -1248,6 +1317,18 @@ pub(crate) fn shelf_header<'a>(
     on_more: Option<UiMessage>,
     p: Palette,
 ) -> Element<'a, UiMessage> {
+    shelf_header_with_nav(title, strap, more_label, on_more, None, None, p)
+}
+
+fn shelf_header_with_nav<'a>(
+    title: impl Into<String>,
+    strap: Option<String>,
+    more_label: Option<&'a str>,
+    on_more: Option<UiMessage>,
+    on_scroll_prev: Option<UiMessage>,
+    on_scroll_next: Option<UiMessage>,
+    p: Palette,
+) -> Element<'a, UiMessage> {
     let title_str: String = title.into();
     let mut heading_col = Column::new().spacing(3.0).width(Length::Fill);
 
@@ -1311,10 +1392,18 @@ pub(crate) fn shelf_header<'a>(
         header_row = header_row.push(more_btn);
     }
 
+    if on_scroll_prev.is_some() || on_scroll_next.is_some() {
+        header_row = header_row.push(shelf_nav_arrows(on_scroll_prev, on_scroll_next, p));
+    }
+
     container(header_row)
         .width(Length::Fill)
         .align_y(Vertical::Bottom)
         .into()
+}
+
+fn shelf_scroll_id(section: &Section) -> String {
+    format!("ytmusic-shelf-{}", section.key)
 }
 
 fn shelf_title_link_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
@@ -1376,17 +1465,53 @@ fn wrap_with_section_header<'a>(
     body: Element<'a, UiMessage>,
     p: Palette,
 ) -> Element<'a, UiMessage> {
+    wrap_with_section_header_nav(section, body, None, p)
+}
+
+fn wrap_with_section_header_nav<'a>(
+    section: &'a Section,
+    body: Element<'a, UiMessage>,
+    scroll_id: Option<String>,
+    p: Palette,
+) -> Element<'a, UiMessage> {
     let (title, strap) = calm_section_title_and_strap(section);
     let on_more = section
         .more
         .as_ref()
         .map(|target| UiMessage::OpenBrowse(target.clone()));
 
-    if title.is_none() && strap.is_none() && on_more.is_none() {
+    let (on_prev, on_next) = match scroll_id {
+        Some(id) => (
+            Some(UiMessage::ShelfScroll {
+                id: id.clone(),
+                delta: -SHELF_SCROLL_STEP,
+            }),
+            Some(UiMessage::ShelfScroll {
+                id,
+                delta: SHELF_SCROLL_STEP,
+            }),
+        ),
+        None => (None, None),
+    };
+
+    if title.is_none()
+        && strap.is_none()
+        && on_more.is_none()
+        && on_prev.is_none()
+        && on_next.is_none()
+    {
         return body;
     }
 
-    let header = shelf_header(title.unwrap_or_default(), strap, None, on_more, p);
+    let header = shelf_header_with_nav(
+        title.unwrap_or_default(),
+        strap,
+        None,
+        on_more,
+        on_prev,
+        on_next,
+        p,
+    );
 
     Column::new()
         .spacing(12.0)
@@ -1474,7 +1599,7 @@ fn render_home_tiles_shelf<'a>(
     let fallback_pl = page_header_playlist_id(state.current_page.as_ref());
 
     let num_cols = section.items.len().div_ceil(HOME_TILE_ROWS);
-    let body: Element<'a, UiMessage> = if num_cols <= visible_cols {
+    let (body, scroll_id): (Element<'a, UiMessage>, Option<String>) = if num_cols <= visible_cols {
         // Fits cleanly without horizontal overflow — fill exact width with zero scrollbar.
         let mut row_cells: Vec<Element<'a, UiMessage>> = Vec::with_capacity(visible_cols);
         for chunk in section.items.chunks(HOME_TILE_ROWS) {
@@ -1505,10 +1630,13 @@ fn render_home_tiles_shelf<'a>(
         while row_cells.len() < visible_cols && row_cells.len() > 1 {
             row_cells.push(space().width(Length::Fill).into());
         }
-        Row::with_children(row_cells)
-            .spacing(TILE_SPACING)
-            .width(Length::Fill)
-            .into()
+        (
+            Row::with_children(row_cells)
+                .spacing(TILE_SPACING)
+                .width(Length::Fill)
+                .into(),
+            None,
+        )
     } else {
         let mut columns: Vec<Element<'a, UiMessage>> = Vec::with_capacity(num_cols);
         for chunk in section.items.chunks(HOME_TILE_ROWS) {
@@ -1537,10 +1665,14 @@ fn render_home_tiles_shelf<'a>(
 
             columns.push(col.into());
         }
-        card_shelf(columns, TILE_SPACING)
+        let id = shelf_scroll_id(section);
+        (
+            card_shelf_with_id(id.clone(), columns, TILE_SPACING),
+            Some(id),
+        )
     };
 
-    wrap_with_section_header(section, body, p)
+    wrap_with_section_header_nav(section, body, scroll_id, p)
 }
 
 fn home_tiles_visible_columns(state: &UiState) -> usize {
@@ -1734,12 +1866,7 @@ fn render_lead_feature_shelf<'a>(
     section: &'a Section,
     p: Palette,
 ) -> Element<'a, UiMessage> {
-    let fit = feature_shelf_fit(state);
-    let inner_w = inner_pane_width(state);
-    let card_w = ((inner_w - FEATURE_GAP * (fit as f32 - 1.0)) / fit as f32)
-        .floor()
-        .clamp(192.0, 320.0);
-
+    let card_w = feature_card_width(state);
     let context_items = playable_context(&section.items);
     let fallback_pl = page_header_playlist_id(state.current_page.as_ref());
 
@@ -1747,12 +1874,30 @@ fn render_lead_feature_shelf<'a>(
         .items
         .iter()
         .map(|item| {
-            build_editorial_feature_card(state, item, card_w, &context_items, fallback_pl, p)
+            let is_current = is_item_current(state, item);
+            let is_playing = is_current && state.is_playing();
+            let on_open = open_message_for_item(item, &context_items, fallback_pl, is_current);
+            let on_play = play_action_for_item(item, &context_items, fallback_pl, is_current);
+
+            vertical_feature_card(
+                item,
+                card_w,
+                is_current,
+                is_playing,
+                &state.images,
+                p,
+                CardActions {
+                    on_open,
+                    on_play,
+                    on_menu: Some(menu_message(item)),
+                },
+            )
         })
         .collect();
 
-    let shelf = card_shelf(cards, FEATURE_GAP);
-    wrap_with_section_header(section, shelf, p)
+    let scroll_id = shelf_scroll_id(section);
+    let shelf = card_shelf_with_id(scroll_id.clone(), cards, FEATURE_GAP);
+    wrap_with_section_header_nav(section, shelf, Some(scroll_id), p)
 }
 
 fn feature_shelf_fit(state: &UiState) -> usize {
@@ -1761,7 +1906,7 @@ fn feature_shelf_fit(state: &UiState) -> usize {
         6
     } else if w >= 1400.0 {
         5
-    } else if w >= 860.0 {
+    } else if w >= 1040.0 {
         4
     } else if w >= 600.0 {
         3
@@ -1770,246 +1915,12 @@ fn feature_shelf_fit(state: &UiState) -> usize {
     }
 }
 
-/// Vertical editorial poster card matching `Feature.vue`:
-/// `18px` corners, always-dark `#1b1718` surface with soft artwork wash,
-/// full-width 1:1 cover fading smoothly into dark body, `18px` bold white title,
-/// `13px` detail (`rgba(255,255,255,0.78)`), and bottom-right `42px` white play disc.
-fn build_editorial_feature_card<'a>(
-    state: &'a UiState,
-    item: &'a Item,
-    card_w: f32,
-    context_items: &[Item],
-    fallback_pl: Option<&str>,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    let dark = Palette::forced_dark(p.seed);
-    let is_current = is_item_current(state, item);
-    let is_playing = is_current && state.is_playing();
-    let on_open = open_message_for_item(item, context_items, fallback_pl, is_current);
-    let on_play = play_action_for_item(item, context_items, fallback_pl, is_current);
-    let on_menu = menu_message(item);
-
-    let thumb_url = best_thumbnail(&item.thumbs, (card_w.ceil() as u32).max(400));
-    let cover_handle = thumb_url.and_then(|u| state.images.get(u)).cloned();
-
-    let art_top_radius = border::Radius {
-        top_left: 18.0,
-        top_right: 18.0,
-        bottom_right: 0.0,
-        bottom_left: 0.0,
-    };
-
-    let artwork = render_cover_handle(cover_handle, card_w, card_w, art_top_radius, false, dark);
-
-    // Smooth bottom fade matching `Feature.vue` `mask-image: linear-gradient(#000 82%, transparent)`.
-    let fade_scrim = container(
-        space()
-            .width(Length::Fixed(card_w))
-            .height(Length::Fixed(card_w)),
-    )
-    .width(Length::Fixed(card_w))
-    .height(Length::Fixed(card_w))
-    .style(|_theme: &Theme| {
-        let grad = gradient::Linear::new(Radians(std::f32::consts::PI))
-            .add_stop(0.0, Color::TRANSPARENT)
-            .add_stop(0.68, Color::TRANSPARENT)
-            .add_stop(1.0, FEATURE_BASE);
-        container::Style {
-            background: Some(Background::Gradient(Gradient::Linear(grad))),
-            border: Border::default(),
-            ..container::Style::default()
-        }
-    });
-
-    let art_stack = stack![artwork, fade_scrim]
-        .width(Length::Fixed(card_w))
-        .height(Length::Fixed(card_w));
-
-    let has_play = on_play.is_some();
-    let title_color = if is_current {
-        dark.accent
-    } else {
-        Color::WHITE
-    };
-
-    let title_row = container(
-        text(item.title.as_str())
-            .size(18.0)
-            .font(theme::FONT_BOLD)
-            .line_height(1.2_f32)
-            .color(title_color)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
-    )
-    .width(Length::Fill)
-    .height(Length::Fixed(23.0))
-    .align_y(Vertical::Center)
-    .clip(true);
-
-    let detail_str = item_artists_or_details(item);
-    let detail_row = container(
-        text(detail_str)
-            .size(13.0)
-            .line_height(1.32_f32)
-            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.78))
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::WordOrGlyph),
-    )
-    .width(Length::Fill)
-    .height(Length::Fixed(35.0))
-    .padding(Padding {
-        top: 0.0,
-        right: if has_play { 50.0 } else { 0.0 },
-        bottom: 0.0,
-        left: 0.0,
-    })
-    .clip(true);
-
-    let words = container(
-        column![title_row, detail_row]
-            .spacing(4.0)
-            .width(Length::Fill),
-    )
-    .width(Length::Fixed(card_w))
-    .padding(Padding {
-        top: 8.0,
-        right: 18.0,
-        bottom: 18.0,
-        left: 18.0,
-    });
-
-    let card_body = column![art_stack, words]
-        .spacing(0.0)
-        .width(Length::Fixed(card_w));
-
-    let card_btn = button(card_body)
-        .width(Length::Fixed(card_w))
-        .padding(Padding::ZERO)
-        .clip(true)
-        .style(editorial_feature_card_style(dark))
-        .on_press(on_open);
-
-    let card_el: Element<'a, UiMessage> = if let Some(play_msg) = on_play {
-        let play_btn = white_play_disc(is_playing, 42.0, (!item.unavailable).then_some(play_msg));
-        let play_overlay = container(play_btn)
-            .width(Length::Fixed(card_w))
-            .height(Length::Fill)
-            .align_x(Horizontal::Right)
-            .align_y(Vertical::Bottom)
-            .padding(14.0);
-
-        stack![card_btn, play_overlay]
-            .width(Length::Fixed(card_w))
-            .into()
-    } else {
-        card_btn.into()
-    };
-
-    mouse_area(card_el).on_right_press(on_menu).into()
-}
-
-fn editorial_feature_card_style(dark: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let tint_chroma = if dark.seed.vivid {
-        dark.seed.chroma.clamp(0.05, 0.10)
-    } else {
-        (dark.seed.chroma * 0.85).clamp(0.02, 0.045)
-    };
-    let hue = dark.seed.hue;
-    let angle = Radians(std::f32::consts::PI);
-
-    let active_grad = gradient::Linear::new(angle)
-        .add_stop(0.0, FEATURE_BASE)
-        .add_stop(0.72, oklch_to_color(0.185, tint_chroma, hue, 1.0))
-        .add_stop(1.0, Color::from_rgb8(0x11, 0x0e, 0x0f));
-
-    let hover_grad = gradient::Linear::new(angle)
-        .add_stop(0.0, oklch_to_color(0.22, tint_chroma * 1.1, hue, 1.0))
-        .add_stop(0.72, oklch_to_color(0.205, tint_chroma * 1.1, hue, 1.0))
-        .add_stop(1.0, Color::from_rgb8(0x16, 0x12, 0x13));
-
-    let shadow = Shadow {
-        color: Color::from_rgba(0.0, 0.0, 0.0, 0.38),
-        offset: Vector::new(0.0, 10.0),
-        blur_radius: 28.0,
-    };
-
-    move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 18.0.into(),
-        };
-        match status {
-            button::Status::Active => button::Style {
-                background: Some(Background::Gradient(Gradient::Linear(active_grad))),
-                text_color: Color::WHITE,
-                border,
-                shadow,
-                ..button::Style::default()
-            },
-            button::Status::Hovered | button::Status::Pressed => button::Style {
-                background: Some(Background::Gradient(Gradient::Linear(hover_grad))),
-                text_color: Color::WHITE,
-                border,
-                shadow,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: Some(Background::Color(FEATURE_BASE)),
-                text_color: Color::from_rgba(1.0, 1.0, 1.0, 0.45),
-                border,
-                ..button::Style::default()
-            },
-        }
-    }
-}
-
-fn white_play_disc<'a>(
-    playing: bool,
-    diameter: f32,
-    on_press: Option<UiMessage>,
-) -> Element<'a, UiMessage> {
-    let icon_size = (diameter * 0.45).round().clamp(14.0, 22.0);
-    let icon_color = if on_press.is_some() {
-        Color::BLACK
-    } else {
-        Color::from_rgba(0.0, 0.0, 0.0, 0.42)
-    };
-    let glyph: Element<'a, UiMessage> = if playing {
-        icons::pause(icon_size, icon_color).into()
-    } else {
-        icons::play_optical(icon_size, icon_color)
-    };
-
-    button(container(glyph).center(Length::Fill))
-        .width(Length::Fixed(diameter))
-        .height(Length::Fixed(diameter))
-        .padding(Padding::ZERO)
-        .on_press_maybe(on_press)
-        .style(|_theme, status| {
-            let bg = match status {
-                button::Status::Active => Color::WHITE,
-                button::Status::Hovered => Color::from_rgba(1.0, 1.0, 1.0, 0.90),
-                button::Status::Pressed => Color::from_rgba(1.0, 1.0, 1.0, 0.80),
-                button::Status::Disabled => Color::from_rgba(1.0, 1.0, 1.0, 0.36),
-            };
-            button::Style {
-                background: Some(Background::Color(bg)),
-                text_color: Color::BLACK,
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 999.0.into(),
-                },
-                shadow: Shadow {
-                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.30),
-                    offset: Vector::new(0.0, 4.0),
-                    blur_radius: 12.0,
-                },
-                ..button::Style::default()
-            }
-        })
-        .into()
+fn feature_card_width(state: &UiState) -> f32 {
+    let fit = feature_shelf_fit(state);
+    let inner_w = inner_pane_width(state);
+    ((inner_w - FEATURE_GAP * (fit as f32 - 1.0)) / fit as f32)
+        .floor()
+        .clamp(220.0, 270.0)
 }
 
 fn render_tracks_section<'a>(
@@ -2103,28 +2014,22 @@ pub(crate) fn render_track_table<'a>(
     )
 }
 
+fn is_wide_video_item(item: &Item) -> bool {
+    item.kind == ItemKind::Video
+        && item
+            .thumbs
+            .last()
+            .is_some_and(|t| t.height > 0 && (t.width as f32) > (t.height as f32) * 1.5)
+}
+
 /// Exact `Sections.vue` check: returns `true` when every item in the slice is a
-/// landscape (`width > height * 1.5`) music video.
+/// landscape (`height > 0 && width > height * 1.5`) music video.
 pub(crate) fn is_wide_video_items(items: &[Item]) -> bool {
-    !items.is_empty()
-        && items.iter().all(|item| {
-            item.kind == ItemKind::Video
-                && item
-                    .thumbs
-                    .last()
-                    .is_some_and(|thumb| u64::from(thumb.width) * 2 > u64::from(thumb.height) * 3)
-        })
+    !items.is_empty() && items.iter().all(is_wide_video_item)
 }
 
 pub(crate) fn is_wide_video_item_refs(items: &[&Item]) -> bool {
-    !items.is_empty()
-        && items.iter().all(|item| {
-            item.kind == ItemKind::Video
-                && item
-                    .thumbs
-                    .last()
-                    .is_some_and(|thumb| u64::from(thumb.width) * 2 > u64::from(thumb.height) * 3)
-        })
+    !items.is_empty() && items.iter().all(|item| is_wide_video_item(item))
 }
 
 fn render_cards_shelf_section<'a>(
@@ -2133,8 +2038,10 @@ fn render_cards_shelf_section<'a>(
     p: Palette,
 ) -> Element<'a, UiMessage> {
     let wide = is_wide_video_items(&section.items);
-    let shelf = render_cards_shelf_items(state, &section.items, wide, p);
-    wrap_with_section_header(section, shelf, p)
+    let scroll_id = shelf_scroll_id(section);
+    let refs: Vec<&'a Item> = section.items.iter().collect();
+    let shelf = render_cards_shelf_refs_with_id(state, &refs, wide, Some(scroll_id.clone()), p);
+    wrap_with_section_header_nav(section, shelf, Some(scroll_id), p)
 }
 
 pub(crate) fn render_cards_shelf_items<'a>(
@@ -2153,6 +2060,16 @@ pub(crate) fn render_cards_shelf_refs<'a>(
     wide: bool,
     p: Palette,
 ) -> Element<'a, UiMessage> {
+    render_cards_shelf_refs_with_id(state, items, wide, None, p)
+}
+
+fn render_cards_shelf_refs_with_id<'a>(
+    state: &'a UiState,
+    items: &[&'a Item],
+    wide: bool,
+    scroll_id: Option<String>,
+    p: Palette,
+) -> Element<'a, UiMessage> {
     let width = shelf_card_width(state, wide);
     let context_items = playable_context_refs(items);
     let fallback_pl = page_header_playlist_id(state.current_page.as_ref());
@@ -2168,7 +2085,11 @@ pub(crate) fn render_cards_shelf_refs<'a>(
         })
         .collect();
 
-    card_shelf(cards, if wide { 4.0 } else { 2.0 })
+    let spacing = if wide { 4.0 } else { 2.0 };
+    match scroll_id {
+        Some(id) => card_shelf_with_id(id, cards, spacing),
+        None => card_shelf(cards, spacing),
+    }
 }
 
 fn render_cards_grid_section<'a>(
@@ -2241,8 +2162,9 @@ fn render_moods_section<'a>(
             columns.push(col.into());
         }
 
-        let shelf = card_shelf(columns, TILE_SPACING);
-        return wrap_with_section_header(section, shelf, p);
+        let scroll_id = shelf_scroll_id(section);
+        let shelf = card_shelf_with_id(scroll_id.clone(), columns, TILE_SPACING);
+        return wrap_with_section_header_nav(section, shelf, Some(scroll_id), p);
     }
 
     let cols = mood_columns(state);
@@ -2570,7 +2492,8 @@ fn build_item_card<'a>(
     )
 }
 
-/// 16:9 landscape music video card matching `Card.vue` `:wide="true"`.
+/// 16:9 landscape music video card matching `Card.vue` `:wide="true"`,
+/// capped at `248px` width so ~3 wide cards fit cleanly across a desktop shelf.
 fn build_wide_video_card<'a>(
     state: &'a UiState,
     item: &'a Item,
@@ -2579,166 +2502,26 @@ fn build_wide_video_card<'a>(
     fallback_playlist_id: Option<&str>,
     p: Palette,
 ) -> Element<'a, UiMessage> {
-    const CARD_PAD: f32 = 12.0;
-
-    let card_w = width.max(200.0);
-    let art_w = (card_w - CARD_PAD * 2.0).max(160.0);
-    let art_h = (art_w * 9.0 / 16.0).round();
-
     let is_current = is_item_current(state, item);
     let is_playing = is_current && state.is_playing();
+    let is_downloaded = is_item_downloaded(state, item);
     let on_open = open_message_for_item(item, context_items, fallback_playlist_id, is_current);
     let on_play = play_action_for_item(item, context_items, fallback_playlist_id, is_current);
-    let on_menu = menu_message(item);
 
-    let thumb_url = best_thumbnail(&item.thumbs, (art_w.ceil() as u32).max(400));
-    let cover_handle = thumb_url.and_then(|u| state.images.get(u)).cloned();
-    let artwork = container(render_cover_handle(
-        cover_handle,
-        art_w,
-        art_h,
-        border::radius(10.0),
-        false,
+    wide_card(
+        item,
+        width.min(WIDE_CARD_MAX_WIDTH),
+        is_current,
+        is_playing,
+        is_downloaded,
+        &state.images,
         p,
-    ))
-    .width(Length::Fixed(art_w))
-    .height(Length::Fixed(art_h))
-    .style(move |_theme: &Theme| container::Style {
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 10.0.into(),
+        CardActions {
+            on_open,
+            on_play,
+            on_menu: Some(menu_message(item)),
         },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.36 } else { 0.16 }),
-            offset: Vector::new(0.0, 8.0),
-            blur_radius: 22.0,
-        },
-        ..container::Style::default()
-    });
-
-    let title_color = if item.unavailable {
-        p.ink3
-    } else if is_current {
-        p.accent
-    } else {
-        p.ink
-    };
-
-    let title_row = container(
-        text(item.title.as_str())
-            .size(15.0)
-            .font(theme::FONT_SEMIBOLD)
-            .line_height(1.3_f32)
-            .color(title_color)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
     )
-    .width(Length::Fixed(art_w))
-    .height(Length::Fixed(21.0))
-    .align_y(Vertical::Center)
-    .clip(true);
-
-    let detail_str = item_artists_or_details(item);
-    let subtitle_row = container(
-        text(detail_str)
-            .size(13.0)
-            .line_height(1.35_f32)
-            .color(p.ink2)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
-    )
-    .width(Length::Fixed(art_w))
-    .height(Length::Fixed(19.0))
-    .align_y(Vertical::Center)
-    .clip(true);
-
-    let body = column![
-        artwork,
-        column![title_row, subtitle_row]
-            .spacing(2.0)
-            .width(Length::Fixed(art_w)),
-    ]
-    .spacing(12.0)
-    .width(Length::Fixed(art_w));
-
-    let card_btn = button(body)
-        .width(Length::Fixed(card_w))
-        .padding(CARD_PAD)
-        .style(wide_card_surface_style(p))
-        .on_press(on_open);
-
-    let interactive: Element<'a, UiMessage> = if let Some(play_msg) = on_play {
-        let play_layer = container(
-            container(play_disc_button(
-                is_playing,
-                46.0,
-                p,
-                (!item.unavailable).then_some(play_msg),
-            ))
-            .width(Length::Fixed(art_w))
-            .height(Length::Fixed(art_h))
-            .align_x(Horizontal::Right)
-            .align_y(Vertical::Bottom)
-            .padding(10.0),
-        )
-        .width(Length::Fixed(card_w))
-        .height(Length::Fixed(CARD_PAD + art_h))
-        .padding(Padding {
-            top: CARD_PAD,
-            right: CARD_PAD,
-            bottom: 0.0,
-            left: CARD_PAD,
-        });
-
-        if is_current {
-            stack![card_btn, play_layer]
-                .width(Length::Fixed(card_w))
-                .into()
-        } else {
-            hover(card_btn, play_layer)
-        }
-    } else {
-        card_btn.into()
-    };
-
-    mouse_area(interactive).on_right_press(on_menu).into()
-}
-
-fn wide_card_surface_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 16.0.into(),
-        };
-        match status {
-            button::Status::Active => button::Style {
-                background: None,
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.09))),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.15))),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: None,
-                text_color: p.ink3,
-                border,
-                ..button::Style::default()
-            },
-        }
-    }
 }
 
 fn render_cover_handle<'a>(
@@ -2984,14 +2767,7 @@ pub(crate) fn play_action_for_item(
             index: None,
         }));
     }
-    item_playlist_id(item).map(|pl| {
-        UiMessage::PlayWatchEndpoint(WatchEndpoint {
-            video_id: None,
-            playlist_id: Some(pl.to_owned()),
-            params: None,
-            index: None,
-        })
-    })
+    None
 }
 
 pub(crate) fn open_message_for_item(
@@ -3082,7 +2858,9 @@ fn shelf_card_width(state: &UiState, wide: bool) -> f32 {
         } else {
             1.5
         };
-        (inner_w / fit).floor().clamp(240.0, 340.0)
+        (inner_w / fit)
+            .floor()
+            .clamp(WIDE_CARD_MIN_WIDTH, WIDE_CARD_MAX_WIDTH)
     } else {
         let fit = if pane_w >= 1700.0 {
             9.0
@@ -3097,7 +2875,7 @@ fn shelf_card_width(state: &UiState, wide: bool) -> f32 {
         } else {
             3.0
         };
-        (inner_w / fit).floor().clamp(CARD_WIDTH, 224.0)
+        (inner_w / fit).floor().clamp(CARD_WIDTH, CARD_MAX_WIDTH)
     }
 }
 
@@ -3113,14 +2891,14 @@ fn grid_card_width(state: &UiState, cols: usize) -> f32 {
     let inner_w = (main_pane_width(state) - PAGE_PAD_X * 2.0).max(280.0);
     let gaps = GRID_SPACING * (cols.saturating_sub(1) as f32);
     let max_fit = ((inner_w - gaps) / (cols.max(1) as f32)).floor();
-    max_fit.clamp(132.0, 224.0)
+    max_fit.clamp(132.0, CARD_MAX_WIDTH)
 }
 
 fn wide_grid_card_width(state: &UiState, cols: usize) -> f32 {
     let inner_w = inner_pane_width(state);
     let gaps = GRID_SPACING * (cols.saturating_sub(1) as f32);
     let max_fit = ((inner_w - gaps) / (cols.max(1) as f32)).floor();
-    max_fit.clamp(220.0, 360.0)
+    max_fit.clamp(WIDE_CARD_MIN_WIDTH, WIDE_CARD_MAX_WIDTH)
 }
 
 #[allow(dead_code)]
@@ -3544,6 +3322,124 @@ mod tests {
             play_action_for_item(&vl_playlist, &[], None, false),
             Some(UiMessage::PlayWatchEndpoint(ep)) if ep.playlist_id.as_deref() == Some("PL_synth")
         ));
+    }
+
+    #[test]
+    fn home_hides_standalone_heading_without_jump_back_and_keeps_other_route_headings() {
+        let mut state = UiState {
+            route: Route::Home,
+            ..UiState::default()
+        };
+        assert!(!should_show_page_h1(&state));
+        assert!(collect_jump_back_entries(&state).is_empty());
+
+        // Filtered Home without a page header title also hides the standalone H1.
+        state.route = Route::Browse {
+            target: BrowseTarget {
+                id: "FEmusic_home".to_owned(),
+                params: Some("relax".to_owned()),
+                kind: None,
+            },
+        };
+        assert!(!should_show_page_h1(&state));
+
+        // Explicit browse routes keep their page headings.
+        for route in [
+            Route::Explore,
+            Route::NewReleases,
+            Route::Charts,
+            Route::Moods,
+            Route::History,
+        ] {
+            state.route = route;
+            assert!(should_show_page_h1(&state));
+        }
+    }
+
+    #[test]
+    fn is_wide_video_items_matches_electron_exact_rules() {
+        let mut wide_video = sample_track(1);
+        wide_video.kind = ItemKind::Video;
+        wide_video.thumbs = vec![Thumbnail {
+            url: "https://example.invalid/vid.jpg".to_owned(),
+            width: 544,
+            height: 306,
+        }];
+
+        let mut square_video = wide_video.clone();
+        square_video.thumbs = vec![Thumbnail {
+            url: "https://example.invalid/sq.jpg".to_owned(),
+            width: 544,
+            height: 544,
+        }];
+
+        let mut zero_height_video = wide_video.clone();
+        zero_height_video.thumbs = vec![Thumbnail {
+            url: "https://example.invalid/zero.jpg".to_owned(),
+            width: 544,
+            height: 0,
+        }];
+
+        let mut wide_playlist = sample_album(1);
+        wide_playlist.kind = ItemKind::Playlist;
+        wide_playlist.thumbs = wide_video.thumbs.clone();
+
+        let mut wide_song = sample_track(2);
+        wide_song.kind = ItemKind::Song;
+        wide_song.thumbs = wide_video.thumbs.clone();
+
+        assert!(!is_wide_video_items(&[]));
+        assert!(is_wide_video_items(&[wide_video.clone()]));
+        assert!(is_wide_video_item_refs(&[&wide_video]));
+        assert!(!is_wide_video_items(&[square_video]));
+        assert!(!is_wide_video_items(&[zero_height_video]));
+        assert!(!is_wide_video_items(&[wide_playlist]));
+        assert!(!is_wide_video_items(&[wide_song]));
+        assert!(!is_wide_video_items(&[wide_video, sample_album(2)]));
+    }
+
+    #[test]
+    fn card_and_feature_widths_stay_balanced_across_viewports() {
+        let mut state = UiState::default();
+        for (viewport_w, panel_open) in [
+            (1380.0, true),
+            (1380.0, false),
+            (1920.0, false),
+            (1080.0, true),
+        ] {
+            state.viewport_w = viewport_w;
+            state.config.appearance.panel_open = panel_open;
+
+            let sq = shelf_card_width(&state, false);
+            assert!(
+                (CARD_WIDTH..=CARD_MAX_WIDTH).contains(&sq),
+                "square card width {sq} out of range for viewport {viewport_w}"
+            );
+
+            let wide = shelf_card_width(&state, true);
+            assert!(
+                (WIDE_CARD_MIN_WIDTH..=WIDE_CARD_MAX_WIDTH).contains(&wide),
+                "wide card width {wide} out of range for viewport {viewport_w}"
+            );
+
+            let feat = feature_card_width(&state);
+            assert!(
+                (220.0..=270.0).contains(&feat),
+                "feature card width {feat} out of range for viewport {viewport_w}"
+            );
+        }
+
+        let sec = Section {
+            key: "hits_by_decade".to_owned(),
+            title: Some("Hits by decade".to_owned()),
+            strapline: None,
+            text: None,
+            layout: SectionLayout::Cards,
+            items: Vec::new(),
+            more: None,
+            continuation: None,
+        };
+        assert_eq!(shelf_scroll_id(&sec), "ytmusic-shelf-hits_by_decade");
     }
 
     #[test]

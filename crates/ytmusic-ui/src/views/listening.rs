@@ -2,11 +2,12 @@
 //!
 //! Renders an editorial, completely borderless open-canvas listening dashboard
 //! matching Electron's `ListeningView.vue`: `34px` ExtraBold `"Your listening"`,
-//! sleek borderless range pills (`Week`, `Month`, `Year`, `All`), compact inline
-//! `"Include podcasts"` checkbox pill, massive `68px` ExtraBold total listening
-//! figure with crisp muted summary line underneath, open borderless `BarChart`,
-//! responsive 2-column / 1-column ranked `Top tracks` and `Top artists` lists,
-//! open `Top albums` cover grid, and `132px` bottom clearance above `PlayerDock`.
+//! sleek borderless range pills (`7 days`, `30 days`, `12 months`, `All`), compact
+//! inline `"Include podcasts"` checkbox pill, massive `68px` ExtraBold total listening
+//! figure with crisp muted summary line underneath, open borderless `Day by day` /
+//! `Month by month` / `Over time` and `Time of day` `BarChart`s, responsive 2-column /
+//! 1-column ranked `Top tracks` and `Top artists` lists, open `Top albums` cover grid,
+//! and `132px` bottom clearance above `PlayerDock`.
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{Column, Row, button, column, container, hover, row, scrollable, space, text};
@@ -21,11 +22,10 @@ use crate::widgets::canvas::bar_chart;
 use crate::widgets::cards::card_grid;
 use crate::widgets::media::{cover, playing_bars, skeleton_rows};
 
-const STATS_RANGES: [(StatsRange, &str); 4] = [
-    (StatsRange::Week, "Week"),
-    (StatsRange::Month, "Month"),
-    (StatsRange::Year, "Year"),
-    (StatsRange::All, "All"),
+const STATS_RANGES: [(StatsRange, &str); 3] = [
+    (StatsRange::Week, "7 days"),
+    (StatsRange::Month, "30 days"),
+    (StatsRange::Year, "12 months"),
 ];
 
 const PAGE_PADDING: Padding = Padding {
@@ -88,10 +88,14 @@ pub fn listening_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         }
     } else {
         let mut sections: Column<'a, UiMessage> = Column::new()
-            .spacing(44.0)
+            .spacing(38.0)
             .width(Length::Fill)
             .push(hero_total_section(state, p))
             .push(activity_chart_section(state, p));
+
+        if !summary.hour_bars.is_empty() {
+            sections = sections.push(time_of_day_chart_section(state, p));
+        }
 
         let has_tracks = !summary.top_tracks.is_empty();
         let has_artists = !summary.top_artists.is_empty();
@@ -125,7 +129,7 @@ pub fn listening_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     };
 
     let page = Column::new()
-        .spacing(40.0)
+        .spacing(36.0)
         .width(Length::Fill)
         .max_width(1180.0)
         .push(header)
@@ -170,7 +174,7 @@ fn header_bar<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
         );
     }
 
-    let mut range_pills = Row::new().spacing(8.0).align_y(Alignment::Center);
+    let mut range_pills = Row::new().spacing(6.0).align_y(Alignment::Center);
     for (range, label) in STATS_RANGES {
         let active = state.listening.range == range;
         let pill = button(
@@ -184,7 +188,7 @@ fn header_bar<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
             .align_y(Vertical::Center),
         )
         .height(Length::Fixed(36.0))
-        .padding([0.0, 15.0])
+        .padding([0.0, 13.0])
         .style(theme::pill_button_style(p, active))
         .on_press(UiMessage::ListeningSetRange(range));
         range_pills = range_pills.push(pill);
@@ -241,17 +245,17 @@ fn header_bar<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
     .on_press(UiMessage::ListeningToggleIncludePodcasts(!include_podcasts));
 
     let single_row_min = if state.listening.loading {
-        740.0
+        760.0
     } else {
-        640.0
+        660.0
     };
     if effective_listening_width(state) >= single_row_min {
         let controls = row![podcast_toggle, range_pills]
-            .spacing(12.0)
+            .spacing(10.0)
             .align_y(Alignment::Center);
 
         row![heading_row, space::horizontal(), controls]
-            .spacing(16.0)
+            .spacing(12.0)
             .align_y(Alignment::Center)
             .width(Length::Fill)
             .into()
@@ -314,23 +318,21 @@ fn activity_chart_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiM
         StatsRange::All => "Over time",
     };
 
-    let caption = row![
-        text(chart_title).size(20.0).font(FONT_BOLD).color(p.ink),
-        space::horizontal(),
-        text(state.listening.range.label())
-            .size(13.0)
-            .font(FONT_MEDIUM)
-            .color(p.ink3)
-            .wrapping(text::Wrapping::None),
-    ]
-    .spacing(12.0)
-    .align_y(Alignment::Center)
-    .width(Length::Fill);
+    let heading = text(chart_title).size(20.0).font(FONT_BOLD).color(p.ink);
+    let chart = bar_chart(&state.listening.summary.bars, p, 210.0);
 
-    let chart = bar_chart(&state.listening.summary.bars, p, 220.0);
+    column![heading, chart]
+        .spacing(8.0)
+        .width(Length::Fill)
+        .into()
+}
 
-    column![caption, chart]
-        .spacing(14.0)
+fn time_of_day_chart_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
+    let heading = text("Time of day").size(20.0).font(FONT_BOLD).color(p.ink);
+    let chart = bar_chart(&state.listening.summary.hour_bars, p, 176.0);
+
+    column![heading, chart]
+        .spacing(8.0)
         .width(Length::Fill)
         .into()
 }
@@ -974,7 +976,32 @@ mod tests {
     }
 
     #[test]
+    fn stats_range_pills_match_electron_labels() {
+        assert_eq!(
+            STATS_RANGES,
+            [
+                (StatsRange::Week, "7 days"),
+                (StatsRange::Month, "30 days"),
+                (StatsRange::Year, "12 months"),
+            ]
+        );
+    }
+
+    #[test]
     fn listening_view_builds_for_empty_and_populated_states() {
+        let hour_bars: Vec<BarPoint> = (0..24)
+            .map(|h| BarPoint {
+                key: format!("{h:02}"),
+                label: if h % 6 == 0 {
+                    format!("{h:02}:00")
+                } else {
+                    String::new()
+                },
+                tooltip: format!("{h:02}:00 to {:02}:00", (h + 1) % 24),
+                seconds: if h == 12 { 4200 } else { 0 },
+            })
+            .collect();
+
         for dark in [true, false] {
             let empty = UiState {
                 palette: Palette::build(Seed::DEFAULT, dark),
@@ -1008,6 +1035,7 @@ mod tests {
                     tooltip: "Wed, Dec 30".to_owned(),
                     seconds: 5400,
                 }],
+                hour_bars: hour_bars.clone(),
                 top_tracks: vec![RankedItem {
                     key: "vid1".to_owned(),
                     title: "Midnight Groove".to_owned(),
@@ -1053,6 +1081,9 @@ mod tests {
                     album: None,
                 }],
             };
+            let _ = listening_view(&populated);
+
+            populated.listening.summary.hour_bars.clear();
             let _ = listening_view(&populated);
         }
     }

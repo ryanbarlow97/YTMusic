@@ -961,25 +961,20 @@ pub fn contrast_ratio(a: Color, b: Color) -> f32 {
     (hi + 0.05) / (lo + 0.05)
 }
 
-/// Translucent glass pane style (`.pane` / `.view` parity) with a `16px` radius,
-/// `p.ground` scaled by `opacity` (`0.72` for Sidebar/SidePanel, `0.84` for the
-/// center view), and a subtle `1px` specular glass rim (`white @ 0.06` dark /
-/// `black @ 0.05` light).
+/// Translucent borderless glass pane style (`.pane` / `.view` parity) with a
+/// `16px` radius, `p.ground` scaled by `opacity` (`0.72` for Sidebar/SidePanel,
+/// `0.82` for the center view), and zero outer stroke so the floating panes sit
+/// cleanly over the blurred room artwork glow.
 #[must_use]
 pub fn pane_style(p: Palette, opacity: f32) -> container::Style {
     let alpha = sanitize_unit(opacity);
-    let rim = if p.dark {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.06)
-    } else {
-        Color::from_rgba(0.0, 0.0, 0.0, 0.05)
-    };
 
     container::Style {
         text_color: Some(p.ink),
         background: Some(Background::Color(p.ground.scale_alpha(alpha))),
         border: Border {
-            color: rim,
-            width: 1.0,
+            color: Color::TRANSPARENT,
+            width: 0.0,
             radius: 16.0.into(),
         },
         ..container::Style::default()
@@ -2005,22 +2000,15 @@ mod tests {
             assert!(angular_distance(h1, 242.0) < 2.0);
             assert!(angular_distance(h2, 178.0) < 2.0);
 
-            // Pane style (.pane / .view)
+            // Pane style (.pane / .view): borderless floating glass panes
             let pane = pane_style(p, 0.72);
             assert_eq!(pane.text_color, Some(p.ink));
             assert_eq!(
                 pane.background,
                 Some(Background::Color(p.ground.scale_alpha(0.72)))
             );
-            assert_eq!(
-                pane.border.color,
-                if dark {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.06)
-                } else {
-                    Color::from_rgba(0.0, 0.0, 0.0, 0.05)
-                }
-            );
-            assert_eq!(pane.border.width, 1.0);
+            assert_eq!(pane.border.color, Color::TRANSPARENT);
+            assert_eq!(pane.border.width, 0.0);
             assert_eq!(pane.border.radius.top_left, 16.0);
 
             // High-opacity glass surface style & floating dock style

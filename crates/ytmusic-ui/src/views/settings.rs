@@ -1,13 +1,13 @@
 //! Settings view (`views/settings.rs`) for `ytmusic-ui`.
 //!
-//! Renders an airy, single-column left-aligned open canvas (`max_width: 720px`)
+//! Renders an airy, single-column left-aligned open canvas (`max_width: 780px`)
 //! matching Electron's `SettingsView.vue` + `SettingRow.vue`: `34px` ExtraBold
-//! `"Settings"`, horizontal underline tabs (`2px` accent bar riding flush on a
-//! `1px` `ink @ 0.10` full-width rule), completely borderless Account and
-//! `SettingRow` rows (`14.5px` Medium label + `13px` `ink2` hint left, control
-//! right, subtle `1px` `ink @ 0.07` separator between rows — zero heavy boxes),
-//! sleek pill-in-pill segmented controls (`ink @ 0.08` track, `ink`/`well`
-//! selected pill), and `132px` bottom clearance above `PlayerDock`.
+//! `"Settings"`, 7 horizontal underline tabs (`General`, `Look`, `Playback`,
+//! `Downloads`, `Connections`, `Global shortcuts`, `About`) with a `2px` accent
+//! bar riding flush on a `1px` `ink @ 0.14` full-width rule, completely open
+//! borderless `SettingRow` rows with generous vertical breathing room and zero
+//! horizontal lines between rows, sleek pill-in-pill segmented controls, and
+//! `132px` bottom clearance above `PlayerDock`.
 
 use iced::alignment::Vertical;
 use iced::widget::{
@@ -36,6 +36,16 @@ const PAGE_PADDING: Padding = Padding {
     bottom: 132.0,
     left: 32.0,
 };
+
+const SETTINGS_TABS: [(SettingsTab, &str); 7] = [
+    (SettingsTab::General, "General"),
+    (SettingsTab::Look, "Look"),
+    (SettingsTab::Playback, "Playback"),
+    (SettingsTab::Downloads, "Downloads"),
+    (SettingsTab::Integrations, "Connections"),
+    (SettingsTab::Shortcuts, "Global shortcuts"),
+    (SettingsTab::About, "About"),
+];
 
 const VIDEO_QUALITIES: [VideoQuality; 11] = [
     VideoQuality::Auto,
@@ -66,6 +76,7 @@ pub fn settings_view<'a>(state: &'a UiState, active_tab: SettingsTab) -> Element
 
     let tab_body: Element<'a, UiMessage> = match active_tab {
         SettingsTab::General => general_tab(state, p),
+        SettingsTab::Look => look_tab(state, p),
         SettingsTab::Playback => playback_tab(state, p),
         SettingsTab::Downloads => downloads_tab(state, p),
         SettingsTab::Integrations => integrations_tab(state, p),
@@ -76,7 +87,7 @@ pub fn settings_view<'a>(state: &'a UiState, active_tab: SettingsTab) -> Element
     let page = Column::new()
         .spacing(20.0)
         .width(Length::Fill)
-        .max_width(720.0)
+        .max_width(780.0)
         .push(heading)
         .push(tabs)
         .push(tab_body);
@@ -97,7 +108,7 @@ pub fn settings_view<'a>(state: &'a UiState, active_tab: SettingsTab) -> Element
 }
 
 // ---------------------------------------------------------------------------
-// Underline Tab Bar (15px SemiBold + 2px Accent Bar Flush on 1px ink@0.10 Rule)
+// Underline Tab Bar (15px SemiBold + 2px Accent Bar Flush on 1px ink@0.14 Rule)
 // ---------------------------------------------------------------------------
 
 fn settings_tab_bar<'a>(
@@ -107,17 +118,17 @@ fn settings_tab_bar<'a>(
 ) -> Element<'a, UiMessage> {
     const TAB_BAR_HEIGHT: f32 = 40.0;
 
-    let tab_spacing = if viewport_w >= 640.0 { 22.0 } else { 14.0 };
+    let tab_spacing = if viewport_w >= 760.0 { 20.0 } else { 14.0 };
     let mut tabs_row = Row::new()
         .spacing(tab_spacing)
         .align_y(Vertical::Bottom)
         .width(Length::Fill)
         .height(Length::Fixed(TAB_BAR_HEIGHT));
 
-    for tab in SettingsTab::ALL {
+    for (tab, label_text) in SETTINGS_TABS {
         let active = tab == active_tab;
         let label = container(
-            text(tab.label())
+            text(label_text)
                 .size(15.0)
                 .font(FONT_SEMIBOLD)
                 .wrapping(text::Wrapping::None),
@@ -166,7 +177,7 @@ fn settings_tab_bar<'a>(
 
     let bottom_rule = container(
         rule::horizontal(1.0).style(move |_theme: &Theme| rule::Style {
-            color: p.ink.scale_alpha(0.10),
+            color: p.ink.scale_alpha(0.14),
             radius: 0.0.into(),
             fill_mode: rule::FillMode::Full,
             snap: true,
@@ -183,12 +194,61 @@ fn settings_tab_bar<'a>(
 }
 
 // ---------------------------------------------------------------------------
-// 1. General Tab
+// 1. General Tab (Clean Open List Matching `elec_04_settings.png`)
 // ---------------------------------------------------------------------------
 
 fn general_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let account_row = account_section(state, p);
+    let rows = Column::new()
+        .spacing(2.0)
+        .width(Length::Fill)
+        .push(setting_row(
+            "Keep playing in the tray when closed",
+            "",
+            toggle_switch(
+                state.config.playback.hide_to_tray_on_close,
+                false,
+                p,
+                UiMessage::ToggleHideToTray,
+            ),
+            false,
+            p,
+        ))
+        .push(setting_row(
+            "Show a notification when the track changes",
+            "",
+            toggle_switch(
+                state.config.playback.notify_on_track_change,
+                false,
+                p,
+                UiMessage::ToggleNotifyOnTrackChange,
+            ),
+            false,
+            p,
+        ))
+        .push(setting_row(
+            "Start when you log in",
+            "",
+            toggle_switch(
+                state.config.playback.start_on_boot,
+                false,
+                p,
+                UiMessage::ToggleStartOnBoot,
+            ),
+            false,
+            p,
+        ));
 
+    column![rows, account_section(state, p)]
+        .spacing(0.0)
+        .width(Length::Fill)
+        .into()
+}
+
+// ---------------------------------------------------------------------------
+// 2. Look Tab
+// ---------------------------------------------------------------------------
+
+fn look_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
     let scheme = state.config.appearance.scheme;
     let scheme_control = segmented_buttons(
         vec![
@@ -325,88 +385,45 @@ fn general_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
         .filter(|s| !s.is_empty())
         .map(|err| inline_note(err, false, p));
 
-    let appearance_section = settings_section(
-        "Appearance",
-        vec![
-            setting_row(
-                "Appearance",
-                "Choose a dark, light, or system-matched theme.",
-                scheme_control,
-                false,
-                p,
-            ),
-            setting_row(
-                "Colour from artwork",
-                "Subtly tint the interface using colours from the current album cover.",
-                toggle_switch(
-                    state.config.appearance.colour_from_artwork,
-                    false,
-                    p,
-                    UiMessage::ToggleColourFromArtwork,
-                ),
-                false,
-                p,
-            ),
-            setting_row_with_notes(
-                "Tray icon style",
-                "Pick an icon colour that stands out against your taskbar or menu bar.",
-                tray_note,
-                tray_control,
-                false,
-                p,
-            ),
-        ],
-        24.0,
-        p,
-    );
-
-    let behavior_section = settings_section(
-        "Desktop & notifications",
-        vec![
-            setting_row(
-                "Launch on boot",
-                "Open YTMusic automatically when you sign in to your computer.",
-                toggle_switch(
-                    state.config.playback.start_on_boot,
-                    false,
-                    p,
-                    UiMessage::ToggleStartOnBoot,
-                ),
-                false,
-                p,
-            ),
-            setting_row(
-                "Hide to tray on close",
-                "Keep music playing in the background when you close the window.",
-                toggle_switch(
-                    state.config.playback.hide_to_tray_on_close,
-                    false,
-                    p,
-                    UiMessage::ToggleHideToTray,
-                ),
-                false,
-                p,
-            ),
-            setting_row(
-                "Track change notifications",
-                "Show a desktop notification whenever a new track begins.",
-                toggle_switch(
-                    state.config.playback.notify_on_track_change,
-                    false,
-                    p,
-                    UiMessage::ToggleNotifyOnTrackChange,
-                ),
-                false,
-                p,
-            ),
-        ],
-        28.0,
-        p,
-    );
-
-    column![account_row, appearance_section, behavior_section]
-        .spacing(0.0)
+    Column::new()
+        .spacing(2.0)
         .width(Length::Fill)
+        .push(setting_row(
+            "Appearance",
+            "Choose a dark, light, or system-matched theme.",
+            scheme_control,
+            false,
+            p,
+        ))
+        .push(setting_row(
+            "Colour from artwork",
+            "Subtly tint the interface using colours from the current album cover.",
+            toggle_switch(
+                state.config.appearance.colour_from_artwork,
+                false,
+                p,
+                UiMessage::ToggleColourFromArtwork,
+            ),
+            false,
+            p,
+        ))
+        .push(setting_row_with_notes(
+            "Tray icon style",
+            "Pick an icon colour that stands out against your taskbar or menu bar.",
+            tray_note,
+            tray_control,
+            false,
+            p,
+        ))
+        .push(setting_row(
+            "Compact sidebar",
+            "Keep the sidebar collapsed to navigation icons for extra room.",
+            toggle_switch(state.config.appearance.sidebar_slim, false, p, |_| {
+                UiMessage::ToggleSidebarSlim
+            }),
+            false,
+            p,
+        ))
         .into()
 }
 
@@ -587,13 +604,18 @@ fn account_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage>
     };
 
     column![
-        container(content).width(Length::Fill).padding(Padding {
-            top: 8.0,
+        container(section_divider(p)).padding(Padding {
+            top: 14.0,
             right: 0.0,
-            bottom: 18.0,
+            bottom: 10.0,
             left: 0.0,
         }),
-        row_divider(p),
+        container(content).width(Length::Fill).padding(Padding {
+            top: 12.0,
+            right: 0.0,
+            bottom: 12.0,
+            left: 0.0,
+        }),
     ]
     .spacing(0.0)
     .width(Length::Fill)
@@ -1665,7 +1687,7 @@ fn about_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
             bottom: 18.0,
             left: 0.0,
         }),
-        row_divider(p),
+        section_divider(p),
     ]
     .spacing(0.0)
     .width(Length::Fill);
@@ -1861,10 +1883,10 @@ fn update_info_panel<'a>(info: &'a UpdateInfo, p: Palette) -> Element<'a, UiMess
 // Open Borderless Section, SettingRow & Pill Segmented Primitives
 // ---------------------------------------------------------------------------
 
-fn row_divider<'a>(p: Palette) -> Element<'a, UiMessage> {
+fn section_divider<'a>(p: Palette) -> Element<'a, UiMessage> {
     rule::horizontal(1.0)
         .style(move |_theme: &Theme| rule::Style {
-            color: p.ink.scale_alpha(0.07),
+            color: p.ink.scale_alpha(0.08),
             radius: 0.0.into(),
             fill_mode: rule::FillMode::Full,
             snap: true,
@@ -1878,21 +1900,17 @@ fn settings_section<'a>(
     top_spacing: f32,
     p: Palette,
 ) -> Element<'a, UiMessage> {
-    let mut col = Column::new().spacing(0.0).width(Length::Fill).push(
+    let mut col = Column::new().spacing(2.0).width(Length::Fill).push(
         container(text(title).size(16.0).font(FONT_BOLD).color(p.ink)).padding(Padding {
             top: top_spacing,
             right: 0.0,
-            bottom: 4.0,
+            bottom: 6.0,
             left: 0.0,
         }),
     );
 
-    let last_idx = rows.len().saturating_sub(1);
-    for (idx, row_el) in rows.into_iter().enumerate() {
+    for row_el in rows {
         col = col.push(row_el);
-        if idx < last_idx {
-            col = col.push(row_divider(p));
-        }
     }
 
     col.into()
@@ -1918,24 +1936,26 @@ fn setting_row_with_notes<'a>(
 ) -> Element<'a, UiMessage> {
     let title_color = if disabled { p.ink3 } else { p.ink };
     let desc_color = if disabled { p.ink3 } else { p.ink2 };
+    let has_description = !description.is_empty();
+    let has_notes = notes.is_some();
 
-    let mut label_col = Column::new()
-        .spacing(4.0)
-        .width(Length::Fill)
-        .push(
-            text(title)
-                .size(14.5)
-                .font(FONT_MEDIUM)
-                .line_height(1.3)
-                .color(title_color),
-        )
-        .push(
+    let mut label_col = Column::new().spacing(4.0).width(Length::Fill).push(
+        text(title)
+            .size(15.0)
+            .font(FONT_MEDIUM)
+            .line_height(1.3)
+            .color(title_color),
+    );
+
+    if has_description {
+        label_col = label_col.push(
             text(description)
                 .size(13.0)
                 .line_height(1.42)
                 .color(desc_color)
                 .wrapping(text::Wrapping::WordOrGlyph),
         );
+    }
 
     if let Some(note_el) = notes {
         label_col = label_col.push(container(note_el).padding(Padding {
@@ -1946,6 +1966,12 @@ fn setting_row_with_notes<'a>(
         }));
     }
 
+    let pad_y = if has_description || has_notes {
+        15.0
+    } else {
+        17.0
+    };
+
     container(
         row![label_col, control]
             .spacing(28.0)
@@ -1953,7 +1979,7 @@ fn setting_row_with_notes<'a>(
             .width(Length::Fill),
     )
     .width(Length::Fill)
-    .padding([14.0, 0.0])
+    .padding([pad_y, 0.0])
     .into()
 }
 
@@ -2360,6 +2386,22 @@ mod tests {
     }
 
     #[test]
+    fn settings_tabs_match_electron_order_and_labels() {
+        assert_eq!(
+            SETTINGS_TABS,
+            [
+                (SettingsTab::General, "General"),
+                (SettingsTab::Look, "Look"),
+                (SettingsTab::Playback, "Playback"),
+                (SettingsTab::Downloads, "Downloads"),
+                (SettingsTab::Integrations, "Connections"),
+                (SettingsTab::Shortcuts, "Global shortcuts"),
+                (SettingsTab::About, "About"),
+            ]
+        );
+    }
+
+    #[test]
     fn settings_view_builds_for_every_tab() {
         for dark in [true, false] {
             let mut state = UiState {
@@ -2383,6 +2425,9 @@ mod tests {
                 url: "https://github.com/ryanbarlow97/YTMusic/releases/tag/v0.2.0".to_owned(),
             });
 
+            for (tab, _) in SETTINGS_TABS {
+                let _ = settings_view(&state, tab);
+            }
             for tab in SettingsTab::ALL {
                 let _ = settings_view(&state, tab);
             }
