@@ -1,57 +1,16 @@
 //! Core media, typography, loading placeholder, and feedback widgets for `ytmusic-ui`.
 
-use iced::widget::{
-    Column, Row, button, container, opaque, rich_text, scrollable, space, span, text,
-};
+use iced::widget::{Column, Row, button, container, scrollable, space, text};
 use iced::{
-    Alignment, Background, Border, Color, Element, Length, Padding, Renderer, Shadow, Size, Theme,
-    Vector, alignment, border,
+    Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Size, Theme, alignment,
+    border,
 };
 use ytmusic_core::Chip;
 
-use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::theme::{self, Palette};
 use crate::widgets::sleeve::{Blank, dim_sleeve, sleeve};
 use crate::widgets::smooth_scroll::smooth;
-
-/// Floating notification pill displayed by [`toast_stack`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Toast {
-    pub id: u64,
-    pub message: String,
-    pub is_error: bool,
-    pub action_label: Option<String>,
-}
-
-impl Toast {
-    /// Creates an informational toast notification.
-    pub fn info(id: u64, message: impl Into<String>) -> Self {
-        Self {
-            id,
-            message: message.into(),
-            is_error: false,
-            action_label: None,
-        }
-    }
-
-    /// Creates an error toast notification styled with the danger accent.
-    pub fn error(id: u64, message: impl Into<String>) -> Self {
-        Self {
-            id,
-            message: message.into(),
-            is_error: true,
-            action_label: None,
-        }
-    }
-
-    /// Attaches an optional action pill button label to this toast.
-    #[must_use]
-    pub fn with_action(mut self, label: impl Into<String>) -> Self {
-        self.action_label = Some(label.into());
-        self
-    }
-}
 
 /// Renders square album, track, or artist artwork clipped cleanly to rounded or
 /// circular bounds, falling back to a subtle sleeve placeholder until cached.
@@ -335,111 +294,6 @@ pub fn skeleton_rows<'a, M: 'a>(count: usize, palette: Palette) -> Element<'a, M
     rows.into()
 }
 
-/// Renders crisp inverted floating toast pills stacked above the dock.
-///
-/// Outside the toast pills, pointer events pass straight through to underlying content;
-/// clicks on a toast surface itself are captured so they never trigger widgets beneath it.
-pub fn toast_stack<'a, M: Clone + 'a>(
-    toasts: &'a [Toast],
-    palette: Palette,
-    on_dismiss: impl Fn(u64) -> M + 'a,
-    on_action: impl Fn(u64) -> M + 'a,
-) -> Element<'a, M> {
-    if toasts.is_empty() {
-        return space().into();
-    }
-
-    let mut stack_col: Column<'a, M> = Column::with_capacity(toasts.len())
-        .spacing(8.0)
-        .align_x(alignment::Horizontal::Center);
-
-    let error_icon_color = if palette.dark {
-        theme::oklch_to_color(0.48, 0.20, 24.0, 1.0)
-    } else {
-        theme::oklch_to_color(0.70, 0.20, 24.0, 1.0)
-    };
-
-    for toast in toasts {
-        let msg = text(toast.message.as_str())
-            .size(14.0)
-            .font(theme::FONT_MEDIUM)
-            .line_height(1.4_f32)
-            .color(palette.well)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::WordOrGlyph);
-
-        let lead: Element<'a, M> = if toast.is_error {
-            Row::new()
-                .spacing(8.0)
-                .align_y(Alignment::Center)
-                .push(icons::WARNING_CIRCLE.fill().at(15.0, error_icon_color))
-                .push(msg)
-                .into()
-        } else {
-            msg.into()
-        };
-
-        let mut content_row = Row::new()
-            .spacing(16.0)
-            .align_y(Alignment::Center)
-            .push(lead);
-
-        if let Some(action_label) = toast.action_label.as_deref().filter(|s| !s.is_empty()) {
-            let action_text: Element<'a, M> =
-                rich_text::<(), M, Theme, Renderer>([
-                    span::<(), iced::Font>(action_label).underline(true)
-                ])
-                .size(14.0)
-                .font(theme::FONT_BOLD)
-                .wrapping(text::Wrapping::None)
-                .into();
-
-            let action_btn = button(action_text)
-                .padding([2.0_f32, 4.0_f32])
-                .on_press(on_action(toast.id))
-                .style(toast_action_button_style(palette));
-
-            content_row = content_row.push(action_btn);
-        }
-
-        let dismiss_btn = button(
-            container(icons::X.at(13.0, palette.well.scale_alpha(0.70)))
-                .center_x(Length::Fixed(22.0))
-                .center_y(Length::Fixed(22.0)),
-        )
-        .padding(0.0_f32)
-        .on_press(on_dismiss(toast.id))
-        .style(toast_dismiss_button_style(palette));
-
-        content_row = content_row.push(dismiss_btn);
-
-        let pill = container(content_row)
-            .max_width(560.0)
-            .padding(Padding {
-                top: 10.0,
-                right: 12.0,
-                bottom: 10.0,
-                left: 16.0,
-            })
-            .style(move |_theme: &Theme| toast_card_style(palette));
-
-        stack_col = stack_col.push(opaque(pill));
-    }
-
-    container(stack_col)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(alignment::Horizontal::Center)
-        .align_y(alignment::Vertical::Bottom)
-        .padding(Padding {
-            top: 16.0,
-            right: 24.0,
-            bottom: 116.0,
-            left: 24.0,
-        })
-        .into()
-}
-
 /// Renders a centered empty-state view with a circular icon badge, title,
 /// descriptive subtitle, and optional call-to-action element.
 pub fn empty_state<'a, M: 'a>(
@@ -617,106 +471,6 @@ fn hidden_scrollable_style(_theme: &Theme, _status: scrollable::Status) -> scrol
     }
 }
 
-fn toast_card_style(p: Palette) -> container::Style {
-    container::Style {
-        text_color: Some(p.well),
-        background: Some(Background::Color(p.ink)),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: border::radius(14.0),
-        },
-        shadow: if p.dark {
-            Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.50),
-                offset: Vector::new(0.0, 18.0),
-                blur_radius: 50.0,
-            }
-        } else {
-            Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.20),
-                offset: Vector::new(0.0, 16.0),
-                blur_radius: 44.0,
-            }
-        },
-        ..container::Style::default()
-    }
-}
-
-fn toast_action_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: border::radius(4.0),
-        };
-
-        match status {
-            button::Status::Active => button::Style {
-                background: None,
-                text_color: p.well,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: None,
-                text_color: p.well.scale_alpha(0.78),
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.well.scale_alpha(0.14))),
-                text_color: p.well.scale_alpha(0.70),
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: None,
-                text_color: p.well.scale_alpha(0.45),
-                border,
-                ..button::Style::default()
-            },
-        }
-    }
-}
-
-fn toast_dismiss_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: border::radius(12.0),
-        };
-
-        match status {
-            button::Status::Active => button::Style {
-                background: None,
-                text_color: p.well.scale_alpha(0.70),
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.well.scale_alpha(0.12))),
-                text_color: p.well,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.well.scale_alpha(0.20))),
-                text_color: p.well,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: None,
-                text_color: p.well.scale_alpha(0.35),
-                border,
-                ..button::Style::default()
-            },
-        }
-    }
-}
-
 fn fit_title_size(title: &str, max_size: f32, min_size: f32) -> f32 {
     let hi = if max_size.is_finite() {
         max_size.max(1.0)
@@ -760,6 +514,7 @@ fn skeleton_box<'a, M: 'a>(width: Length, height: f32, radius: f32, fill: Color)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::icons;
     use iced::widget::image;
     use ytmusic_core::BrowseTarget;
 
@@ -832,11 +587,6 @@ mod tests {
             },
         ];
 
-        let toasts = vec![
-            Toast::info(1, "Added to queue"),
-            Toast::error(2, "Could not load stream").with_action("Retry"),
-        ];
-
         for dark in [true, false] {
             let palette = Palette::build(theme::Seed::DEFAULT, dark);
 
@@ -867,14 +617,6 @@ mod tests {
             let _sk_cards: Element<'_, TestMsg> = skeleton_cards(6, palette);
             let _sk_rows_0: Element<'_, TestMsg> = skeleton_rows(0, palette);
             let _sk_rows: Element<'_, TestMsg> = skeleton_rows(5, palette);
-            let _toasts_empty: Element<'_, TestMsg> =
-                toast_stack(&[], palette, TestMsg::DismissToast, TestMsg::ToastAction);
-            let _toasts_filled: Element<'_, TestMsg> = toast_stack(
-                &toasts,
-                palette,
-                TestMsg::DismissToast,
-                TestMsg::ToastAction,
-            );
             let _empty_no_action: Element<'_, TestMsg> = empty_state(
                 icons::MUSIC_NOTES.at(26.0, palette.ink3),
                 "Nothing playing",
@@ -897,7 +639,7 @@ mod tests {
     }
 
     #[test]
-    fn chips_and_toasts_use_borderless_inverted_surfaces() {
+    fn chips_use_borderless_inverted_surfaces() {
         for dark in [true, false] {
             let palette = Palette::build(theme::Seed::DEFAULT, dark);
             let iced_theme = palette.iced_theme();
@@ -924,12 +666,6 @@ mod tests {
                 Some(Background::Color(palette.ink.scale_alpha(0.18)))
             );
             assert_eq!(active_unsel.text_color, palette.ink);
-
-            let toast = toast_card_style(palette);
-            assert_eq!(toast.border.width, 0.0);
-            assert_eq!(toast.border.radius.top_left, 14.0);
-            assert_eq!(toast.background, Some(Background::Color(palette.ink)));
-            assert_eq!(toast.text_color, Some(palette.well));
         }
     }
 }

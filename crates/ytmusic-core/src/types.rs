@@ -643,6 +643,12 @@ pub struct AppearanceSettings {
     /// The full screen player shows a record instead of the sleeve.
     #[serde(default)]
     pub record: bool,
+    /// What the sidebar lists.
+    #[serde(default)]
+    pub library_tab: SidebarLibraryTab,
+    /// Podcasts count on the listening page.
+    #[serde(default)]
+    pub podcasts_counted: bool,
 }
 
 impl Default for AppearanceSettings {
@@ -658,6 +664,8 @@ impl Default for AppearanceSettings {
             panel_open: true,
             panel_tab: PanelTab::Playing,
             record: false,
+            library_tab: SidebarLibraryTab::Playlists,
+            podcasts_counted: false,
         }
     }
 }

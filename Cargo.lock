@@ -8588,6 +8588,7 @@ dependencies = [
  "url",
  "uuid 1.30.0",
  "ytmusic-core",
+ "zbus 5.19.2",
 ]
 
 [[package]]

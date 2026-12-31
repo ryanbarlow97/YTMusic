@@ -7,11 +7,11 @@ use crate::shell::{player_dock, side_panel, sidebar, top_bar};
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, FONT_SEMIBOLD, Palette, hidden_scrollable_style};
 use crate::views::{
-    artist, collection, downloads, home_browse, library, listening, search, settings, stage,
+    artist, collection, downloads, home_browse, library, listening, problem, search, settings,
+    stage,
 };
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::drag::{Drag, DropTarget, drag_layer, drop_target};
-use crate::widgets::media::toast_stack;
 use crate::widgets::overlays::{
     ModalCallbacks, ModalKind, PaletteCommand, command_palette_overlay, modal_dialog_overlay,
     shortcut_sheet_overlay,
@@ -20,8 +20,11 @@ use crate::widgets::page_light::page_light;
 use crate::widgets::page_scroll::page_scroll;
 use crate::widgets::pane_edges::{Edges, pane_edges};
 use crate::widgets::smooth_scroll::smooth;
+use crate::widgets::toasts::toasts;
 use iced::alignment::Vertical;
-use iced::widget::{column, container, image, mouse_area, opaque, row, scrollable, space, stack};
+use iced::widget::{
+    button, column, container, image, mouse_area, opaque, row, scrollable, space, stack, text,
+};
 use iced::{Background, ContentFit, Element, Length, Padding, border, mouse, window};
 use ytmusic_core::{
     AppearanceScheme, ItemKind, LibraryTab, PanelTab, Route, SettingsTab, best_thumbnail,
@@ -72,6 +75,40 @@ fn drag_ghost<'a>(drag: &'a Drag, p: Palette) -> Element<'a, UiMessage> {
         ..container::Style::default()
     })
     .into()
+}
+
+/// Above the page while there is no connection.
+fn cut_off_bar(state: &UiState) -> Element<'_, UiMessage> {
+    let p = state.palette;
+    let words = text("YouTube Music could not be reached.")
+        .size(14.0)
+        .color(p.ink);
+    let label = |words| text(words).size(14.0).font(FONT_SEMIBOLD);
+    let is_elsewhere = !matches!(state.route, Route::Downloads { .. });
+    let downloads = (is_elsewhere && !state.downloads.tracks.is_empty()).then(|| {
+        let open = Route::Downloads {
+            collection_id: None,
+        };
+        button(label("Play downloads"))
+            .padding([8.0, 16.0])
+            .style(theme::primary_button_style(p))
+            .on_press(UiMessage::Navigate(open))
+    });
+    let again = button(label("Try again"))
+        .padding([8.0, 16.0])
+        .style(theme::secondary_button_style(p))
+        .on_press(UiMessage::LookForYouTube);
+    let parts = row![words, space::horizontal(), downloads, again]
+        .spacing(8.0)
+        .align_y(iced::Alignment::Center);
+    container(parts)
+        .width(Length::Fill)
+        .padding([10.0, 14.0])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(p.raise2)),
+            ..container::Style::default()
+        })
+        .into()
 }
 
 /// Renders the complete Main Window UI tree (adaptive backdrop, shell chrome,
@@ -205,18 +242,20 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             .style(move |_| theme::pane_style(p, SIDE_PANE_OPACITY))
             .clip(true);
 
-        let center_pane = container(page_scroll(
+        let page = page_scroll(
             main_scrollable,
             DOCK_COVERS,
             &state.places,
             UiMessage::NearTheEnd,
             UiMessage::CollectionAway,
             state.palette,
-        ))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_| theme::pane_style(p, CENTER_PANE_OPACITY))
-        .clip(true);
+        );
+        let cut_off = state.is_cut_off.then(|| cut_off_bar(state));
+        let center_pane = container(column![cut_off, page])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| theme::pane_style(p, CENTER_PANE_OPACITY))
+            .clip(true);
         let bar = state.collection.is_away.then(|| collection::bar(state));
         let center_pane = stack![
             center_pane,
@@ -384,10 +423,10 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
 
     // Floating Toasts (always topmost)
     if !state.toasts.is_empty() {
-        layers.push(toast_stack(
+        layers.push(toasts(
             &state.toasts,
+            state.stage.open,
             p,
-            UiMessage::DismissToast,
             UiMessage::ToastAction,
         ));
     }
@@ -493,6 +532,17 @@ pub fn frameless_resize_handles<'a>(
 }
 
 fn active_route_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
+    let is_online = !matches!(
+        state.route,
+        Route::Listening | Route::Downloads { .. } | Route::Settings { .. }
+    );
+    if is_online
+        && state.current_page.is_none()
+        && !state.config.downloads.offline_mode
+        && let Some(reason) = state.page_error.as_deref()
+    {
+        return problem::problem(state, reason);
+    }
     match &state.route {
         Route::Home
         | Route::Explore

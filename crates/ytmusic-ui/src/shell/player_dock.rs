@@ -21,7 +21,7 @@
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, button, canvas, container, hover, mouse_area, opaque, space, stack, text, tooltip,
+    Column, Row, button, canvas, container, hover, mouse_area, opaque, text, tooltip,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Event, Length, Padding, Pixels, Point,
@@ -39,6 +39,7 @@ use crate::shell::side_panel::item_from_track;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette};
 use crate::widgets::ahead::{Hints, ahead};
+use crate::widgets::click_away::click_away;
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::{
     SEEK_TRACK_INSET, SeekBarProps, dock_play_button, icon_button, seek_bar,
@@ -270,17 +271,13 @@ pub fn volume_popover<'a>(state: &'a UiState) -> Option<Element<'a, UiMessage>> 
     let pill = container(pill_row).padding(Padding::from([12.0_f32, 16.0_f32]));
     let pill = frosted(Frost::new(palette, POPOVER_RADIUS), pill);
 
-    let backdrop = mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
-        .on_press(UiMessage::ToggleVolumePopover)
-        .on_right_press(UiMessage::ToggleVolumePopover)
-        .interaction(mouse::Interaction::Idle);
-
     let right_inset = if vw < ULTRA_COMPACT_BREAKPOINT {
         16.0
     } else {
         20.0
     };
-    let anchored_pill = container(opaque(pill))
+    let pill = click_away(opaque(pill), UiMessage::LeavePopovers);
+    let anchored_pill = container(pill)
         .width(Length::Fill)
         .height(Length::Fill)
         .align_x(Horizontal::Right)
@@ -292,12 +289,7 @@ pub fn volume_popover<'a>(state: &'a UiState) -> Option<Element<'a, UiMessage>> 
             left: 16.0,
         });
 
-    Some(
-        stack![backdrop, anchored_pill]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into(),
-    )
+    Some(anchored_pill.into())
 }
 
 // ---------------------------------------------------------------------------

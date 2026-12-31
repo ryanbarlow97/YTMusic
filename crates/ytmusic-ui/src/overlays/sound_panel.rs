@@ -27,16 +27,15 @@ use crate::icons;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::widgets::canvas::{EqCurve, EqCurveProps};
+use crate::widgets::click_away::click_away;
 use crate::widgets::controls::{icon_button, styled_slider, toggle_switch};
 use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::scroll_bar;
 use crate::widgets::smooth_scroll::smooth;
 use crate::widgets::tip::tip;
 use iced::alignment;
-use iced::mouse;
 use iced::widget::{
-    button, canvas, column, container, mouse_area, opaque, row, rule, scrollable, space, stack,
-    text, text_input,
+    button, canvas, column, container, opaque, row, rule, scrollable, space, text, text_input,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Theme};
 use ytmusic_core::{AudioQuality, EqPreset, clock};
@@ -159,7 +158,8 @@ pub fn sound_panel_overlay<'a>(state: &'a UiState) -> Option<Element<'a, UiMessa
         .blur(28.0, 1.6);
     let card = frosted(glass, card);
 
-    let anchored = container(opaque(card))
+    let card = click_away(opaque(card), UiMessage::LeavePopovers);
+    let anchored = container(card)
         .width(Length::Fill)
         .height(Length::Fill)
         .align_x(alignment::Horizontal::Right)
@@ -171,12 +171,7 @@ pub fn sound_panel_overlay<'a>(state: &'a UiState) -> Option<Element<'a, UiMessa
             left: LEFT_MARGIN,
         });
 
-    Some(
-        stack![transparent_backdrop(UiMessage::ToggleSoundPanel), anchored]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into(),
-    )
+    Some(anchored.into())
 }
 
 // ---------------------------------------------------------------------------
@@ -999,16 +994,6 @@ fn sleep_minute_matches(sleep_status: Option<&str>, mins: u32) -> bool {
 // ---------------------------------------------------------------------------
 // Shared Chrome & Borderless Styling Helpers
 // ---------------------------------------------------------------------------
-
-fn transparent_backdrop<'a>(on_close: UiMessage) -> Element<'a, UiMessage> {
-    let layer = container(space()).width(Length::Fill).height(Length::Fill);
-
-    mouse_area(layer)
-        .on_press(on_close.clone())
-        .on_right_press(on_close)
-        .interaction(mouse::Interaction::Idle)
-        .into()
-}
 
 fn divided_section<'a>(
     p: Palette,

@@ -520,6 +520,7 @@ impl YtMusicApp {
             return self.leave_out(&reason);
         }
 
+        let look = self.look_for_youtube();
         self.sound_repairs += 1;
         self.looking_up = true;
         self.ui.player.state = if self.pending_stream_autoplay {
@@ -540,7 +541,45 @@ impl YtMusicApp {
                 is_there,
             },
         );
-        Task::batch([looking, self.push_integration_snapshot()])
+        Task::batch([look, looking, self.push_integration_snapshot()])
+    }
+
+    /// Says so above the page if there is no connection, and goes on once there is one.
+    pub(super) fn look_for_youtube(&mut self) -> Task<AppMessage> {
+        if self.looks_for_youtube || self.ui.config.downloads.offline_mode {
+            return Task::none();
+        }
+        self.looks_for_youtube = true;
+        let client = self.services.client.clone();
+        Task::perform(
+            async move { services::can_reach_youtube(&client).await },
+            AppMessage::Connection,
+        )
+    }
+
+    pub(super) fn connection_seen(&mut self, is_there: bool) -> Task<AppMessage> {
+        let was_cut_off = std::mem::replace(&mut self.ui.is_cut_off, !is_there);
+        self.looks_for_youtube = !is_there;
+        if !is_there {
+            let client = self.services.client.clone();
+            return Task::perform(
+                async move { services::wait_for_youtube(&client).await },
+                AppMessage::Connection,
+            );
+        }
+        if !was_cut_off {
+            return Task::none();
+        }
+        let page = if self.ui.page_error.is_some() {
+            self.refresh_current_route(true)
+        } else {
+            Task::none()
+        };
+        let has_library = !self.ui.sidebar_library.active_items().is_empty();
+        if has_library || !self.ui.account.signed_in {
+            return page;
+        }
+        Task::batch([page, self.fetch_all_sidebar_library()])
     }
 
     pub(super) fn youtube_answered(&mut self, generation: u64, is_there: bool) -> Task<AppMessage> {

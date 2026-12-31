@@ -541,18 +541,21 @@ pub async fn reveal(file: PathBuf) {
 
 /// Waits up to ten minutes if there is no connection. Returns whether there is one.
 pub async fn wait_for_youtube(client: &InnertubeClient) -> bool {
-    for attempt in 0..150 {
-        let pause = if attempt == 0 { 0 } else { 4 };
-        tokio::time::sleep(Duration::from_secs(pause)).await;
-        let ask = client
-            .http_client()
-            .get("https://music.youtube.com/generate_204")
-            .timeout(Duration::from_secs(8));
-        if ask.send().await.is_ok() {
+    for _ in 0..150 {
+        if can_reach_youtube(client).await {
             return true;
         }
+        tokio::time::sleep(Duration::from_secs(4)).await;
     }
     false
+}
+
+pub async fn can_reach_youtube(client: &InnertubeClient) -> bool {
+    let ask = client
+        .http_client()
+        .get("https://music.youtube.com/generate_204")
+        .timeout(Duration::from_secs(8));
+    ask.send().await.is_ok()
 }
 
 pub async fn fetch_playlist_options_for_video(

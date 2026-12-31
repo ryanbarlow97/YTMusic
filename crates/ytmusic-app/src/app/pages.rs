@@ -539,7 +539,7 @@ impl YtMusicApp {
             Err(err) if is_wanted && self.ui.page_loading => {
                 self.ui.page_loading = false;
                 self.ui.page_error = Some(err);
-                Task::none()
+                self.look_for_youtube()
             }
             _ => Task::none(),
         }

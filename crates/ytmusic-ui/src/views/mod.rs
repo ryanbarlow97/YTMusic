@@ -4,6 +4,7 @@ pub mod downloads;
 pub mod home_browse;
 pub mod library;
 pub mod listening;
+pub mod problem;
 pub mod search;
 pub mod settings;
 pub mod stage;

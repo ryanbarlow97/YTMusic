@@ -4,9 +4,9 @@ use crate::selection::Selection;
 use crate::theme::{Palette, Seed};
 use crate::widgets::ahead::Hints;
 use crate::widgets::drag::{Drag, Drags, DropTarget};
-use crate::widgets::media::Toast;
 use crate::widgets::overlays::{ModalKind, Privacy};
 use crate::widgets::page_scroll::Places;
+use crate::widgets::toasts::Toast;
 use crate::widgets::track_table::{SortDir, TrackSort};
 use iced::Point;
 use std::cell::Cell;
@@ -330,6 +330,8 @@ pub struct UiState {
     /// Where the pages of the history are scrolled to.
     pub places: Places,
     pub page_error: Option<String>,
+    /// YouTube cannot be reached.
+    pub is_cut_off: bool,
     pub current_page: Option<Page>,
     pub related_page: Option<Page>,
     pub related_loading: bool,
@@ -410,6 +412,7 @@ impl Default for UiState {
             page_cover: None,
             places: Places::default(),
             page_error: None,
+            is_cut_off: false,
             current_page: None,
             related_page: None,
             related_loading: false,
@@ -737,6 +740,9 @@ pub enum UiMessage {
 
     // Sound Panel, EQ, A-B Loop & Sleep Timer
     ToggleSoundPanel,
+    /// A click beside the sound panel or the volume.
+    LeavePopovers,
+    LookForYouTube,
     ToggleEqualiser(bool),
     SetEqBand(usize, f32),
     CommitEq,
@@ -889,7 +895,6 @@ pub enum UiMessage {
     /// Closes the palette and runs a command.
     CommandPaletteRun(String),
     ToggleShortcutSheet,
-    DismissToast(u64),
     ToastAction(u64),
     CopyText(String),
     Noop,

@@ -67,6 +67,8 @@ pub enum AppMessage {
         video_id: String,
         result: Result<Page, String>,
     },
+    /// Whether YouTube can be reached.
+    Connection(bool),
     /// Once this has been in the search box for a moment.
     SuggestFor(String),
     SuggestionsLoaded {

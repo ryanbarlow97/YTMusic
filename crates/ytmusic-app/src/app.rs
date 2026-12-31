@@ -26,6 +26,7 @@ use ytmusic_core::{
     line_up_video_offset, load_config, normalize_playlist_id, nudge_offset_wide,
     parse_duration_str, parse_ytm_url, safe_filename, save_config,
 };
+use ytmusic_integrations::awake::{Awake, Keep};
 use ytmusic_integrations::{IntegrationEvent, IntegrationManager, PairingDecision};
 use ytmusic_ui::menus::{MenuState, PLAYLIST_FIELD_ID};
 use ytmusic_ui::overlays::lyric_card::{MAX_LYRIC_CARD_LINES, render_lyric_card_png};
@@ -36,12 +37,12 @@ use ytmusic_ui::shell::{side_panel, sidebar};
 use ytmusic_ui::views::collection::COLLECTION_FILTER_INPUT_ID;
 use ytmusic_ui::widgets::controls::format_keybind;
 use ytmusic_ui::widgets::drag::{Drag, DropTarget, song_id};
-use ytmusic_ui::widgets::media::Toast;
 use ytmusic_ui::widgets::overlays::{
     COMMAND_PALETTE_INPUT_ID, MODAL_PLAYLIST_FILTER_INPUT_ID, MODAL_PLAYLIST_TITLE_INPUT_ID,
     ModalKind, Privacy, RevealSelectedCommand, next_command_id,
 };
 use ytmusic_ui::widgets::picture_loader::picture_loader;
+use ytmusic_ui::widgets::toasts::Toast;
 use ytmusic_ui::widgets::track_table::{SortDir, TrackSort};
 use ytmusic_ui::{
     HotkeySlot, MAIN_SCROLLABLE_ID, Palette, Seed, UiMessage, UiState, color_to_f32,
@@ -59,7 +60,8 @@ const STAGE_IDLE_TIMEOUT: Duration = Duration::from_millis(3200);
 const BARS_FADE_SECS: f32 = 0.5;
 /// 33⅓ turns a minute, in radians a second.
 const RECORD_TURN: f32 = 3.49;
-const TOAST_LIFETIME: Duration = Duration::from_millis(4500);
+const TOAST_LIFETIME: Duration = Duration::from_secs(4);
+const MOST_TOASTS: usize = 3;
 const PLAY_RECORD_THRESHOLD_SECS: f64 = 20.0;
 const PLAY_RECORD_STEP_SECS: f64 = 10.0;
 const INTEGRATION_PROGRESS_THROTTLE: Duration = Duration::from_secs(1);
@@ -184,6 +186,11 @@ pub struct YtMusicApp {
     config_dirty: bool,
     toast_actions: HashMap<u64, ToastActionKind>,
     toast_deadlines: HashMap<u64, Instant>,
+    awake: Awake,
+    left_popovers: Option<Instant>,
+    looks_for_youtube: bool,
+    /// Songs whose lyrics were looked up before they are played.
+    lyrics_ahead: HashSet<String>,
 
     // Automated visual verification (--verify-screenshots)
     verify_dir: Option<PathBuf>,
@@ -247,6 +254,8 @@ impl YtMusicApp {
         ui.account.signed_in = services.client.is_signed_in();
         ui.integrations.autostart_enabled = autostart_enabled;
         ui.integrations.lastfm_connected = lastfm_connected;
+        ui.sidebar_library.tab = config.appearance.library_tab;
+        ui.listening.include_podcasts = config.appearance.podcasts_counted;
         ui.palette = Palette::from_scheme(
             Seed::DEFAULT,
             config.appearance.scheme,
@@ -326,6 +335,10 @@ impl YtMusicApp {
             config_dirty: false,
             toast_actions: HashMap::new(),
             toast_deadlines: HashMap::new(),
+            awake: Awake::new(),
+            left_popovers: None,
+            looks_for_youtube: false,
+            lyrics_ahead: HashSet::new(),
             verify_dir: opts.verify_screenshots.clone(),
             verify_started: false,
         };
@@ -425,14 +438,13 @@ impl YtMusicApp {
         if Some(window_id) == self.mini_window {
             return "YTMusic Miniplayer".to_string();
         }
-        if self.ui.is_playing()
-            && let Some(track) = self.ui.player.track.as_ref()
-        {
+        let track = self.ui.player.track.as_ref();
+        if let Some(track) = track.filter(|track| !track.title.trim().is_empty()) {
             let artist = track_display_artist(track);
             if artist.is_empty() {
-                return format!("{} · YTMusic", track.title);
+                return track.title.clone();
             }
-            return format!("{} — {} · YTMusic", track.title, artist);
+            return format!("{} by {artist}", track.title);
         }
         "YTMusic".to_string()
     }
@@ -482,6 +494,17 @@ impl YtMusicApp {
     }
 
     pub fn update(&mut self, message: AppMessage) -> Task<AppMessage> {
+        let task = self.handle(message);
+        self.awake.keep(match self.ui.is_playing() {
+            _ if self.verify_dir.is_some() => Keep::Nothing,
+            true if self.is_video_seen() => Keep::Screen,
+            true => Keep::Computer,
+            false => Keep::Nothing,
+        });
+        task
+    }
+
+    fn handle(&mut self, message: AppMessage) -> Task<AppMessage> {
         match message {
             AppMessage::Ui(ui_msg) => self.handle_ui(ui_msg),
 
@@ -597,6 +620,8 @@ impl YtMusicApp {
                 }
                 Task::none()
             }
+
+            AppMessage::Connection(is_there) => self.connection_seen(is_there),
 
             AppMessage::SuggestFor(query) => {
                 if self.ui.search.input.trim() != query || !self.ui.search.focused {
@@ -725,6 +750,7 @@ impl YtMusicApp {
                                 .is_some_and(|plain| !plain.trim().is_empty())
                     });
                     self.light_lyric_at(self.ui.effective_position());
+                    return self.find_lyrics_ahead();
                 }
                 Task::none()
             }
@@ -1221,6 +1247,8 @@ impl YtMusicApp {
 
             UiMessage::SidebarSetTab(tab) => {
                 self.ui.sidebar_library.tab = tab;
+                self.ui.config.appearance.library_tab = tab;
+                self.config_dirty = true;
                 if self.ui.account.signed_in
                     && self.ui.sidebar_library.active_items().is_empty()
                     && !self.ui.sidebar_library.loading
@@ -1503,7 +1531,8 @@ impl YtMusicApp {
             }
 
             UiMessage::ToggleVolumePopover => {
-                self.ui.volume_popover_open = !self.ui.volume_popover_open;
+                self.ui.volume_popover_open =
+                    !self.ui.volume_popover_open && !self.has_just_left_popovers();
                 Task::none()
             }
 
@@ -1974,9 +2003,22 @@ impl YtMusicApp {
 
             // -- Sound Panel, EQ, A–B Loop & Sleep Timer --
             UiMessage::ToggleSoundPanel => {
-                self.ui.sound.open = !self.ui.sound.open;
+                self.ui.sound.open = !self.ui.sound.open && !self.has_just_left_popovers();
                 self.sync_audio_spectrum_and_video();
                 Task::none()
+            }
+
+            UiMessage::LeavePopovers => {
+                self.ui.sound.open = false;
+                self.ui.volume_popover_open = false;
+                self.left_popovers = Some(Instant::now());
+                self.sync_audio_spectrum_and_video();
+                Task::none()
+            }
+
+            UiMessage::LookForYouTube => {
+                self.looks_for_youtube = false;
+                self.look_for_youtube()
             }
 
             UiMessage::ToggleEqualiser(on) => {
@@ -2230,6 +2272,8 @@ impl YtMusicApp {
 
             UiMessage::ListeningToggleIncludePodcasts(include) => {
                 self.ui.listening.include_podcasts = include;
+                self.ui.config.appearance.podcasts_counted = include;
+                self.config_dirty = true;
                 self.load_listening_stats()
             }
 
@@ -2984,11 +3028,6 @@ impl YtMusicApp {
                 Task::none()
             }
 
-            UiMessage::DismissToast(id) => {
-                self.remove_toast(id);
-                Task::none()
-            }
-
             UiMessage::ToastAction(id) => {
                 let action = self.toast_actions.remove(&id);
                 self.remove_toast(id);
@@ -3470,7 +3509,12 @@ impl YtMusicApp {
             .filter_map(|(&id, &deadline)| (now >= deadline).then_some(id))
             .collect();
         for id in expired {
-            self.remove_toast(id);
+            let toast = self.ui.toasts.iter_mut().find(|toast| toast.id == id);
+            match toast.filter(|toast| !toast.is_leaving) {
+                // It fades until the next time
+                Some(toast) => toast.is_leaving = true,
+                None => self.remove_toast(id),
+            }
         }
 
         // 2. Flush debounced window resize config writes
@@ -3971,6 +4015,33 @@ impl YtMusicApp {
 
         tasks.push(self.push_integration_snapshot());
         batch_tasks(tasks)
+    }
+
+    /// Those of the next songs and the last one, which are then there as soon as the song is.
+    fn find_lyrics_ahead(&mut self) -> Task<AppMessage> {
+        const NEXT: usize = 4;
+        let now = self.queue.current_index.unwrap_or(0);
+        let songs = self.queue.items.iter().skip(now + 1).take(NEXT);
+        let before = now
+            .checked_sub(1)
+            .and_then(|last| self.queue.items.get(last));
+        let songs: Vec<Track> = songs
+            .chain(before)
+            .map(|item| item.track.clone())
+            .filter(|track| self.lyrics_ahead.insert(track.id.clone()))
+            .collect();
+        if songs.is_empty() || self.ui.config.downloads.offline_mode {
+            return Task::none();
+        }
+        let client = self.services.client.clone();
+        let storage = self.services.storage.clone();
+        Task::future(async move {
+            for song in songs {
+                let (client, storage) = (client.clone(), storage.clone());
+                services::fetch_lyrics_pipeline(client, storage, song, None, HashMap::new()).await;
+            }
+        })
+        .discard()
     }
 
     fn stream_finder(&self) -> services::StreamFinder {
@@ -5706,15 +5777,23 @@ impl YtMusicApp {
         }
     }
 
+    /// The button that opens one of them was pressed to close it.
+    fn has_just_left_popovers(&mut self) -> bool {
+        let left = self.left_popovers.take();
+        left.is_some_and(|at| at.elapsed() < Duration::from_millis(400))
+    }
+
+    fn is_video_seen(&self) -> bool {
+        let look = &self.ui.config.appearance;
+        if self.ui.stage.open {
+            return self.ui.stage_watching();
+        }
+        look.panel_open && look.panel_tab == PanelTab::Playing && self.ui.shows_video()
+    }
+
     fn sync_audio_spectrum_and_video(&self) {
         let want_spectrum = self.ui.stage.open || self.ui.sound.open;
-        let look = &self.ui.config.appearance;
-        let in_panel = look.panel_open && look.panel_tab == PanelTab::Playing;
-        let want_video = if self.ui.stage.open {
-            self.ui.stage_watching()
-        } else {
-            in_panel && self.ui.shows_video()
-        };
+        let want_video = self.is_video_seen();
         self.services
             .audio
             .send(AudioCommand::SetSpectrumActive(want_spectrum));
@@ -5831,31 +5910,11 @@ impl YtMusicApp {
     }
 
     fn push_info_toast(&mut self, message: impl Into<String>) {
-        let id = self.next_toast_id;
-        self.next_toast_id = self.next_toast_id.wrapping_add(1).max(1);
-        self.ui.toasts.push(Toast::info(id, message));
-        self.toast_deadlines
-            .insert(id, Instant::now() + TOAST_LIFETIME);
-        self.trim_toasts();
+        self.push_toast(message.into(), None);
     }
 
     fn push_error_toast(&mut self, message: impl Into<String>) {
-        let msg = message.into();
-        let deadline = Instant::now() + TOAST_LIFETIME + Duration::from_secs(2);
-        if let Some(existing) = self
-            .ui
-            .toasts
-            .iter()
-            .find(|t| t.is_error && t.message == msg)
-        {
-            self.toast_deadlines.insert(existing.id, deadline);
-            return;
-        }
-        let id = self.next_toast_id;
-        self.next_toast_id = self.next_toast_id.wrapping_add(1).max(1);
-        self.ui.toasts.push(Toast::error(id, msg));
-        self.toast_deadlines.insert(id, deadline);
-        self.trim_toasts();
+        self.push_toast(message.into(), None);
     }
 
     fn push_action_toast(
@@ -5864,29 +5923,49 @@ impl YtMusicApp {
         action_label: impl Into<String>,
         kind: ToastActionKind,
     ) {
-        let id = self.next_toast_id;
-        self.next_toast_id = self.next_toast_id.wrapping_add(1).max(1);
-        self.ui
+        self.push_toast(message.into(), Some((action_label.into(), kind)));
+    }
+
+    /// One that is still there stays longer instead of coming twice.
+    fn push_toast(&mut self, message: String, action: Option<(String, ToastActionKind)>) {
+        let there = self
+            .ui
             .toasts
-            .push(Toast::info(id, message).with_action(action_label));
-        self.toast_actions.insert(id, kind);
-        self.toast_deadlines
-            .insert(id, Instant::now() + TOAST_LIFETIME + Duration::from_secs(2));
-        self.trim_toasts();
+            .iter()
+            .position(|toast| toast.message == message && !toast.is_leaving);
+        let toast = match there {
+            Some(place) => &mut self.ui.toasts[place],
+            None => {
+                while self.ui.toasts.len() >= MOST_TOASTS {
+                    let oldest = self.ui.toasts[0].id;
+                    self.remove_toast(oldest);
+                }
+                self.next_toast_id = self.next_toast_id.wrapping_add(1).max(1);
+                self.ui.toasts.push_mut(Toast {
+                    id: self.next_toast_id,
+                    message,
+                    action_label: None,
+                    is_leaving: false,
+                })
+            }
+        };
+        let id = toast.id;
+        let stays = if action.is_some() {
+            TOAST_LIFETIME.mul_f32(1.8)
+        } else {
+            TOAST_LIFETIME
+        };
+        let (label, kind) = action.unzip();
+        toast.action_label = label;
+        self.toast_actions.remove(&id);
+        self.toast_actions.extend(kind.map(|kind| (id, kind)));
+        self.toast_deadlines.insert(id, Instant::now() + stays);
     }
 
     fn remove_toast(&mut self, id: u64) {
         self.ui.toasts.retain(|t| t.id != id);
         self.toast_actions.remove(&id);
         self.toast_deadlines.remove(&id);
-    }
-
-    fn trim_toasts(&mut self) {
-        while self.ui.toasts.len() > 4 {
-            let dropped = self.ui.toasts.remove(0);
-            self.toast_actions.remove(&dropped.id);
-            self.toast_deadlines.remove(&dropped.id);
-        }
     }
 
     // -----------------------------------------------------------------------

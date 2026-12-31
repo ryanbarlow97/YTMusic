@@ -1,4 +1,5 @@
 pub mod autostart;
+pub mod awake;
 pub mod companion;
 pub mod discord;
 pub mod hotkeys;
