@@ -1654,7 +1654,7 @@ impl DownloadManager {
         tokio::fs::rename(&part_path, &final_path).await?;
         part_guard.disarm();
 
-        // 4. Best-effort local cover art caching (`{dir}/covers/{video_id}.jpg`).
+        // 4. Best-effort local cover art caching (`{dir}/covers/{video_id}`).
         let cover = self
             .cache_cover_art(directory, video_id, request.thumb_url.as_deref())
             .await;
@@ -1689,16 +1689,17 @@ impl DownloadManager {
         thumb_url: Option<&str>,
     ) -> Option<String> {
         let safe_id = sanitize_identifier(video_id, 64, "track");
-        let rel_path = format!("covers/{safe_id}.jpg");
         let covers_dir = directory.join("covers");
-        let cover_path = covers_dir.join(format!("{safe_id}.jpg"));
 
         // Skip network fetch if cover is already cached locally.
-        if tokio::fs::metadata(&cover_path)
-            .await
-            .is_ok_and(|m| m.is_file() && m.len() > 0)
-        {
-            return Some(rel_path);
+        for ending in ["jpg", "webp", "png"] {
+            let rel_path = format!("covers/{safe_id}.{ending}");
+            if tokio::fs::metadata(directory.join(&rel_path))
+                .await
+                .is_ok_and(|m| m.is_file() && m.len() > 0)
+            {
+                return Some(rel_path);
+            }
         }
 
         let url = thumb_url?.trim();
@@ -1740,6 +1741,8 @@ impl DownloadManager {
             _ => return None,
         };
 
+        let rel_path = format!("covers/{safe_id}.{}", picture_ending(&bytes));
+        let cover_path = directory.join(&rel_path);
         let part_path = make_part_path(&cover_path);
         let mut part_guard = PartFileGuard::new(part_path.clone());
 
@@ -2217,6 +2220,17 @@ fn resolve_stored_path(base_dir: &Path, stored: &str) -> PathBuf {
     }
 }
 
+/// Pictures are read by the ending of their file, and not all that YouTube sends are JPEG.
+fn picture_ending(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"RIFF") {
+        "webp"
+    } else if bytes.starts_with(b"\x89PNG") {
+        "png"
+    } else {
+        "jpg"
+    }
+}
+
 fn is_remote_url(value: &str) -> bool {
     value.starts_with("http://") || value.starts_with("https://")
 }
@@ -2640,6 +2654,14 @@ mod tests {
 
         let only_bad = safe_filename("/**?<>|...", "id_0", "m4a");
         assert_eq!(only_bad, "track [id_0].m4a");
+    }
+
+    #[test]
+    fn a_cover_is_named_after_what_it_is() {
+        assert_eq!(picture_ending(b"RIFF\x24\0\0\0WEBPVP8 "), "webp");
+        assert_eq!(picture_ending(b"\x89PNG\r\n\x1a\n"), "png");
+        assert_eq!(picture_ending(&[0xFF, 0xD8, 0xFF, 0xE0]), "jpg");
+        assert_eq!(picture_ending(&[]), "jpg");
     }
 
     #[test]
