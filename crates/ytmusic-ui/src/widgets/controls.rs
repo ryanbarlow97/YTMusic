@@ -1624,6 +1624,27 @@ pub fn play_disc_button<'a, M: Clone + 'a>(
         .into()
 }
 
+/// The same without a shadow.
+pub fn flat_play_disc<'a, M: Clone + 'a>(
+    playing: bool,
+    diameter: f32,
+    palette: Palette,
+    on_press: M,
+) -> Element<'a, M> {
+    let glyph = icons::play_or_pause(playing, 18.0, palette.on_accent);
+    let style = play_disc_style(palette);
+    button(container(glyph).center(Length::Fill))
+        .width(diameter)
+        .height(diameter)
+        .padding(0.0)
+        .on_press(on_press)
+        .style(move |theme, status| button::Style {
+            shadow: Shadow::default(),
+            ..style(theme, status)
+        })
+        .into()
+}
+
 fn play_disc_style(palette: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     let rest_shadow = Shadow {
         color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),

@@ -11,18 +11,24 @@ use std::rc::Rc;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{Column, Row, Space, Stack, button, container, rule, text};
 use iced::{Background, Border, Color, Element, Length, Padding, Theme};
-use ytmusic_core::{BrowseTarget, Item, best_thumbnail, fold_search, parse_duration_str};
+use ytmusic_core::{
+    BrowseTarget, DownloadJobStatus, Item, LikeStatus, best_thumbnail, fold_search,
+    parse_duration_str,
+};
 
 use crate::icons;
 use crate::image_cache::ImageCache;
-use crate::theme::{FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
+use crate::state::UiState;
+use crate::theme::{FONT_BOLD, FONT_SEMIBOLD, Palette};
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::clip_text::clip_text;
-use crate::widgets::drag::{Drags, draggable};
+use crate::widgets::drag::{Drags, draggable, song_id};
 use crate::widgets::hover_row::{Frame, hover_row};
 use crate::widgets::long_list::long_list;
 use crate::widgets::media::cover;
 use crate::widgets::playing_bars::playing_bars;
+use crate::widgets::tip::tip;
+use crate::widgets::waiting::spinner;
 
 // ---------------------------------------------------------------------------
 // Shared Column Geometry (Header <-> Row Alignment Contract)
@@ -51,6 +57,8 @@ const COL_PLAYS_LEAST_W: f32 = 96.0;
 const COL_DURATION_W: f32 = 52.0;
 const ACTION_BTN_SIZE: f32 = 36.0;
 
+/// Of the line with the artists, also when only a mark is on it.
+const ARTISTS_HEIGHT: f32 = 20.0;
 const COVER_SIZE: f32 = 44.0;
 const COVER_RADIUS: f32 = 7.0;
 
@@ -228,7 +236,7 @@ pub fn sort_track_indices(
     }
 }
 
-fn item_matches_filter(item: &Item, folded_query: &str) -> bool {
+pub fn item_matches_filter(item: &Item, folded_query: &str) -> bool {
     if folded_query.is_empty() {
         return true;
     }
@@ -302,63 +310,63 @@ fn cmp_optional_key<T: Ord>(a: Option<T>, b: Option<T>, dir: SortDir) -> Orderin
 // Public Row & Table Options / Callbacks
 // ---------------------------------------------------------------------------
 
-/// Presentation and live status options for a single track row.
+/// How a row looks: its place, its columns and what is going on with its song.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrackRowOptions {
     /// The number in the first column.
     pub index: usize,
     pub columns: TrackTableConfig,
-    pub is_current: bool,
-    pub is_playing: bool,
-    pub is_downloaded: bool,
-    pub is_downloading: bool,
-    pub download_progress: Option<u8>,
-    pub is_liked: bool,
-    pub is_selected: bool,
+    pub now: TrackRowState,
 }
 
-impl Default for TrackRowOptions {
-    fn default() -> Self {
-        Self {
-            index: 1,
-            columns: TrackTableConfig::default(),
-            is_current: false,
-            is_playing: false,
-            is_downloaded: false,
-            is_downloading: false,
-            download_progress: None,
-            is_liked: false,
-            is_selected: false,
-        }
-    }
+/// Whether a song is on this computer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Kept {
+    #[default]
+    No,
+    Yes,
+    OnItsWay,
+    Failed,
 }
 
-/// Per-row dynamic playback, download, like, and selection state supplied to [`track_table`].
+/// What is going on with the song of a row.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct TrackRowState {
     pub is_current: bool,
     pub is_playing: bool,
-    pub is_downloaded: bool,
-    pub is_downloading: bool,
-    pub download_progress: Option<u8>,
+    pub kept: Kept,
     pub is_liked: bool,
     pub is_selected: bool,
+    /// They are what the whole list is by.
+    pub hides_artists: bool,
 }
 
 impl TrackRowState {
-    /// Combines this per-row state with the columns of the table and the number of the row.
-    #[must_use]
-    pub const fn into_options(self, index: usize, columns: TrackTableConfig) -> TrackRowOptions {
-        TrackRowOptions {
-            index,
-            columns,
-            is_current: self.is_current,
-            is_playing: self.is_playing,
-            is_downloaded: self.is_downloaded,
-            is_downloading: self.is_downloading,
-            download_progress: self.download_progress,
-            is_liked: self.is_liked,
-            is_selected: self.is_selected,
+    pub fn of(state: &UiState, item: &Item) -> Self {
+        let listed = item.like_status.unwrap_or(LikeStatus::Unknown);
+        let is_selected = state.selection.has(item);
+        let Some(id) = song_id(item) else {
+            return Self {
+                is_liked: listed == LikeStatus::Like,
+                is_selected,
+                ..Self::default()
+            };
+        };
+        let is_current = state.is_track_current(id);
+        let job = state.downloads.jobs.iter().find(|job| job.video_id == id);
+        let kept = match job.map(|job| job.status) {
+            _ if state.is_track_downloaded(id) => Kept::Yes,
+            Some(DownloadJobStatus::Failed) => Kept::Failed,
+            Some(DownloadJobStatus::Queued | DownloadJobStatus::Downloading) => Kept::OnItsWay,
+            _ => Kept::No,
+        };
+        Self {
+            is_current,
+            is_playing: is_current && state.is_playing(),
+            kept,
+            is_liked: state.effective_like(id, listed) == LikeStatus::Like,
+            is_selected,
+            hides_artists: false,
         }
     }
 }
@@ -510,7 +518,7 @@ pub fn track_row<'a, M: Clone + Hints + Drags + 'a>(
             height: TRACK_ROW_HEIGHT,
             radius: ROW_RADIUS,
             surface: Box::new(move |hovered, pressed| {
-                row_surface_color(palette, opts.is_selected, unavailable, hovered, pressed)
+                row_surface_color(palette, opts.now.is_selected, unavailable, hovered, pressed)
             }),
             on_play,
             on_menu: Some(Box::new(move || on_menu())),
@@ -525,7 +533,7 @@ pub fn track_row<'a, M: Clone + Hints + Drags + 'a>(
                 &*artist,
                 &*album,
                 &menu,
-                hovered || opts.is_selected,
+                hovered || opts.now.is_selected,
             )
         },
     );
@@ -617,7 +625,11 @@ pub fn track_table<'a, M: Clone + Hints + Drags + 'a>(
     rows = rows.push(track_rows(visible.len(), images, move |place| {
         let index = visible[place];
         let item = &items[index];
-        let opts = row_state(index, item).into_options(track_number(place, index, config), config);
+        let opts = TrackRowOptions {
+            index: track_number(place, index, config),
+            columns: config,
+            now: row_state(index, item),
+        };
         let (played, menu) = (Rc::clone(&callbacks), Rc::clone(&callbacks));
         track_row(
             item,
@@ -885,9 +897,13 @@ fn build_row_content<'a, M: Clone + Hints + 'a>(
 
     // 1. Number, or what a click does, or that it is playing
     let leading: Element<'a, M> = if show_hover && !item.unavailable {
-        icons::play_or_pause(opts.is_current && opts.is_playing, 16.0, palette.ink)
-    } else if opts.is_current {
-        playing_bars(opts.is_playing, palette.accent, 14.0)
+        icons::play_or_pause(
+            opts.now.is_current && opts.now.is_playing,
+            16.0,
+            palette.ink,
+        )
+    } else if opts.now.is_current {
+        playing_bars(opts.now.is_playing, palette.accent, 14.0)
     } else {
         let num_color = if item.unavailable {
             palette.ink3.scale_alpha(0.45)
@@ -1029,67 +1045,52 @@ fn build_title_and_artists<'a, M: Clone + Hints + 'a>(
 ) -> Element<'a, M> {
     let title_color = if item.unavailable {
         palette.ink.scale_alpha(0.45)
-    } else if opts.is_current {
+    } else if opts.now.is_current {
         palette.accent
     } else {
         palette.ink
     };
 
-    let has_artists = !item.artists.is_empty();
+    let title_line = container(
+        clip_text(&item.title)
+            .size(15.0)
+            .font(FONT_SEMIBOLD)
+            .color(title_color),
+    )
+    .width(Length::Fill)
+    .clip(true);
 
-    // Line 1: track title (+ trailing downloading indicator, and inline
-    // downloaded/E badges when no artist subtitle line is rendered).
-    let mut title_line = Row::new()
-        .spacing(6.0)
-        .align_y(Vertical::Center)
-        .width(Length::Fill)
-        .clip(true);
-
-    let title_text = clip_text(&item.title)
-        .size(15.0)
-        .font(FONT_SEMIBOLD)
-        .color(title_color);
-
-    title_line = title_line.push(
-        container(title_text)
-            .width(Length::Fill)
-            .align_y(Vertical::Center)
-            .clip(true),
-    );
-
-    if !has_artists {
-        if opts.is_downloaded && !opts.is_downloading {
-            title_line = title_line.push(downloaded_badge(palette, item.unavailable));
-        }
-        if item.explicit {
-            title_line = title_line.push(explicit_badge(palette, item.unavailable));
-        }
-    }
-
-    if opts.is_downloading {
-        title_line = title_line.push(downloading_pill(palette, opts.download_progress));
-    }
-
+    let mark =
+        |icon: icons::Icon, color: Color, name| tip(icon.fill().at(14.0, color), name, palette);
+    let kept: Option<Element<'a, M>> = match opts.now.kept {
+        Kept::No => None,
+        Kept::Yes => Some(mark(icons::ARROW_CIRCLE_DOWN, palette.accent, "Downloaded")),
+        Kept::OnItsWay => Some(tip(spinner(14.0, palette.accent), "Downloading", palette)),
+        Kept::Failed => Some(mark(
+            icons::WARNING_CIRCLE,
+            palette.danger,
+            "Could not be downloaded. The menu can try it again.",
+        )),
+    };
+    let shows_artists = !item.artists.is_empty() && !opts.now.hides_artists;
     let mut stack_col = Column::new()
         .width(Length::Fill)
         .clip(true)
         .push(title_line);
 
-    // Line 2: badges and links to the artists
-    if has_artists {
+    // Line 2: marks and links to the artists
+    if shows_artists || item.explicit || kept.is_some() {
+        let explicit = item
+            .explicit
+            .then(|| explicit_badge(palette, item.unavailable));
         let mut sub_line = Row::new()
             .spacing(5.0)
             .align_y(Vertical::Center)
             .width(Length::Fill)
-            .clip(true);
-
-        if opts.is_downloaded && !opts.is_downloading {
-            sub_line = sub_line.push(downloaded_badge(palette, item.unavailable));
-        }
-
-        if item.explicit {
-            sub_line = sub_line.push(explicit_badge(palette, item.unavailable));
-        }
+            .height(ARTISTS_HEIGHT)
+            .clip(true)
+            .push(kept)
+            .push(explicit);
 
         let artist_base_color = if item.unavailable {
             palette.ink2.scale_alpha(0.45)
@@ -1098,7 +1099,8 @@ fn build_title_and_artists<'a, M: Clone + Hints + 'a>(
         };
 
         let mut artists_row = Row::new().spacing(0.0).align_y(Vertical::Center);
-        for (idx, artist) in item.artists.iter().enumerate() {
+        let artists = item.artists.iter().filter(|_| shows_artists);
+        for (idx, artist) in artists.enumerate() {
             if idx > 0 {
                 artists_row = artists_row.push(clip_text(", ").color(artist_base_color));
             }
@@ -1170,50 +1172,6 @@ fn explicit_badge<'a, M: 'a>(palette: Palette, unavailable: bool) -> Element<'a,
     .into()
 }
 
-fn downloaded_badge<'a, M: 'a>(palette: Palette, unavailable: bool) -> Element<'a, M> {
-    let color = if unavailable {
-        palette.accent.scale_alpha(0.45)
-    } else {
-        palette.accent
-    };
-    container(icons::ARROW_CIRCLE_DOWN.fill().at(14.0, color))
-        .align_y(Vertical::Center)
-        .into()
-}
-
-fn downloading_pill<'a, M: 'a>(palette: Palette, progress: Option<u8>) -> Element<'a, M> {
-    let label = match progress {
-        Some(pct) => format!("{}%", pct.min(100)),
-        None => "…".to_string(),
-    };
-    let fill = palette.accent.scale_alpha(0.14);
-
-    container(
-        Row::new()
-            .spacing(3.0)
-            .align_y(Vertical::Center)
-            .push(icons::ARROW_CIRCLE_DOWN.fill().at(11.0, palette.accent))
-            .push(
-                text(label)
-                    .size(10.5)
-                    .font(FONT_MEDIUM)
-                    .color(palette.accent)
-                    .wrapping(text::Wrapping::None),
-            ),
-    )
-    .padding(Padding::from([1.5, 6.0]))
-    .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(fill)),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 999.0.into(),
-        },
-        ..container::Style::default()
-    })
-    .into()
-}
-
 fn build_album_cell<'a, M: Clone + Hints + 'a>(
     item: &'a Item,
     palette: Palette,
@@ -1262,7 +1220,7 @@ fn build_like_cell<'a, M: Clone + Hints + 'a>(
     on_toggle_like: Option<M>,
     show_hover: bool,
 ) -> Element<'a, M> {
-    let inner: Element<'a, M> = if opts.is_liked {
+    let inner: Element<'a, M> = if opts.now.is_liked {
         if !item.unavailable
             && let Some(msg) = on_toggle_like
         {

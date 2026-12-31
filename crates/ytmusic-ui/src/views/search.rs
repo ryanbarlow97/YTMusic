@@ -35,18 +35,18 @@ use crate::theme::{
     self, FONT_BOLD, FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, Palette, oklch_to_color,
 };
 use crate::views::home_browse::{
-    ROW_REACH, inner_pane_width, is_item_current, is_wide_video_item_refs, item_video_id,
-    main_pane_width, open_message_for_item, page_pad_x, page_title, play_action_for_item,
-    reach_out, render_cards_grid_refs, render_cards_shelf, shelf_header,
+    ROW_REACH, inner_pane_width, is_item_current, is_wide_video_item_refs, main_pane_width,
+    open_message_for_item, page_pad_x, page_title, play_action_for_item, reach_out,
+    render_cards_grid_refs, render_cards_shelf, shelf_header,
 };
 use crate::widgets::ahead::{Hints, ahead};
-use crate::widgets::drag::draggable;
+use crate::widgets::drag::{draggable, song_id};
 use crate::widgets::fit_title::{fit_title, fitted_height};
 use crate::widgets::media::{cover, empty_state, skeleton_cards, skeleton_rows};
 use crate::widgets::smooth_scroll::smooth;
 use crate::widgets::track_table::{
-    TRACK_ROW_HEIGHT, TrackRowActions, TrackRowState, TrackTableConfig, track_row, track_rows,
-    want_covers,
+    TRACK_ROW_HEIGHT, TrackRowActions, TrackRowOptions, TrackRowState, TrackTableConfig, track_row,
+    track_rows, want_covers,
 };
 
 const PAGE_PAD_TOP: f32 = 24.0;
@@ -1002,28 +1002,15 @@ fn render_search_track_table<'a>(
     let items = items.to_vec();
     let rows = track_rows(items.len(), &state.images, move |place| {
         let item = items[place];
-        let vid = item_video_id(item);
-        let is_current = vid.is_some_and(|id| state.is_track_current(id));
-        let is_downloaded = vid.is_some_and(|id| state.is_track_downloaded(id));
-        let download_progress = vid.and_then(|id| state.track_download_progress(id));
-        let fallback_like = item.like_status.unwrap_or(LikeStatus::Unknown);
-        let effective_like = vid
-            .map(|id| state.effective_like(id, fallback_like))
-            .unwrap_or(fallback_like);
-
-        let row_state = TrackRowState {
-            is_current,
-            is_playing: is_current && state.is_playing(),
-            is_downloaded,
-            is_downloading: download_progress.is_some(),
-            download_progress,
-            is_liked: effective_like == LikeStatus::Like,
-            is_selected: false,
+        let now = TrackRowState::of(state, item);
+        let opts = TrackRowOptions {
+            index: place + 1,
+            columns: config,
+            now,
         };
-        let opts = row_state.into_options(place + 1, config);
 
-        let like = vid.filter(|_| !item.unavailable).map(|id| {
-            let next = if effective_like == LikeStatus::Like {
+        let like = song_id(item).map(|id| {
+            let next = if now.is_liked {
                 LikeStatus::Indifferent
             } else {
                 LikeStatus::Like
@@ -1039,15 +1026,17 @@ fn render_search_track_table<'a>(
             palette,
             TrackRowActions {
                 play: Box::new(move || {
-                    if is_current {
-                        UiMessage::TogglePlayPause
-                    } else {
-                        UiMessage::PlayItem {
-                            item: item.clone(),
-                            context_items: Arc::clone(&context_items),
-                            playlist_id: item.playlist_id.clone(),
+                    state.click_on_song(item, || {
+                        if now.is_current {
+                            UiMessage::TogglePlayPause
+                        } else {
+                            UiMessage::PlayItem {
+                                item: item.clone(),
+                                context_items: Arc::clone(&context_items),
+                                playlist_id: item.playlist_id.clone(),
+                            }
                         }
-                    }
+                    })
                 }),
                 like,
                 artist: open.clone(),

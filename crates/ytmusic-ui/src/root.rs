@@ -59,7 +59,7 @@ fn room_light(state: &UiState) -> Option<image::Handle> {
 /// What is at the pointer while a song is dragged.
 fn drag_ghost<'a>(drag: &'a Drag, p: Palette) -> Element<'a, UiMessage> {
     container(
-        clip_text(drag.item.title.as_str())
+        clip_text(drag.title())
             .font(FONT_SEMIBOLD)
             .line_height(1.45)
             .color(p.on_accent),
@@ -210,14 +210,17 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             DOCK_COVERS,
             &state.places,
             UiMessage::NearTheEnd,
+            UiMessage::CollectionAway,
             state.palette,
         ))
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_| theme::pane_style(p, CENTER_PANE_OPACITY))
         .clip(true);
+        let bar = state.collection.is_away.then(|| collection::bar(state));
         let center_pane = stack![
             center_pane,
+            bar.flatten(),
             corner_mask(CornerMask {
                 radius: theme::PANE_RADIUS,
                 glow,

@@ -2,6 +2,7 @@ pub mod ahead;
 pub mod balance;
 pub mod canvas;
 pub mod cards;
+pub mod clamped;
 pub mod clip_text;
 pub mod controls;
 pub mod drag;

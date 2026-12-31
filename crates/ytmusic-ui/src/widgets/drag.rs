@@ -4,6 +4,7 @@
 //! leads the way: it shows what is dragged at the pointer, asks every [`drop_target`] whether the pointer is
 //! on it, and says where the song was let go of.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 
 use iced::advanced::layout::{self, Layout};
@@ -22,10 +23,10 @@ const GHOST: Vector = Vector::new(12.0, -14.0);
 const LINE: f32 = 2.0;
 const LINE_INSET: f32 = 8.0;
 
-/// The song that is being dragged.
+/// The songs that are being dragged.
 #[derive(Debug, Clone)]
 pub struct Drag {
-    pub item: Item,
+    pub items: Vec<Item>,
     /// Its place in the queue, if it was taken from there.
     pub from: Option<usize>,
     /// What it would land on.
@@ -63,12 +64,20 @@ pub enum DropTarget {
 }
 
 impl Drag {
-    pub fn new(item: Item, from: Option<usize>) -> Self {
+    pub fn new(items: Vec<Item>, from: Option<usize>) -> Self {
         Self {
-            item,
+            items,
             from,
             over: None,
             found: Found::default(),
+        }
+    }
+
+    /// What to call them.
+    pub fn title(&self) -> Cow<'_, str> {
+        match self.items.as_slice() {
+            [item] => Cow::Borrowed(&item.title),
+            items => Cow::Owned(format!("{} tracks", items.len())),
         }
     }
 

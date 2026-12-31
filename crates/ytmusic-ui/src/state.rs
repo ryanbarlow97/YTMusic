@@ -1,5 +1,6 @@
 use crate::image_cache::ImageCache;
 use crate::menus::{MenuAbout, MenuState};
+use crate::selection::Selection;
 use crate::theme::{Palette, Seed};
 use crate::widgets::ahead::Hints;
 use crate::widgets::drag::{Drag, Drags, DropTarget};
@@ -13,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use ytmusic_audio::{SpectrumFrame, VideoScreen};
 use ytmusic_core::{
-    AccountInfo, AppConfig, AppearanceScheme, AudioQuality, BrowseTarget, DownloadQuality,
+    AccountInfo, AppConfig, AppearanceScheme, AudioQuality, BrowseTarget, Chip, DownloadQuality,
     DownloadSnapshot, EqPreset, Item, ItemKind, LibraryTab, LikeStatus, ListeningSummary, Lyrics,
     Page, PanelTab, PinnedItem, PlayerSnapshot, Route, SearchSuggestion, SettingsTab,
     SidebarLibraryTab, StatsRange, TrayIconStyle, UpdateInfo, VideoQuality, VideoType,
@@ -216,7 +217,8 @@ pub struct SearchUiState {
     pub focused: bool,
     pub suggestions: Vec<SearchSuggestion>,
     pub history: Vec<String>,
-    pub loading_suggestions: bool,
+    /// The row below the box that the keyboard or the pointer is at.
+    pub chosen: Option<usize>,
 }
 
 /// Listening stats view state.
@@ -237,6 +239,10 @@ pub struct CollectionUiState {
     pub sort: TrackSort,
     pub dir: SortDir,
     pub loading_more: bool,
+    /// The whole description is shown.
+    pub about_open: bool,
+    /// The buttons above the list are scrolled away, and the bar has taken their place.
+    pub is_away: bool,
 }
 
 /// Integration status & health shown in Settings -> Integrations / About.
@@ -356,6 +362,9 @@ pub struct UiState {
     pub stage: StageState,
     pub listening: ListeningUiState,
     pub collection: CollectionUiState,
+    /// Those of the home page, while what one of them leads to is on its way.
+    pub kept_chips: Vec<Chip>,
+    pub selection: Selection,
     pub downloads: DownloadSnapshot,
     pub integrations: IntegrationsUiState,
 
@@ -423,6 +432,8 @@ impl Default for UiState {
             stage: StageState::default(),
             listening: ListeningUiState::default(),
             collection: CollectionUiState::default(),
+            kept_chips: Vec::new(),
+            selection: Selection::default(),
             downloads: DownloadSnapshot::default(),
             integrations: IntegrationsUiState::default(),
             window_maximized: false,
@@ -491,22 +502,6 @@ impl UiState {
 
     pub fn is_track_downloaded(&self, video_id: &str) -> bool {
         self.downloads.tracks.contains_key(video_id)
-    }
-
-    pub fn track_download_progress(&self, video_id: &str) -> Option<u8> {
-        self.downloads.jobs.iter().find_map(|j| {
-            if j.video_id == video_id
-                && matches!(
-                    j.status,
-                    ytmusic_core::DownloadJobStatus::Queued
-                        | ytmusic_core::DownloadJobStatus::Downloading
-                )
-            {
-                Some(j.progress)
-            } else {
-                None
-            }
-        })
     }
 
     pub fn is_pinned(&self, browse_id: &str) -> bool {
@@ -626,6 +621,7 @@ pub enum UiMessage {
     SearchPickItem(Item),
     SearchRemoveHistory(String),
     SearchClearHistory,
+    SearchChoose(Option<usize>),
 
     // Playback & Transport
     TogglePlayPause,
@@ -706,15 +702,27 @@ pub enum UiMessage {
         playlist_id: String,
         title: String,
     },
-    RemoveFromCurrentPlaylist {
-        video_id: String,
-        set_video_id: String,
+    /// With what they are called in there.
+    RemoveFromCurrentPlaylist(Vec<(String, String)>),
+
+    // Several songs at once
+    PickSong {
+        key: String,
+        range: bool,
     },
+    QueueSongs {
+        items: Vec<Item>,
+        next: bool,
+    },
+    DownloadSongs(Vec<Item>),
+    LikeSongs(Vec<Item>),
 
     // Collection & Track Table
     CollectionFilterChanged(String),
     CollectionFilterOpened(bool),
     CollectionSortClicked(TrackSort),
+    CollectionAbout(bool),
+    CollectionAway(bool),
 
     // Lyrics & Lyric Card
     LyricsSeekToLine(usize),
@@ -857,7 +865,7 @@ pub enum UiMessage {
     AddToPlaylist {
         playlist_id: String,
         title: String,
-        video_id: String,
+        video_ids: Vec<String>,
     },
     CopyLink(String),
     CopyLyricLine(String),

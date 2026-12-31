@@ -14,8 +14,8 @@ use iced::widget::{
 };
 use iced::{Background, Border, Color, Element, Length, Padding, Size, Theme, border};
 use ytmusic_core::{
-    BrowseTarget, Item, ItemKind, LikeStatus, Page, Route, Section, SectionLayout, WatchEndpoint,
-    best_thumbnail, light_source, normalize_playlist_id,
+    BrowseTarget, Chip, Item, ItemKind, LikeStatus, Page, Route, Section, SectionLayout,
+    WatchEndpoint, best_thumbnail, light_source, normalize_playlist_id,
 };
 
 use crate::icons;
@@ -287,18 +287,7 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         Some(page) => {
             // Chips strip right above Sections (BrowseView.vue: `.chips { margin-bottom: 32px; }`).
             if !page.chips.is_empty() {
-                content = content.push(
-                    container(chips_bar(&page.chips, p, |_, chip| {
-                        UiMessage::SelectChip(chip.browse.clone())
-                    }))
-                    .width(Length::Fill)
-                    .padding(Padding {
-                        top: 0.0,
-                        right: 0.0,
-                        bottom: 32.0,
-                        left: 0.0,
-                    }),
-                );
+                content = content.push(chips_above(&page.chips, p));
             }
 
             if page.sections.is_empty() && state.page_loading {
@@ -311,12 +300,25 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         }
         None => {
             if state.page_loading {
+                if !state.kept_chips.is_empty() {
+                    content = content.push(chips_above(&state.kept_chips, p));
+                }
                 content = content.push(build_loading_skeleton(state));
             }
         }
     }
 
     wrap_page_scrollable(content.into(), pad_x, p)
+}
+
+fn chips_above(chips: &[Chip], palette: Palette) -> Element<'_, UiMessage> {
+    let chips = chips_bar(chips, palette, |_, chip| {
+        UiMessage::SelectChip(chip.browse.clone())
+    });
+    container(chips)
+        .width(Length::Fill)
+        .padding(Padding::ZERO.bottom(32.0))
+        .into()
 }
 
 /// The parts of a page, as Electron's `Sections.vue`. With `home`, songs are tiles and the first shelf of
@@ -1810,6 +1812,15 @@ pub(crate) fn render_track_table<'a>(
     state: &'a UiState,
     items: &'a [Item],
 ) -> Element<'a, UiMessage> {
+    render_these_tracks(state, items, None)
+}
+
+/// Only those of `shown`, if that is given.
+pub(crate) fn render_these_tracks<'a>(
+    state: &'a UiState,
+    items: &'a [Item],
+    shown: Option<&[usize]>,
+) -> Element<'a, UiMessage> {
     let config = TrackTableConfig::fitting(items.iter(), inner_pane_width(state) + ROW_REACH * 2.0);
 
     let context_items = playable_context(items);
@@ -1822,11 +1833,13 @@ pub(crate) fn render_track_table<'a>(
 
     let callbacks = TrackRowCallbacks::new(
         move |_idx, item| {
-            if item_video_id(item).is_some_and(|id| state.is_track_current(id)) {
-                UiMessage::TogglePlayPause
-            } else {
-                play_message_for_track(item, context_items.clone(), fallback_pl)
-            }
+            state.click_on_song(item, || {
+                if item_video_id(item).is_some_and(|id| state.is_track_current(id)) {
+                    UiMessage::TogglePlayPause
+                } else {
+                    play_message_for_track(item, context_items.clone(), fallback_pl)
+                }
+            })
         },
         move |_idx, item| {
             let vid = item_video_id(item)?;
@@ -1847,30 +1860,11 @@ pub(crate) fn render_track_table<'a>(
 
     reach_out(track_table(
         items,
-        None,
+        shown,
         config,
         &state.images,
         state.palette,
-        move |_idx, item| {
-            let vid = item_video_id(item);
-            let is_current = vid.is_some_and(|id| state.is_track_current(id));
-            let is_downloaded = vid.is_some_and(|id| state.is_track_downloaded(id));
-            let download_progress = vid.and_then(|id| state.track_download_progress(id));
-            let fallback_like = item.like_status.unwrap_or(LikeStatus::Unknown);
-            let effective_like = vid
-                .map(|id| state.effective_like(id, fallback_like))
-                .unwrap_or(fallback_like);
-
-            TrackRowState {
-                is_current,
-                is_playing: is_current && state.is_playing(),
-                is_downloaded,
-                is_downloading: download_progress.is_some(),
-                download_progress,
-                is_liked: effective_like == LikeStatus::Like,
-                is_selected: false,
-            }
-        },
+        move |_idx, item| TrackRowState::of(state, item),
         callbacks,
     ))
 }

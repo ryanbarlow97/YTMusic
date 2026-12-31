@@ -1027,6 +1027,17 @@ pub enum Route {
     },
 }
 
+impl Route {
+    /// The home page, also with one of its chips on.
+    pub fn is_home(&self) -> bool {
+        match self {
+            Self::Home => true,
+            Self::Browse { target } => target.id == "FEmusic_home",
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum LibraryTab {

@@ -30,6 +30,9 @@ const NEAR_THE_END: f32 = 1400.0;
 const PATIENCE: Duration = Duration::from_secs(1);
 const FADE: Duration = Duration::from_millis(200);
 
+/// The part of a page that a bar takes the place of once it is scrolled away.
+pub const HEAD_ID: &str = "ytmusic-page-head";
+
 /// How far each page of the history was scrolled.
 #[derive(Debug, Default, Clone)]
 pub struct Places {
@@ -64,6 +67,7 @@ pub fn page_scroll<'a, Message: Clone + 'a>(
     covered: f32,
     places: &'a Places,
     on_end: Message,
+    on_away: impl Fn(bool) -> Message + 'a,
     palette: Palette,
 ) -> Element<'a, Message> {
     Element::new(PageScroll {
@@ -71,6 +75,7 @@ pub fn page_scroll<'a, Message: Clone + 'a>(
         covered,
         places,
         on_end,
+        on_away: Box::new(on_away),
         rest: palette.ink.scale_alpha(0.34),
         lit: palette.ink.scale_alpha(0.60),
     })
@@ -82,6 +87,8 @@ struct PageScroll<'a, Message> {
     places: &'a Places,
     /// For when there is not much left below.
     on_end: Message,
+    /// Whether what is called [`HEAD_ID`] has left at the top.
+    on_away: Box<dyn Fn(bool) -> Message + 'a>,
     rest: Color,
     lit: Color,
 }
@@ -93,6 +100,9 @@ struct State {
     shows: Option<u64>,
     /// Where it was left, until it is tall enough to be there again.
     back_to: Option<f32>,
+    /// Where the head of the page ends, if it has one.
+    head_end: Option<f32>,
+    is_away: bool,
     /// How far the page went when more was asked for, and when that was.
     asked: Option<(f32, Instant)>,
     /// Where on the thumb it is held.
@@ -176,6 +186,24 @@ impl Operation for Reading {
     }
 }
 
+/// Looks for the head of the page.
+#[derive(Default)]
+struct FindHead(Option<f32>);
+
+impl Operation for FindHead {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        if self.0.is_none() {
+            operate(self);
+        }
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if id == Some(&Id::new(HEAD_ID)) {
+            self.0 = Some(bounds.y + bounds.height);
+        }
+    }
+}
+
 /// Where the scrollable `content` is, after moving it if asked to.
 pub(super) fn scrolled<Message>(
     content: &mut Element<'_, Message>,
@@ -229,6 +257,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for PageScroll<'_, Message
             state.shows = Some(self.places.page);
             state.back_to = Some(self.places.left_at());
             state.asked = None;
+            state.is_away = false;
         }
         if let Some(place) = state.back_to {
             let page = scrolled(
@@ -242,6 +271,14 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for PageScroll<'_, Message
                 state.back_to = None;
             }
         }
+        let mut head = FindHead::default();
+        self.content.as_widget_mut().operate(
+            &mut tree.children[0],
+            Layout::new(&content),
+            renderer,
+            &mut head,
+        );
+        state.head_end = head.0;
         layout::Node::with_children(content.size(), vec![content])
     }
 
@@ -362,6 +399,12 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for PageScroll<'_, Message
             && state.back_to.is_none()
         {
             self.places.leave_at(page.offset);
+        }
+        let head = page.zip(state.head_end);
+        let is_away = head.is_some_and(|(page, end)| page.offset >= end);
+        if is_away != state.is_away {
+            state.is_away = is_away;
+            shell.publish((self.on_away)(is_away));
         }
         if page != state.page || over_thumb != state.over_thumb {
             state.page = page;

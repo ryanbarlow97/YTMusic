@@ -15,7 +15,8 @@ impl YtMusicApp {
         }
         open.selected = None;
         open.playlists = show.then(MenuPlaylists::default);
-        let video_id = open.about.item().and_then(|item| item.video_id.clone());
+        // Of several songs, YouTube is asked about the first
+        let video_id = open.about.songs().into_iter().next();
         let Some(video_id) = video_id.filter(|_| show && signed_in) else {
             if let Some(playlists) = open.playlists.as_mut() {
                 playlists.options = Some(Ok(Vec::new()));

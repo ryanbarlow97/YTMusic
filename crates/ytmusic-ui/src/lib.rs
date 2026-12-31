@@ -4,6 +4,7 @@ pub mod image_cache;
 pub mod menus;
 pub mod overlays;
 pub mod root;
+pub mod selection;
 pub mod shaders;
 pub mod shell;
 pub mod state;

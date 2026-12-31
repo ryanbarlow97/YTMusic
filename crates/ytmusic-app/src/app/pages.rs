@@ -223,6 +223,19 @@ fn first_pictures(page: &Page) -> Vec<String> {
     urls
 }
 
+pub(super) fn is_home_id(id: &str) -> bool {
+    id == "FEmusic_home"
+}
+
+/// Whether both are the same page with something else chosen on it, which is no step to go back from.
+fn is_same_place(one: &Route, other: &Route) -> bool {
+    match (one, other) {
+        (Route::Library { .. }, Route::Library { .. })
+        | (Route::Settings { .. }, Route::Settings { .. }) => true,
+        (one, other) => one.is_home() && other.is_home(),
+    }
+}
+
 impl YtMusicApp {
     // -----------------------------------------------------------------------
     // Navigation
@@ -230,7 +243,10 @@ impl YtMusicApp {
 
     pub(super) fn navigate_to(&mut self, route: Route, push_history: bool) -> Task<AppMessage> {
         let left = self.leave_page();
-        if push_history && left.route != route {
+        if !route.is_home() {
+            self.ui.kept_chips.clear();
+        }
+        if push_history && left.route != route && !is_same_place(&left.route, &route) {
             self.history_back.push(left);
             if self.history_back.len() > MAX_HISTORY_LEN {
                 self.history_back.remove(0);
@@ -240,6 +256,24 @@ impl YtMusicApp {
         self.last_visit += 1;
         let id = self.last_visit;
         self.show(Visit { route, id }, false)
+    }
+
+    /// Pressing the one that is on turns it off.
+    pub(super) fn pick_home_chip(&mut self, target: BrowseTarget) -> Task<AppMessage> {
+        let of_page = self.ui.current_page.as_ref().map(|page| &page.chips);
+        let mut chips = of_page.unwrap_or(&self.ui.kept_chips).clone();
+        let mut is_on = false;
+        for chip in &mut chips {
+            chip.selected = chip.browse == target && !chip.selected;
+            is_on |= chip.selected;
+        }
+        self.ui.kept_chips = chips;
+        let route = if is_on {
+            Route::Browse { target }
+        } else {
+            Route::Home
+        };
+        self.navigate_to(route, true)
     }
 
     pub(super) fn go_back(&mut self) -> Task<AppMessage> {
@@ -298,6 +332,9 @@ impl YtMusicApp {
         self.ui.collection.sort = TrackSort::Default;
         self.ui.collection.dir = SortDir::Asc;
         self.ui.collection.loading_more = false;
+        self.ui.collection.about_open = false;
+        self.ui.collection.is_away = false;
+        self.ui.selection.clear();
         self.ui.menu = None;
         self.ui.search.focused = false;
         self.ui.page_error = None;
@@ -305,7 +342,10 @@ impl YtMusicApp {
 
         if let Route::Search { ref query, .. } = route {
             self.ui.search.input = query.clone();
+        } else {
+            self.ui.search.input.clear();
         }
+        self.ui.search.suggestions.clear();
 
         match &route {
             Route::Listening => {

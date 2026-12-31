@@ -59,6 +59,10 @@ fn filter_keyboard_event(
         };
     }
 
+    if let Event::Keyboard(keyboard::Event::ModifiersChanged(held)) = event {
+        return Some(AppMessage::ModifiersHeld(held));
+    }
+
     if status == Status::Captured {
         // Still allow Escape and Ctrl/Cmd shortcuts even if a text input captured regular typing
         if let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event {

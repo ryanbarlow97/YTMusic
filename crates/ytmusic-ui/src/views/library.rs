@@ -12,22 +12,31 @@
 use std::sync::Arc;
 
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{Column, Row, button, column, container, row, scrollable, space, text};
+use iced::widget::{
+    Column, Row, button, column, container, row, scrollable, space, text, text_input,
+};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Theme};
 use ytmusic_core::{
-    Item, ItemKind, LibraryTab, Page, Route, SectionLayout, WatchEndpoint, normalize_playlist_id,
+    Item, ItemKind, LibraryTab, Page, Route, SectionLayout, WatchEndpoint, fold_search,
+    normalize_playlist_id,
 };
 
 use crate::icons;
 use crate::menus::MenuAbout;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, FONT_BOLD, FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
-use crate::views::home_browse::{main_pane_width, page_title, render_sections};
+use crate::views::collection::{
+    COLLECTION_FILTER_INPUT_ID, FILTER_FIELD_HEIGHT, filter_input_style,
+};
+use crate::views::home_browse::{
+    main_pane_width, page_title, render_sections, render_these_tracks,
+};
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::cards::{CardActions, card};
 use crate::widgets::drag::draggable;
 use crate::widgets::media::{chips_bar, empty_state, skeleton_cards, skeleton_rows};
 use crate::widgets::smooth_scroll::smooth;
+use crate::widgets::track_table::{SortDir, TrackSort, item_matches_filter, sort_track_indices};
 
 const PAGE_PADDING: Padding = Padding {
     top: 28.0,
@@ -56,7 +65,7 @@ pub fn library_view<'a>(state: &'a UiState, active_tab: LibraryTab) -> Element<'
     let mut content: Column<'a, UiMessage> = Column::new().spacing(24.0).width(Length::Fill);
 
     content = content.push(header_row(state, p));
-    content = content.push(library_tab_bar(active_tab, p));
+    content = content.push(library_tab_bar(state, active_tab, p));
 
     // Signed-out gate takes strict precedence over page errors, loading state,
     // and offline notices so signed-out users never see raw API errors.
@@ -186,8 +195,8 @@ fn new_playlist_button<'a>(p: Palette) -> Element<'a, UiMessage> {
     .into()
 }
 
-fn library_tab_bar<'a>(active_tab: LibraryTab, p: Palette) -> Element<'a, UiMessage> {
-    let mut strip: Row<'a, UiMessage> = Row::with_capacity(LibraryTab::ALL.len() + 1)
+fn library_tab_bar(state: &UiState, active_tab: LibraryTab, p: Palette) -> Element<'_, UiMessage> {
+    let mut strip: Row<'_, UiMessage> = Row::with_capacity(LibraryTab::ALL.len() + 1)
         .spacing(8.0)
         .align_y(Alignment::Center)
         .padding(Padding {
@@ -241,7 +250,7 @@ fn library_tab_bar<'a>(active_tab: LibraryTab, p: Palette) -> Element<'a, UiMess
         left: 2.0,
     }));
 
-    smooth(
+    let strip = smooth(
         scrollable(strip)
             .direction(scrollable::Direction::Horizontal(
                 scrollable::Scrollbar::new()
@@ -251,7 +260,43 @@ fn library_tab_bar<'a>(active_tab: LibraryTab, p: Palette) -> Element<'a, UiMess
             ))
             .width(Length::Fill)
             .style(theme::subtle_scrollable_style(p)),
-    )
+    );
+    if !state.account.signed_in {
+        return strip;
+    }
+    row![strip, library_filter(state, active_tab, p)]
+        .spacing(16.0)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn library_filter(state: &UiState, tab: LibraryTab, p: Palette) -> Element<'_, UiMessage> {
+    let hint = format!("Filter {}", tab.label().to_lowercase());
+    let field = text_input(&hint, &state.collection.filter)
+        .id(COLLECTION_FILTER_INPUT_ID)
+        .padding(0.0)
+        .size(14.0)
+        .style(filter_input_style(p))
+        .on_input(UiMessage::CollectionFilterChanged);
+    let sign = icons::MAGNIFYING_GLASS.at(16.0, p.ink2);
+    container(row![sign, field].spacing(8.0).align_y(Alignment::Center))
+        .width(200.0)
+        .height(FILTER_FIELD_HEIGHT)
+        .align_y(Vertical::Center)
+        .padding([0.0, 14.0])
+        .style(move |_| container::Style {
+            background: Some(p.ink.scale_alpha(0.09).into()),
+            border: iced::border::rounded(FILTER_FIELD_HEIGHT / 2.0),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn no_match(filter: &str, p: Palette) -> Element<'_, UiMessage> {
+    let words = format!("Nothing here matches “{}”.", filter.trim());
+    container(text(words).size(14.0).color(p.ink2))
+        .padding([24.0, 0.0])
+        .into()
 }
 
 // ---------------------------------------------------------------------------
@@ -264,7 +309,15 @@ fn render_library_content<'a>(
     active_tab: LibraryTab,
     p: Palette,
 ) -> Element<'a, UiMessage> {
+    let filter = state.collection.filter.trim();
     if active_tab == LibraryTab::Songs {
+        if let [songs] = page.sections.as_slice() {
+            let shown = sort_track_indices(&songs.items, TrackSort::Default, SortDir::Asc, filter);
+            if shown.is_empty() {
+                return no_match(filter, p);
+            }
+            return render_these_tracks(state, &songs.items, Some(&shown));
+        }
         return render_sections(state, &page.sections, false);
     }
 
@@ -285,7 +338,7 @@ fn render_library_content<'a>(
         })
         .count();
 
-    if !uniform_cards || titled_sections > 1 {
+    if (!uniform_cards || titled_sections > 1) && filter.is_empty() {
         return render_sections(state, &page.sections, false);
     }
 
@@ -294,8 +347,12 @@ fn render_library_content<'a>(
         .iter()
         .flat_map(|sec| sec.items.iter())
         .filter(|item| item.browse.is_some() || item.video_id.is_some())
+        .filter(|item| filter.is_empty() || item_matches_filter(item, &fold_search(filter)))
         .collect();
 
+    if items.is_empty() && !filter.is_empty() {
+        return no_match(filter, p);
+    }
     if items.is_empty() {
         return tab_empty_state(active_tab, p);
     }

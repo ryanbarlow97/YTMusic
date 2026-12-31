@@ -15,12 +15,12 @@ use ytmusic_integrations::IntegrationEvent;
 use ytmusic_ui::UiMessage;
 use ytmusic_ui::image_cache::Light;
 
-/// A song that goes into a playlist, with the name of that one.
+/// Songs that go into a playlist, with the name of that one.
 #[derive(Debug, Clone)]
 pub struct PlaylistAddition {
     pub playlist_id: String,
     pub title: String,
-    pub video_id: String,
+    pub video_ids: Vec<String>,
 }
 
 /// Top-level Iced application message combining UI actions, OS/window events,
@@ -36,6 +36,7 @@ pub enum AppMessage {
     WindowCloseRequested(window::Id),
     WindowClosed(window::Id),
     SystemThemeDetected(theme::Mode),
+    ModifiersHeld(keyboard::Modifiers),
     KeyPressed(keyboard::Key, keyboard::Modifiers),
     AnimationTick(Instant),
     PeriodicTick(Instant),
@@ -66,6 +67,8 @@ pub enum AppMessage {
         video_id: String,
         result: Result<Page, String>,
     },
+    /// Once this has been in the search box for a moment.
+    SuggestFor(String),
     SuggestionsLoaded {
         query: String,
         result: Result<Vec<SearchSuggestion>, String>,

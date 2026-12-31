@@ -217,7 +217,7 @@ fn primary_nav<'a>(state: &'a UiState, slim: bool, palette: Palette) -> Element<
         )
     };
 
-    let home_active = matches!(state.route, Route::Home);
+    let home_active = state.route.is_home();
     let explore_active = matches!(state.route, Route::Explore);
     let releases_active =
         matches!(state.route, Route::NewReleases) || browsing("FEmusic_new_releases");

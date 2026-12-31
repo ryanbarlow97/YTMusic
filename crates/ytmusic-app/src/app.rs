@@ -30,6 +30,7 @@ use ytmusic_integrations::{IntegrationEvent, IntegrationManager, PairingDecision
 use ytmusic_ui::menus::{MenuState, PLAYLIST_FIELD_ID};
 use ytmusic_ui::overlays::lyric_card::{MAX_LYRIC_CARD_LINES, render_lyric_card_png};
 use ytmusic_ui::overlays::sound_panel::SOUND_PRESET_NAME_INPUT_ID;
+use ytmusic_ui::shell::suggestions::{Suggested, suggested};
 use ytmusic_ui::shell::top_bar::SEARCH_INPUT_ID;
 use ytmusic_ui::shell::{side_panel, sidebar};
 use ytmusic_ui::views::collection::COLLECTION_FILTER_INPUT_ID;
@@ -47,6 +48,7 @@ use ytmusic_ui::{
     filtered_palette_commands, main_window_view, miniplayer_view, seed_of,
 };
 
+const BETWEEN_LETTERS: Duration = Duration::from_millis(130);
 const MAX_HISTORY_LEN: usize = 64;
 const GLOW_CROSSFADE_SECS: f32 = 1.4;
 /// From here on, what stands in for a page that is loading does not change any more.
@@ -68,6 +70,9 @@ const LISTED_AFTER: Duration = Duration::from_millis(1200);
 mod menus;
 mod pages;
 mod queue;
+mod selection;
+
+use pages::is_home_id;
 use pages::{Pages, Tint, Visit};
 use queue::{Growth, Upcoming};
 
@@ -538,6 +543,11 @@ impl YtMusicApp {
 
             AppMessage::KeyPressed(key, modifiers) => self.handle_key_pressed(key, modifiers),
 
+            AppMessage::ModifiersHeld(held) => {
+                self.ui.selection.held = held;
+                Task::none()
+            }
+
             AppMessage::AnimationTick(now) => self.handle_animation_tick(now),
 
             AppMessage::PeriodicTick(now) => self.handle_periodic_tick(now),
@@ -588,23 +598,29 @@ impl YtMusicApp {
                 Task::none()
             }
 
-            AppMessage::SuggestionsLoaded { query, result } => {
-                if self.ui.search.input.trim() == query.trim() {
-                    self.ui.search.loading_suggestions = false;
-                    if let Ok(suggestions) = result {
-                        let mut tasks = Vec::new();
-                        for s in &suggestions {
-                            if let Some(item) = s.item.as_ref()
-                                && let Some(url) = best_thumbnail(&item.thumbs, 72)
-                            {
-                                self.enqueue_image_fetch(url.to_owned(), &mut tasks);
-                            }
-                        }
-                        self.ui.search.suggestions = suggestions;
-                        return batch_tasks(tasks);
-                    }
+            AppMessage::SuggestFor(query) => {
+                if self.ui.search.input.trim() != query || !self.ui.search.focused {
+                    return Task::none();
                 }
-                Task::none()
+                let client = self.services.client.clone();
+                Task::perform(
+                    services::fetch_suggestions_list(client, query.clone()),
+                    move |result| AppMessage::SuggestionsLoaded { query, result },
+                )
+            }
+
+            AppMessage::SuggestionsLoaded { query, result } => {
+                let is_wanted = self.ui.search.input.trim() == query.trim();
+                let Some(suggestions) = result.ok().filter(|_| is_wanted) else {
+                    return Task::none();
+                };
+                let mut tasks = Vec::new();
+                let items = suggestions.iter().filter_map(|found| found.item.as_ref());
+                for url in items.filter_map(|item| best_thumbnail(&item.thumbs, 72)) {
+                    self.enqueue_image_fetch(url.to_owned(), &mut tasks);
+                }
+                self.ui.search.suggestions = suggestions;
+                batch_tasks(tasks)
             }
 
             AppMessage::AccountLoaded(account) => {
@@ -739,10 +755,11 @@ impl YtMusicApp {
             }
 
             AppMessage::PlaylistOptionsLoaded { video_id, result } => {
-                let in_menu = self.ui.menu.as_mut().filter(|open| {
-                    let item = open.about.item();
-                    item.is_some_and(|item| item.video_id.as_ref() == Some(&video_id))
-                });
+                let in_menu = self
+                    .ui
+                    .menu
+                    .as_mut()
+                    .filter(|open| open.about.songs().first() == Some(&video_id));
                 if let Some(playlists) = in_menu.and_then(|open| open.playlists.as_mut()) {
                     playlists.options = Some(result);
                     return operation::focus(widget::Id::new(PLAYLIST_FIELD_ID));
@@ -1136,12 +1153,15 @@ impl YtMusicApp {
             }
 
             UiMessage::SelectChip(target) => {
+                if self.ui.route.is_home() && is_home_id(&target.id) {
+                    return self.pick_home_chip(target);
+                }
                 let route = if matches!(self.ui.route, Route::Search { .. }) {
                     Route::Search {
                         query: target.id,
                         params: target.params,
                     }
-                } else if target.id == "FEmusic_home" && target.params.is_none() {
+                } else if is_home_id(&target.id) && target.params.is_none() {
                     Route::Home
                 } else if target.id == "FEmusic_explore" && target.params.is_none() {
                     Route::Explore
@@ -1341,28 +1361,42 @@ impl YtMusicApp {
 
             // -- Search --
             UiMessage::SearchInputChanged(input) => {
-                self.ui.search.input = input.clone();
+                if input.trim() == ">" {
+                    self.ui.search.input.clear();
+                    self.ui.search.focused = false;
+                    return self.handle_ui(UiMessage::OpenCommandPalette);
+                }
+                let query = input.trim().to_owned();
+                self.ui.search.input = input;
                 self.ui.search.focused = true;
-                if input.trim().len() < 2 || self.ui.config.downloads.offline_mode {
+                self.ui.search.chosen = None;
+                if query.is_empty() || self.ui.config.downloads.offline_mode {
                     self.ui.search.suggestions.clear();
-                    self.ui.search.loading_suggestions = false;
                     return Task::none();
                 }
-                self.ui.search.loading_suggestions = true;
-                let client = self.services.client.clone();
-                let query = input;
-                Task::perform(
-                    services::fetch_suggestions_list(client, query.clone()),
-                    move |result| AppMessage::SuggestionsLoaded { query, result },
-                )
+                // Not for every letter of someone who types on
+                Task::perform(tokio::time::sleep(BETWEEN_LETTERS), move |()| {
+                    AppMessage::SuggestFor(query.clone())
+                })
+            }
+
+            UiMessage::SearchChoose(place) => {
+                self.ui.search.chosen = place;
+                Task::none()
             }
 
             UiMessage::SearchFocusChanged(focused) => {
                 self.ui.search.focused = focused;
+                self.ui.search.chosen = None;
                 Task::none()
             }
 
             UiMessage::SearchSubmit => {
+                let chosen = self.ui.search.chosen;
+                let chosen = chosen.and_then(|place| suggested(&self.ui).get(place).copied());
+                if let Some(pick) = chosen.map(Suggested::pick) {
+                    return self.handle_ui(pick);
+                }
                 let query = self.ui.search.input.trim().to_owned();
                 if query.is_empty() {
                     return Task::none();
@@ -1376,22 +1410,8 @@ impl YtMusicApp {
             }
 
             UiMessage::SearchPickItem(item) => {
-                self.ui.search.focused = false;
-                if item.kind.is_playable_track() && !item.unavailable {
-                    let play = UiMessage::PlayItem {
-                        context_items: [item.clone()].into(),
-                        playlist_id: item.playlist_id.clone(),
-                        item,
-                    };
-                    return self.handle_ui(play.watching(true));
-                }
-                if let Some(target) = item.browse {
-                    return self.navigate_to(Route::Browse { target }, true);
-                }
-                if let Some(ep) = item.play {
-                    return self.play_watch_endpoint(ep, true);
-                }
-                Task::none()
+                let leave = self.leave_search();
+                Task::batch([leave, self.open_found(item)])
             }
 
             UiMessage::SearchRemoveHistory(query) => {
@@ -1504,7 +1524,10 @@ impl YtMusicApp {
                 item,
                 context_items,
                 playlist_id,
-            } => self.play_catalog_item(item, context_items, playlist_id),
+            } => {
+                self.ui.selection.start_at(&item);
+                self.play_catalog_item(item, context_items, playlist_id)
+            }
 
             UiMessage::WatchVideo {
                 item,
@@ -1582,7 +1605,11 @@ impl YtMusicApp {
             // -- Dragging Songs --
             UiMessage::DragStart { item, from } => {
                 self.ui.search.focused = false;
-                self.ui.drag = Some(Drag::new(item, from));
+                let mut items = vec![item];
+                if from.is_none() && self.ui.selection.has(&items[0]) {
+                    items = self.ui.selected_songs().into_iter().cloned().collect();
+                }
+                self.ui.drag = Some(Drag::new(items, from));
                 Task::none()
             }
 
@@ -1748,10 +1775,7 @@ impl YtMusicApp {
                 Task::none()
             }
 
-            UiMessage::RemoveFromCurrentPlaylist {
-                video_id,
-                set_video_id,
-            } => {
+            UiMessage::RemoveFromCurrentPlaylist(songs) => {
                 if !self.require_signed_in_toast("edit playlists") {
                     return Task::none();
                 }
@@ -1771,16 +1795,19 @@ impl YtMusicApp {
                     return Task::none();
                 };
                 if let Some(page) = self.ui.current_page.as_mut() {
-                    page.take_out(&video_id, &set_video_id);
+                    for (video_id, set_video_id) in &songs {
+                        page.take_out(video_id, set_video_id);
+                    }
                 }
+                self.ui.selection.clear();
                 let client = self.services.client.clone();
                 Task::perform(
                     async move {
                         let result = client
-                            .remove_from_playlist(&pid, &[(video_id, set_video_id)])
+                            .remove_from_playlist(&pid, &songs)
                             .await
-                            .map(|()| "Removed from the playlist".to_owned())
-                            .map_err(|error| format!("Could not remove the song. {error}"));
+                            .map(|()| "Removed from this playlist".to_owned())
+                            .map_err(|error| format!("Could not remove it. {error}"));
                         (pid, result)
                     },
                     |(playlist_id, result)| AppMessage::PlaylistEdited {
@@ -1790,9 +1817,35 @@ impl YtMusicApp {
                 )
             }
 
+            UiMessage::PickSong { key, range } => {
+                let shown = self.shown_keys();
+                self.ui.selection.pick(&key, range, &shown);
+                Task::none()
+            }
+
+            UiMessage::QueueSongs { items, next } => self.queue_songs(&items, next),
+
+            UiMessage::DownloadSongs(items) => self.download_songs(&items),
+
+            UiMessage::LikeSongs(items) => self.like_songs(&items),
+
             // -- Collection & Track Table --
             UiMessage::CollectionFilterChanged(filter) => {
                 self.ui.collection.filter = filter;
+                self.load_the_rest()
+            }
+
+            UiMessage::CollectionAbout(open) => {
+                self.ui.collection.about_open = open;
+                Task::none()
+            }
+
+            UiMessage::CollectionAway(is_away) => {
+                self.ui.collection.is_away = is_away;
+                // The field for the filter is somewhere else now
+                if self.ui.collection.filtering {
+                    return operation::focus(widget::Id::new(COLLECTION_FILTER_INPUT_ID));
+                }
                 Task::none()
             }
 
@@ -1810,7 +1863,7 @@ impl YtMusicApp {
                     TrackSort::next_state(self.ui.collection.sort, self.ui.collection.dir, clicked);
                 self.ui.collection.sort = sort;
                 self.ui.collection.dir = dir;
-                Task::none()
+                self.load_the_rest()
             }
 
             // -- Lyrics & Lyric Card --
@@ -2777,6 +2830,7 @@ impl YtMusicApp {
 
             // -- Overlays, Context Menu, Modals, Palette, Toasts --
             UiMessage::OpenMenu(about) => {
+                let about = self.menu_of_selection(about);
                 self.ui.menu = Some(MenuState {
                     about,
                     anchor: self.ui.pointer.get(),
@@ -2805,12 +2859,12 @@ impl YtMusicApp {
             UiMessage::AddToPlaylist {
                 playlist_id,
                 title,
-                video_id,
+                video_ids,
             } => {
                 let addition = PlaylistAddition {
                     playlist_id,
                     title,
-                    video_id,
+                    video_ids,
                 };
                 self.add_to_playlist(addition, false)
             }
@@ -3120,6 +3174,8 @@ impl YtMusicApp {
                 return self.fill_screen(false);
             } else if self.ui.stage.open {
                 return self.close_stage();
+            } else if !self.ui.selection.is_empty() {
+                self.ui.selection.clear();
             } else if self.ui.collection.filtering {
                 return self.handle_ui(UiMessage::CollectionFilterOpened(false));
             }
@@ -3139,6 +3195,11 @@ impl YtMusicApp {
                 }
                 // The songs of a collection, or else everything
                 Key::Character("f" | "F") => {
+                    if matches!(self.ui.route, Route::Library { .. }) {
+                        let close = self.close_stage();
+                        let field = widget::Id::new(COLLECTION_FILTER_INPUT_ID);
+                        return Task::batch([close, operation::focus(field)]);
+                    }
                     let is_collection = matches!(self.ui.route, Route::Browse { .. })
                         && self
                             .ui
@@ -3171,6 +3232,21 @@ impl YtMusicApp {
             return self.handle_menu_key(&key);
         }
 
+        if self.ui.search.focused
+            && let Key::Named(arrow @ (Named::ArrowDown | Named::ArrowUp)) = key
+        {
+            // One more than there are, for the box itself
+            let places = suggested(&self.ui).len() + 1;
+            let now = self.ui.search.chosen.map_or(0, |place| place + 1);
+            let by = if arrow == Named::ArrowDown {
+                1
+            } else {
+                places - 1
+            };
+            self.ui.search.chosen = ((now + by) % places).checked_sub(1);
+            return Task::none();
+        }
+
         // 5. Ignore single-key shortcuts when a modal/palette/input overlay is active
         let overlay_input_active = self.ui.modal.is_some()
             || self.ui.command_palette_open
@@ -3195,6 +3271,11 @@ impl YtMusicApp {
             }
             (true, false, Key::Named(Named::ArrowUp)) => return self.set_volume(louder(0.05)),
             (true, false, Key::Named(Named::ArrowDown)) => return self.set_volume(louder(-0.05)),
+            (true, false, Key::Character("a" | "A")) if !self.ui.stage.open => {
+                let shown = self.shown_keys();
+                self.ui.selection.pick_all(shown);
+                return Task::none();
+            }
             (true, false, Key::Character(",")) => {
                 let tab = SettingsTab::General;
                 return self.leave_stage(UiMessage::Navigate(Route::Settings { tab }));
@@ -3272,7 +3353,13 @@ impl YtMusicApp {
         let close = self.close_stage();
         self.ui.command_palette_open = false;
         self.ui.search.focused = true;
-        Task::batch([close, operation::focus(widget::Id::new(SEARCH_INPUT_ID))])
+        self.ui.search.chosen = None;
+        let input = || widget::Id::new(SEARCH_INPUT_ID);
+        Task::batch([
+            close,
+            operation::focus(input()),
+            operation::select_all(input()),
+        ])
     }
 
     fn open_stage(&mut self) -> Task<AppMessage> {
@@ -3454,6 +3541,15 @@ impl YtMusicApp {
         )
     }
 
+    /// Sorting and filtering only make sense for the whole list.
+    fn load_the_rest(&mut self) -> Task<AppMessage> {
+        let view = &self.ui.collection;
+        if view.filter.trim().is_empty() && view.sort == TrackSort::Default {
+            return Task::none();
+        }
+        self.load_more_current_page()
+    }
+
     fn handle_more_loaded(
         &mut self,
         generation: u64,
@@ -3469,7 +3565,7 @@ impl YtMusicApp {
                 if let Some(page) = self.ui.current_page.as_mut() {
                     page.add(section, more);
                 }
-                Task::none()
+                self.load_the_rest()
             }
             Err(err) => {
                 self.push_error_toast(format!("Could not load more items: {err}"));
@@ -4804,6 +4900,31 @@ impl YtMusicApp {
         open_task.map(AppMessage::WindowOpened)
     }
 
+    fn open_found(&mut self, item: Item) -> Task<AppMessage> {
+        if item.kind.is_playable_track() && !item.unavailable {
+            let play = UiMessage::PlayItem {
+                context_items: [item.clone()].into(),
+                playlist_id: item.playlist_id.clone(),
+                item,
+            };
+            return self.handle_ui(play.watching(true));
+        }
+        if let Some(target) = item.browse {
+            return self.navigate_to(Route::Browse { target }, true);
+        }
+        if let Some(ep) = item.play {
+            return self.play_watch_endpoint(ep, true);
+        }
+        Task::none()
+    }
+
+    /// Takes the keyboard away from the search box.
+    fn leave_search(&mut self) -> Task<AppMessage> {
+        self.ui.search.focused = false;
+        self.ui.search.chosen = None;
+        iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())
+    }
+
     fn submit_search_query(&mut self, query: String) -> Task<AppMessage> {
         let now_ms = chrono::Utc::now().timestamp_millis();
         let _ = self.services.storage.record_search(&query, now_ms);
@@ -4812,14 +4933,9 @@ impl YtMusicApp {
             .storage
             .list_search_history(20)
             .unwrap_or_default();
-        self.ui.search.focused = false;
-        self.navigate_to(
-            Route::Search {
-                query,
-                params: None,
-            },
-            true,
-        )
+        let params = None;
+        let open = self.navigate_to(Route::Search { query, params }, true);
+        Task::batch([self.leave_search(), open])
     }
 
     fn rate_video(&mut self, video_id: String, next_status: LikeStatus) -> Task<AppMessage> {
@@ -5207,7 +5323,7 @@ impl YtMusicApp {
         let addition = PlaylistAddition {
             playlist_id: actual_pid,
             title,
-            video_id: actual_vid,
+            video_ids: vec![actual_vid],
         };
         self.add_to_playlist(addition, false)
     }
@@ -5217,9 +5333,10 @@ impl YtMusicApp {
         let client = self.services.client.clone();
         Task::perform(
             async move {
-                let songs = [addition.video_id.clone()];
+                // Of several, some may well be in there already
+                let twice = twice || addition.video_ids.len() > 1;
                 let added = client
-                    .add_to_playlist(&addition.playlist_id, &songs, twice)
+                    .add_to_playlist(&addition.playlist_id, &addition.video_ids, twice)
                     .await;
                 (addition, added.map_err(|reason| reason.to_string()))
             },
@@ -5228,7 +5345,13 @@ impl YtMusicApp {
     }
 
     fn drop_song(&mut self, drag: Drag, target: DropTarget) -> Task<AppMessage> {
-        let Drag { item, from, .. } = drag;
+        if drag.items.len() > 1 {
+            return self.drop_songs(&drag.items, target);
+        }
+        let Drag { items, from, .. } = drag;
+        let Some(item) = items.into_iter().next() else {
+            return Task::none();
+        };
         let (place, from) = match (target, from) {
             (DropTarget::NewPlaylist, _) => {
                 let video_ids = song_id(&item).map(str::to_owned).into_iter().collect();
@@ -5253,7 +5376,7 @@ impl YtMusicApp {
                 let addition = PlaylistAddition {
                     playlist_id: id,
                     title,
-                    video_id,
+                    video_ids: vec![video_id],
                 };
                 return self.add_to_playlist(addition, false);
             }

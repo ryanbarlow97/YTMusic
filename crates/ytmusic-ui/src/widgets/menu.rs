@@ -7,11 +7,12 @@ use iced::advanced::{Clipboard, Shell, Widget, renderer};
 use iced::time::{Duration, Instant};
 use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{
-    Alignment, Background, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer,
-    Size, Theme, Vector, border, mouse, window,
+    Alignment, Background, Color, Element, Event, Font, Length, Padding, Point, Rectangle,
+    Renderer, Size, Theme, Vector, border, mouse, window,
 };
 
 use super::clip_text::clip_text;
+use super::fit_title::text_width;
 use super::frost::{Frost, frosted};
 use super::overlays::divider_alpha;
 use super::scroll_bar;
@@ -27,6 +28,7 @@ const NARROWEST: f32 = 208.0;
 const WIDEST: f32 = 300.0;
 const HIGHEST_BESIDE: f32 = 420.0;
 const RADIUS: f32 = 14.0;
+const HINT: f32 = 12.0;
 /// So long the pointer may be on another row on its way to the menu beside it.
 const ON_THE_WAY: Duration = Duration::from_millis(150);
 
@@ -34,6 +36,8 @@ const ON_THE_WAY: Duration = Duration::from_millis(150);
 pub struct MenuRow<M> {
     pub icon: Option<Icon>,
     pub label: String,
+    /// The keys that do the same.
+    pub hint: Option<&'static str>,
     pub is_danger: bool,
     /// It opens the menu beside this one.
     pub leads_on: bool,
@@ -52,6 +56,7 @@ impl<M> MenuEntry<M> {
         Self::Row(MenuRow {
             icon: icon.into(),
             label: label.into(),
+            hint: None,
             is_danger: false,
             leads_on: false,
             on_press: Some(on_press),
@@ -63,6 +68,7 @@ impl<M> MenuEntry<M> {
         Self::Row(MenuRow {
             icon: icon.into(),
             label: label.into(),
+            hint: None,
             is_danger: false,
             leads_on: false,
             on_press: None,
@@ -73,6 +79,14 @@ impl<M> MenuEntry<M> {
     pub fn danger(mut self) -> Self {
         if let Self::Row(row) = &mut self {
             row.is_danger = true;
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn hint(mut self, keys: &'static str) -> Self {
+        if let Self::Row(row) = &mut self {
+            row.hint = Some(keys);
         }
         self
     }
@@ -265,14 +279,23 @@ fn menu_row<'a, M: Clone + 'a>(
         None if leaves_gap => Some(space().width(16.0).into()),
         None => None,
     };
-    // Room for the caret at the end
-    let end = entry.leads_on.then_some(space().width(12.0));
+    // Room for what is at the end
+    let hint_width = |keys| 10.0 + text_width(keys, HINT, Font::DEFAULT);
+    let end = match entry.hint {
+        Some(keys) => Some(space().width(hint_width(keys))),
+        None => entry.leads_on.then_some(space().width(12.0)),
+    };
     let label = container(clip_text(entry.label).size(14.0).color(ink));
     let content = row![].push(mark).push(label).push(end).spacing(11.0);
-    let caret = entry.leads_on.then(|| {
-        let caret = icons::CARET_RIGHT.at(12.0, palette.ink2);
-        container(caret).padding(Padding::ZERO.right(10.0)).into()
-    });
+    let keys = entry
+        .hint
+        .map(|keys| text(keys).size(HINT).color(palette.ink3).into());
+    let caret = entry
+        .leads_on
+        .then(|| icons::CARET_RIGHT.at(12.0, palette.ink2).into());
+    let caret = keys
+        .or(caret)
+        .map(|end: Element<'a, M>| container(end).padding(Padding::ZERO.right(10.0)).into());
     let row = button(
         container(content.align_y(Alignment::Center))
             .height(Length::Fill)

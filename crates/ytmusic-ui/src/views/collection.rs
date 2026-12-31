@@ -12,16 +12,17 @@ use std::sync::Arc;
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, button, column, container, row, scrollable, space, text, text_input,
+    Column, Row, button, column, container, opaque, row, scrollable, space, text, text_input,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Size, Theme, Vector,
     border,
 };
+use std::borrow::Cow;
 use ytmusic_core::{
     BrowseTarget, CollectionDownloadProgress, CollectionDownloadState, Header, Item, ItemKind,
     LikeStatus, Link, Page, PlaybackState, Route, Section, SectionLayout, best_thumbnail,
-    collection_progress, kind_of_browse, normalize_playlist_id,
+    collection_progress, fold_search, kind_of_browse, normalize_playlist_id,
 };
 
 use crate::icons;
@@ -33,8 +34,12 @@ use crate::views::home_browse::{
     page_pad_x, render_cards_shelf_items, render_tracks_section, shelf_header,
 };
 use crate::widgets::ahead::{Hints, ahead};
-use crate::widgets::controls::{icon_button, play_disc_button};
+use crate::widgets::clamped::{Set, clamped};
+use crate::widgets::clip_text::clip_text;
+use crate::widgets::controls::{flat_play_disc, icon_button, play_disc_button};
+use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::media::{chips_bar, cover, empty_state, fit_title};
+use crate::widgets::page_scroll::HEAD_ID;
 use crate::widgets::sleeve::{Blank, large_sleeve};
 use crate::widgets::tip::tip;
 use crate::widgets::track_table::{
@@ -45,7 +50,7 @@ use crate::widgets::track_table::{
 /// Stable widget ID for focusing the collection's local track filter input.
 pub const COLLECTION_FILTER_INPUT_ID: &str = "ytmusic-collection-filter-input";
 
-const FILTER_FIELD_HEIGHT: f32 = 38.0;
+pub(crate) const FILTER_FIELD_HEIGHT: f32 = 38.0;
 const BIG_ICON_SIZE: f32 = 46.0;
 const PLAY_DISC_SIZE: f32 = 58.0;
 const PAGE_PAD_BOTTOM: f32 = 132.0;
@@ -237,7 +242,9 @@ fn loaded_collection_view<'a>(
 
             let callbacks = TrackRowCallbacks::new(
                 move |_idx, item| {
-                    track_play_message(state, item, &play_context, play_pid.as_deref())
+                    state.click_on_song(item, || {
+                        track_play_message(state, item, &play_context, play_pid.as_deref())
+                    })
                 },
                 move |_idx, item| track_like_message(state, item),
                 |target: &BrowseTarget| UiMessage::OpenBrowse(target.clone()),
@@ -252,7 +259,10 @@ fn loaded_collection_view<'a>(
                 table_config,
                 &state.images,
                 palette,
-                move |_idx, item| build_row_state(state, item),
+                move |_idx, item| TrackRowState {
+                    hides_artists: is_by(header, kind, item),
+                    ..TrackRowState::of(state, item)
+                },
                 callbacks,
             ));
         }
@@ -308,7 +318,9 @@ fn build_collection_header<'a>(
     let palette = state.palette;
     let pane_w = main_pane_width(state);
 
-    let kind_label = collection_kind_label(kind);
+    let kind_label = header
+        .and_then(type_in_words)
+        .unwrap_or_else(|| collection_kind_label(kind));
     let title = header
         .map(|h| h.title.as_str())
         .filter(|t| !t.trim().is_empty())
@@ -349,24 +361,8 @@ fn build_collection_header<'a>(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        words = words.push(
-            container(
-                text(truncate_description(desc, 220))
-                    .size(14.0)
-                    .line_height(1.45_f32)
-                    .color(palette.ink.scale_alpha(0.74))
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::WordOrGlyph),
-            )
-            .width(Length::Fill)
-            .max_width(680.0)
-            .padding(Padding {
-                top: 14.0,
-                right: 0.0,
-                bottom: 0.0,
-                left: 0.0,
-            }),
-        );
+        let about = about(state, desc);
+        words = words.push(container(about).padding(Padding::ZERO.top(14.0)));
     }
 
     if let Some(by_row) = build_by_metadata_row(state, header, palette) {
@@ -475,17 +471,19 @@ fn build_collection_header<'a>(
     }
 
     if has_track_list {
-        action_row = action_row
-            .push(space::horizontal())
-            .push(track_filter(state, palette));
+        let filter = (!state.collection.is_away).then(|| track_filter(state, palette));
+        action_row = action_row.push(space::horizontal()).push(filter);
     }
 
-    let actions_bar = container(action_row).width(Length::Fill).padding(Padding {
-        top: 26.0,
-        right: 0.0,
-        bottom: 20.0,
-        left: 0.0,
-    });
+    let actions_bar = container(action_row)
+        .id(HEAD_ID)
+        .width(Length::Fill)
+        .padding(Padding {
+            top: 26.0,
+            right: 0.0,
+            bottom: 20.0,
+            left: 0.0,
+        });
 
     column![hero, actions_bar]
         .spacing(0.0)
@@ -574,10 +572,10 @@ fn build_by_metadata_row<'a>(
 ) -> Option<Element<'a, UiMessage>> {
     let header = header?;
 
-    let facts_text = header
-        .facts
-        .iter()
-        .map(|f| f.trim())
+    let facts_text = year_of(header)
+        .into_iter()
+        .chain(header.facts.iter().map(String::as_str))
+        .map(str::trim)
         .filter(|f| !f.is_empty())
         .collect::<Vec<_>>()
         .join(", ");
@@ -787,6 +785,110 @@ fn build_download_action_control<'a>(
             Some(on_press),
         ),
     }
+}
+
+/// Two lines of the description, and all of it after a click.
+fn about<'a>(state: &'a UiState, words: &'a str) -> Element<'a, UiMessage> {
+    const SIZE: f32 = 14.0;
+    const LEADING: f32 = 1.45;
+    let palette = state.palette;
+    let (rest, lit) = (palette.ink.scale_alpha(0.74), palette.ink);
+    let gap = (main_pane_width(state) * 0.03).clamp(20.0, 32.0).round();
+    let beside = if is_stacked(state) {
+        0.0
+    } else {
+        hero_cover_size(state) + gap
+    };
+    let width = (inner_pane_width(state) - beside).clamp(120.0, 680.0);
+    let set = Set {
+        width,
+        size: SIZE,
+        line_height: LEADING,
+        font: theme::FONT_REGULAR,
+    };
+    let is_open = state.collection.about_open;
+    let start = clamped(words, set, 2);
+    let is_long = start.is_some();
+    let shown = match start.filter(|_| !is_open) {
+        Some(start) => Cow::Owned(start),
+        None => Cow::Borrowed(words),
+    };
+    let shown = text(shown)
+        .size(SIZE)
+        .line_height(LEADING)
+        .shaping(text::Shaping::Advanced)
+        .wrapping(text::Wrapping::WordOrGlyph)
+        .width(width);
+    if !is_long {
+        return shown.color(rest).into();
+    }
+    let shown: Element<'a, UiMessage> = if is_open {
+        let most = (state.viewport_h * 0.4).max(120.0);
+        let long = scrollable(shown)
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new()
+                    .width(4.0)
+                    .scroller_width(4.0)
+                    .spacing(6.0),
+            ))
+            .style(theme::subtle_scrollable_style(palette));
+        container(long).max_height(most).into()
+    } else {
+        shown.into()
+    };
+    button(shown)
+        .padding(0.0)
+        .style(move |_: &Theme, status| button::Style {
+            text_color: match status {
+                button::Status::Hovered | button::Status::Pressed => lit,
+                _ => rest,
+            },
+            ..button::Style::default()
+        })
+        .on_press(UiMessage::CollectionAbout(!is_open))
+        .into()
+}
+
+/// Stays at the top of a long list, with what its header has.
+pub(crate) fn bar(state: &UiState) -> Option<Element<'_, UiMessage>> {
+    let Route::Browse { target } = &state.route else {
+        return None;
+    };
+    let palette = state.palette;
+    let page = state.current_page.as_ref()?;
+    let header = page.header.as_ref()?;
+    let (list, _) = partition_sections(&page.sections);
+    let songs: Vec<&Item> = list.map_or(&[][..], |list| &list.items).iter().collect();
+    let list_id = header.playlist_id.as_deref();
+    let is_playing =
+        state.is_playing() && is_collection_current(state, &target.id, list_id, &songs);
+    let play = if is_playing {
+        UiMessage::TogglePlayPause
+    } else {
+        UiMessage::PlayCollection { shuffle: false }
+    };
+    let title = clip_text(header.title.trim())
+        .size(19.0)
+        .font(theme::FONT_HEADING)
+        .color(palette.ink);
+    let filter = (!songs.is_empty()).then(|| track_filter(state, palette));
+    let parts = row![
+        flat_play_disc(is_playing, 42.0, palette, play),
+        container(title).width(Length::Fill).clip(true),
+        filter,
+    ]
+    .spacing(14.0)
+    .align_y(Vertical::Center);
+    let glass = Frost::new(palette, 0.0)
+        .tint(palette.ground, 0.7)
+        .blur(40.0, 1.8)
+        .flat();
+    let bar = container(parts)
+        .width(Length::Fill)
+        .height(64.0)
+        .align_y(Vertical::Center)
+        .padding([0.0, page_pad_x(state)]);
+    Some(opaque(frosted(glass, bar)))
 }
 
 /// A button that turns into a field, as in Electron.
@@ -1167,7 +1269,9 @@ fn skeleton_block<'a>(
         .into()
 }
 
-fn filter_input_style(p: Palette) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+pub(crate) fn filter_input_style(
+    p: Palette,
+) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
     let selection = p.accent.scale_alpha(0.32);
 
     move |_theme, status| text_input::Style {
@@ -1185,28 +1289,6 @@ fn filter_input_style(p: Palette) -> impl Fn(&Theme, text_input::Status) -> text
         },
         selection,
     }
-}
-
-fn truncate_description(input: &str, max_chars: usize) -> String {
-    let trimmed = input.trim();
-    if max_chars == 0 || trimmed.chars().count() <= max_chars {
-        return trimmed.to_owned();
-    }
-    let mut cut = trimmed.len();
-    for (count, (idx, _)) in trimmed.char_indices().enumerate() {
-        if count == max_chars {
-            cut = idx;
-            break;
-        }
-    }
-    let slice = &trimmed[..cut];
-    let clean = slice
-        .rfind(char::is_whitespace)
-        .filter(|&pos| pos >= cut / 2)
-        .unwrap_or(cut);
-    let mut out = trimmed[..clean].trim_end().to_owned();
-    out.push('…');
-    out
 }
 
 /// The songs of the collection, and what else is on its page.
@@ -1238,6 +1320,32 @@ fn resolve_collection_kind(header: Option<&Header>, browse_id: &str) -> ItemKind
             }
         }
     }
+}
+
+/// The parts of what YouTube says about it, such as "EP" and "2019".
+fn said_of(header: &Header) -> impl Iterator<Item = &str> {
+    let said = header.subtitle.as_deref().unwrap_or_default();
+    said.split('•').map(str::trim)
+}
+
+fn type_in_words(header: &Header) -> Option<&str> {
+    const TYPES: [&str; 7] = [
+        "Album",
+        "Single",
+        "EP",
+        "Audiobook",
+        "Playlist",
+        "Podcast",
+        "Chart",
+    ];
+    said_of(header).find(|word| TYPES.iter().any(|kind| kind.eq_ignore_ascii_case(word)))
+}
+
+fn year_of(header: &Header) -> Option<&str> {
+    let is_digit = |letter: u8| letter.is_ascii_digit();
+    let year = said_of(header).find(|word| word.len() == 4 && word.bytes().all(is_digit))?;
+    let is_said = header.facts.iter().any(|fact| fact.trim() == year);
+    (!is_said).then_some(year)
 }
 
 fn collection_kind_label(kind: ItemKind) -> &'static str {
@@ -1373,27 +1481,16 @@ fn collection_header_item(header: &Header, browse_id: &str, kind: ItemKind) -> I
     }
 }
 
-fn build_row_state(state: &UiState, item: &Item) -> TrackRowState {
-    let vid = item_video_id(item);
-    let is_current = vid.is_some_and(|id| state.is_track_current(id));
-    let is_playing = is_current && state.is_playing();
-    let is_downloaded = vid.is_some_and(|id| state.is_track_downloaded(id));
-    let download_progress = vid.and_then(|id| state.track_download_progress(id));
-    let is_downloading = download_progress.is_some();
-    let fallback_like = item.like_status.unwrap_or(LikeStatus::Unknown);
-    let is_liked = vid
-        .map(|id| state.effective_like(id, fallback_like) == LikeStatus::Like)
-        .unwrap_or(fallback_like == LikeStatus::Like);
-
-    TrackRowState {
-        is_current,
-        is_playing,
-        is_downloaded,
-        is_downloading,
-        download_progress,
-        is_liked,
-        is_selected: false,
-    }
+/// Whether it is by whom the whole album is, which its header says already.
+fn is_by(header: Option<&Header>, kind: ItemKind, item: &Item) -> bool {
+    let Some(header) = header.filter(|_| kind == ItemKind::Album) else {
+        return false;
+    };
+    let names = |links: &[Link]| -> Vec<String> {
+        let names = links.iter().map(|link| fold_search(&link.text));
+        names.filter(|name| !name.is_empty()).collect()
+    };
+    names(&header.by) == names(&item.artists)
 }
 
 fn track_play_message(

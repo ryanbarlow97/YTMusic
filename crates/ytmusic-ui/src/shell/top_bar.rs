@@ -9,27 +9,25 @@ use iced::advanced::widget::tree::{self, Tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, overlay};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    button, column, container, mouse_area, opaque, row, scrollable, space, stack, text, text_input,
+    button, column, container, mouse_area, opaque, row, space, stack, text, text_input,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Event, Length, Padding, Point, Rectangle,
     Renderer, Shadow, Size, Theme, Vector, mouse, touch,
 };
-use ytmusic_core::{
-    Item, ItemKind, Route, SearchSuggestion, SettingsTab, best_thumbnail, fold_search,
-};
+use ytmusic_core::{Route, SettingsTab};
 
 use crate::icons;
+use crate::menus::MenuAbout;
+use crate::shell::suggestions::suggestions;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{
-    FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD, Palette, primary_button_style, secondary_button_style,
+    FONT_REGULAR, FONT_SEMIBOLD, Palette, primary_button_style, secondary_button_style,
 };
 use crate::widgets::ahead::ahead;
 use crate::widgets::controls::icon_button;
 use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::media::cover;
-use crate::widgets::scroll_bar;
-use crate::widgets::smooth_scroll::smooth;
 use crate::widgets::tip::tip;
 
 /// Stable widget ID for focusing the top-bar search input via keyboard shortcuts.
@@ -43,10 +41,7 @@ const HOME_BUTTON_SIZE: f32 = 44.0;
 const CENTER_CLUSTER_GAP: f32 = 8.0;
 const SEARCH_BOX_HEIGHT: f32 = 44.0;
 const SEARCH_BOX_RADIUS: f32 = 22.0;
-const SEARCH_DROPDOWN_MAX_HEIGHT: f32 = 420.0;
 const SEARCH_DROPDOWN_RADIUS: f32 = 18.0;
-const DROPDOWN_QUERY_ROW_HEIGHT: f32 = 38.0;
-const DROPDOWN_ITEM_ROW_HEIGHT: f32 = 52.0;
 const TOP_BAR_CLUSTER_GAP: f32 = 12.0;
 const TOP_BAR_SIDE_PADDING: f32 = 6.0;
 const SHELL_OUTER_SIDE_PADDING: f32 = 10.0;
@@ -54,14 +49,6 @@ const NARROW_EXTRA_HIDE_WIDTH: f32 = 820.0;
 const WINDOW_CONTROL_WIDTH: f32 = 38.0;
 const WINDOW_CONTROL_HEIGHT: f32 = 36.0;
 const WINDOW_CONTROL_RADIUS: f32 = 10.0;
-const HISTORY_LABEL_MAX_CHARS: usize = 48;
-const SUGGESTION_TITLE_MAX_CHARS: usize = 50;
-const SUGGESTION_SUBTITLE_MAX_CHARS: usize = 58;
-const MAX_RECENT_SEARCHES: usize = 8;
-const MAX_QUERY_SUGGESTIONS: usize = 5;
-const MAX_ITEM_SUGGESTIONS: usize = 4;
-const MAX_MATCHING_HISTORY_FALLBACK: usize = 5;
-
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
@@ -98,22 +85,11 @@ pub fn top_bar<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
 /// Renders the floating frosted-glass search dropdown overlay directly below
 /// the centered SearchBox when focused and suggestions or history exist.
 pub fn search_dropdown<'a>(state: &'a UiState) -> Option<Element<'a, UiMessage>> {
-    if !should_show_search_dropdown(state) {
+    if !state.search.focused {
         return None;
     }
-
     let palette = state.shell_palette;
-    let trimmed_input = state.search.input.trim();
-
-    let card_body: Element<'a, UiMessage> = if trimmed_input.is_empty() {
-        if !state.search.history.is_empty() {
-            recent_searches_body(&state.search.history, state.viewport_h, palette)
-        } else {
-            suggestions_body(trimmed_input, state, palette)
-        }
-    } else {
-        suggestions_body(trimmed_input, state, palette)
-    };
+    let card_body = suggestions(state, palette)?;
 
     let card = container(card_body).width(Length::Fill);
     let glass = Frost::new(palette, SEARCH_DROPDOWN_RADIUS)
@@ -213,7 +189,7 @@ fn center_cluster<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMes
 }
 
 fn home_button<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {
-    let active = matches!(state.route, Route::Home);
+    let active = state.route.is_home();
 
     let home = button(container(icons::HOUSE.fill_if(active).size(22.0)).center(Length::Fill))
         .width(Length::Fixed(HOME_BUTTON_SIZE))
@@ -451,356 +427,49 @@ fn update_pill<'a>(palette: Palette) -> Element<'a, UiMessage> {
 }
 
 fn account_control<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {
-    if state.account.signed_in {
-        let avatar_content: Element<'a, UiMessage> = if let Some(url) = state
-            .account
-            .avatar
-            .as_deref()
-            .filter(|u| !u.is_empty() && state.images.get(u).is_some())
-        {
-            cover(Some(url), 28.0, 14.0, true, &state.images, palette)
-        } else {
-            container(icons::USER.at(16.0, palette.ink))
-                .center_x(Length::Fixed(28.0))
-                .center_y(Length::Fixed(28.0))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(palette.ink.scale_alpha(0.12))),
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: 14.0.into(),
-                    },
-                    ..container::Style::default()
-                })
-                .into()
-        };
-
-        icon_button(
-            avatar_content,
-            36.0,
-            false,
-            palette,
-            Some(UiMessage::Navigate(Route::Settings {
-                tab: SettingsTab::General,
-            })),
-        )
+    let account = &state.account;
+    let picture = account.avatar.as_deref();
+    let picture = picture.filter(|url| state.images.get(url).is_some());
+    let face: Element<'a, UiMessage> = if picture.is_some() {
+        cover(picture, 28.0, 14.0, true, &state.images, palette)
     } else {
-        let label = text("Sign in")
-            .size(14.0)
-            .font(FONT_SEMIBOLD)
-            .color(palette.well)
-            .wrapping(text::Wrapping::None);
-
-        container(
-            button(container(label).center_y(Length::Fill))
-                .height(Length::Fixed(36.0))
-                .padding([0.0, 18.0])
-                .style(primary_button_style(palette))
-                .on_press(UiMessage::OpenSignInModal),
-        )
-        .padding(Padding {
-            top: 0.0,
-            right: 2.0,
-            bottom: 0.0,
-            left: 6.0,
-        })
-        .into()
+        container(icons::USER.at(16.0, palette.ink))
+            .center(28.0)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(palette.ink.scale_alpha(0.12))),
+                border: iced::border::rounded(14.0),
+                ..container::Style::default()
+            })
+            .into()
+    };
+    let menu = UiMessage::OpenMenu(MenuAbout::Account);
+    let name = account.name.as_deref().unwrap_or("Account");
+    let face = tip(
+        icon_button(face, 36.0, false, palette, Some(menu)),
+        name,
+        palette,
+    );
+    if account.signed_in {
+        return face;
     }
+
+    let label = text("Sign in")
+        .size(14.0)
+        .font(FONT_SEMIBOLD)
+        .color(palette.well)
+        .wrapping(text::Wrapping::None);
+    let sign_in = button(container(label).center_y(Length::Fill))
+        .height(Length::Fixed(36.0))
+        .padding([0.0, 18.0])
+        .style(primary_button_style(palette))
+        .on_press(UiMessage::OpenSignInModal);
+    let sign_in = container(sign_in).padding(Padding::ZERO.right(2.0).left(6.0));
+    row![sign_in, face].spacing(4.0).into()
 }
 
 // ---------------------------------------------------------------------------
 // Search Dropdown Bodies
 // ---------------------------------------------------------------------------
-
-fn should_show_search_dropdown(state: &UiState) -> bool {
-    state.search.focused
-        && (!state.search.suggestions.is_empty() || !state.search.history.is_empty())
-}
-
-fn dropdown_max_height(viewport_h: f32) -> f32 {
-    if viewport_h.is_finite() && viewport_h > 0.0 {
-        (viewport_h - 76.0).clamp(180.0, 560.0)
-    } else {
-        SEARCH_DROPDOWN_MAX_HEIGHT
-    }
-}
-
-fn recent_searches_body<'a>(
-    history: &[String],
-    viewport_h: f32,
-    palette: Palette,
-) -> Element<'a, UiMessage> {
-    let mut rows: Vec<Element<'a, UiMessage>> =
-        Vec::with_capacity(history.len().min(MAX_RECENT_SEARCHES));
-    for entry in history.iter().take(MAX_RECENT_SEARCHES) {
-        let trimmed = entry.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        rows.push(history_row(entry, trimmed, palette));
-    }
-
-    if rows.is_empty() {
-        rows.push(
-            container(text("No recent searches").size(13.0).color(palette.ink3))
-                .padding([9.0, 10.0])
-                .width(Length::Fill)
-                .into(),
-        );
-    }
-
-    dropdown_scroll_list(rows, viewport_h, palette)
-}
-
-fn suggestions_body<'a>(
-    trimmed_input: &str,
-    state: &'a UiState,
-    palette: Palette,
-) -> Element<'a, UiMessage> {
-    let mut text_completions: Vec<&'a SearchSuggestion> = Vec::new();
-    let mut rich_items: Vec<&'a Item> = Vec::new();
-
-    for suggestion in &state.search.suggestions {
-        if let Some(item) = &suggestion.item {
-            if rich_items.len() < MAX_ITEM_SUGGESTIONS {
-                rich_items.push(item);
-            }
-        } else if !suggestion.text.trim().is_empty()
-            && text_completions.len() < MAX_QUERY_SUGGESTIONS
-        {
-            text_completions.push(suggestion);
-        }
-    }
-
-    let mut rows: Vec<Element<'a, UiMessage>> =
-        Vec::with_capacity(text_completions.len() + rich_items.len() + 2);
-
-    for suggestion in text_completions {
-        let label = ellipsize_chars(suggestion.text.trim(), SUGGESTION_TITLE_MAX_CHARS);
-        let glyph = container(icons::MAGNIFYING_GLASS.at(16.0, palette.ink3))
-            .center_x(Length::Fixed(40.0))
-            .center_y(Length::Fill);
-        let row_btn = button(
-            row![
-                glyph,
-                text(label)
-                    .size(14.0)
-                    .font(FONT_MEDIUM)
-                    .color(palette.ink)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(12.0)
-            .align_y(Alignment::Center)
-            .width(Length::Fill)
-            .height(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fixed(DROPDOWN_QUERY_ROW_HEIGHT))
-        .padding([0.0, 10.0])
-        .style(dropdown_row_button_style(palette))
-        .on_press(UiMessage::SearchPickSuggestion(suggestion.text.clone()));
-
-        rows.push(row_btn.into());
-    }
-
-    for item in rich_items {
-        rows.push(rich_suggestion_row(item, state, palette));
-    }
-
-    if rows.is_empty() && !trimmed_input.is_empty() {
-        let query_label = ellipsize_chars(trimmed_input, SUGGESTION_TITLE_MAX_CHARS);
-        let glyph = container(icons::MAGNIFYING_GLASS.at(16.0, palette.accent))
-            .center_x(Length::Fixed(40.0))
-            .center_y(Length::Fill);
-        let submit_row = button(
-            row![
-                glyph,
-                text(format!("Search for \"{query_label}\""))
-                    .size(14.0)
-                    .font(FONT_MEDIUM)
-                    .color(palette.ink)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(12.0)
-            .align_y(Alignment::Center)
-            .width(Length::Fill)
-            .height(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fixed(DROPDOWN_QUERY_ROW_HEIGHT))
-        .padding([0.0, 10.0])
-        .style(dropdown_row_button_style(palette))
-        .on_press(UiMessage::SearchSubmit);
-
-        rows.push(submit_row.into());
-
-        let needle = fold_search(trimmed_input);
-        let matching_history: Vec<&str> = state
-            .search
-            .history
-            .iter()
-            .map(String::as_str)
-            .filter(|entry| {
-                let t = entry.trim();
-                !t.is_empty() && fold_search(t).contains(&needle)
-            })
-            .take(MAX_MATCHING_HISTORY_FALLBACK)
-            .collect();
-
-        if !matching_history.is_empty() {
-            for entry in matching_history {
-                rows.push(history_row(entry, entry.trim(), palette));
-            }
-        } else if state.search.loading_suggestions {
-            rows.push(
-                container(text("Loading suggestions…").size(13.0).color(palette.ink3))
-                    .padding([8.0, 10.0])
-                    .width(Length::Fill)
-                    .into(),
-            );
-        }
-    }
-
-    dropdown_scroll_list(rows, state.viewport_h, palette)
-}
-
-fn history_row<'a>(raw_entry: &str, trimmed: &str, palette: Palette) -> Element<'a, UiMessage> {
-    let glyph = container(icons::CLOCK_COUNTER_CLOCKWISE.at(16.0, palette.ink3))
-        .center_x(Length::Fixed(40.0))
-        .center_y(Length::Fill);
-    let pick_btn = button(
-        row![
-            glyph,
-            text(ellipsize_chars(trimmed, HISTORY_LABEL_MAX_CHARS))
-                .size(14.0)
-                .font(FONT_MEDIUM)
-                .color(palette.ink)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(12.0)
-        .align_y(Alignment::Center)
-        .width(Length::Fill)
-        .height(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .padding(Padding {
-        top: 0.0,
-        right: 0.0,
-        bottom: 0.0,
-        left: 10.0,
-    })
-    .style(transparent_row_button_style(palette))
-    .on_press(UiMessage::SearchPickSuggestion(raw_entry.to_owned()));
-
-    let remove_btn = tip(
-        icon_button(
-            icons::X.size(12.0).into(),
-            26.0,
-            false,
-            palette,
-            Some(UiMessage::SearchRemoveHistory(raw_entry.to_owned())),
-        ),
-        "Remove from recent searches",
-        palette,
-    );
-
-    let inner = container(
-        row![pick_btn, remove_btn]
-            .spacing(8.0)
-            .align_y(Alignment::Center)
-            .width(Length::Fill)
-            .height(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(Length::Fixed(DROPDOWN_QUERY_ROW_HEIGHT))
-    .padding(Padding {
-        top: 0.0,
-        right: 10.0,
-        bottom: 0.0,
-        left: 0.0,
-    });
-
-    HistoryRowFrame::new(inner, palette).into()
-}
-
-fn rich_suggestion_row<'a>(
-    item: &'a Item,
-    state: &'a UiState,
-    palette: Palette,
-) -> Element<'a, UiMessage> {
-    let is_artist = item.kind == ItemKind::Artist;
-    let thumb_url = best_thumbnail(&item.thumbs, 80);
-    let art = cover(thumb_url, 40.0, 8.0, is_artist, &state.images, palette);
-
-    let title_color = if item.unavailable {
-        palette.ink3
-    } else {
-        palette.ink
-    };
-    let title_text = ellipsize_chars(item.title.trim(), SUGGESTION_TITLE_MAX_CHARS);
-    let subtitle = item_suggestion_subtitle(item);
-
-    let mut meta = column![
-        text(title_text)
-            .size(14.0)
-            .font(FONT_MEDIUM)
-            .line_height(1.25_f32)
-            .color(title_color)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
-    ]
-    .spacing(1.5)
-    .width(Length::Fill);
-
-    if !subtitle.is_empty() {
-        meta = meta.push(
-            text(ellipsize_chars(&subtitle, SUGGESTION_SUBTITLE_MAX_CHARS))
-                .size(13.0)
-                .font(FONT_REGULAR)
-                .line_height(1.25_f32)
-                .color(palette.ink2)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        );
-    }
-
-    button(
-        row![art, meta]
-            .spacing(12.0)
-            .align_y(Alignment::Center)
-            .width(Length::Fill)
-            .height(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(Length::Fixed(DROPDOWN_ITEM_ROW_HEIGHT))
-    .padding([0.0, 10.0])
-    .style(dropdown_row_button_style(palette))
-    .on_press(UiMessage::SearchPickItem(item.clone()))
-    .into()
-}
-
-fn dropdown_scroll_list<'a>(
-    rows: Vec<Element<'a, UiMessage>>,
-    viewport_h: f32,
-    palette: Palette,
-) -> Element<'a, UiMessage> {
-    let list = column(rows).spacing(0.0).padding(8.0).width(Length::Fill);
-
-    container(smooth(
-        scrollable(list)
-            .width(Length::Fill)
-            .height(Length::Shrink)
-            .direction(scroll_bar::beside())
-            .style(scroll_bar::style(palette)),
-    ))
-    .max_height(dropdown_max_height(viewport_h))
-    .width(Length::Fill)
-    .into()
-}
 
 /// Transparent dismiss backdrop starting below `TOP_BAR_HEIGHT` so the user can
 /// keep clicking inside the search input, clear button, or top bar controls
@@ -1572,8 +1241,8 @@ impl<M: Clone> Widget<M, Theme, Renderer> for SearchPillFrame<'_, M> {
             Quad {
                 bounds,
                 border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
+                    color: self.palette.ink,
+                    width: if self.focused { 2.0 } else { 0.0 },
                     radius: SEARCH_BOX_RADIUS.into(),
                 },
                 shadow: Shadow::default(),
@@ -1615,277 +1284,6 @@ impl<'a, M: Clone + 'a> From<SearchPillFrame<'a, M>> for Element<'a, M> {
     fn from(frame: SearchPillFrame<'a, M>) -> Self {
         Self::new(frame)
     }
-}
-
-/// Unified hover highlight wrapper for recent-search dropdown rows so the full
-/// `38px` row (including its trailing `26×26` forget button) illuminates cleanly
-/// as a single `10px`-rounded surface.
-#[derive(Default)]
-struct HistoryRowFrameState {
-    is_hovered: bool,
-}
-
-struct HistoryRowFrame<'a, M> {
-    content: Element<'a, M>,
-    palette: Palette,
-}
-
-impl<'a, M> HistoryRowFrame<'a, M> {
-    fn new(content: impl Into<Element<'a, M>>, palette: Palette) -> Self {
-        Self {
-            content: content.into(),
-            palette,
-        }
-    }
-}
-
-impl<M> Widget<M, Theme, Renderer> for HistoryRowFrame<'_, M> {
-    fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<HistoryRowFrameState>()
-    }
-
-    fn state(&self) -> tree::State {
-        tree::State::new(HistoryRowFrameState::default())
-    }
-
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.content)]
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(std::slice::from_ref(&self.content));
-    }
-
-    fn size(&self) -> Size<Length> {
-        self.content.as_widget().size()
-    }
-
-    fn size_hint(&self) -> Size<Length> {
-        self.content.as_widget().size_hint()
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        self.content
-            .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, limits)
-    }
-
-    fn operate(
-        &mut self,
-        tree: &mut Tree,
-        layout: Layout<'_>,
-        renderer: &Renderer,
-        operation: &mut dyn Operation,
-    ) {
-        self.content
-            .as_widget_mut()
-            .operate(&mut tree.children[0], layout, renderer, operation);
-    }
-
-    fn update(
-        &mut self,
-        tree: &mut Tree,
-        event: &Event,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        renderer: &Renderer,
-        clipboard: &mut dyn Clipboard,
-        shell: &mut Shell<'_, M>,
-        viewport: &Rectangle,
-    ) {
-        let is_hovered = cursor.is_over(layout.bounds());
-        let state = tree.state.downcast_mut::<HistoryRowFrameState>();
-        if is_hovered != state.is_hovered {
-            state.is_hovered = is_hovered;
-            shell.request_redraw();
-        }
-
-        self.content.as_widget_mut().update(
-            &mut tree.children[0],
-            event,
-            layout,
-            cursor,
-            renderer,
-            clipboard,
-            shell,
-            viewport,
-        );
-    }
-
-    fn mouse_interaction(
-        &self,
-        tree: &Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-        renderer: &Renderer,
-    ) -> mouse::Interaction {
-        let inner = self.content.as_widget().mouse_interaction(
-            &tree.children[0],
-            layout,
-            cursor,
-            viewport,
-            renderer,
-        );
-        if inner != mouse::Interaction::None {
-            inner
-        } else if cursor.is_over(layout.bounds()) {
-            mouse::Interaction::Text
-        } else {
-            mouse::Interaction::None
-        }
-    }
-
-    fn draw(
-        &self,
-        tree: &Tree,
-        renderer: &mut Renderer,
-        theme: &Theme,
-        style: &renderer::Style,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
-        let bounds = layout.bounds();
-        if cursor.is_over(bounds) {
-            let hover_bg =
-                self.palette
-                    .ink
-                    .scale_alpha(if self.palette.dark { 0.13 } else { 0.10 });
-            renderer.fill_quad(
-                Quad {
-                    bounds,
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: 10.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    ..Quad::default()
-                },
-                Background::Color(hover_bg),
-            );
-        }
-
-        self.content.as_widget().draw(
-            &tree.children[0],
-            renderer,
-            theme,
-            style,
-            layout,
-            cursor,
-            viewport,
-        );
-    }
-
-    fn overlay<'b>(
-        &'b mut self,
-        tree: &'b mut Tree,
-        layout: Layout<'b>,
-        renderer: &Renderer,
-        viewport: &Rectangle,
-        translation: Vector,
-    ) -> Option<overlay::Element<'b, M, Theme, Renderer>> {
-        self.content.as_widget_mut().overlay(
-            &mut tree.children[0],
-            layout,
-            renderer,
-            viewport,
-            translation,
-        )
-    }
-}
-
-impl<'a, M: 'a> From<HistoryRowFrame<'a, M>> for Element<'a, M> {
-    fn from(frame: HistoryRowFrame<'a, M>) -> Self {
-        Self::new(frame)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Text & Metadata Helpers
-// ---------------------------------------------------------------------------
-
-fn item_kind_label(kind: ItemKind) -> &'static str {
-    match kind {
-        ItemKind::Song => "Song",
-        ItemKind::Video => "Video",
-        ItemKind::Episode => "Episode",
-        ItemKind::Album => "Album",
-        ItemKind::Playlist => "Playlist",
-        ItemKind::Artist => "Artist",
-        ItemKind::Podcast => "Podcast",
-        ItemKind::Mood => "Mood",
-        ItemKind::Other => "",
-    }
-}
-
-fn item_suggestion_subtitle(item: &Item) -> String {
-    let mut parts: Vec<String> = Vec::new();
-
-    let kind_label = item_kind_label(item.kind);
-    if !kind_label.is_empty() {
-        parts.push(kind_label.to_owned());
-    }
-
-    let artists = item
-        .artists
-        .iter()
-        .map(|link| link.text.trim())
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(", ");
-    if !artists.is_empty() && !contains_ignore_case(&parts, &artists) {
-        parts.push(artists);
-    }
-
-    if let Some(album) = &item.album {
-        let album_text = album.text.trim();
-        if !album_text.is_empty() && !contains_ignore_case(&parts, album_text) {
-            parts.push(album_text.to_owned());
-        }
-    }
-
-    for detail in &item.details {
-        let detail_text = detail.text.trim();
-        if !detail_text.is_empty() && !contains_ignore_case(&parts, detail_text) {
-            parts.push(detail_text.to_owned());
-        }
-    }
-
-    if let Some(duration) = &item.duration {
-        let dur = duration.trim();
-        if !dur.is_empty() && !contains_ignore_case(&parts, dur) {
-            parts.push(dur.to_owned());
-        }
-    }
-
-    parts.join(" · ")
-}
-
-fn contains_ignore_case(parts: &[String], candidate: &str) -> bool {
-    parts.iter().any(|p| p.eq_ignore_ascii_case(candidate))
-}
-
-fn ellipsize_chars(raw: &str, max_chars: usize) -> String {
-    let trimmed = raw.trim();
-    if max_chars == 0 || trimmed.is_empty() {
-        return String::new();
-    }
-    if trimmed.chars().count() <= max_chars {
-        return trimmed.to_owned();
-    }
-    if max_chars == 1 {
-        return "…".to_owned();
-    }
-
-    let prefix: String = trimmed.chars().take(max_chars - 1).collect();
-    format!("{}…", prefix.trim_end())
 }
 
 // ---------------------------------------------------------------------------
@@ -2028,79 +1426,6 @@ fn search_input_style(p: Palette) -> impl Fn(&Theme, text_input::Status) -> text
     }
 }
 
-fn transparent_row_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let press_bg = p.ink.scale_alpha(if p.dark { 0.06 } else { 0.05 });
-
-    move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 10.0.into(),
-        };
-
-        match status {
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(press_bg)),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: None,
-                text_color: p.ink3,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Active | button::Status::Hovered => button::Style {
-                background: None,
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-        }
-    }
-}
-
-fn dropdown_row_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hover_bg = p.ink.scale_alpha(if p.dark { 0.13 } else { 0.10 });
-    let press_bg = p.ink.scale_alpha(if p.dark { 0.18 } else { 0.14 });
-
-    move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 10.0.into(),
-        };
-
-        match status {
-            button::Status::Active => button::Style {
-                background: None,
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Color(hover_bg)),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(press_bg)),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: None,
-                text_color: p.ink3,
-                border,
-                ..button::Style::default()
-            },
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -2109,7 +1434,9 @@ fn dropdown_row_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> b
 mod tests {
     use super::*;
     use crate::theme::Seed;
-    use ytmusic_core::{AccountInfo, Link, Thumbnail, UpdateInfo};
+    use ytmusic_core::{
+        AccountInfo, Item, ItemKind, Link, SearchSuggestion, Thumbnail, UpdateInfo,
+    };
 
     fn sample_item(kind: ItemKind, title: &str) -> Item {
         Item {
@@ -2204,23 +1531,12 @@ mod tests {
 
         state.search.history.clear();
         state.search.focused = true;
+        state.search.input = "daft".to_owned();
         state.search.suggestions.push(SearchSuggestion {
             text: "daft punk".to_owned(),
             item: None,
         });
         assert!(search_dropdown(&state).is_some());
-    }
-
-    #[test]
-    fn helpers_format_ellipses_and_subtitles() {
-        assert_eq!(ellipsize_chars("Short", 10), "Short");
-        assert_eq!(ellipsize_chars("音楽コレクション", 5), "音楽コレ…");
-
-        let song = sample_item(ItemKind::Song, "One More Time");
-        assert_eq!(
-            item_suggestion_subtitle(&song),
-            "Song · Daft Punk · Discovery · 5:20"
-        );
     }
 
     #[test]
@@ -2291,16 +1607,15 @@ mod tests {
             let _ = top_bar(&state);
             assert!(search_dropdown(&state).is_some());
 
-            // Non-empty query while suggestions are still loading
+            // Nothing to offer yet
             state.search.suggestions.clear();
-            state.search.loading_suggestions = true;
-            assert!(search_dropdown(&state).is_some());
+            assert!(search_dropdown(&state).is_none());
 
             // Narrow viewport hides extra utility buttons cleanly without panic
             state.viewport_w = 720.0;
             state.viewport_h = 520.0;
             let _ = top_bar(&state);
-            assert!(search_dropdown(&state).is_some());
+            assert!(search_dropdown(&state).is_none());
         }
     }
 }
