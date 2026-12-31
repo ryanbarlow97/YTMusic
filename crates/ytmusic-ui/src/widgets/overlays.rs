@@ -1343,131 +1343,59 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
 // 4. Keyboard Shortcut Sheet
 // ---------------------------------------------------------------------------
 
-struct ShortcutItem {
-    keys: &'static [&'static str],
-    description: &'static str,
-}
+/// What a key does, and the key.
+type Shortcut = (&'static str, &'static str);
 
-const PLAYBACK_SHORTCUTS: &[ShortcutItem] = &[
-    ShortcutItem {
-        keys: &["Space"],
-        description: "Play or pause",
-    },
-    ShortcutItem {
-        keys: &["Ctrl", "←"],
-        description: "Previous track",
-    },
-    ShortcutItem {
-        keys: &["Ctrl", "→"],
-        description: "Next track",
-    },
-    ShortcutItem {
-        keys: &["Shift", "←"],
-        description: "Back 10 seconds",
-    },
-    ShortcutItem {
-        keys: &["Shift", "→"],
-        description: "Forward 10 seconds",
-    },
-    ShortcutItem {
-        keys: &["Ctrl", "↑"],
-        description: "Volume up",
-    },
-    ShortcutItem {
-        keys: &["Ctrl", "↓"],
-        description: "Volume down",
-    },
-    ShortcutItem {
-        keys: &["M"],
-        description: "Mute",
-    },
-    ShortcutItem {
-        keys: &["S"],
-        description: "Shuffle",
-    },
-    ShortcutItem {
-        keys: &["R"],
-        description: "Repeat",
-    },
-    ShortcutItem {
-        keys: &["Alt", "L"],
-        description: "Like this track",
-    },
-    ShortcutItem {
-        keys: &["["],
-        description: "Loop start",
-    },
-    ShortcutItem {
-        keys: &["]"],
-        description: "Loop end",
-    },
-    ShortcutItem {
-        keys: &["\\"],
-        description: "Clear loop",
-    },
+const SHORTCUTS: [(&str, &[Shortcut]); 3] = [
+    (
+        "Playback",
+        &[
+            ("Play or pause", "Space"),
+            ("Previous track", "Ctrl ←"),
+            ("Next track", "Ctrl →"),
+            ("Back 10 seconds", "Shift ←"),
+            ("Forward 10 seconds", "Shift →"),
+            ("Volume up", "Ctrl ↑"),
+            ("Volume down", "Ctrl ↓"),
+            ("Mute", "M"),
+            ("Shuffle", "S"),
+            ("Repeat", "R"),
+            ("Like this track", "Alt L"),
+            ("Loop start / end", "[ / ]"),
+            ("Clear loop", "\\"),
+        ],
+    ),
+    (
+        "Getting around",
+        &[
+            ("Search", "Ctrl K"),
+            ("Command palette", "Ctrl P"),
+            ("Filter this page", "Ctrl F"),
+            ("Back", "Alt ←"),
+            ("Forward", "Alt →"),
+            ("Home", "Alt Home"),
+            ("Now playing", "P"),
+            ("Up next", "Q"),
+            ("Lyrics", "L"),
+            ("Full screen player", "F"),
+            ("Fill the screen", "Shift F"),
+            ("Sound and sleep timer", "E"),
+            ("Settings", "Ctrl ,"),
+            ("This list", "?"),
+        ],
+    ),
+    (
+        "In a track list",
+        &[
+            ("Select several", "Ctrl click"),
+            ("Select a range", "Shift click"),
+            ("Select all", "Ctrl A"),
+            ("Select nothing", "Esc"),
+        ],
+    ),
 ];
 
-const NAVIGATION_SHORTCUTS: &[ShortcutItem] = &[
-    ShortcutItem {
-        keys: &["Ctrl", "K"],
-        description: "Search",
-    },
-    ShortcutItem {
-        keys: &["Ctrl", "P"],
-        description: "Command palette",
-    },
-    ShortcutItem {
-        keys: &["Ctrl", "F"],
-        description: "Filter this page",
-    },
-    ShortcutItem {
-        keys: &["Alt", "←"],
-        description: "Back",
-    },
-    ShortcutItem {
-        keys: &["Alt", "→"],
-        description: "Forward",
-    },
-    ShortcutItem {
-        keys: &["Alt", "Home"],
-        description: "Home",
-    },
-    ShortcutItem {
-        keys: &["P"],
-        description: "Now playing",
-    },
-    ShortcutItem {
-        keys: &["Q"],
-        description: "Up next",
-    },
-    ShortcutItem {
-        keys: &["L"],
-        description: "Lyrics",
-    },
-    ShortcutItem {
-        keys: &["F"],
-        description: "Full screen player",
-    },
-    ShortcutItem {
-        keys: &["Shift", "F"],
-        description: "Fill the screen",
-    },
-    ShortcutItem {
-        keys: &["E"],
-        description: "Sound and sleep timer",
-    },
-    ShortcutItem {
-        keys: &["Ctrl", ","],
-        description: "Settings",
-    },
-    ShortcutItem {
-        keys: &["?"],
-        description: "This list",
-    },
-];
-
-/// Renders a two-column opaque elevated keyboard shortcut cheat-sheet modal with
-/// unified borderless [`key_cap`] styling.
+/// All the keys there are.
 pub fn shortcut_sheet_overlay<'a, M: Clone + 'a>(palette: Palette, on_close: M) -> Element<'a, M> {
     let header = container(modal_header_sized(
         "Keyboard shortcuts",
@@ -1485,11 +1413,10 @@ pub fn shortcut_sheet_overlay<'a, M: Clone + 'a>(palette: Palette, on_close: M) 
     })
     .width(Length::Fill);
 
-    let columns = row![
-        shortcut_section("Playback", PLAYBACK_SHORTCUTS, palette),
-        shortcut_section("Getting around", NAVIGATION_SHORTCUTS, palette),
-    ];
-    let grid = container(columns.spacing(36.0).width(Length::Fill))
+    let groups = SHORTCUTS
+        .iter()
+        .map(|(title, keys)| shortcut_section(title, keys, palette));
+    let grid = container(row(groups).spacing(36.0).width(Length::Fill))
         .padding(Padding {
             top: 20.0,
             right: 28.0,
@@ -1513,7 +1440,7 @@ pub fn shortcut_sheet_overlay<'a, M: Clone + 'a>(palette: Palette, on_close: M) 
             .spacing(0.0)
             .width(Length::Fill),
     )
-    .width(Length::Fixed(820.0))
+    .max_width(900.0)
     .clip(true)
     .style(move |_| opaque_modal_card_style(palette));
 
@@ -1528,47 +1455,29 @@ pub fn shortcut_sheet_overlay<'a, M: Clone + 'a>(palette: Palette, on_close: M) 
 
 fn shortcut_section<'a, M: 'a>(
     title: &'static str,
-    items: &'static [ShortcutItem],
+    shortcuts: &'static [Shortcut],
     palette: Palette,
 ) -> Element<'a, M> {
-    let mut rows: Vec<Element<'a, M>> = Vec::with_capacity(items.len());
-
-    for item in items {
-        let mut caps: Vec<Element<'a, M>> = Vec::with_capacity(item.keys.len());
-        for &key in item.keys {
-            caps.push(sheet_key_cap(key, palette));
-        }
-
-        let line = container(
-            row![
-                text(item.description)
-                    .size(14.0)
-                    .color(palette.ink2)
-                    .width(Length::Fill)
-                    .wrapping(text::Wrapping::WordOrGlyph),
-                row(caps).spacing(4.0).align_y(Alignment::Center),
-            ]
+    let word = |word: &'static str, colour| text(word).size(12.5).color(colour).into();
+    let rows = shortcuts.iter().map(|(what, keys)| {
+        let keys = keys.split(' ').map(|key| match key {
+            "/" => word(key, palette.ink3),
+            "click" => word(key, palette.ink2),
+            _ => sheet_key_cap(key, palette),
+        });
+        let what = text(*what).size(14.0).color(palette.ink2);
+        let keys = row(keys).spacing(4.0).align_y(Alignment::Center);
+        row![what.width(Length::Fill), keys]
             .spacing(12.0)
+            .height(32.0)
             .align_y(Alignment::Center)
-            .width(Length::Fill),
-        )
-        .height(Length::Fixed(32.0))
-        .align_y(Alignment::Center)
-        .width(Length::Fill);
-
-        rows.push(line.into());
-    }
-
-    column![
-        text(title)
-            .size(15.0)
-            .font(FONT_SEMIBOLD)
-            .color(palette.ink),
-        column(rows).spacing(0.0).width(Length::Fill),
-    ]
-    .spacing(8.0)
-    .width(Length::Fill)
-    .into()
+            .into()
+    });
+    let title = text(title).size(15.0).font(FONT_SEMIBOLD);
+    column![title.color(palette.ink), column(rows)]
+        .spacing(8.0)
+        .width(Length::Fill)
+        .into()
 }
 
 // ---------------------------------------------------------------------------

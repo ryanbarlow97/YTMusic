@@ -26,7 +26,7 @@ use iced::alignment::Vertical;
 use iced::widget::{
     button, column, container, image, mouse_area, opaque, row, scrollable, space, stack, text,
 };
-use iced::{Background, ContentFit, Element, Length, Padding, border, mouse, window};
+use iced::{Background, Color, ContentFit, Element, Length, Padding, border, mouse, window};
 use ytmusic_core::{ItemKind, Route, best_thumbnail, kind_of_browse};
 
 pub const MAIN_SCROLLABLE_ID: &str = "ytmusic-main-content-scroll";
@@ -73,6 +73,29 @@ fn drag_ghost<'a>(drag: &'a Drag, p: Palette) -> Element<'a, UiMessage> {
         ..container::Style::default()
     })
     .into()
+}
+
+/// The panel in a narrow window, which floats at the edge of the page.
+fn panel_above(panel: Element<'_, UiMessage>, p: Palette) -> Element<'_, UiMessage> {
+    let floating = container(opaque(panel)).style(move |_| container::Style {
+        border: border::rounded(theme::PANE_RADIUS),
+        shadow: iced::Shadow {
+            color: Color::BLACK.scale_alpha(if p.dark { 0.5 } else { 0.2 }),
+            offset: iced::Vector::new(0.0, 18.0),
+            blur_radius: 50.0,
+        },
+        ..container::Style::default()
+    });
+    container(floating)
+        .align_right(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: 60.0,
+            right: 10.0,
+            bottom: player_dock::PLAYER_DOCK_HEIGHT + 30.0,
+            left: 0.0,
+        })
+        .into()
 }
 
 /// Above the page while there is no connection.
@@ -270,12 +293,21 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             .width(Length::Fill)
             .height(Length::Fill);
 
-        if state.config.appearance.panel_open && state.viewport_w >= 880.0 {
-            let right_pane = container(side_panel::side_panel(state))
+        let mut above = None;
+        if state.config.appearance.panel_open {
+            let is_above = state.is_narrow();
+            let panel = container(side_panel::side_panel(state))
                 .height(Length::Fill)
-                .style(move |_| theme::pane_style(p, SIDE_PANE_OPACITY))
+                .style(move |_| {
+                    let strength = if is_above { 1.0 } else { SIDE_PANE_OPACITY };
+                    theme::pane_style(p, strength)
+                })
                 .clip(true);
-            middle = middle.push(right_pane);
+            if is_above {
+                above = Some(panel_above(panel.into(), p));
+            } else {
+                middle = middle.push(panel);
+            }
         }
 
         let look = &state.config.appearance;
@@ -316,7 +348,9 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
                 left: 20.0,
             });
 
-        stack![backdrop, shell, floating_dock]
+        stack![backdrop, shell]
+            .push(above)
+            .push(floating_dock)
             .width(Length::Fill)
             .height(Length::Fill)
             .into()

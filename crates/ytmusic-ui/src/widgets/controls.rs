@@ -636,6 +636,8 @@ pub struct SeekBarState {
     hovered: bool,
     hover_x: Option<f32>,
     hover_ratio: f64,
+    /// The second that was given to `on_hover` last.
+    told: Option<f64>,
 }
 
 impl SeekBarState {
@@ -659,6 +661,7 @@ pub struct SeekBar<'a, M> {
     props: SeekBarProps,
     on_scrub: Box<dyn Fn(f64) -> M + 'a>,
     on_commit: Box<dyn Fn(f64) -> M + 'a>,
+    on_hover: Option<fn(Option<f64>) -> M>,
 }
 
 impl<'a, M> SeekBar<'a, M> {
@@ -672,7 +675,36 @@ impl<'a, M> SeekBar<'a, M> {
             props,
             on_scrub: Box::new(on_scrub),
             on_commit: Box::new(on_commit),
+            on_hover: None,
         }
+    }
+
+    /// Says which second the pointer is at.
+    #[must_use]
+    pub fn on_hover(mut self, on_hover: fn(Option<f64>) -> M) -> Self {
+        self.on_hover = Some(on_hover);
+        self
+    }
+
+    fn hover_action(&self, state: &mut SeekBarState) -> canvas::Action<M> {
+        let second = state
+            .hover_x
+            .map(|_| ratio_to_secs(state.hover_ratio, self.props.duration_secs).floor());
+        match self.on_hover {
+            Some(on_hover) if second != state.told => {
+                state.told = second;
+                canvas::Action::publish(on_hover(second))
+            }
+            _ => canvas::Action::request_redraw(),
+        }
+    }
+
+    pub fn view(self) -> Element<'a, M>
+    where
+        M: 'a,
+    {
+        let height = self.props.height;
+        canvas(self).width(Length::Fill).height(height).into()
     }
 
     #[inline]
@@ -772,11 +804,11 @@ impl<M> canvas::Program<M> for SeekBar<'_, M> {
                     state.hovered = true;
                     state.hover_x = Some(local.x);
                     state.hover_ratio = ratio;
-                    return changed.then(canvas::Action::request_redraw);
+                    return changed.then(|| self.hover_action(state));
                 } else if state.hovered || state.hover_x.is_some() {
                     state.hovered = false;
                     state.hover_x = None;
-                    return Some(canvas::Action::request_redraw());
+                    return Some(self.hover_action(state));
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
@@ -805,7 +837,7 @@ impl<M> canvas::Program<M> for SeekBar<'_, M> {
                 if !state.dragging && (state.hovered || state.hover_x.is_some()) {
                     state.hovered = false;
                     state.hover_x = None;
-                    return Some(canvas::Action::request_redraw());
+                    return Some(self.hover_action(state));
                 }
             }
             Event::Touch(touch::Event::FingerPressed { position, .. }) => {

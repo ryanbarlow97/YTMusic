@@ -231,8 +231,8 @@ impl YtMusicApp {
             (1380.0_f32, 880.0_f32, false)
         } else {
             (
-                config.window.width.clamp(760.0, 3840.0),
-                config.window.height.clamp(540.0, 2160.0),
+                config.window.width.clamp(560.0, 3840.0),
+                config.window.height.clamp(420.0, 2160.0),
                 config.window.maximized,
             )
         };
@@ -1500,6 +1500,7 @@ impl YtMusicApp {
 
             UiMessage::SeekCommit(secs) => {
                 self.ui.scrub_preview_secs = None;
+                self.ui.seek_hover = None;
                 self.seek_to(secs)
             }
 
@@ -1532,9 +1533,13 @@ impl YtMusicApp {
                 self.push_integration_snapshot()
             }
 
-            UiMessage::ToggleVolumePopover => {
-                self.ui.volume_popover_open =
-                    !self.ui.volume_popover_open && !self.has_just_left_popovers();
+            UiMessage::ShowVolume(is_shown) => {
+                self.ui.volume_popover_open = is_shown;
+                Task::none()
+            }
+
+            UiMessage::SeekHover(second) => {
+                self.ui.seek_hover = second;
                 Task::none()
             }
 
@@ -3140,8 +3145,8 @@ impl YtMusicApp {
         }
         let saved = &self.ui.config.window;
         let size = Size::new(
-            saved.width.clamp(760.0, 3840.0),
-            saved.height.clamp(540.0, 2160.0),
+            saved.width.clamp(560.0, 3840.0),
+            saved.height.clamp(420.0, 2160.0),
         );
         let (id, opened) = window::open(main_window_settings(size, saved.maximized));
         self.main_window = Some(id);
@@ -6555,7 +6560,7 @@ fn schedule_verify_step(step: usize, delay_ms: u64) -> Task<AppMessage> {
 fn main_window_settings(size: Size, maximized: bool) -> window::Settings {
     window::Settings {
         size,
-        min_size: Some(Size::new(760.0, 540.0)),
+        min_size: Some(Size::new(560.0, 420.0)),
         maximized,
         decorations: false,
         icon: create_app_icon(),

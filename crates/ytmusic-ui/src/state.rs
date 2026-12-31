@@ -302,6 +302,8 @@ impl HotkeySlot {
     }
 }
 
+pub(crate) const NARROW: f32 = 1080.0;
+
 /// Read-only application state passed into all `ytmusic-ui` view functions.
 #[derive(Debug, Clone)]
 pub struct UiState {
@@ -351,6 +353,8 @@ pub struct UiState {
     // Live playback & audio state
     pub player: PlayerSnapshot,
     pub scrub_preview_secs: Option<f64>,
+    /// The second of the song that the pointer is at on the bar in the dock.
+    pub seek_hover: Option<f64>,
     pub volume_popover_open: bool,
     pub spectrum: SpectrumFrame,
     /// The video of the song, once it has a picture.
@@ -430,6 +434,7 @@ impl Default for UiState {
             page_awaits_light: false,
             player: PlayerSnapshot::default(),
             scrub_preview_secs: None,
+            seek_hover: None,
             volume_popover_open: false,
             spectrum: SpectrumFrame::default(),
             video: None,
@@ -465,6 +470,12 @@ impl Default for UiState {
 }
 
 impl UiState {
+    /// Too narrow for the names in the sidebar, and for the panel to be beside the page.
+    #[must_use]
+    pub fn is_narrow(&self) -> bool {
+        self.viewport_w <= NARROW
+    }
+
     /// Returns effective like status for a video (respecting optimistic overrides).
     pub fn effective_like(&self, video_id: &str, fallback: LikeStatus) -> LikeStatus {
         self.like_overrides
@@ -641,10 +652,12 @@ pub enum UiMessage {
     PreviousTrack,
     ScrubPreview(f64),
     SeekCommit(f64),
+    SeekHover(Option<f64>),
     SetVolume(f32),
     CommitVolume,
     ToggleMute,
-    ToggleVolumePopover,
+    /// Where there is no room for the volume in the dock, it opens above its button.
+    ShowVolume(bool),
     ToggleShuffle,
     CycleRepeat,
     PlayItem {

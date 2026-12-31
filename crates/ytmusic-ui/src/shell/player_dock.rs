@@ -16,7 +16,7 @@
 //! - **Right (`tools`)**: Borderless Lyrics, Up next (Queue), Now playing side
 //!   panel toggle, Sound/EQ (accented with optional speed tag or sleep moon
 //!   when active), Speaker mute with a sleek hover-knob inline volume slider
-//!   (`>= 1040px`) or velvet glass popover (`< 1040px`), and Fullscreen Stage
+//!   or a small card above it in a narrow window, and Fullscreen Stage
 //!   trigger.
 
 use iced::alignment::{Horizontal, Vertical};
@@ -25,7 +25,7 @@ use iced::widget::{
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Event, Length, Padding, Pixels, Point,
-    Rectangle, Renderer, Size, Theme, border, mouse, touch,
+    Rectangle, Renderer, Shadow, Size, Theme, Vector, border, mouse, touch,
 };
 use std::borrow::Cow;
 use ytmusic_core::{
@@ -36,13 +36,12 @@ use crate::icons::{self, Icon};
 use crate::image_cache::ImageCache;
 use crate::menus::MenuAbout;
 use crate::shell::side_panel::item_from_track;
-use crate::state::{UiMessage, UiState};
+use crate::state::{NARROW, UiMessage, UiState};
 use crate::theme::{self, Palette};
 use crate::widgets::ahead::{Hints, ahead};
-use crate::widgets::click_away::click_away;
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::{
-    SEEK_TRACK_INSET, SeekBarProps, dock_play_button, icon_button, seek_bar,
+    SEEK_TRACK_INSET, SeekBar, SeekBarProps, dock_play_button, icon_button,
 };
 use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::media::cover;
@@ -52,7 +51,6 @@ use crate::widgets::tip::tip_at;
 pub const PLAYER_DOCK_HEIGHT: f32 = 80.0;
 
 const ULTRA_COMPACT_BREAKPOINT: f32 = 760.0;
-const VOLUME_INLINE_BREAKPOINT: f32 = 1040.0;
 const WIDE_DOCK_BREAKPOINT: f32 = 1160.0;
 const DEFAULT_VIEWPORT_W: f32 = 1380.0;
 
@@ -74,8 +72,6 @@ const CENTER_CLUSTER_MAX_WIDTH: f32 = 640.0;
 const MEDIUM_CENTER_MIN_WIDTH: f32 = 240.0;
 const VOLUME_SLIDER_MIN_WIDTH: f32 = 60.0;
 const VOLUME_SLIDER_MAX_WIDTH: f32 = 104.0;
-const POPOVER_SLIDER_WIDTH: f32 = 148.0;
-const POPOVER_PCT_WIDTH: f32 = 38.0;
 
 /// Precomputed responsive 3-column grid metrics matching `PlayerDock.vue`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -98,7 +94,7 @@ impl DockMetrics {
     fn for_viewport(raw_viewport_w: f32, speed_modified: bool) -> Self {
         let vw = effective_viewport_w(raw_viewport_w);
         let ultra_compact = vw < ULTRA_COMPACT_BREAKPOINT;
-        let inline_volume = vw >= VOLUME_INLINE_BREAKPOINT;
+        let inline_volume = vw > NARROW;
         let show_extra_tools = inline_volume;
         let show_add_playlist = inline_volume;
 
@@ -225,71 +221,41 @@ pub fn player_dock<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     opaque(frosted(Frost::new(palette, DOCK_RADIUS), pill))
 }
 
-/// Renders the floating velvet glass volume pill above the bottom-right dock
-/// corner when `state.volume_popover_open` is active on narrow (`< 1040px`)
-/// viewports, paired with a full-window transparent backdrop that dismisses it
-/// on click.
-pub fn volume_popover<'a>(state: &'a UiState) -> Option<Element<'a, UiMessage>> {
-    let vw = effective_viewport_w(state.viewport_w);
-    if !state.volume_popover_open || vw >= VOLUME_INLINE_BREAKPOINT {
+/// The volume in a narrow window, above its button for as long as the pointer is at one of the two.
+pub fn volume_popover(state: &UiState) -> Option<Element<'_, UiMessage>> {
+    const WIDTH: f32 = 180.0;
+    /// From the edges of the window.
+    const RIGHT: f32 = 20.0;
+    const BOTTOM: f32 = 84.0;
+    /// So much further the pointer can go.
+    const AROUND: f32 = 14.0;
+    if !state.volume_popover_open || !state.is_narrow() {
         return None;
     }
 
-    let palette = state.shell_palette;
-    let effective_vol = effective_volume(state);
-    let vol_pct = volume_percent(effective_vol);
-
-    let mute_btn = icon_button(
-        volume_icon(effective_vol, state.player.muted, 18.0),
-        34.0,
-        false,
-        palette,
-        Some(UiMessage::ToggleMute),
-    );
-
-    let slider_box = container(volume_slider(effective_vol, palette, false))
-        .width(Length::Fixed(POPOVER_SLIDER_WIDTH))
-        .align_y(Vertical::Center);
-
-    let pct_label = container(
-        text(format!("{vol_pct}%"))
-            .size(12.0)
-            .color(palette.ink2)
-            .wrapping(text::Wrapping::None),
-    )
-    .width(Length::Fixed(POPOVER_PCT_WIDTH))
-    .align_x(Horizontal::Right)
-    .align_y(Vertical::Center);
-
-    let pill_row = Row::new()
-        .spacing(8.0)
-        .align_y(Vertical::Center)
-        .push(mute_btn)
-        .push(slider_box)
-        .push(pct_label);
-
-    let pill = container(pill_row).padding(Padding::from([12.0_f32, 16.0_f32]));
-    let pill = frosted(Frost::new(palette, POPOVER_RADIUS), pill);
-
-    let right_inset = if vw < ULTRA_COMPACT_BREAKPOINT {
-        16.0
-    } else {
-        20.0
-    };
-    let pill = click_away(opaque(pill), UiMessage::LeavePopovers);
-    let anchored_pill = container(pill)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Horizontal::Right)
-        .align_y(Vertical::Bottom)
-        .padding(Padding {
-            top: 16.0,
-            right: right_inset,
-            bottom: PLAYER_DOCK_HEIGHT + 28.0,
-            left: 16.0,
+    let p = state.shell_palette;
+    let slider = volume_slider(effective_volume(state), p, true);
+    let card = container(slider)
+        .width(WIDTH)
+        .padding([14.0, 16.0 - VOLUME_TRACK_INSET])
+        .style(move |_| container::Style {
+            background: Some(p.raise.into()),
+            border: border::rounded(POPOVER_RADIUS),
+            shadow: Shadow {
+                color: Color::BLACK.scale_alpha(if p.dark { 0.5 } else { 0.2 }),
+                offset: Vector::new(0.0, 16.0),
+                blur_radius: 44.0,
+            },
+            ..container::Style::default()
         });
-
-    Some(anchored_pill.into())
+    let around = container(opaque(card)).padding(Padding::from(AROUND).bottom(BOTTOM - 40.0));
+    let around = mouse_area(around).on_exit(UiMessage::ShowVolume(false));
+    let place = Padding::ZERO.right(RIGHT - AROUND).bottom(40.0);
+    let place = container(around)
+        .align_right(Length::Fill)
+        .align_bottom(Length::Fill)
+        .padding(place);
+    Some(place.into())
 }
 
 // ---------------------------------------------------------------------------
@@ -673,14 +639,15 @@ fn build_center_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element
     let is_live = state.player.track.as_ref().is_some_and(|t| t.is_live);
     let scrub_disabled =
         !has_track || is_live || !duration_secs.is_finite() || duration_secs <= 0.0;
-    let previewing = state.scrub_preview_secs.is_some() && has_track && !is_live;
+    let previewed = state.scrub_preview_secs.or(state.seek_hover);
+    let previewed = previewed.filter(|_| !scrub_disabled);
 
     let elapsed_str = if has_track {
-        clock(position_secs)
+        clock(previewed.unwrap_or(position_secs))
     } else {
         String::new()
     };
-    let elapsed_color = if previewing {
+    let elapsed_color = if previewed.is_some() {
         palette.ink
     } else {
         palette.ink2
@@ -701,20 +668,22 @@ fn build_center_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element
     .align_x(Horizontal::Right)
     .align_y(Vertical::Center);
 
-    let scrubber = seek_bar(
+    let scrubber = SeekBar::new(
         SeekBarProps {
             position_secs: if is_live { 0.0 } else { position_secs },
             duration_secs: if is_live { 0.0 } else { duration_secs },
             disabled: scrub_disabled,
             loop_a: if is_live { None } else { state.sound.loop_a },
             loop_b: if is_live { None } else { state.sound.loop_b },
-            show_hover_time: !is_live,
+            show_hover_time: false,
             height: SEEK_BAR_HEIGHT,
             palette,
         },
         UiMessage::ScrubPreview,
         UiMessage::SeekCommit,
-    );
+    )
+    .on_hover(UiMessage::SeekHover)
+    .view();
 
     let duration_label = if is_live {
         container(
@@ -931,14 +900,16 @@ fn build_right_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<
             .push(slider_box)
             .into()
     } else {
-        let popover_open = state.volume_popover_open;
-        icon_button(
+        let mute = icon_button(
             volume_icon(effective_vol, state.player.muted, icon_size),
             btn_size,
-            popover_open,
+            false,
             palette,
-            Some(UiMessage::ToggleVolumePopover),
-        )
+            Some(UiMessage::ToggleMute),
+        );
+        mouse_area(mute)
+            .on_enter(UiMessage::ShowVolume(true))
+            .into()
     };
 
     let stage_active = state.stage.open;
@@ -1631,7 +1602,7 @@ pub(crate) mod tests {
 
         // Narrow inline breakpoints must still fit all 6 tools + >=60px slider cleanly.
         for speed_mod in [false, true] {
-            for vw in [1040.0, 1080.0, 1160.0, 1280.0] {
+            for vw in [1081.0, 1160.0, 1280.0] {
                 let m = DockMetrics::for_viewport(vw, speed_mod);
                 assert!(m.inline_volume);
                 assert!(m.volume_slider_w >= VOLUME_SLIDER_MIN_WIDTH);
@@ -1831,10 +1802,10 @@ pub(crate) mod tests {
         state.volume_popover_open = true;
         assert!(volume_popover(&state).is_some());
 
-        state.viewport_w = 1039.0;
+        state.viewport_w = 1080.0;
         assert!(volume_popover(&state).is_some());
 
-        state.viewport_w = 1040.0;
+        state.viewport_w = 1081.0;
         assert!(volume_popover(&state).is_none());
 
         state.viewport_w = 1380.0;
@@ -1850,7 +1821,7 @@ pub(crate) mod tests {
             };
 
             // Idle dock across breakpoints
-            for width in [720.0, 820.0, 960.0, 1039.0, 1040.0, 1440.0] {
+            for width in [560.0, 720.0, 820.0, 960.0, 1080.0, 1081.0, 1440.0] {
                 state.viewport_w = width;
                 let _el = player_dock(&state);
             }
@@ -1870,7 +1841,7 @@ pub(crate) mod tests {
             state.config.appearance.panel_tab = PanelTab::Lyrics;
             state.volume_popover_open = true;
 
-            for width in [720.0, 820.0, 960.0, 1039.0, 1040.0, 1440.0] {
+            for width in [560.0, 720.0, 820.0, 960.0, 1080.0, 1081.0, 1440.0] {
                 state.viewport_w = width;
                 let _dock = player_dock(&state);
                 let _pop = volume_popover(&state);

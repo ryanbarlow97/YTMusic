@@ -46,7 +46,6 @@ pub const SIDEBAR_SLIM_WIDTH: f32 = 76.0;
 const SIDEBAR_MIN_WIDTH: f32 = 248.0;
 const SIDEBAR_MAX_WIDTH: f32 = 420.0;
 const SIDEBAR_DEFAULT_WIDTH: f32 = 280.0;
-const SIDEBAR_AUTO_SLIM_BREAKPOINT: f32 = 1080.0;
 /// What the panes on both sides leave for the page.
 pub(crate) const LEAST_PAGE_WIDTH: f32 = 320.0;
 const SIDEBAR_SHORT_VIEWPORT_HEIGHT: f32 = 640.0;
@@ -130,7 +129,7 @@ impl DownloadBadgeSpec {
 /// header or right border wall, allowing the parent shell to frame it inside a
 /// `16px`-rounded glass pane. Automatically collapses to [`SIDEBAR_SLIM_WIDTH`]
 /// when `state.config.appearance.sidebar_slim` is enabled or
-/// `state.viewport_w < 1080.0`; otherwise clamps
+/// `state.is_narrow()`; otherwise clamps
 /// `state.config.appearance.sidebar_width` into `248.0..=420.0`.
 pub fn sidebar<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     let palette = state.shell_palette;
@@ -2017,7 +2016,7 @@ fn is_short_viewport(state: &UiState) -> bool {
 }
 
 fn collapse_visibility(state: &UiState) -> CollapseVisibility {
-    if state.viewport_w < SIDEBAR_AUTO_SLIM_BREAKPOINT {
+    if state.is_narrow() {
         CollapseVisibility::Hidden
     } else if state.config.appearance.sidebar_slim {
         CollapseVisibility::Always
@@ -2028,7 +2027,7 @@ fn collapse_visibility(state: &UiState) -> CollapseVisibility {
 
 /// Whether there is room for more than the slim sidebar.
 pub(crate) fn can_be_wide(state: &UiState) -> bool {
-    state.viewport_w.is_nan() || state.viewport_w >= SIDEBAR_AUTO_SLIM_BREAKPOINT
+    !state.is_narrow()
 }
 
 /// Makes the sidebar as wide as it is dragged. Pushed together far enough it only keeps the covers.

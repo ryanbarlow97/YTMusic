@@ -2525,7 +2525,7 @@ pub(crate) fn main_pane_width(state: &UiState) -> f32 {
         DEFAULT_VIEWPORT_WIDTH
     };
     let sidebar = sidebar::current_width(state) + PANE_GAP;
-    let panel = if state.config.appearance.panel_open && viewport >= 880.0 {
+    let panel = if state.config.appearance.panel_open && !state.is_narrow() {
         side_panel::current_width(state) + PANE_GAP
     } else {
         0.0

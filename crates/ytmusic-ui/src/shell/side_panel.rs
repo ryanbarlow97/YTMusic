@@ -787,7 +787,7 @@ fn up_next_preview_section<'a>(
 // ---------------------------------------------------------------------------
 
 fn queue_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {
-    queue_list(state, palette, DOCK_SCROLL_CLEARANCE)
+    queue_list(state, palette, below(state, DOCK_SCROLL_CLEARANCE))
 }
 
 /// What of the queue is still to come and was put there by someone, which is where songs can be put.
@@ -1275,7 +1275,11 @@ pub fn lyrics_pane<'a>(
             .padding(Padding {
                 top: 0.0,
                 right: 16.0,
-                bottom: if large { 16.0 } else { DOCK_TOOLBAR_CLEARANCE },
+                bottom: if large {
+                    16.0
+                } else {
+                    below(state, DOCK_TOOLBAR_CLEARANCE)
+                },
                 left: 16.0,
             });
         let floating_bar: Element<'a, UiMessage> = if large && state.stage.resting {
@@ -1682,7 +1686,7 @@ fn related_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessag
             .padding(Padding {
                 top: 8.0,
                 right: 12.0 + scroll_bar::ROOM,
-                bottom: DOCK_SCROLL_CLEARANCE,
+                bottom: below(state, DOCK_SCROLL_CLEARANCE),
                 left: 12.0,
             })
             .into();
@@ -1731,7 +1735,7 @@ fn related_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessag
         .padding(Padding {
             top: 0.0,
             right: 12.0 + scroll_bar::ROOM,
-            bottom: DOCK_SCROLL_CLEARANCE,
+            bottom: below(state, DOCK_SCROLL_CLEARANCE),
             left: 12.0,
         });
 
@@ -2114,6 +2118,10 @@ fn related_item_primary_action(item: &Item, section_items: &Arc<[Item]>) -> Opti
 /// How wide the panel is at the moment. It is the first to give way when the page gets too narrow.
 pub(crate) fn current_width(state: &UiState) -> f32 {
     const GAPS: f32 = 40.0;
+    if state.is_narrow() {
+        // Above the page, not beside it
+        return (state.viewport_w - 96.0).clamp(200.0, 340.0);
+    }
     let wanted = clamp_panel_width(state.config.appearance.panel_width);
     let room = state.viewport_w - sidebar::current_width(state) - LEAST_PAGE_WIDTH - GAPS;
     if room.is_finite() {
@@ -2121,6 +2129,11 @@ pub(crate) fn current_width(state: &UiState) -> f32 {
     } else {
         wanted
     }
+}
+
+/// What the panel leaves free below what is in it, `clearance` where the dock is over it.
+fn below(state: &UiState, clearance: f32) -> f32 {
+    if state.is_narrow() { 20.0 } else { clearance }
 }
 
 /// Makes the panel as wide as it is dragged.
@@ -3077,9 +3090,11 @@ mod tests {
         state.viewport_w = 1100.0;
         assert_eq!(current_width(&state), 340.0);
         assert_eq!(sidebar::current_width(&state), 400.0);
-        state.viewport_w = 1080.0;
+        state.viewport_w = 1081.0;
         assert_eq!(current_width(&state), PANEL_MIN_WIDTH);
-        assert_eq!(sidebar::current_width(&state), 388.0);
+        assert_eq!(sidebar::current_width(&state), 389.0);
+        state.viewport_w = 1080.0;
+        assert_eq!(current_width(&state), 340.0);
 
         assert_eq!(format_sync_offset(0.0), "0.00s");
         assert_eq!(format_sync_offset(-0.001), "0.00s");
