@@ -16,22 +16,28 @@ use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::theme::{
     FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette, contrast_ratio, oklch_to_color,
-    subtle_scrollable_style,
 };
 use crate::widgets::frost::{Frost, frosted};
+use crate::widgets::pointer_moves::pointer_moves;
+use crate::widgets::scroll_bar;
 use crate::widgets::smooth_scroll::smooth;
+use iced::advanced::widget::Id;
+use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, scroll_to};
+use iced::advanced::widget::operation::{Operation, Outcome, Scrollable};
 use iced::widget::{
     button, center, column, container, image, mouse_area, opaque, pin, row, rule, scrollable,
     space, stack, text, text_input,
 };
 use iced::{
-    Alignment, Background, Border, Color, ContentFit, Element, Font, Length, Padding, Shadow,
-    Theme, Vector, mouse,
+    Alignment, Background, Border, Color, ContentFit, Element, Font, Length, Padding, Rectangle,
+    Shadow, Theme, Vector, mouse,
 };
 use ytmusic_core::{PlaylistOption, best_thumbnail, fold_search};
 
 /// Stable widget ID for focusing the command palette query input on open.
 pub const COMMAND_PALETTE_INPUT_ID: &str = "ytmusic-command-palette-input";
+const COMMAND_PALETTE_LIST_ID: &str = "ytmusic-command-palette-list";
+const COMMAND_PALETTE_ROW_ID: &str = "ytmusic-command-palette-row";
 /// Stable widget ID for focusing the playlist title input in playlist modals.
 pub const MODAL_PLAYLIST_TITLE_INPUT_ID: &str = "ytmusic-modal-playlist-title-input";
 /// Stable widget ID for focusing the filter input in the Add-to-Playlist modal.
@@ -42,6 +48,7 @@ pub const MODAL_SIGN_IN_COOKIE_INPUT_ID: &str = "ytmusic-modal-sign-in-cookie-in
 const MODAL_SCRIM: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.50);
 const COMMAND_PALETTE_SCRIM: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.48);
 const MENU_WIDTH: f32 = 244.0;
+const MENU_PADDING: f32 = 6.0;
 const MENU_RADIUS: f32 = 14.0;
 const MENU_VIEWPORT_MARGIN: f32 = 8.0;
 const ADD_TO_PLAYLIST_MAX_HEIGHT: f32 = 340.0;
@@ -254,7 +261,11 @@ pub fn context_menu_overlay<'a, M: Clone + 'a>(
         );
     }
 
-    let entries_list = column(rows).spacing(0.0).width(Length::Fill);
+    // The scroll bar is at the very edge of the menu
+    let entries_list = column(rows)
+        .spacing(0.0)
+        .padding(Padding::ZERO.right(MENU_PADDING))
+        .width(Length::Fill);
     let entries_body: Element<'a, M> = if estimated_height > max_menu_height {
         let header_h = if clean_title.is_some() { 34.0 } else { 0.0 };
         let list_max = (max_menu_height - header_h - 14.0).max(80.0);
@@ -262,8 +273,8 @@ pub fn context_menu_overlay<'a, M: Clone + 'a>(
             scrollable(entries_list)
                 .width(Length::Fill)
                 .height(Length::Shrink)
-                .direction(thin_scrollbar())
-                .style(subtle_scrollable_style(palette)),
+                .direction(scroll_bar::beside())
+                .style(scroll_bar::style(palette)),
         ))
         .max_height(list_max)
         .width(Length::Fill)
@@ -272,12 +283,15 @@ pub fn context_menu_overlay<'a, M: Clone + 'a>(
         entries_list.into()
     };
 
-    let mut card_col = column(header_items).spacing(0.0).width(Length::Fill);
+    let header = column(header_items)
+        .padding(Padding::ZERO.right(MENU_PADDING))
+        .width(Length::Fill);
+    let mut card_col = column![header].width(Length::Fill);
     card_col = card_col.push(entries_body);
 
     let menu_card = container(card_col)
         .width(Length::Fixed(effective_width))
-        .padding(6.0);
+        .padding(Padding::new(MENU_PADDING).right(0.0));
     let glass = Frost::new(palette, MENU_RADIUS)
         .tint(palette.raise, 0.82)
         .blur(40.0, 1.6);
@@ -808,8 +822,8 @@ fn add_to_playlist_modal<'a, M: Clone + 'a>(
         scrollable(column(rows).spacing(0.0).width(Length::Fill))
             .width(Length::Fill)
             .height(Length::Shrink)
-            .direction(thin_scrollbar())
-            .style(subtle_scrollable_style(palette)),
+            .direction(scroll_bar::beside())
+            .style(scroll_bar::style(palette)),
     ))
     .max_height(ADD_TO_PLAYLIST_MAX_HEIGHT)
     .width(Length::Fill)
@@ -1311,15 +1325,13 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
     total_matches: usize,
     palette: Palette,
     on_query_change: impl Fn(String) -> M + 'a,
-    on_select: impl Fn(String) -> M + 'a,
+    on_hover: impl Fn(String) -> M + 'a,
+    on_run: impl Fn(String) -> M + 'a,
     on_close: M,
 ) -> Element<'a, M> {
     let shown_count = commands.len();
     let resolved_selected = resolve_selected_command_id(&commands, selected_id).map(str::to_owned);
-    let active_action: Option<M> = resolved_selected
-        .as_deref()
-        .and_then(|id| commands.iter().find(|cmd| cmd.id == id))
-        .map(|cmd| cmd.action.clone());
+    let run_selected = resolved_selected.clone().map(&on_run);
 
     let close_btn = button(center(icons::X.at(16.0, palette.ink2)))
         .width(Length::Fixed(36.0))
@@ -1338,7 +1350,7 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
                 .font(FONT_MEDIUM)
                 .style(palette_search_input_style(palette))
                 .on_input(on_query_change)
-                .on_submit_maybe(active_action),
+                .on_submit_maybe(run_selected),
             close_btn,
         ]
         .spacing(12.0)
@@ -1431,7 +1443,7 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
                     .width(Length::Fill)
                     .padding([6.0, 12.0])
                     .style(palette_row_button_style(palette, is_selected))
-                    .on_press(cmd.action)
+                    .on_press(on_run(cmd.id.clone()))
             } else {
                 button(
                     container(row_content)
@@ -1443,14 +1455,13 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
                 .height(Length::Fixed(44.0))
                 .padding([0.0, 12.0])
                 .style(palette_row_button_style(palette, is_selected))
-                .on_press(cmd.action)
+                .on_press(on_run(cmd.id.clone()))
             };
 
             let interactive_row: Element<'a, M> = if is_selected {
-                row_btn.into()
+                container(row_btn).id(COMMAND_PALETTE_ROW_ID).into()
             } else {
-                let select_msg = on_select(cmd.id);
-                mouse_area(row_btn).on_enter(select_msg).into()
+                pointer_moves(row_btn, on_hover(cmd.id))
             };
 
             items.push(interactive_row);
@@ -1463,10 +1474,11 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
                     .padding(Padding::from(8.0))
                     .width(Length::Fill),
             )
+            .id(COMMAND_PALETTE_LIST_ID)
             .width(Length::Fill)
             .height(Length::Shrink)
-            .direction(thin_scrollbar())
-            .style(subtle_scrollable_style(palette)),
+            .direction(scroll_bar::beside())
+            .style(scroll_bar::style(palette)),
         ))
         .max_height(COMMAND_PALETTE_MAX_HEIGHT)
         .width(Length::Fill)
@@ -1774,8 +1786,8 @@ pub fn shortcut_sheet_overlay<'a, M: Clone + 'a>(palette: Palette, on_close: M) 
         scrollable(grid)
             .width(Length::Fill)
             .height(Length::Shrink)
-            .direction(thin_scrollbar())
-            .style(subtle_scrollable_style(palette)),
+            .direction(scroll_bar::beside())
+            .style(scroll_bar::style(palette)),
     ))
     .max_height(560.0)
     .width(Length::Fill);
@@ -2236,6 +2248,81 @@ fn filter_playlist_options<'a>(
         .collect()
 }
 
+/// The command `by` places after the selected one, going round at the ends.
+pub fn next_command_id<M>(
+    commands: &[PaletteCommand<M>],
+    selected_id: Option<&str>,
+    by: isize,
+) -> Option<String> {
+    let count = commands.len();
+    let selected = resolve_selected_command_id(commands, selected_id)?;
+    let at = commands.iter().position(|cmd| cmd.id == selected)?;
+    let to = (at as isize + by).rem_euclid(count as isize) as usize;
+    Some(commands[to].id.clone())
+}
+
+/// Scrolls the command palette just as far as the selected command needs.
+#[derive(Default)]
+pub struct RevealSelectedCommand {
+    /// Where the list is, and how far it is scrolled.
+    list: Option<(Rectangle, f32)>,
+    row: Option<Rectangle>,
+}
+
+impl RevealSelectedCommand {
+    fn offset(&self) -> Option<f32> {
+        /// As much as there is around the rows.
+        const MARGIN: f32 = 8.0;
+        let ((list, scrolled), row) = self.list.zip(self.row)?;
+        let top = row.y - list.y - MARGIN;
+        let bottom = row.y + row.height - list.y + MARGIN;
+        if top < scrolled {
+            Some(top.max(0.0))
+        } else if bottom > scrolled + list.height {
+            Some(bottom - list.height)
+        } else {
+            None
+        }
+    }
+}
+
+impl<T: 'static> Operation<T> for RevealSelectedCommand {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if id == Some(&Id::new(COMMAND_PALETTE_ROW_ID)) {
+            self.row = Some(bounds);
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        _content: Rectangle,
+        translation: Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        if id == Some(&Id::new(COMMAND_PALETTE_LIST_ID)) {
+            self.list = Some((bounds, translation.y));
+        }
+    }
+
+    fn finish(&self) -> Outcome<T> {
+        self.offset().map_or(Outcome::None, |y| {
+            Outcome::Chain(Box::new(scroll_to(
+                Id::new(COMMAND_PALETTE_LIST_ID),
+                AbsoluteOffset {
+                    x: None,
+                    y: Some(y),
+                },
+            )))
+        })
+    }
+}
+
 /// Resolves the highlighted command ID, keeping `selected_id` pinned across
 /// live list reorders/insertions and falling back to the first item only if
 /// the previously selected ID is absent.
@@ -2417,58 +2504,21 @@ fn palette_row_button_style(
     p: Palette,
     selected: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let selected_bg = p.ink.scale_alpha(0.13);
-    let selected_press = p.ink.scale_alpha(0.19);
-
     move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 11.0.into(),
+        let wash = match status {
+            button::Status::Pressed => 0.19,
+            _ => 0.13,
         };
-
-        if selected {
-            match status {
-                button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(selected_press)),
-                    text_color: p.ink,
-                    border,
-                    ..button::Style::default()
-                },
-                _ => button::Style {
-                    background: Some(Background::Color(selected_bg)),
-                    text_color: p.ink,
-                    border,
-                    ..button::Style::default()
-                },
-            }
-        } else {
-            match status {
-                button::Status::Active => button::Style {
-                    background: None,
-                    text_color: p.ink,
-                    border,
-                    ..button::Style::default()
-                },
-                button::Status::Hovered => button::Style {
-                    background: Some(Background::Color(selected_bg)),
-                    text_color: p.ink,
-                    border,
-                    ..button::Style::default()
-                },
-                button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(selected_press)),
-                    text_color: p.ink,
-                    border,
-                    ..button::Style::default()
-                },
-                button::Status::Disabled => button::Style {
-                    background: None,
-                    text_color: p.ink3,
-                    border,
-                    ..button::Style::default()
-                },
-            }
+        // The pointer selects what it moves over, so only one row is ever marked
+        button::Style {
+            background: selected.then(|| Background::Color(p.ink.scale_alpha(wash))),
+            text_color: p.ink,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 11.0.into(),
+            },
+            ..button::Style::default()
         }
     }
 }
@@ -2833,15 +2883,6 @@ fn key_cap_style(p: Palette) -> container::Style {
     }
 }
 
-fn thin_scrollbar() -> scrollable::Direction {
-    scrollable::Direction::Vertical(
-        scrollable::Scrollbar::new()
-            .width(6.0)
-            .scroller_width(6.0)
-            .margin(2.0),
-    )
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -3012,9 +3053,44 @@ mod tests {
             Some("dl.pause")
         );
 
+        // The arrow keys go round
+        let shuffle = Some("playback.shuffle".to_owned());
+        assert_eq!(next_command_id(&commands, None, 1), shuffle);
+        assert_eq!(next_command_id(&commands, None, -1), shuffle);
+        let first = next_command_id(&commands, Some("playback.shuffle"), 1);
+        assert_eq!(first.as_deref(), Some("dl.pause"));
+
         // Empty list resolves to None.
         let empty: Vec<PaletteCommand<TestMsg>> = Vec::new();
         assert_eq!(resolve_selected_command_id(&empty, Some("stale.id")), None);
+        assert_eq!(next_command_id(&empty, None, 1), None);
+    }
+
+    #[test]
+    fn the_command_palette_scrolls_only_as_far_as_the_selected_row_needs() {
+        let offset = |scrolled: f32, row: f32| {
+            let list = Rectangle {
+                x: 0.0,
+                y: 100.0,
+                width: 600.0,
+                height: 300.0,
+            };
+            let row = Rectangle {
+                y: 100.0 + row,
+                height: 44.0,
+                ..list
+            };
+            RevealSelectedCommand {
+                list: Some((list, scrolled)),
+                row: Some(row),
+            }
+            .offset()
+        };
+        assert_eq!(offset(0.0, 8.0), None);
+        assert_eq!(offset(0.0, 248.0), None);
+        assert_eq!(offset(0.0, 272.0), Some(24.0));
+        assert_eq!(offset(500.0, 140.0), Some(132.0));
+        assert_eq!(offset(500.0, 8.0), Some(0.0));
     }
 
     #[test]
@@ -3158,6 +3234,7 @@ mod tests {
                 palette,
                 TestMsg::Query,
                 TestMsg::Select,
+                TestMsg::Select,
                 TestMsg::Close,
             );
 
@@ -3168,6 +3245,7 @@ mod tests {
                 0,
                 palette,
                 TestMsg::Query,
+                TestMsg::Select,
                 TestMsg::Select,
                 TestMsg::Close,
             );

@@ -32,6 +32,7 @@ use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::widgets::media::cover;
+use crate::widgets::scroll_bar;
 use crate::widgets::smooth_scroll::smooth;
 
 /// Maximum number of lyric lines selectable for a single exported Lyric Card.
@@ -357,19 +358,14 @@ fn build_line_picker<'a>(
     container(smooth(
         scrollable(container(rows).padding(Padding {
             top: 2.0,
-            right: 10.0,
+            right: 2.0,
             bottom: 2.0,
             left: 2.0,
         }))
         .width(Length::Fill)
         .height(Length::Shrink)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new()
-                .width(6.0)
-                .scroller_width(6.0)
-                .margin(2.0),
-        ))
-        .style(theme::subtle_scrollable_style(palette)),
+        .direction(scroll_bar::beside())
+        .style(scroll_bar::style(palette)),
     ))
     .width(Length::Fill)
     .max_height(max_height)

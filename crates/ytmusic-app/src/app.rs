@@ -33,7 +33,7 @@ use ytmusic_ui::widgets::controls::format_keybind;
 use ytmusic_ui::widgets::media::Toast;
 use ytmusic_ui::widgets::overlays::{
     COMMAND_PALETTE_INPUT_ID, MODAL_PLAYLIST_FILTER_INPUT_ID, MODAL_PLAYLIST_TITLE_INPUT_ID,
-    ModalKind,
+    ModalKind, RevealSelectedCommand, next_command_id,
 };
 use ytmusic_ui::widgets::picture_loader::picture_loader;
 use ytmusic_ui::widgets::track_table::{SortDir, TrackSort};
@@ -2466,18 +2466,16 @@ impl YtMusicApp {
             UiMessage::CommandPaletteQueryChanged(q) => {
                 self.ui.command_palette_query = q;
                 let (cmds, _) = filtered_palette_commands(&self.ui);
-                let still_present = self
-                    .ui
-                    .command_palette_selected_id
-                    .as_deref()
-                    .is_some_and(|sel| cmds.iter().any(|c| c.id == sel));
-                if !still_present {
-                    self.ui.command_palette_selected_id = cmds.first().map(|c| c.id.clone());
-                }
+                self.ui.command_palette_selected_id = cmds.first().map(|c| c.id.clone());
+                iced::advanced::widget::operate(RevealSelectedCommand::default())
+            }
+
+            UiMessage::CommandPaletteHover(cmd_id) => {
+                self.ui.command_palette_selected_id = Some(cmd_id);
                 Task::none()
             }
 
-            UiMessage::CommandPaletteSelect(cmd_id) => {
+            UiMessage::CommandPaletteRun(cmd_id) => {
                 let (cmds, _) = filtered_palette_commands(&self.ui);
                 let action = cmds.into_iter().find(|c| c.id == cmd_id).map(|c| c.action);
                 self.ui.command_palette_open = false;
@@ -2662,6 +2660,16 @@ impl YtMusicApp {
                 return operation::focus(widget::Id::new(SEARCH_INPUT_ID));
             }
             return Task::none();
+        }
+
+        if self.ui.command_palette_open
+            && let Key::Named(arrow @ (Named::ArrowDown | Named::ArrowUp)) = key
+        {
+            let (cmds, _) = filtered_palette_commands(&self.ui);
+            let by = if arrow == Named::ArrowDown { 1 } else { -1 };
+            self.ui.command_palette_selected_id =
+                next_command_id(&cmds, self.ui.command_palette_selected_id.as_deref(), by);
+            return iced::advanced::widget::operate(RevealSelectedCommand::default());
         }
 
         // 5. Ignore single-key shortcuts when a modal/palette/input overlay is active

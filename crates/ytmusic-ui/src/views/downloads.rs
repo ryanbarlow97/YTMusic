@@ -1101,13 +1101,11 @@ fn downloaded_collection_card<'a>(
         .height(Length::Fixed(art_size));
 
     let title_el = container(
-        text(col.title.as_str())
+        clip_text(col.title.as_str())
             .size(15.0)
             .font(FONT_SEMIBOLD)
             .line_height(1.25)
-            .color(if is_col_current { p.accent } else { p.ink })
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
+            .color(if is_col_current { p.accent } else { p.ink }),
     )
     .width(Length::Fixed(art_size))
     .height(Length::Fixed(21.0))

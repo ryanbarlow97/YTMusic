@@ -33,6 +33,7 @@ use crate::theme::{FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD, Palette};
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::media::cover;
+use crate::widgets::scroll_bar;
 use crate::widgets::smooth_scroll::smooth;
 
 /// Fixed width in logical pixels of the collapsed/slim navigation rail.
@@ -55,20 +56,12 @@ const ITEM_COVER_RADIUS: f32 = 8.0;
 
 const SIDEBAR_FILTER_INPUT_ID: &str = "ytmusic-sidebar-library-filter";
 
-/// Exact bottom clearance matching `calc(var(--dock) + 30px)` (`80px + 32px`)
-/// so sidebar content never collides underneath the detached floating `PlayerDock`.
-const SIDEBAR_DOCK_CLEARANCE: f32 = 112.0;
-
 /// Bottom offset of the `36px` circular collapse toggle (`calc(var(--dock) + 22px)`).
 const FLOATING_COLLAPSE_BOTTOM: f32 = 102.0;
 
-/// Bottom clearance reserved in manual slim mode so sidebar tiles stay above
-/// both `PlayerDock` and the always-visible slim expand button (`102 + 36 + 8`).
-const SLIM_COLLAPSE_CLEARANCE: f32 = 146.0;
-
-/// Extra bottom padding inside the expanded scrollable list so the final item
-/// can scroll past the hover-revealed collapse button (`112 + 40 = 152 = dock + 72`).
-const ITEM_LIST_SCROLL_TAIL: f32 = 40.0;
+/// Below the last item, so that it can come out from behind the player and the collapse button
+/// (`calc(var(--dock) + 72px)`).
+const LIST_TAIL: f32 = 152.0;
 
 const TOOLTIP_DELAY_MS: u64 = 260;
 
@@ -134,10 +127,9 @@ pub fn sidebar<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     let slim = is_slim_mode(state);
     let width = resolved_width(state, slim);
     let collapse_vis = collapse_visibility(state);
-    let bottom_clearance = resolved_bottom_clearance(collapse_vis);
     let short_viewport = is_short_viewport(state);
 
-    let inner_body: Element<'a, UiMessage> = if short_viewport {
+    let content: Element<'a, UiMessage> = if short_viewport {
         let combined = column![
             primary_nav(state, slim, palette),
             library_section(state, slim, true, palette),
@@ -151,16 +143,20 @@ pub fn sidebar<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         .padding(Padding {
             top: 0.0,
             right: 0.0,
-            bottom: ITEM_LIST_SCROLL_TAIL,
+            bottom: LIST_TAIL,
             left: 0.0,
         });
 
         smooth(
             scrollable(combined)
-                .direction(sidebar_scrollable_direction(slim))
+                .direction(if slim {
+                    sidebar_scrollable_direction(true)
+                } else {
+                    scroll_bar::beside()
+                })
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .style(sidebar_scrollable_style(palette)),
+                .style(scroll_bar::style(palette)),
         )
     } else {
         column![
@@ -177,30 +173,13 @@ pub fn sidebar<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         .into()
     };
 
-    // Reserve exact bottom clearance above PlayerDock so scrolled or overflow
-    // items never render underneath the floating dock.
-    let cleared_content: Element<'a, UiMessage> = container(inner_body)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(Padding {
-            top: 0.0,
-            right: 0.0,
-            bottom: bottom_clearance,
-            left: 0.0,
-        })
-        .into();
-
     let body: Element<'a, UiMessage> = match collapse_vis {
-        CollapseVisibility::Hidden => cleared_content,
-        CollapseVisibility::OnHover => {
-            hover(cleared_content, floating_collapse_control(false, palette))
-        }
-        CollapseVisibility::Always => {
-            stack![cleared_content, floating_collapse_control(true, palette),]
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
-        }
+        CollapseVisibility::Hidden => content,
+        CollapseVisibility::OnHover => hover(content, floating_collapse_control(false, palette)),
+        CollapseVisibility::Always => stack![content, floating_collapse_control(true, palette),]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
     };
 
     container(body)
@@ -397,11 +376,15 @@ fn signed_in_section_expanded<'a>(
             .width(Length::Fill)
             .padding(Padding {
                 top: 0.0,
-                right: 10.0,
-                bottom: if embed_in_outer_scroll {
-                    8.0
+                right: if embed_in_outer_scroll {
+                    0.0
                 } else {
-                    ITEM_LIST_SCROLL_TAIL
+                    scroll_bar::ROOM
+                },
+                bottom: if embed_in_outer_scroll {
+                    0.0
+                } else {
+                    LIST_TAIL
                 },
                 left: 10.0,
             });
@@ -430,7 +413,7 @@ fn signed_in_section_expanded<'a>(
                 .direction(sidebar_scrollable_direction(false))
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .style(sidebar_scrollable_style(palette)),
+                .style(scroll_bar::style(palette)),
         );
 
         root.height(Length::Fill).push(scroller).into()
@@ -491,7 +474,11 @@ fn signed_in_section_slim<'a>(
         .padding(Padding {
             top: 0.0,
             right: 0.0,
-            bottom: 8.0,
+            bottom: if embed_in_outer_scroll {
+                0.0
+            } else {
+                LIST_TAIL
+            },
             left: 0.0,
         });
 
@@ -507,7 +494,7 @@ fn signed_in_section_slim<'a>(
                 .direction(sidebar_scrollable_direction(true))
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .style(sidebar_scrollable_style(palette)),
+                .style(scroll_bar::style(palette)),
         );
 
         col.push(scroller).into()
@@ -688,7 +675,7 @@ fn guest_section_expanded<'a>(
                 .direction(sidebar_scrollable_direction(false))
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .style(sidebar_scrollable_style(palette)),
+                .style(scroll_bar::style(palette)),
         );
     }
 
@@ -714,11 +701,15 @@ fn guest_section_expanded<'a>(
         .width(Length::Fill)
         .padding(Padding {
             top: 0.0,
-            right: 10.0,
-            bottom: if embed_in_outer_scroll {
-                8.0
+            right: if embed_in_outer_scroll {
+                0.0
             } else {
-                ITEM_LIST_SCROLL_TAIL
+                scroll_bar::ROOM
+            },
+            bottom: if embed_in_outer_scroll {
+                0.0
+            } else {
+                LIST_TAIL
             },
             left: 10.0,
         });
@@ -752,7 +743,7 @@ fn guest_section_expanded<'a>(
                 .direction(sidebar_scrollable_direction(false))
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .style(sidebar_scrollable_style(palette)),
+                .style(scroll_bar::style(palette)),
         );
 
         column![section_hairline(palette), header, scroller]
@@ -791,7 +782,11 @@ fn guest_section_slim<'a>(
         .padding(Padding {
             top: 8.0,
             right: 0.0,
-            bottom: 8.0,
+            bottom: if embed_in_outer_scroll {
+                0.0
+            } else {
+                LIST_TAIL
+            },
             left: 0.0,
         });
 
@@ -811,7 +806,7 @@ fn guest_section_slim<'a>(
                 .direction(sidebar_scrollable_direction(true))
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .style(sidebar_scrollable_style(palette)),
+                .style(scroll_bar::style(palette)),
         );
 
         col.push(scroller).into()
@@ -1319,121 +1314,7 @@ fn sidebar_scrollable_direction(slim: bool) -> scrollable::Direction {
     if slim {
         scrollable::Direction::Vertical(scrollable::Scrollbar::hidden())
     } else {
-        scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new()
-                .width(6.0)
-                .scroller_width(6.0)
-                .margin(3.0),
-        )
-    }
-}
-
-/// Zero-clutter scrollbar matching `tokens.css` & `Sidebar.vue`: completely
-/// invisible at rest (`Status::Active`), gently revealed on container hover,
-/// and deepened while hovering or dragging the thumb.
-fn sidebar_scrollable_style(
-    palette: Palette,
-) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
-    let hover_container_thumb = palette.ink.scale_alpha(0.20);
-    let hover_thumb = palette.ink.scale_alpha(0.38);
-    let drag_thumb = hover_thumb;
-
-    let make_rail = |thumb_color: Color, disabled: bool| scrollable::Rail {
-        background: None,
-        border: Border::default(),
-        scroller: scrollable::Scroller {
-            background: Background::Color(if disabled {
-                Color::TRANSPARENT
-            } else {
-                thumb_color
-            }),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 6.0.into(),
-            },
-        },
-    };
-
-    let auto_scroll = scrollable::AutoScroll {
-        background: Background::Color(palette.glass),
-        border: Border {
-            color: palette.border_strong,
-            width: 1.0,
-            radius: 999.0.into(),
-        },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.45 } else { 0.16 }),
-            offset: Vector::ZERO,
-            blur_radius: 12.0,
-        },
-        icon: palette.ink2,
-    };
-
-    move |_theme, status| {
-        let (v_rail, h_rail) = match status {
-            scrollable::Status::Active {
-                is_horizontal_scrollbar_disabled,
-                is_vertical_scrollbar_disabled,
-            } => (
-                make_rail(Color::TRANSPARENT, is_vertical_scrollbar_disabled),
-                make_rail(Color::TRANSPARENT, is_horizontal_scrollbar_disabled),
-            ),
-            scrollable::Status::Hovered {
-                is_horizontal_scrollbar_hovered,
-                is_vertical_scrollbar_hovered,
-                is_horizontal_scrollbar_disabled,
-                is_vertical_scrollbar_disabled,
-            } => (
-                make_rail(
-                    if is_vertical_scrollbar_hovered {
-                        hover_thumb
-                    } else {
-                        hover_container_thumb
-                    },
-                    is_vertical_scrollbar_disabled,
-                ),
-                make_rail(
-                    if is_horizontal_scrollbar_hovered {
-                        hover_thumb
-                    } else {
-                        hover_container_thumb
-                    },
-                    is_horizontal_scrollbar_disabled,
-                ),
-            ),
-            scrollable::Status::Dragged {
-                is_horizontal_scrollbar_dragged,
-                is_vertical_scrollbar_dragged,
-                is_horizontal_scrollbar_disabled,
-                is_vertical_scrollbar_disabled,
-            } => (
-                make_rail(
-                    if is_vertical_scrollbar_dragged {
-                        drag_thumb
-                    } else {
-                        hover_container_thumb
-                    },
-                    is_vertical_scrollbar_disabled,
-                ),
-                make_rail(
-                    if is_horizontal_scrollbar_dragged {
-                        drag_thumb
-                    } else {
-                        hover_container_thumb
-                    },
-                    is_horizontal_scrollbar_disabled,
-                ),
-            ),
-        };
-
-        scrollable::Style {
-            container: container::Style::default(),
-            vertical_rail: v_rail,
-            horizontal_rail: h_rail,
-            gap: None,
-            auto_scroll,
-        }
+        scroll_bar::over()
     }
 }
 
@@ -2043,13 +1924,6 @@ fn collapse_visibility(state: &UiState) -> CollapseVisibility {
         CollapseVisibility::Always
     } else {
         CollapseVisibility::OnHover
-    }
-}
-
-fn resolved_bottom_clearance(collapse_vis: CollapseVisibility) -> f32 {
-    match collapse_vis {
-        CollapseVisibility::Always => SLIM_COLLAPSE_CLEARANCE,
-        CollapseVisibility::OnHover | CollapseVisibility::Hidden => SIDEBAR_DOCK_CLEARANCE,
     }
 }
 
@@ -2736,7 +2610,7 @@ mod tests {
     }
 
     #[test]
-    fn collapse_visibility_and_dock_clearance_match_sidebar_vue() {
+    fn collapse_visibility_matches_sidebar_vue() {
         let mut state = UiState {
             viewport_w: 1380.0,
             viewport_h: 880.0,
@@ -2744,73 +2618,12 @@ mod tests {
         };
         state.config.appearance.sidebar_slim = false;
         assert_eq!(collapse_visibility(&state), CollapseVisibility::OnHover);
-        assert_eq!(
-            resolved_bottom_clearance(collapse_visibility(&state)),
-            SIDEBAR_DOCK_CLEARANCE
-        );
 
         state.config.appearance.sidebar_slim = true;
         assert_eq!(collapse_visibility(&state), CollapseVisibility::Always);
-        assert_eq!(
-            resolved_bottom_clearance(collapse_visibility(&state)),
-            SLIM_COLLAPSE_CLEARANCE
-        );
 
         state.viewport_w = 1000.0;
         assert_eq!(collapse_visibility(&state), CollapseVisibility::Hidden);
-        assert_eq!(
-            resolved_bottom_clearance(collapse_visibility(&state)),
-            SIDEBAR_DOCK_CLEARANCE
-        );
-    }
-
-    #[test]
-    fn sidebar_scrollbar_is_invisible_at_rest_and_visible_on_hover() {
-        let palette = Palette::build(Seed::DEFAULT, true);
-        let theme = palette.iced_theme();
-        let style_fn = sidebar_scrollable_style(palette);
-
-        let rest = style_fn(
-            &theme,
-            scrollable::Status::Active {
-                is_horizontal_scrollbar_disabled: true,
-                is_vertical_scrollbar_disabled: false,
-            },
-        );
-        assert_eq!(rest.vertical_rail.background, None);
-        assert_eq!(
-            rest.vertical_rail.scroller.background,
-            Background::Color(Color::TRANSPARENT)
-        );
-
-        let hovered_container = style_fn(
-            &theme,
-            scrollable::Status::Hovered {
-                is_horizontal_scrollbar_hovered: false,
-                is_vertical_scrollbar_hovered: false,
-                is_horizontal_scrollbar_disabled: true,
-                is_vertical_scrollbar_disabled: false,
-            },
-        );
-        let hovered_thumb = style_fn(
-            &theme,
-            scrollable::Status::Hovered {
-                is_horizontal_scrollbar_hovered: false,
-                is_vertical_scrollbar_hovered: true,
-                is_horizontal_scrollbar_disabled: true,
-                is_vertical_scrollbar_disabled: false,
-            },
-        );
-        match (
-            hovered_container.vertical_rail.scroller.background,
-            hovered_thumb.vertical_rail.scroller.background,
-        ) {
-            (Background::Color(c_rest), Background::Color(c_thumb)) => {
-                assert!(c_rest.a > 0.0);
-                assert!(c_thumb.a > c_rest.a);
-            }
-            _ => panic!("expected solid scrollbar thumb colors"),
-        }
     }
 
     #[test]

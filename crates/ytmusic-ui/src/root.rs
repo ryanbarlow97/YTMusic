@@ -334,7 +334,8 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             total_matches,
             p,
             UiMessage::CommandPaletteQueryChanged,
-            UiMessage::CommandPaletteSelect,
+            UiMessage::CommandPaletteHover,
+            UiMessage::CommandPaletteRun,
             UiMessage::CloseCommandPalette,
         ));
     }

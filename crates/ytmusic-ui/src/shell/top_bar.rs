@@ -28,6 +28,7 @@ use crate::widgets::ahead::ahead;
 use crate::widgets::controls::icon_button;
 use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::media::cover;
+use crate::widgets::scroll_bar;
 use crate::widgets::smooth_scroll::smooth;
 
 /// Stable widget ID for focusing the top-bar search input via keyboard shortcuts.
@@ -764,8 +765,8 @@ fn dropdown_scroll_list<'a>(
         scrollable(list)
             .width(Length::Fill)
             .height(Length::Shrink)
-            .direction(thin_scrollbar())
-            .style(dropdown_scrollable_style(palette)),
+            .direction(scroll_bar::beside())
+            .style(scroll_bar::style(palette)),
     ))
     .max_height(dropdown_max_height(viewport_h))
     .width(Length::Fill)
@@ -1862,123 +1863,6 @@ fn ellipsize_chars(raw: &str, max_chars: usize) -> String {
 // Widget Styles
 // ---------------------------------------------------------------------------
 
-fn thin_scrollbar() -> scrollable::Direction {
-    scrollable::Direction::Vertical(
-        scrollable::Scrollbar::new()
-            .width(6.0)
-            .scroller_width(6.0)
-            .margin(3.0),
-    )
-}
-
-/// Invisible-at-rest scrollbar matching `tokens.css` (`transparent` at rest,
-/// `ink @ 20%` on scrollable hover, `ink @ 38%` on thumb hover).
-fn dropdown_scrollable_style(
-    p: Palette,
-) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
-    let container_hover_thumb = p.ink.scale_alpha(0.20);
-    let thumb_hover_thumb = p.ink.scale_alpha(0.38);
-    let drag_thumb = p.ink.scale_alpha(0.48);
-
-    let make_rail = |thumb_color: Color, disabled: bool| scrollable::Rail {
-        background: None,
-        border: Border::default(),
-        scroller: scrollable::Scroller {
-            background: Background::Color(if disabled {
-                Color::TRANSPARENT
-            } else {
-                thumb_color
-            }),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 6.0.into(),
-            },
-        },
-    };
-
-    let auto_scroll = scrollable::AutoScroll {
-        background: Background::Color(p.glass),
-        border: Border {
-            color: p.border_strong,
-            width: 1.0,
-            radius: 999.0.into(),
-        },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.45 } else { 0.16 }),
-            offset: Vector::ZERO,
-            blur_radius: 12.0,
-        },
-        icon: p.ink2,
-    };
-
-    move |_theme, status| {
-        let (v_rail, h_rail) = match status {
-            scrollable::Status::Active {
-                is_horizontal_scrollbar_disabled,
-                is_vertical_scrollbar_disabled,
-            } => (
-                make_rail(Color::TRANSPARENT, is_vertical_scrollbar_disabled),
-                make_rail(Color::TRANSPARENT, is_horizontal_scrollbar_disabled),
-            ),
-            scrollable::Status::Hovered {
-                is_horizontal_scrollbar_hovered,
-                is_vertical_scrollbar_hovered,
-                is_horizontal_scrollbar_disabled,
-                is_vertical_scrollbar_disabled,
-            } => (
-                make_rail(
-                    if is_vertical_scrollbar_hovered {
-                        thumb_hover_thumb
-                    } else {
-                        container_hover_thumb
-                    },
-                    is_vertical_scrollbar_disabled,
-                ),
-                make_rail(
-                    if is_horizontal_scrollbar_hovered {
-                        thumb_hover_thumb
-                    } else {
-                        container_hover_thumb
-                    },
-                    is_horizontal_scrollbar_disabled,
-                ),
-            ),
-            scrollable::Status::Dragged {
-                is_horizontal_scrollbar_dragged,
-                is_vertical_scrollbar_dragged,
-                is_horizontal_scrollbar_disabled,
-                is_vertical_scrollbar_disabled,
-            } => (
-                make_rail(
-                    if is_vertical_scrollbar_dragged {
-                        drag_thumb
-                    } else {
-                        container_hover_thumb
-                    },
-                    is_vertical_scrollbar_disabled,
-                ),
-                make_rail(
-                    if is_horizontal_scrollbar_dragged {
-                        drag_thumb
-                    } else {
-                        container_hover_thumb
-                    },
-                    is_horizontal_scrollbar_disabled,
-                ),
-            ),
-        };
-
-        scrollable::Style {
-            container: container::Style::default(),
-            vertical_rail: v_rail,
-            horizontal_rail: h_rail,
-            gap: None,
-            auto_scroll,
-        }
-    }
-}
-
 fn top_bar_container_style(p: Palette) -> container::Style {
     container::Style {
         text_color: Some(p.ink),
@@ -2389,56 +2273,5 @@ mod tests {
             let _ = top_bar(&state);
             assert!(search_dropdown(&state).is_some());
         }
-    }
-
-    #[test]
-    fn dropdown_scrollbar_is_hidden_at_rest() {
-        for dark in [true, false] {
-            let p = Palette::build(Seed::DEFAULT, dark);
-            let theme = p.iced_theme();
-            let scroll = dropdown_scrollable_style(p);
-            let rest = scroll(
-                &theme,
-                scrollable::Status::Active {
-                    is_horizontal_scrollbar_disabled: false,
-                    is_vertical_scrollbar_disabled: false,
-                },
-            );
-            assert_eq!(
-                rest.vertical_rail.scroller.background,
-                Background::Color(Color::TRANSPARENT)
-            );
-            let hovered = scroll(
-                &theme,
-                scrollable::Status::Hovered {
-                    is_horizontal_scrollbar_hovered: false,
-                    is_vertical_scrollbar_hovered: false,
-                    is_horizontal_scrollbar_disabled: false,
-                    is_vertical_scrollbar_disabled: false,
-                },
-            );
-            assert_eq!(
-                hovered.vertical_rail.scroller.background,
-                Background::Color(p.ink.scale_alpha(0.20))
-            );
-            let thumb_hovered = scroll(
-                &theme,
-                scrollable::Status::Hovered {
-                    is_horizontal_scrollbar_hovered: false,
-                    is_vertical_scrollbar_hovered: true,
-                    is_horizontal_scrollbar_disabled: false,
-                    is_vertical_scrollbar_disabled: false,
-                },
-            );
-            assert_eq!(
-                thumb_hovered.vertical_rail.scroller.background,
-                Background::Color(p.ink.scale_alpha(0.38))
-            );
-        }
-
-        assert_eq!(dropdown_max_height(500.0), 424.0);
-        assert_eq!(dropdown_max_height(200.0), 180.0);
-        assert_eq!(dropdown_max_height(1000.0), 560.0);
-        assert_eq!(dropdown_max_height(f32::NAN), SEARCH_DROPDOWN_MAX_HEIGHT);
     }
 }

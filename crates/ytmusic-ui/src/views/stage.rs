@@ -53,11 +53,13 @@ use crate::theme::{
     self, FONT_BOLD, FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, FONT_TITLE, Palette,
 };
 use crate::widgets::canvas::{RecordPlayerProps, record_player};
+use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::{SeekBarProps, dock_play_button, icon_button, seek_bar};
 use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::lyrics_follow::{Follow, lyrics_follow};
 use crate::widgets::media::{cover, empty_state};
 use crate::widgets::playing_bars::playing_bars;
+use crate::widgets::scroll_bar;
 use crate::widgets::smooth_scroll::smooth;
 
 /// Stable scrollable widget ID for Stage synced lyrics auto-scrolling.
@@ -2123,19 +2125,14 @@ fn queue_drawer<'a>(
         smooth(
             scrollable(container(list).padding(Padding {
                 top: 2.0,
-                right: 10.0,
+                right: 8.0,
                 bottom: 14.0,
-                left: 10.0,
+                left: 8.0,
             }))
             .width(Length::Fill)
             .height(Length::Fill)
-            .direction(scrollable::Direction::Vertical(
-                scrollable::Scrollbar::new()
-                    .width(5.0)
-                    .scroller_width(5.0)
-                    .margin(2.0),
-            ))
-            .style(theme::subtle_scrollable_style(dark)),
+            .direction(scroll_bar::beside())
+            .style(scroll_bar::style(dark)),
         )
     };
 
@@ -2200,26 +2197,19 @@ fn queue_drawer_row<'a>(
     let thumb_url = track_cover_url(track, images);
     let art = cover(thumb_url, 42.0, 8.0, false, images, dark);
 
-    let title_str = truncate_chars(&track.title, 34);
-    let artist_str = truncate_chars(&track_artist_line(track), 36);
-
     let title_color = if is_current { dark.accent } else { dark.ink };
     let text_col = column![
-        text(title_str)
+        clip_text(track.title.as_str())
             .size(13.5)
             .font(if is_current {
                 FONT_SEMIBOLD
             } else {
                 FONT_MEDIUM
             })
-            .color(title_color)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
-        text(artist_str)
+            .color(title_color),
+        clip_text(track_artist_line(track))
             .size(12.0)
-            .color(dark.ink2)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
+            .color(dark.ink2),
     ]
     .spacing(2.0)
     .width(Length::Fill);
@@ -3040,22 +3030,6 @@ fn format_quality_badge(codec: Option<&str>, bitrate_kbps: Option<u32>) -> Optio
         (None, Some(b)) => Some(format!("{b} kbps")),
         (None, None) => None,
     }
-}
-
-fn truncate_chars(input: &str, max_chars: usize) -> String {
-    let trimmed = input.trim();
-    if max_chars == 0 {
-        return String::new();
-    }
-    if trimmed.chars().count() <= max_chars {
-        return trimmed.to_owned();
-    }
-    if max_chars == 1 {
-        return "…".to_owned();
-    }
-    let mut out: String = trimmed.chars().take(max_chars - 1).collect();
-    out.push('…');
-    out
 }
 
 #[cfg(test)]

@@ -18,6 +18,8 @@ pub mod page_light;
 pub mod page_scroll;
 pub mod picture_loader;
 pub mod playing_bars;
+pub mod pointer_moves;
+pub mod scroll_bar;
 pub mod shelf;
 pub mod sleeve;
 pub mod smooth_scroll;

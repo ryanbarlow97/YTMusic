@@ -42,6 +42,7 @@ use crate::widgets::lyrics_preview::lyrics_preview;
 use crate::widgets::media::{cover, cover_rect, empty_state, skeleton_rows};
 use crate::widgets::mood_tile::mood_tile;
 use crate::widgets::playing_bars::playing_bars;
+use crate::widgets::scroll_bar;
 use crate::widgets::smooth_scroll::smooth;
 
 /// Stable scrollable widget ID for the side-panel Lyrics viewport so smooth
@@ -61,7 +62,6 @@ const PLAYING_CLEARANCE: f32 = 108.0;
 const DOCK_TOOLBAR_CLEARANCE: f32 = 104.0;
 const UNSURE_LYRICS_HINT: &str = "The video is not timed like the song these lyrics are from. Click the line you hear and the rest will follow.";
 const QUEUE_ROW_HEIGHT: f32 = 60.0;
-const QUEUE_ROW_GAP: f32 = 2.0;
 const QUEUE_CURRENT_ROW_HEIGHT: f32 = 64.0;
 const RELATED_CARD_WIDTH: f32 = 136.0;
 const UP_NEXT_PREVIEW_LIMIT: usize = 3;
@@ -484,8 +484,8 @@ fn playing_tab<'a>(
         scrollable(body)
             .width(Length::Fill)
             .height(Length::Fill)
-            .direction(vertical_auto_hide_scrollbar())
-            .style(auto_hide_scrollable_style(palette)),
+            .direction(scroll_bar::over())
+            .style(scroll_bar::style(palette)),
     )
 }
 
@@ -764,15 +764,12 @@ fn queue_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage>
     let (manual_upcoming_count, manual_upcoming_secs) =
         count_manual_upcoming_stats(queue, current_idx);
 
-    let mut list = Column::new()
-        .spacing(QUEUE_ROW_GAP)
-        .width(Length::Fill)
-        .padding(Padding {
-            top: 0.0,
-            right: 8.0,
-            bottom: DOCK_SCROLL_CLEARANCE,
-            left: 8.0,
-        });
+    let mut list = Column::new().width(Length::Fill).padding(Padding {
+        top: 0.0,
+        right: 8.0 + scroll_bar::ROOM,
+        bottom: DOCK_SCROLL_CLEARANCE,
+        left: 8.0,
+    });
 
     let mut shown_next_header = false;
     let mut shown_autoplay_header = false;
@@ -817,7 +814,7 @@ fn queue_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage>
             long_list(
                 places.len(),
                 QUEUE_ROW_HEIGHT,
-                QUEUE_ROW_GAP,
+                0.0,
                 &state.images,
                 move |place| row(places.start + place),
             )
@@ -863,8 +860,8 @@ fn queue_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage>
         scrollable(list)
             .width(Length::Fill)
             .height(Length::Fill)
-            .direction(vertical_auto_hide_scrollbar())
-            .style(auto_hide_scrollable_style(palette)),
+            .direction(scroll_bar::over())
+            .style(scroll_bar::style(palette)),
     )
 }
 
@@ -993,31 +990,19 @@ fn queue_row<'a>(
         palette.ink
     };
 
-    let title_el = container(
-        text(q_item.track.title.as_str())
-            .size(14.0)
-            .font(FONT_SEMIBOLD)
-            .line_height(1.2)
-            .color(title_color)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
-    )
-    .width(Length::Fill)
-    .clip(true);
+    let title_el = clip_text(q_item.track.title.as_str())
+        .size(14.0)
+        .font(FONT_SEMIBOLD)
+        .line_height(1.2)
+        .color(title_color);
 
     let artist_text = display_track_artists(&q_item.track);
     let artist_color = if is_past { palette.ink3 } else { palette.ink2 };
 
-    let artist_el = container(
-        text(artist_text)
-            .size(13.0)
-            .line_height(1.2)
-            .color(artist_color)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
-    )
-    .width(Length::Fill)
-    .clip(true);
+    let artist_el = clip_text(artist_text)
+        .size(13.0)
+        .line_height(1.2)
+        .color(artist_color);
 
     let meta_col = column![title_el, artist_el]
         .spacing(2.0)
@@ -1643,7 +1628,7 @@ fn related_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessag
             .height(Length::Fill)
             .padding(Padding {
                 top: 8.0,
-                right: 12.0,
+                right: 12.0 + scroll_bar::ROOM,
                 bottom: DOCK_SCROLL_CLEARANCE,
                 left: 12.0,
             })
@@ -1689,10 +1674,10 @@ fn related_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessag
 
     let mut sections_col = Column::with_capacity(visible_sections.len())
         .width(Length::Fill)
-        .spacing(28.0)
+        .spacing(30.0)
         .padding(Padding {
-            top: 4.0,
-            right: 12.0,
+            top: 0.0,
+            right: 12.0 + scroll_bar::ROOM,
             bottom: DOCK_SCROLL_CLEARANCE,
             left: 12.0,
         });
@@ -1705,8 +1690,8 @@ fn related_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessag
         scrollable(sections_col)
             .width(Length::Fill)
             .height(Length::Fill)
-            .direction(vertical_auto_hide_scrollbar())
-            .style(auto_hide_scrollable_style(palette)),
+            .direction(scroll_bar::over())
+            .style(scroll_bar::style(palette)),
     )
 }
 
@@ -1715,7 +1700,7 @@ fn related_section<'a>(
     section: &'a Section,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
-    let mut col = Column::new().width(Length::Fill).spacing(8.0);
+    let mut col = Column::new().width(Length::Fill).spacing(10.0);
 
     let title_str = section
         .title
@@ -1862,14 +1847,15 @@ fn related_tracks_list<'a>(
     section: &'a Section,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
-    let mut rows = Column::with_capacity(section.items.len())
-        .spacing(2.0)
-        .width(Length::Fill);
+    // As in `Sections.vue` and `TrackRow.vue` for narrow lists
+    const MOST: usize = 6;
+    const ROW_HEIGHT: f32 = 56.0;
+    let mut rows = Column::with_capacity(MOST).width(Length::Fill);
 
     let is_playing = state.is_playing();
     let songs: Arc<[Item]> = section.items.as_slice().into();
 
-    for item in &section.items {
+    for item in section.items.iter().take(MOST) {
         let video_id = item
             .video_id
             .as_deref()
@@ -1896,9 +1882,9 @@ fn related_tracks_list<'a>(
 
         let title_text = container(
             clip_text(item.title.as_str())
-                .size(13.5)
+                .size(15.0)
                 .font(FONT_SEMIBOLD)
-                .line_height(1.2)
+                .line_height(1.4)
                 .color(title_color),
         )
         .width(Length::Fill)
@@ -1907,16 +1893,14 @@ fn related_tracks_list<'a>(
         let subtitle = related_item_subtitle(item);
         let sub_text = container(
             clip_text(subtitle)
-                .size(12.5)
-                .line_height(1.2)
+                .size(14.0)
+                .line_height(1.4)
                 .color(palette.ink2),
         )
         .width(Length::Fill)
         .clip(true);
 
-        let meta_col = column![title_text, sub_text]
-            .spacing(2.0)
-            .width(Length::Fill);
+        let meta_col = column![title_text, sub_text].width(Length::Fill);
 
         let mut content_row = Row::new()
             .spacing(12.0)
@@ -1936,21 +1920,20 @@ fn related_tracks_list<'a>(
         {
             content_row = content_row.push(
                 text(dur)
-                    .size(12.0)
-                    .font(FONT_MEDIUM)
-                    .color(palette.ink3)
+                    .size(14.0)
+                    .color(palette.ink2)
                     .wrapping(text::Wrapping::None),
             );
         }
 
         let row_btn = button(content_row)
             .width(Length::Fill)
-            .height(Length::Fixed(QUEUE_ROW_HEIGHT))
+            .height(Length::Fixed(ROW_HEIGHT))
             .padding(Padding {
                 top: 0.0,
-                right: 10.0,
+                right: 4.0,
                 bottom: 0.0,
-                left: 8.0,
+                left: 6.0,
             })
             .clip(true)
             .style(borderless_row_button_style(palette, is_current))
@@ -1979,7 +1962,7 @@ fn related_tracks_list<'a>(
 
             let add_overlay = container(add_pill)
                 .width(Length::Fill)
-                .height(Length::Fixed(QUEUE_ROW_HEIGHT))
+                .height(Length::Fixed(ROW_HEIGHT))
                 .align_x(Horizontal::Right)
                 .align_y(Vertical::Center)
                 .padding(Padding {
@@ -2551,124 +2534,6 @@ fn hidden_scrollable_style(
                 shadow: Shadow::default(),
                 icon: Color::TRANSPARENT,
             },
-        }
-    }
-}
-
-fn vertical_auto_hide_scrollbar() -> scrollable::Direction {
-    scrollable::Direction::Vertical(
-        scrollable::Scrollbar::new()
-            .width(6.0)
-            .margin(3.0)
-            .scroller_width(6.0),
-    )
-}
-
-/// Matches Electron `tokens.css` scrollbars: completely invisible at rest,
-/// gently revealing `ink @ 0.20` while hovering the scrollable and `ink @ 0.38`
-/// while hovering the thumb directly.
-fn auto_hide_scrollable_style(
-    palette: Palette,
-) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
-    let hover_container_thumb = palette.ink.scale_alpha(0.20);
-    let hover_thumb = palette.ink.scale_alpha(0.38);
-    let drag_thumb = palette.ink.scale_alpha(0.50);
-
-    let make_rail = |thumb_color: Color, disabled: bool| scrollable::Rail {
-        background: None,
-        border: Border::default(),
-        scroller: scrollable::Scroller {
-            background: Background::Color(if disabled {
-                Color::TRANSPARENT
-            } else {
-                thumb_color
-            }),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 6.0.into(),
-            },
-        },
-    };
-
-    let auto_scroll = scrollable::AutoScroll {
-        background: Background::Color(palette.glass),
-        border: Border {
-            color: palette.border_strong,
-            width: 1.0,
-            radius: 999.0.into(),
-        },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.45 } else { 0.16 }),
-            offset: Vector::ZERO,
-            blur_radius: 12.0,
-        },
-        icon: palette.ink2,
-    };
-
-    move |_theme, status| {
-        let (v_rail, h_rail) = match status {
-            scrollable::Status::Active {
-                is_horizontal_scrollbar_disabled,
-                is_vertical_scrollbar_disabled,
-            } => (
-                make_rail(Color::TRANSPARENT, is_vertical_scrollbar_disabled),
-                make_rail(Color::TRANSPARENT, is_horizontal_scrollbar_disabled),
-            ),
-            scrollable::Status::Hovered {
-                is_horizontal_scrollbar_hovered,
-                is_vertical_scrollbar_hovered,
-                is_horizontal_scrollbar_disabled,
-                is_vertical_scrollbar_disabled,
-            } => (
-                make_rail(
-                    if is_vertical_scrollbar_hovered {
-                        hover_thumb
-                    } else {
-                        hover_container_thumb
-                    },
-                    is_vertical_scrollbar_disabled,
-                ),
-                make_rail(
-                    if is_horizontal_scrollbar_hovered {
-                        hover_thumb
-                    } else {
-                        hover_container_thumb
-                    },
-                    is_horizontal_scrollbar_disabled,
-                ),
-            ),
-            scrollable::Status::Dragged {
-                is_horizontal_scrollbar_dragged,
-                is_vertical_scrollbar_dragged,
-                is_horizontal_scrollbar_disabled,
-                is_vertical_scrollbar_disabled,
-            } => (
-                make_rail(
-                    if is_vertical_scrollbar_dragged {
-                        drag_thumb
-                    } else {
-                        hover_container_thumb
-                    },
-                    is_vertical_scrollbar_disabled,
-                ),
-                make_rail(
-                    if is_horizontal_scrollbar_dragged {
-                        drag_thumb
-                    } else {
-                        hover_container_thumb
-                    },
-                    is_horizontal_scrollbar_disabled,
-                ),
-            ),
-        };
-
-        scrollable::Style {
-            container: container::Style::default(),
-            vertical_rail: v_rail,
-            horizontal_rail: h_rail,
-            gap: None,
-            auto_scroll,
         }
     }
 }
@@ -3278,37 +3143,10 @@ mod tests {
     }
 
     #[test]
-    fn scrollbars_are_invisible_at_rest_and_lyrics_scrollbar_is_hidden() {
+    fn the_scroll_bar_of_the_lyrics_is_hidden() {
         for dark in [true, false] {
             let palette = Palette::build(theme::Seed::DEFAULT, dark);
             let iced_theme = palette.iced_theme();
-
-            let auto_hide = auto_hide_scrollable_style(palette);
-            let rest = auto_hide(
-                &iced_theme,
-                scrollable::Status::Active {
-                    is_horizontal_scrollbar_disabled: true,
-                    is_vertical_scrollbar_disabled: false,
-                },
-            );
-            assert_eq!(
-                rest.vertical_rail.scroller.background,
-                Background::Color(Color::TRANSPARENT)
-            );
-
-            let hovered = auto_hide(
-                &iced_theme,
-                scrollable::Status::Hovered {
-                    is_horizontal_scrollbar_hovered: false,
-                    is_vertical_scrollbar_hovered: true,
-                    is_horizontal_scrollbar_disabled: true,
-                    is_vertical_scrollbar_disabled: false,
-                },
-            );
-            assert_eq!(
-                hovered.vertical_rail.scroller.background,
-                Background::Color(palette.ink.scale_alpha(0.38))
-            );
 
             let hidden = hidden_scrollable_style(palette);
             let hidden_hovered = hidden(

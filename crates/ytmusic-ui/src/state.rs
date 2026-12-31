@@ -762,7 +762,10 @@ pub enum UiMessage {
     OpenCommandPalette,
     CloseCommandPalette,
     CommandPaletteQueryChanged(String),
-    CommandPaletteSelect(String),
+    /// Marks a command, for the pointer and the arrow keys.
+    CommandPaletteHover(String),
+    /// Closes the palette and runs a command.
+    CommandPaletteRun(String),
     ToggleShortcutSheet,
     DismissToast(u64),
     ToastAction(u64),

@@ -29,6 +29,7 @@ use crate::theme::{FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::widgets::canvas::{EqCurve, EqCurveProps};
 use crate::widgets::controls::{icon_button, styled_slider, toggle_switch};
 use crate::widgets::frost::{Frost, frosted};
+use crate::widgets::scroll_bar;
 use crate::widgets::smooth_scroll::smooth;
 use iced::alignment;
 use iced::mouse;
@@ -36,7 +37,7 @@ use iced::widget::{
     button, canvas, column, container, mouse_area, opaque, row, rule, scrollable, space, stack,
     text, text_input,
 };
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Theme, Vector};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Theme};
 use ytmusic_core::{AudioQuality, EqPreset, clock};
 
 /// Nominal width of the floating Sound & DSP popover in logical pixels.
@@ -144,8 +145,8 @@ pub fn sound_panel_overlay<'a>(state: &'a UiState) -> Option<Element<'a, UiMessa
         scrollable(sections)
             .width(Length::Fill)
             .height(Length::Shrink)
-            .direction(thin_scrollbar())
-            .style(invisible_at_rest_scrollable_style(p)),
+            .direction(scroll_bar::beside())
+            .style(scroll_bar::style(p)),
     );
 
     let card = container(column![header, body].spacing(0.0).width(Length::Fill))
@@ -1047,123 +1048,6 @@ fn pill_button<'a>(
     .into()
 }
 
-fn thin_scrollbar() -> scrollable::Direction {
-    scrollable::Direction::Vertical(
-        scrollable::Scrollbar::new()
-            .width(5.0)
-            .scroller_width(5.0)
-            .margin(2.0),
-    )
-}
-
-/// Invisible-at-rest floating scrollbar matching `tokens.css`: transparent while
-/// idle or when content fits without scrolling, softly revealed on hover/drag.
-fn invisible_at_rest_scrollable_style(
-    p: Palette,
-) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
-    let hover_area_thumb = p.ink.scale_alpha(0.20);
-    let hover_bar_thumb = p.ink.scale_alpha(0.38);
-    let drag_thumb = p.ink.scale_alpha(0.50);
-
-    let make_rail = |thumb_color: Color, disabled: bool| scrollable::Rail {
-        background: None,
-        border: Border::default(),
-        scroller: scrollable::Scroller {
-            background: Background::Color(if disabled {
-                Color::TRANSPARENT
-            } else {
-                thumb_color
-            }),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 6.0.into(),
-            },
-        },
-    };
-
-    let auto_scroll = scrollable::AutoScroll {
-        background: Background::Color(p.raise),
-        border: Border {
-            color: p.border_strong,
-            width: 1.0,
-            radius: 999.0.into(),
-        },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.45 } else { 0.16 }),
-            offset: Vector::ZERO,
-            blur_radius: 12.0,
-        },
-        icon: p.ink2,
-    };
-
-    move |_theme, status| {
-        let (v_rail, h_rail) = match status {
-            scrollable::Status::Active {
-                is_horizontal_scrollbar_disabled,
-                is_vertical_scrollbar_disabled,
-            } => (
-                make_rail(Color::TRANSPARENT, is_vertical_scrollbar_disabled),
-                make_rail(Color::TRANSPARENT, is_horizontal_scrollbar_disabled),
-            ),
-            scrollable::Status::Hovered {
-                is_horizontal_scrollbar_hovered,
-                is_vertical_scrollbar_hovered,
-                is_horizontal_scrollbar_disabled,
-                is_vertical_scrollbar_disabled,
-            } => (
-                make_rail(
-                    if is_vertical_scrollbar_hovered {
-                        hover_bar_thumb
-                    } else {
-                        hover_area_thumb
-                    },
-                    is_vertical_scrollbar_disabled,
-                ),
-                make_rail(
-                    if is_horizontal_scrollbar_hovered {
-                        hover_bar_thumb
-                    } else {
-                        hover_area_thumb
-                    },
-                    is_horizontal_scrollbar_disabled,
-                ),
-            ),
-            scrollable::Status::Dragged {
-                is_horizontal_scrollbar_dragged,
-                is_vertical_scrollbar_dragged,
-                is_horizontal_scrollbar_disabled,
-                is_vertical_scrollbar_disabled,
-            } => (
-                make_rail(
-                    if is_vertical_scrollbar_dragged {
-                        drag_thumb
-                    } else {
-                        hover_area_thumb
-                    },
-                    is_vertical_scrollbar_disabled,
-                ),
-                make_rail(
-                    if is_horizontal_scrollbar_dragged {
-                        drag_thumb
-                    } else {
-                        hover_area_thumb
-                    },
-                    is_horizontal_scrollbar_disabled,
-                ),
-            ),
-        };
-
-        scrollable::Style {
-            container: container::Style::default(),
-            vertical_rail: v_rail,
-            horizontal_rail: h_rail,
-            gap: None,
-            auto_scroll,
-        }
-    }
-}
-
 fn chip_pill_style(p: Palette, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let border = Border {
@@ -1512,25 +1396,6 @@ mod tests {
         assert_eq!(matching_preset_id(&presets, &custom), None);
         assert!(has_non_flat_gains(&custom));
         assert!(!has_non_flat_gains(&[0.0; 10]));
-    }
-
-    #[test]
-    fn scrollbar_is_hidden_at_rest() {
-        for dark in [true, false] {
-            let p = Palette::build(Seed::DEFAULT, dark);
-            let theme = p.iced_theme();
-            let sb = invisible_at_rest_scrollable_style(p)(
-                &theme,
-                scrollable::Status::Active {
-                    is_horizontal_scrollbar_disabled: true,
-                    is_vertical_scrollbar_disabled: false,
-                },
-            );
-            assert_eq!(
-                sb.vertical_rail.scroller.background,
-                Background::Color(Color::TRANSPARENT)
-            );
-        }
     }
 
     #[test]
