@@ -24,14 +24,13 @@ use ytmusic_core::{
     SidebarLibraryTab, SleepTick, SleepTimer, StatsRange, Thumbnail, Track, VideoQuality,
     VideoType, WatchEndpoint, best_thumbnail, builtin_eq_presets, clock, is_podcast_track,
     line_up_video_offset, load_config, normalize_playlist_id, nudge_offset_wide,
-    parse_duration_str, parse_ytm_url, safe_filename, save_config,
+    parse_duration_str, parse_ytm_url, save_config,
 };
 use ytmusic_integrations::awake::{Awake, Keep};
 use ytmusic_integrations::taskbar::Taskbar;
 use ytmusic_integrations::{IntegrationEvent, IntegrationManager, PairingDecision};
 use ytmusic_ui::commands::matching_commands;
 use ytmusic_ui::menus::{MenuAbout, MenuState, PLAYLIST_FIELD_ID};
-use ytmusic_ui::overlays::lyric_card::{MAX_LYRIC_CARD_LINES, render_lyric_card_png};
 use ytmusic_ui::overlays::sound_panel::SOUND_PRESET_NAME_INPUT_ID;
 use ytmusic_ui::shell::suggestions::{Suggested, suggested};
 use ytmusic_ui::shell::top_bar::SEARCH_INPUT_ID;
@@ -39,12 +38,14 @@ use ytmusic_ui::shell::{side_panel, sidebar};
 use ytmusic_ui::views::collection::COLLECTION_FILTER_INPUT_ID;
 use ytmusic_ui::views::downloads::format_bytes;
 use ytmusic_ui::widgets::controls::format_keybind;
+use ytmusic_ui::widgets::crossing::{Crossing, Step};
 use ytmusic_ui::widgets::drag::{Drag, DropTarget, song_id};
 use ytmusic_ui::widgets::overlays::{
     COMMAND_PALETTE_INPUT_ID, MODAL_PLAYLIST_FILTER_INPUT_ID, MODAL_PLAYLIST_TITLE_INPUT_ID,
     ModalKind, Privacy, RevealSelectedCommand, next_command_id,
 };
 use ytmusic_ui::widgets::picture_loader::picture_loader;
+use ytmusic_ui::widgets::slide::Slide;
 use ytmusic_ui::widgets::toasts::Toast;
 use ytmusic_ui::widgets::track_table::{SortDir, TrackSort};
 use ytmusic_ui::{
@@ -72,6 +73,7 @@ const INTEGRATION_PROGRESS_THROTTLE: Duration = Duration::from_secs(1);
 /// YouTube takes a moment until it lists what has just changed.
 const LISTED_AFTER: Duration = Duration::from_millis(1200);
 
+mod card;
 mod menus;
 mod pages;
 mod queue;
@@ -160,6 +162,8 @@ pub struct YtMusicApp {
     growing_downloads: HashSet<String>,
     pending_stream_start_secs: f64,
     pending_playlist_start: Option<String>,
+    /// The field that someone wants to type in once the full screen player is gone.
+    field_behind_stage: Option<&'static str>,
     current_lyrics_browse_id: Option<String>,
     current_related_browse_id: Option<String>,
     /// The song that the page of related music belongs to.
@@ -308,6 +312,7 @@ impl YtMusicApp {
             growing_downloads: HashSet::new(),
             pending_stream_start_secs: 0.0,
             pending_playlist_start: None,
+            field_behind_stage: None,
             current_lyrics_browse_id: None,
             current_related_browse_id: None,
             related_of: None,
@@ -1143,22 +1148,14 @@ impl YtMusicApp {
                 )
             }
 
-            AppMessage::LyricCardSaved(result) => {
-                self.ui.lyrics.card_exporting = false;
-                match result {
-                    Ok(msg) => {
-                        if !msg.is_empty() {
-                            self.ui.lyrics.card_picker_open = false;
-                            self.ui.lyrics.card_selected_lines.clear();
-                            self.push_info_toast(msg);
-                        }
-                    }
-                    Err(err) => {
-                        self.push_error_toast(err);
-                    }
-                }
-                Task::none()
-            }
+            AppMessage::CardDrawn {
+                turn,
+                picture,
+                small,
+            } => self.card_drawn(turn, picture, small),
+            AppMessage::CardReady { turn, shown } => self.card_ready(turn, shown),
+            AppMessage::CardCopied(copied) => self.card_copied(copied),
+            AppMessage::CardSaved(saved) => self.card_saved(saved),
 
             AppMessage::VerifyStep(step) => self.handle_verify_step(step),
 
@@ -1985,51 +1982,25 @@ impl YtMusicApp {
                 Task::none()
             }
 
-            UiMessage::LyricsCardFromLine(line) => {
-                self.ui.lyrics.card_picker_open = true;
-                self.ui.lyrics.card_selected_lines = vec![line];
-                Task::none()
-            }
-
-            UiMessage::LyricsToggleCardPicker => {
-                self.ui.lyrics.card_picker_open = !self.ui.lyrics.card_picker_open;
-                if self.ui.lyrics.card_picker_open {
-                    if self.ui.lyrics.card_selected_lines.is_empty()
-                        && let Some(lyrics) = self.ui.lyrics.lyrics.as_ref()
-                    {
-                        let selectable = extract_selectable_lyric_lines(lyrics);
-                        if let Some(active) = self.ui.lyrics.active_line
-                            && selectable.iter().any(|(i, _)| *i == active)
-                        {
-                            self.ui.lyrics.card_selected_lines.push(active);
-                        } else if let Some((first_idx, _)) = selectable.first() {
-                            self.ui.lyrics.card_selected_lines.push(*first_idx);
-                        }
-                    }
-                } else {
-                    self.ui.lyrics.card_selected_lines.clear();
-                    self.ui.lyrics.card_exporting = false;
+            UiMessage::MakeCard(line) => self.make_card(line),
+            UiMessage::PickCardLine(line) => {
+                if let Some(card) = self.ui.card.as_mut() {
+                    card.pick(line);
                 }
-                Task::none()
+                self.draw_card()
             }
-
-            UiMessage::LyricsToggleCardLine(idx) => {
-                if let Some(pos) = self
-                    .ui
-                    .lyrics
-                    .card_selected_lines
-                    .iter()
-                    .position(|&i| i == idx)
-                {
-                    self.ui.lyrics.card_selected_lines.remove(pos);
-                } else if self.ui.lyrics.card_selected_lines.len() < MAX_LYRIC_CARD_LINES {
-                    self.ui.lyrics.card_selected_lines.push(idx);
-                    self.ui.lyrics.card_selected_lines.sort_unstable();
+            UiMessage::LookOfCard(look) => {
+                if let Some(card) = self.ui.card.as_mut() {
+                    card.look = look;
                 }
+                self.draw_card()
+            }
+            UiMessage::CopyCard => self.copy_card(),
+            UiMessage::SaveCard => self.save_card(),
+            UiMessage::CloseCard => {
+                self.ui.card = None;
                 Task::none()
             }
-
-            UiMessage::LyricsExportCardPng => self.export_lyric_card_png(),
 
             // -- Sound Panel, EQ, A–B Loop & Sleep Timer --
             UiMessage::ToggleSoundPanel => {
@@ -2277,7 +2248,15 @@ impl YtMusicApp {
             }
 
             UiMessage::StageToggleQueueDrawer => {
-                self.ui.stage.show_queue_drawer = !self.ui.stage.show_queue_drawer;
+                let queue = &mut self.ui.stage.queue;
+                queue.want(!queue.is_wanted());
+                Task::none()
+            }
+
+            UiMessage::StageLeft => self.leave_look(),
+
+            UiMessage::StageArrived => {
+                self.ui.stage.crossing = Crossing::default();
                 Task::none()
             }
 
@@ -2296,6 +2275,7 @@ impl YtMusicApp {
                 } else {
                     self.open_stage()
                 };
+                self.ui.stage.crossing = Crossing::default();
                 let full = !self.ui.stage.full;
                 Task::batch([open, self.fill_screen(full)])
             }
@@ -3203,6 +3183,7 @@ impl YtMusicApp {
         self.persist_config();
         self.main_window = None;
         self.ui.stage.full = false;
+        self.ui.stage.crossing = Crossing::default();
         self.sync_audio_spectrum_and_video();
         window::close(id)
     }
@@ -3310,16 +3291,14 @@ impl YtMusicApp {
             } else if self.ui.sound.open {
                 self.ui.sound.open = false;
                 self.sync_audio_spectrum_and_video();
-            } else if self.ui.lyrics.card_picker_open {
-                self.ui.lyrics.card_picker_open = false;
-                self.ui.lyrics.card_selected_lines.clear();
-                self.ui.lyrics.card_exporting = false;
+            } else if self.ui.card.is_some() {
+                self.ui.card = None;
             } else if self.ui.volume_popover_open {
                 self.ui.volume_popover_open = false;
             } else if self.ui.search.focused {
                 self.ui.search.focused = false;
-            } else if self.ui.stage.open && self.ui.stage.show_queue_drawer {
-                self.ui.stage.show_queue_drawer = false;
+            } else if self.ui.stage.open && self.ui.stage.queue.is_wanted() {
+                self.ui.stage.queue.want(false);
             } else if self.ui.stage.full {
                 return self.fill_screen(false);
             } else if self.ui.stage.open {
@@ -3349,6 +3328,7 @@ impl YtMusicApp {
                 Key::Character("f" | "F") => {
                     if matches!(self.ui.route, Route::Library { .. }) {
                         let close = self.close_stage();
+                        self.field_behind_stage = Some(COLLECTION_FILTER_INPUT_ID);
                         let field = widget::Id::new(COLLECTION_FILTER_INPUT_ID);
                         return Task::batch([close, operation::focus(field)]);
                     }
@@ -3363,6 +3343,7 @@ impl YtMusicApp {
                         return self.focus_search();
                     }
                     let close = self.close_stage();
+                    self.field_behind_stage = Some(COLLECTION_FILTER_INPUT_ID);
                     let filter = self.handle_ui(UiMessage::CollectionFilterOpened(true));
                     return Task::batch([close, filter]);
                 }
@@ -3399,11 +3380,16 @@ impl YtMusicApp {
             return Task::none();
         }
 
+        // The button to copy it has the keyboard, as in Electron
+        if self.ui.card.is_some() && matches!(key, Key::Named(Named::Enter)) {
+            return self.handle_ui(UiMessage::CopyCard);
+        }
+
         // 5. Ignore single-key shortcuts when a modal/palette/input overlay is active
         let overlay_input_active = self.ui.modal.is_some()
             || self.ui.command_palette_open
             || self.ui.shortcut_sheet_open
-            || self.ui.lyrics.card_picker_open
+            || self.ui.card.is_some()
             || self.ui.sound.saving_preset
             || self.ui.search.focused;
         if overlay_input_active {
@@ -3506,6 +3492,7 @@ impl YtMusicApp {
         self.ui.command_palette_open = false;
         self.ui.search.focused = true;
         self.ui.search.chosen = None;
+        self.field_behind_stage = Some(SEARCH_INPUT_ID);
         let input = || widget::Id::new(SEARCH_INPUT_ID);
         Task::batch([
             close,
@@ -3523,10 +3510,10 @@ impl YtMusicApp {
         self.ui.stage.bars = 1.0;
         self.ui.stage.reading = false;
         self.ui.stage.choosing = false;
-        self.ui.stage.show_queue_drawer = false;
+        self.ui.stage.queue = Slide::default();
         self.stage_last_activity = Instant::now();
         self.sync_audio_spectrum_and_video();
-        let mut tasks = Vec::new();
+        let mut tasks = vec![self.cross()];
         self.enqueue_large_cover(&mut tasks);
         Task::batch(tasks)
     }
@@ -3538,7 +3525,45 @@ impl YtMusicApp {
         self.ui.stage.open = false;
         self.ui.stage.resting = false;
         self.sync_audio_spectrum_and_video();
-        self.fill_screen(false)
+        if self.ui.stage.full {
+            // The window changes its size, and nothing would fit
+            return self.fill_screen(false);
+        }
+        self.cross()
+    }
+
+    /// Goes over to the full screen player or back from it.
+    fn cross(&mut self) -> Task<AppMessage> {
+        self.field_behind_stage = None;
+        let crossing = &mut self.ui.stage.crossing;
+        if crossing.step == Step::Leaving {
+            // Nobody has seen the other look yet
+            crossing.step = Step::Still;
+            return Task::none();
+        }
+        if self.main_window.is_none() || self.verify_dir.is_some() {
+            return Task::none();
+        }
+        crossing.go();
+        // A window that nobody sees is not drawn, and it should not wait for that
+        Task::perform(tokio::time::sleep(Duration::from_millis(200)), |()| {
+            AppMessage::Ui(UiMessage::StageLeft)
+        })
+    }
+
+    /// The window shows its other look from now on.
+    fn leave_look(&mut self) -> Task<AppMessage> {
+        if self.ui.stage.crossing.step != Step::Leaving {
+            return Task::none();
+        }
+        self.ui.stage.crossing.arrive();
+        // What someone wants to type in was not there until now
+        self.field_behind_stage
+            .take()
+            .map_or_else(Task::none, |id| {
+                let field = || widget::Id::new(id);
+                Task::batch([operation::focus(field()), operation::select_all(field())])
+            })
     }
 
     fn fill_screen(&mut self, full: bool) -> Task<AppMessage> {
@@ -3596,15 +3621,16 @@ impl YtMusicApp {
             let wanted = if self.ui.is_playing() { 1.0 } else { 0.0 };
             let stage = &mut self.ui.stage;
             stage.record_speed += (wanted - stage.record_speed) * (1.0 - (-dt * 3.0).exp());
+            stage.queue.step(dt);
             stage.record_angle = (stage.record_angle + RECORD_TURN * stage.record_speed * dt)
                 % std::f32::consts::TAU;
         }
 
         if self.ui.stage.open && self.verify_dir.is_none() {
             let busy = !self.ui.is_playing()
-                || self.ui.stage.show_queue_drawer
+                || self.ui.stage.queue.is_wanted()
                 || (self.ui.stage.choosing && self.ui.stage_watching())
-                || self.ui.lyrics.card_picker_open
+                || self.ui.card.is_some()
                 || self.ui.menu.is_some()
                 || self.ui.sound.open;
             if busy {
@@ -5711,77 +5737,6 @@ impl YtMusicApp {
         self.light_lyric_at(self.ui.effective_position());
     }
 
-    fn export_lyric_card_png(&mut self) -> Task<AppMessage> {
-        let Some(lyrics) = self.ui.lyrics.lyrics.as_ref() else {
-            return Task::none();
-        };
-        let selectable = extract_selectable_lyric_lines(lyrics);
-        let mut selected_texts = Vec::new();
-        for (idx, text_str) in &selectable {
-            if self.ui.lyrics.card_selected_lines.contains(idx) {
-                selected_texts.push(text_str.clone());
-                if selected_texts.len() >= MAX_LYRIC_CARD_LINES {
-                    break;
-                }
-            }
-        }
-        if selected_texts.is_empty() {
-            self.push_error_toast("Select at least one lyric line to export.");
-            return Task::none();
-        }
-
-        let (title, artist, art_bytes, default_file) = match self.ui.player.track.as_ref() {
-            Some(track) => {
-                let artist = track_display_artist(track);
-                let bytes = self.resolve_track_artwork_bytes(track);
-                let file_name = safe_filename(&track.title, &track.id, "png");
-                (track.title.clone(), artist, bytes, file_name)
-            }
-            None => (
-                "Untitled Track".to_owned(),
-                "Unknown Artist".to_owned(),
-                None,
-                "lyric-card.png".to_owned(),
-            ),
-        };
-        let glow = Palette::forced_dark(self.ui.track_seed).glow;
-        self.ui.lyrics.card_exporting = true;
-
-        Task::perform(
-            async move {
-                let handle = rfd::AsyncFileDialog::new()
-                    .set_title("Export Lyric Card PNG")
-                    .add_filter("PNG image", &["png"])
-                    .set_file_name(&default_file)
-                    .save_file()
-                    .await;
-                let Some(file) = handle else {
-                    return Ok::<String, String>(String::new());
-                };
-                let joined = tokio::task::spawn_blocking(move || {
-                    render_lyric_card_png(
-                        &title,
-                        &artist,
-                        &selected_texts,
-                        art_bytes.as_deref(),
-                        glow,
-                    )
-                })
-                .await;
-                let png_bytes = match joined {
-                    Ok(Ok(bytes)) => bytes,
-                    Ok(Err(err)) => return Err(err),
-                    Err(err) => return Err(format!("Lyric card renderer failed: {err}")),
-                };
-                if let Err(err) = file.write(&png_bytes).await {
-                    return Err(format!("Could not save PNG: {err}"));
-                }
-                Ok(format!("Saved lyric card to {}", file.file_name()))
-            },
-            AppMessage::LyricCardSaved,
-        )
-    }
-
     fn resolve_track_artwork_bytes(&self, track: &Track) -> Option<Vec<u8>> {
         if let Some(local) = track.local_cover_path.as_deref().filter(|s| !s.is_empty())
             && let Ok(bytes) = std::fs::read(local)
@@ -6564,7 +6519,7 @@ impl YtMusicApp {
                 self.ui.stage.open = true;
                 self.ui.config.appearance.record = true;
                 self.ui.stage.words = true;
-                self.ui.stage.show_queue_drawer = false;
+                self.ui.stage.queue = Slide::default();
                 self.ui.stage.resting = false;
                 self.rebuild_palette();
                 schedule_verify_step(2, 250)
@@ -6792,34 +6747,6 @@ fn download_track_request_from_item(item: &Item) -> Option<DownloadTrackRequest>
         duration_text,
         thumb_url: best_thumbnail(&item.thumbs, 320).map(str::to_owned),
     })
-}
-
-fn extract_selectable_lyric_lines(lyrics: &Lyrics) -> Vec<(usize, String)> {
-    if !lyrics.lines.is_empty() {
-        return lyrics
-            .lines
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, line)| {
-                let clean = line.text.trim();
-                (!clean.is_empty()).then(|| (idx, clean.to_owned()))
-            })
-            .collect();
-    }
-    lyrics
-        .plain
-        .as_deref()
-        .map(|plain| {
-            plain
-                .lines()
-                .enumerate()
-                .filter_map(|(idx, line)| {
-                    let clean = line.trim();
-                    (!clean.is_empty()).then(|| (idx, clean.to_owned()))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// Returns platform-specific window settings, setting the Linux Wayland

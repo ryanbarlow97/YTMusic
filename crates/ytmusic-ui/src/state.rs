@@ -1,11 +1,15 @@
+use crate::card::CardLook;
 use crate::image_cache::ImageCache;
 use crate::menus::{MenuAbout, MenuState};
+use crate::overlays::lyric_card::CardMaker;
 use crate::selection::Selection;
 use crate::theme::{Palette, Seed};
 use crate::widgets::ahead::Hints;
+use crate::widgets::crossing::{Crossing, Step};
 use crate::widgets::drag::{Drag, Drags, DropTarget};
 use crate::widgets::overlays::{ModalKind, Privacy};
 use crate::widgets::page_scroll::Places;
+use crate::widgets::slide::Slide;
 use crate::widgets::toasts::Toast;
 use crate::widgets::track_table::{SortDir, TrackSort};
 use iced::Point;
@@ -42,10 +46,6 @@ pub struct LyricsState {
     pub active_line: Option<usize>,
     /// Goes up each time someone reading ahead should be taken back to the line being sung.
     pub recalled: u64,
-    /// Lyric Card export selection mode.
-    pub card_picker_open: bool,
-    pub card_selected_lines: Vec<usize>,
-    pub card_exporting: bool,
 }
 
 impl LyricsState {
@@ -148,7 +148,8 @@ pub struct StageState {
     pub words: bool,
     /// Lyrics are there. Between two songs this stays as it was until it is known of the new one.
     pub has_words: bool,
-    pub show_queue_drawer: bool,
+    pub queue: Slide,
+    pub crossing: Crossing,
     /// Someone reads along for a while without giving up on videos.
     pub reading: bool,
     /// The sizes of the video are there to choose from.
@@ -174,7 +175,8 @@ impl Default for StageState {
             bars: 1.0,
             words: true,
             has_words: false,
-            show_queue_drawer: false,
+            queue: Slide::default(),
+            crossing: Crossing::default(),
             reading: false,
             choosing: false,
             record_angle: 0.0,
@@ -185,6 +187,13 @@ impl Default for StageState {
             prev_flow_grid: None,
             target_flow_grid: None,
         }
+    }
+}
+
+impl StageState {
+    /// Whether the window shows it, which it does a frame after it opens.
+    pub fn is_shown(&self) -> bool {
+        self.open != (self.crossing.step == Step::Leaving)
     }
 }
 
@@ -392,6 +401,8 @@ pub struct UiState {
     pub is_wayland: bool,
     pub menu: Option<MenuState>,
     pub drag: Option<Drag>,
+    /// The lyric card that someone is making.
+    pub card: Option<CardMaker>,
     /// Where it was last seen in the main window.
     pub pointer: Cell<Point>,
     /// Where the menu of the button goes that was let go last.
@@ -466,6 +477,7 @@ impl Default for UiState {
             is_wayland: false,
             menu: None,
             drag: None,
+            card: None,
             pointer: Cell::new(Point::ORIGIN),
             menu_spot: Cell::new(None),
             modal: None,
@@ -764,11 +776,14 @@ pub enum UiMessage {
     /// Shows the lines so many seconds later, or earlier if it is negative.
     LyricsShift(f64),
     LyricsResetOffset,
-    LyricsCardFromLine(usize),
+    /// Starts a lyric card with this line of the lyrics.
+    MakeCard(Option<usize>),
+    PickCardLine(usize),
+    LookOfCard(CardLook),
+    CopyCard,
+    SaveCard,
+    CloseCard,
     LyricsLineUpAt(usize),
-    LyricsToggleCardPicker,
-    LyricsToggleCardLine(usize),
-    LyricsExportCardPng,
 
     // Sound Panel, EQ, A-B Loop & Sleep Timer
     ToggleSoundPanel,
@@ -802,6 +817,9 @@ pub enum UiMessage {
     // Stage
     StageToggleLyrics,
     StageToggleQueueDrawer,
+    /// The window was drawn as it was for the last time.
+    StageLeft,
+    StageArrived,
     StageToggleRecord,
     StageToggleFull,
     StageToggleSizes,

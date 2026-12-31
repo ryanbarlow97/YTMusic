@@ -12,6 +12,7 @@ use crate::views::{
     stage,
 };
 use crate::widgets::clip_text::clip_text;
+use crate::widgets::crossing::crossing_layer;
 use crate::widgets::drag::{Drag, DropTarget, drag_layer, drop_target};
 use crate::widgets::overlays::{
     ModalCallbacks, ModalKind, command_palette_overlay, modal_dialog_overlay,
@@ -139,7 +140,7 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     let p = state.shell_palette;
 
     // Base layer: Stage fullscreen OR floating 3-pane glass shell + detached PlayerDock
-    let base: Element<'a, UiMessage> = if state.stage.open {
+    let base: Element<'a, UiMessage> = if state.stage.is_shown() {
         stage::stage_view(state)
     } else {
         // Layer 0: Real blurred-artwork room ambient backdrop (Electron App.vue `.room`),
@@ -365,7 +366,7 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     let mut layers: Vec<Element<'a, UiMessage>> = vec![base];
 
     // Search suggestions dropdown (main shell only)
-    if !state.stage.open
+    if !state.stage.is_shown()
         && let Some(dropdown) = top_bar::search_dropdown(state)
     {
         layers.push(dropdown);
@@ -457,11 +458,18 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     if !state.toasts.is_empty() {
         layers.push(toasts(
             &state.toasts,
-            state.stage.open,
+            state.stage.is_shown(),
             p,
             UiMessage::ToastAction,
         ));
     }
+
+    layers.extend(crossing_layer(
+        &state.stage.crossing,
+        state.stage.open,
+        UiMessage::StageLeft,
+        UiMessage::StageArrived,
+    ));
 
     // Ultra-thin 5px frameless perimeter resize handles (active when not maximized)
     if !state.window_maximized {

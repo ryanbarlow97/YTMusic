@@ -1,5 +1,6 @@
 pub mod autostart;
 pub mod awake;
+pub mod clipboard;
 pub mod companion;
 pub mod discord;
 pub mod hotkeys;
@@ -13,6 +14,7 @@ pub mod types;
 pub mod updates;
 
 pub use autostart::{is_autostart_enabled, set_autostart};
+pub use clipboard::copy_picture;
 pub use companion::{AuthorizedApp, CompanionConfig, CompanionHandle, CompanionServer};
 pub use discord::DiscordPresence;
 pub use hotkeys::{HotkeyBridge, format_shortcut, parse_shortcut};

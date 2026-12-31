@@ -548,7 +548,7 @@ fn of_lyric_line(state: &UiState, place: usize) -> Vec<Entry> {
         MenuEntry::new(
             icons::QUOTES,
             "Make a card from this line",
-            UiMessage::LyricsCardFromLine(place),
+            UiMessage::MakeCard(Some(place)),
         ),
         MenuEntry::new(
             icons::COPY_SIMPLE,

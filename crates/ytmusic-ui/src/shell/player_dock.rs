@@ -43,6 +43,7 @@ use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::{
     SEEK_TRACK_INSET, SeekBar, SeekBarProps, dock_play_button, icon_button,
 };
+use crate::widgets::crossing::Look;
 use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::media::cover;
 use crate::widgets::tip::tip_at;
@@ -292,6 +293,15 @@ fn build_left_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<'
                 &state.images,
                 palette,
             );
+            let look = Look {
+                picture: art_key
+                    .and_then(|url| state.images.get_ready(url))
+                    .map(|(picture, _)| picture),
+                radius: COVER_RADIUS,
+                angle: 0.0,
+                shadows: &[],
+            };
+            let art_widget = state.stage.crossing.sleeve_in_bar(art_widget, look);
             let grow_icon_size = if metrics.ultra_compact { 18.0 } else { 20.0 };
             let grow_overlay = container(
                 icons::ARROWS_OUT_SIMPLE
@@ -912,7 +922,7 @@ fn build_right_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<
             .into()
     };
 
-    let stage_active = state.stage.open;
+    let stage_active = state.stage.is_shown();
     let stage_btn = tip_at(
         icon_button(
             dock_icon(icons::ARROWS_OUT_SIMPLE, icon_size),

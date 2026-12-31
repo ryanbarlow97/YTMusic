@@ -248,13 +248,6 @@ fn lyrics_lines_view<'a>(
     if show_unsure_hint {
         has_banner = true;
         top_banners = top_banners.push(lyrics_hint_banner(UNSURE_LYRICS_HINT, large, palette));
-    } else if state.lyrics.card_picker_open {
-        has_banner = true;
-        top_banners = top_banners.push(card_picker_banner(
-            state.lyrics.card_selected_lines.len(),
-            state.lyrics.card_exporting,
-            palette,
-        ));
     }
 
     // Always there, or the list below would lose its place when a banner comes or goes
@@ -1352,8 +1345,6 @@ fn lyrics_sync_toolbar<'a>(
         bar_row = bar_row.push(sync_pill);
     }
 
-    let card_open = state.lyrics.card_picker_open;
-
     let make_card_btn = button(
         row![
             icons::QUOTES.fill().size(15.0),
@@ -1368,8 +1359,8 @@ fn lyrics_sync_toolbar<'a>(
     )
     .height(Length::Fixed(36.0))
     .padding([0.0, 14.0])
-    .style(make_card_pill_style(palette, card_open))
-    .on_press(UiMessage::LyricsToggleCardPicker);
+    .style(make_card_pill_style(palette))
+    .on_press(UiMessage::MakeCard(state.lyrics.active_line));
 
     bar_row.push(make_card_btn).into()
 }
@@ -1401,34 +1392,24 @@ fn synced_lyrics_list<'a>(
             left: shape.sides,
         });
 
-    let card_picker = state.lyrics.card_picker_open;
     let needs_line_up = lyrics.unsure && state.lyrics.offset_secs.abs() < 0.005;
     let unsure_color = palette.ink.scale_alpha(0.86);
 
     for (idx, line) in lyrics.lines.iter().enumerate() {
         let is_active = !needs_line_up && active_idx == Some(idx);
-        let is_selected = card_picker && state.lyrics.card_selected_lines.contains(&idx);
         let display_text = if line.text.trim().is_empty() {
             "♪"
         } else {
             line.text.as_str()
         };
 
-        let on_click = if card_picker {
-            UiMessage::LyricsToggleCardLine(idx)
-        } else if needs_line_up {
+        let on_click = if needs_line_up {
             UiMessage::LyricsLineUpAt(idx)
         } else {
             UiMessage::LyricsSeekToLine(idx)
         };
 
-        let base_color = if card_picker {
-            if is_selected {
-                palette.ink
-            } else {
-                inactive_color
-            }
-        } else if needs_line_up {
+        let base_color = if needs_line_up {
             unsure_color
         } else if is_active {
             palette.ink
@@ -1455,9 +1436,8 @@ fn synced_lyrics_list<'a>(
                 palette,
                 base_color,
                 hover_inactive_color,
-                is_active && !card_picker,
-                is_selected,
-                needs_line_up && !card_picker,
+                is_active,
+                needs_line_up,
             ))
             .on_press(on_click);
 
@@ -1493,17 +1473,10 @@ fn plain_lyrics_list<'a>(
 ) -> Element<'a, UiMessage> {
     let font_size = if large { 22.0 } else { 16.0 };
     let shape = LyricShape::new(state, large);
-    let card_picker = state.lyrics.card_picker_open;
 
     let mut col = Column::new()
         .width(Length::Fill)
-        .spacing(if card_picker {
-            if large { 10.0 } else { 6.0 }
-        } else if large {
-            6.0
-        } else {
-            2.0
-        })
+        .spacing(if large { 6.0 } else { 2.0 })
         .padding(Padding {
             top: shape.above,
             right: shape.sides,
@@ -1511,10 +1484,7 @@ fn plain_lyrics_list<'a>(
             left: shape.sides,
         });
 
-    let unselected_color = palette.ink.scale_alpha(0.55);
-    let hover_color = palette.ink.scale_alpha(0.82);
-
-    for (idx, raw_line) in plain.lines().enumerate() {
+    for raw_line in plain.lines() {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
             col = col.push(space().height(Length::Fixed(if large { 14.0 } else { 10.0 })));
@@ -1529,34 +1499,9 @@ fn plain_lyrics_list<'a>(
             .wrapping(text::Wrapping::WordOrGlyph)
             .width(Length::Fill);
 
-        if card_picker {
-            let is_selected = state.lyrics.card_selected_lines.contains(&idx);
-            let base_color = if is_selected {
-                palette.ink
-            } else {
-                unselected_color
-            };
-            let faded: Element<'a, UiMessage> =
-                SideLyricsFadeLine::new(raw_text, large, None).into();
-            let line_btn = button(faded)
-                .width(Length::Fill)
-                .padding([3.0, 6.0])
-                .style(lyric_line_button_style(
-                    palette,
-                    base_color,
-                    hover_color,
-                    false,
-                    is_selected,
-                    false,
-                ))
-                .on_press(UiMessage::LyricsToggleCardLine(idx));
-
-            col = col.push(line_btn);
-        } else {
-            let faded: Element<'a, UiMessage> =
-                SideLyricsFadeLine::new(raw_text, large, Some(palette.ink)).into();
-            col = col.push(faded);
-        }
+        let faded: Element<'a, UiMessage> =
+            SideLyricsFadeLine::new(raw_text, large, Some(palette.ink)).into();
+        col = col.push(faded);
     }
 
     if let Some(attribution) = format_lyrics_source(lyrics.source.as_deref()) {
@@ -1609,69 +1554,6 @@ fn lyrics_hint_banner<'a>(
     }
 
     box_el.into()
-}
-
-fn card_picker_banner<'a>(
-    selected_count: usize,
-    exporting: bool,
-    palette: Palette,
-) -> Element<'a, UiMessage> {
-    let prompt_label = if selected_count == 0 {
-        "Select lines for your lyric card".to_owned()
-    } else if selected_count == 1 {
-        "1 line selected".to_owned()
-    } else {
-        format!("{selected_count} lines selected")
-    };
-
-    let export_label = if exporting { "Saving…" } else { "Save PNG" };
-    let can_export = selected_count > 0 && !exporting;
-
-    let export_btn = button(
-        text(export_label)
-            .size(11.5)
-            .font(FONT_SEMIBOLD)
-            .wrapping(text::Wrapping::None),
-    )
-    .padding([5.0, 11.0])
-    .style(theme::accent_button_style(palette))
-    .on_press_maybe(can_export.then_some(UiMessage::LyricsExportCardPng));
-
-    let cancel_btn = borderless_icon_button(
-        icons::X.size(13.0).into(),
-        26.0,
-        false,
-        palette,
-        Some(UiMessage::LyricsToggleCardPicker),
-    );
-
-    container(
-        row![
-            text(prompt_label)
-                .size(12.5)
-                .font(FONT_SEMIBOLD)
-                .color(palette.ink)
-                .wrapping(text::Wrapping::WordOrGlyph)
-                .width(Length::Fill),
-            export_btn,
-            cancel_btn,
-        ]
-        .spacing(6.0)
-        .align_y(Vertical::Center)
-        .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding([10.0, 12.0])
-    .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(palette.ink.scale_alpha(0.14))),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 14.0.into(),
-        },
-        ..container::Style::default()
-    })
-    .into()
 }
 
 // ---------------------------------------------------------------------------
@@ -2876,10 +2758,7 @@ fn sync_inner_button_style(
     }
 }
 
-fn make_card_pill_style(
-    palette: Palette,
-    active: bool,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
+fn make_card_pill_style(palette: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let border = Border {
             color: Color::TRANSPARENT,
@@ -2893,34 +2772,18 @@ fn make_card_pill_style(
             blur_radius: 18.0,
         };
 
-        if active {
-            let bg = match status {
-                button::Status::Hovered => palette.accent_hover,
-                button::Status::Pressed => palette.accent.scale_alpha(0.90),
-                button::Status::Disabled => palette.accent.scale_alpha(0.40),
-                button::Status::Active => palette.accent,
-            };
-            button::Style {
-                background: Some(Background::Color(bg)),
-                text_color: palette.on_accent,
-                border,
-                shadow,
-                ..button::Style::default()
-            }
-        } else {
-            let bg = match status {
-                button::Status::Hovered => palette.ink.scale_alpha(0.86),
-                button::Status::Pressed => palette.ink.scale_alpha(0.78),
-                button::Status::Disabled => palette.ink.scale_alpha(0.35),
-                button::Status::Active => palette.ink,
-            };
-            button::Style {
-                background: Some(Background::Color(bg)),
-                text_color: palette.well,
-                border,
-                shadow,
-                ..button::Style::default()
-            }
+        let bg = match status {
+            button::Status::Hovered => palette.ink.scale_alpha(0.86),
+            button::Status::Pressed => palette.ink.scale_alpha(0.78),
+            button::Status::Disabled => palette.ink.scale_alpha(0.35),
+            button::Status::Active => palette.ink,
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: palette.well,
+            border,
+            shadow,
+            ..button::Style::default()
         }
     }
 }
@@ -2930,7 +2793,6 @@ fn lyric_line_button_style(
     base_color: Color,
     hover_inactive_color: Color,
     is_active: bool,
-    selected: bool,
     accent_hover: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     let hover_color = if accent_hover {
@@ -2940,13 +2802,6 @@ fn lyric_line_button_style(
     } else {
         hover_inactive_color
     };
-    let selected_bg = palette
-        .accent
-        .scale_alpha(if palette.dark { 0.18 } else { 0.14 });
-    let selected_hover_bg = palette
-        .accent
-        .scale_alpha(if palette.dark { 0.24 } else { 0.19 });
-
     move |_theme, status| {
         let border = Border {
             color: Color::TRANSPARENT,
@@ -2954,29 +2809,16 @@ fn lyric_line_button_style(
             radius: 10.0.into(),
         };
 
-        if selected {
-            let bg = match status {
-                button::Status::Hovered | button::Status::Pressed => selected_hover_bg,
-                _ => selected_bg,
-            };
-            button::Style {
-                background: Some(Background::Color(bg)),
-                text_color: palette.ink,
-                border,
-                ..button::Style::default()
-            }
-        } else {
-            let text_color = match status {
-                button::Status::Hovered => hover_color,
-                button::Status::Pressed => palette.ink,
-                _ => base_color,
-            };
-            button::Style {
-                background: None,
-                text_color,
-                border,
-                ..button::Style::default()
-            }
+        let text_color = match status {
+            button::Status::Hovered => hover_color,
+            button::Status::Pressed => palette.ink,
+            _ => base_color,
+        };
+        button::Style {
+            background: None,
+            text_color,
+            border,
+            ..button::Style::default()
         }
     }
 }
@@ -3242,11 +3084,7 @@ mod tests {
             state.config.appearance.panel_tab = PanelTab::Lyrics;
             let _ = side_panel(&state);
 
-            // Lyric card picker mode & plain lyrics fallback
-            state.lyrics.card_picker_open = true;
-            state.lyrics.card_selected_lines = vec![0];
-            let _ = side_panel(&state);
-
+            // Plain lyrics fallback
             state.lyrics.lyrics = Some(Lyrics {
                 lines: Vec::new(),
                 plain: Some(
@@ -3256,8 +3094,6 @@ mod tests {
                 borrowed: false,
                 unsure: false,
             });
-            let _ = side_panel(&state);
-            state.lyrics.card_picker_open = false;
             let _ = side_panel(&state);
 
             // Stage-sized forced-dark shared lyrics view

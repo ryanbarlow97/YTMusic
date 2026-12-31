@@ -34,10 +34,12 @@ use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::{
     SEEK_TRACK_INSET, SeekBarProps, dock_play_button, icon_button, seek_bar,
 };
+use crate::widgets::crossing::Look;
 use crate::widgets::fit_title::{fit_title, fitted_height};
 use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::pointer_moves::pointer_moves;
 use crate::widgets::sleeve::{Blank, large_sleeve, turned_sleeve};
+use crate::widgets::slide::sliding;
 use crate::widgets::tip::{tip, tip_at};
 
 const TOP_BAR_HEIGHT: f32 = 56.0;
@@ -50,6 +52,8 @@ const QUEUE_DRAWER_WIDTH: f32 = 360.0;
 const BUTTON: f32 = 42.0;
 /// How far the icon of a button is from its edge, to line it up with what is above.
 const BUTTON_REACH: f32 = 7.0;
+/// How far below the sleeve, how blurred and how strong its shadows are.
+const SHADOWS: [[f32; 3]; 2] = [[40.0, 110.0, 0.55], [6.0, 22.0, 0.35]];
 /// The size that the sleeve is asked for in.
 const LARGE: u32 = 1200;
 
@@ -120,6 +124,9 @@ pub fn stage_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     if state.stage.choosing && state.stage_watching() {
         plan.body.height = (plan.body.height - SIZES_ROW).max(1.0);
     }
+    if state.stage_watching() || (plan.stacked && state.stage_words()) {
+        state.stage.crossing.no_sleeve_on_stage();
+    }
     let resting = state.stage.resting;
 
     let room = flow_widget_with_grids(
@@ -155,8 +162,8 @@ pub fn stage_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     } else {
         layers = layers.push(top_bar(state, dark));
     }
-    if state.stage.show_queue_drawer && !state.stage_watching() {
-        layers = layers.push(queue_drawer(state, dark, plan));
+    if state.stage.queue.is_there() && !state.stage_watching() {
+        layers = layers.push(sliding(queue_drawer(state, dark, plan), state.stage.queue));
     } else if resting {
         let still = mouse_area(space().width(Length::Fill).height(Length::Fill))
             .interaction(mouse::Interaction::Hidden);
@@ -374,11 +381,24 @@ fn artwork<'a>(
             &state.images,
             Blank::ON_BLACK,
         );
-        let shadow = |content: Element<'a, UiMessage>, below: f32, blur: f32, strength: f32| {
-            container(content).style(move |_| shadow_style(20.0, below, blur, strength))
+        let shadow = |content: Element<'a, UiMessage>, [below, blur, strength]: [f32; 3]| {
+            container(content)
+                .style(move |_| shadow_style(20.0, below, blur, strength))
+                .into()
         };
-        let sleeve = shadow(sleeve, 6.0, 22.0, 0.35);
-        shadow(sleeve.into(), 40.0, 110.0, 0.55).into()
+        let sleeve = SHADOWS.into_iter().rev().fold(sleeve, shadow);
+        let look = Look {
+            picture: large
+                .and_then(|url| {
+                    let ready = state.images.get_ready(&url).map(|(picture, _)| picture);
+                    ready.or_else(|| state.images.stand_in(&url))
+                })
+                .or_else(|| Some(state.images.get_ready(small?)?.0)),
+            radius: 20.0,
+            angle: 0.0,
+            shadows: &SHADOWS,
+        };
+        state.stage.crossing.sleeve_on_stage(sleeve, look)
     };
     container(picture)
         .center_x(Length::Fixed(room.width))
@@ -424,12 +444,17 @@ fn record<'a>(
         playing: state.is_playing(),
         accent: dark.accent,
     };
-    let label = turned_sleeve(
-        label,
-        disc * LABEL_SHARE,
-        state.stage.record_angle,
-        &state.images,
-    );
+    let angle = state.stage.record_angle;
+    let look = Look {
+        picture: label
+            .and_then(|url| state.images.get_ready(url))
+            .map(|(picture, _)| picture),
+        radius: disc * LABEL_SHARE / 2.0,
+        angle,
+        shadows: &[],
+    };
+    let label = turned_sleeve(label, disc * LABEL_SHARE, angle, &state.images);
+    let label = state.stage.crossing.sleeve_on_stage(label, look);
     let pin = disc * 0.022 + 4.0;
     let pin = container(space())
         .width(Length::Fixed(pin))
@@ -674,8 +699,8 @@ fn bottom_bar<'a>(
             .push(button(
                 icons::QUEUE,
                 22.0,
-                state.stage.show_queue_drawer,
-                if state.stage.show_queue_drawer {
+                state.stage.queue.is_wanted(),
+                if state.stage.queue.is_wanted() {
                     "Hide queue"
                 } else {
                     "Up next"
@@ -1525,7 +1550,7 @@ mod tests {
                         state.stage.resting = resting;
                         state.config.appearance.record = record;
                         state.stage.words = show_lyrics;
-                        state.stage.show_queue_drawer = show_queue;
+                        state.stage.queue.want(show_queue);
                         let _el = stage_view(&state);
                     }
                 }

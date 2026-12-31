@@ -29,8 +29,6 @@ pub struct Follow {
     line: Option<usize>,
     /// Where its middle belongs, as a share of the height.
     place: f32,
-    /// Stands still while lines are being picked.
-    still: bool,
     /// Tells one song's lyrics from another's.
     lyrics: u64,
     recalled: u64,
@@ -46,7 +44,6 @@ impl Follow {
         Self {
             line,
             place,
-            still: state.card_picker_open,
             lyrics: lyrics.finish(),
             recalled: state.recalled,
         }
@@ -156,10 +153,6 @@ impl<Message> LyricsFollow<'_, Message> {
                 return;
             }
             state.reading_until = None;
-        }
-        if follow.still {
-            state.glide = None;
-            return;
         }
 
         let line = follow.line.and_then(|line| {

@@ -327,13 +327,12 @@ fn of_song(state: &UiState) -> Vec<Command> {
     }
     let lines = state.lyrics.lyrics.as_ref().map(|lyrics| &lyrics.lines);
     if lines.is_some_and(|lines| !lines.is_empty()) {
-        let line = state.lyrics.active_line.unwrap_or(0);
         all.push(command(
             "lyric-card",
             GROUP,
             icons::QUOTES,
             "Make a lyric card",
-            UiMessage::LyricsCardFromLine(line),
+            UiMessage::MakeCard(state.lyrics.active_line),
         ));
     }
     all.extend(always);

@@ -198,36 +198,48 @@ pub(crate) const fn image_radius(radius: border::Radius) -> border::Radius {
     }
 }
 
+/// Covers the frame, whatever the shape of the picture.
+pub(super) fn draw_cover(
+    renderer: &mut Renderer,
+    picture: &image::Handle,
+    frame: Rectangle,
+    radius: impl Into<border::Radius>,
+    angle: f32,
+    opacity: f32,
+) {
+    let Some(size) = renderer.measure_image(picture) else {
+        return;
+    };
+    let size = Size::new(size.width as f32, size.height as f32);
+    let size = ContentFit::Cover.fit(size, frame.size());
+    let place = Point::new(
+        frame.center_x() - size.width / 2.0,
+        frame.center_y() - size.height / 2.0,
+    );
+    renderer.draw_image(
+        core_image::Image {
+            handle: picture.clone(),
+            border_radius: image_radius(radius.into()),
+            filter_method: core_image::FilterMethod::default(),
+            rotation: iced::Radians(angle),
+            opacity,
+            snap: angle == 0.0,
+        },
+        Rectangle::new(place, size),
+        frame,
+    );
+}
+
 impl Sleeve {
-    /// Covers the frame, whatever the shape of the picture.
     fn draw_picture(
         &self,
         renderer: &mut Renderer,
-        handle: &image::Handle,
+        picture: &image::Handle,
         frame: Rectangle,
         opacity: f32,
     ) {
-        let Some(size) = renderer.measure_image(handle) else {
-            return;
-        };
-        let size = Size::new(size.width as f32, size.height as f32);
-        let size = ContentFit::Cover.fit(size, frame.size());
-        let place = Point::new(
-            frame.center_x() - size.width / 2.0,
-            frame.center_y() - size.height / 2.0,
-        );
-        renderer.draw_image(
-            core_image::Image {
-                handle: handle.clone(),
-                border_radius: image_radius(self.radius),
-                filter_method: core_image::FilterMethod::default(),
-                rotation: iced::Radians(self.angle),
-                opacity: opacity * self.strength,
-                snap: self.angle == 0.0,
-            },
-            Rectangle::new(place, size),
-            frame,
-        );
+        let opacity = opacity * self.strength;
+        draw_cover(renderer, picture, frame, self.radius, self.angle, opacity);
     }
 }
 

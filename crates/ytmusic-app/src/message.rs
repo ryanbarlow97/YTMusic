@@ -1,4 +1,5 @@
 use crate::services;
+use ::image::RgbaImage;
 use iced::widget::image;
 use iced::{Size, keyboard, theme, window};
 use std::path::PathBuf;
@@ -195,7 +196,18 @@ pub enum AppMessage {
     LastFmSessionReady(Result<(String, String), String>),
     UpdateCheckFinished(Result<Option<UpdateInfo>, String>),
     DownloadsDirPicked(Option<PathBuf>),
-    LyricCardSaved(Result<String, String>),
+    CardDrawn {
+        turn: u64,
+        picture: Arc<RgbaImage>,
+        small: image::Handle,
+    },
+    CardReady {
+        turn: u64,
+        shown: Result<image::Allocation, image::Error>,
+    },
+    CardCopied(Result<(), String>),
+    /// Whether someone said where to.
+    CardSaved(Result<bool, String>),
 
     // Visual verification screenshot capture (--verify-screenshots)
     VerifyStep(usize),
