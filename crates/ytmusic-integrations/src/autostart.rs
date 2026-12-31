@@ -27,7 +27,7 @@ const APP_NAME: &str = "YTMusic";
 const LAUNCH_AGENT_LABEL: &str = "io.ryanbarlow97.ytmusic";
 
 /// Desktop entry filename placed inside the XDG autostart directory.
-#[cfg(any(all(unix, not(target_os = "macos")), test))]
+#[cfg(all(unix, any(not(target_os = "macos"), test)))]
 const LINUX_DESKTOP_FILENAME: &str = "ytmusic.desktop";
 
 /// LaunchAgent plist filename placed inside `~/Library/LaunchAgents`.
@@ -153,7 +153,7 @@ fn format_windows_run_value(exec_path: &str) -> String {
     format!("\"{sanitized}\"")
 }
 
-#[cfg(any(all(unix, not(target_os = "macos")), test))]
+#[cfg(all(unix, any(not(target_os = "macos"), test)))]
 fn resolve_linux_autostart_path_from(
     xdg_config_home: Option<&OsStr>,
     home: Option<&OsStr>,
@@ -491,6 +491,7 @@ mod tests {
         assert!(!is_desktop_entry_active(&gnome_disabled));
     }
 
+    #[cfg(unix)]
     #[test]
     fn linux_autostart_path_prefers_xdg_config_home_and_falls_back_to_home() {
         let xdg_path = resolve_linux_autostart_path_from(
