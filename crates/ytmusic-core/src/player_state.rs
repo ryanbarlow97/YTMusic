@@ -181,11 +181,6 @@ impl Settler {
         self.expected_playlist_id = None;
         self.started_at = None;
     }
-
-    /// Returns `true` when `generation` matches the latest issued transition token.
-    pub fn is_current_generation(&self, generation: u64) -> bool {
-        self.generation == generation
-    }
 }
 
 fn playable_video_id(item: &Item) -> Option<&str> {
@@ -1640,11 +1635,7 @@ mod tests {
                     kind: Some(ItemKind::Album),
                 }),
             }),
-            details: Vec::new(),
-            thumbs: Vec::new(),
             duration: Some("3:45".to_string()),
-            plays: None,
-            explicit: false,
             unavailable,
             video_id: if kind.is_playable_track() {
                 Some(id.to_string())
@@ -1653,14 +1644,8 @@ mod tests {
             },
             playlist_id: Some("PLtest".to_string()),
             set_video_id: Some(format!("sv_{id}")),
-            play: None,
-            shuffle: None,
-            radio: None,
-            browse: None,
             like_status: Some(LikeStatus::Like),
-            in_library: None,
-            library_tokens: None,
-            colour: None,
+            ..Item::default()
         }
     }
 

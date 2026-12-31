@@ -1,20 +1,17 @@
-//! Unified Home, Explore, New Releases, Charts, Moods and Genres, and History
-//! browsing view plus the shared section renderer reused by Artist, Library,
-//! and Search views.
+//! Home, Explore, New releases, Charts, Moods and genres and the listening history, and the parts that
+//! all pages are made of, as Electron's `BrowseView.vue` and `Sections.vue`.
 
-use std::collections::HashSet;
+use std::borrow::Cow;
 use std::hash::Hash;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use chrono::{Local, Timelike};
-use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{
-    Column, Row, button, column, container, hover, mouse_area, row, space, stack, text,
-};
-use iced::{Background, Border, Color, Element, Length, Padding, Size, Theme, border};
+use iced::alignment::Vertical;
+use iced::widget::{Column, Row, button, column, container, hover, mouse_area, row, stack, text};
+use iced::{Element, Length, Padding, Size, Theme, border};
 use ytmusic_core::{
-    BrowseTarget, Chip, Item, ItemKind, LikeStatus, Page, Route, Section, SectionLayout,
-    WatchEndpoint, best_thumbnail, light_source, normalize_playlist_id,
+    Item, ItemKind, LikeStatus, Route, Section, SectionLayout, WatchEndpoint, best_thumbnail,
+    light_source, normalize_playlist_id,
 };
 
 use crate::icons;
@@ -23,23 +20,24 @@ use crate::selection::with_keys;
 use crate::shell::{side_panel, sidebar};
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette};
+use crate::views::jump_back::jump_back;
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::cards::{
-    CardActions, card, card_grid, feature_card, feature_lines, vertical_feature_card, wide_card,
+    CardActions, card, card_grid, feature_lines, play_label, vertical_feature_card,
 };
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::play_disc_button;
 use crate::widgets::drag::draggable;
 use crate::widgets::links::{links, said_below};
-use crate::widgets::media::{chips_bar, empty_state, skeleton_shelves};
+use crate::widgets::media::{chips_bar, skeleton_shelves};
 use crate::widgets::mood_tile::mood_tile;
 use crate::widgets::shelf::{Rail, shelf};
 use crate::widgets::sleeve::{Blank, sleeve};
+use crate::widgets::tip::tip;
 use crate::widgets::track_table::{
-    TrackRowCallbacks, TrackRowState, TrackTableConfig, track_table,
+    TrackRowActions, TrackRowCallbacks, TrackRowState, TrackTableConfig, small_row, track_table,
 };
 
-const PAGE_PAD_X: f32 = 32.0;
 const PAGE_PAD_TOP: f32 = 28.0;
 const PAGE_PAD_BOTTOM: f32 = 132.0;
 
@@ -48,866 +46,174 @@ const DEFAULT_VIEWPORT_WIDTH: f32 = 1380.0;
 const PANE_GAP: f32 = 10.0;
 
 const SECTION_GAP: f32 = 46.0;
-const JUMP_BACK_HEIGHT: f32 = 72.0;
-const JUMP_BACK_RADIUS: f32 = 12.0;
-const JUMP_BACK_PLAY_DIAMETER: f32 = 42.0;
-const MAX_JUMP_BACK_ITEMS: usize = 8;
-
+const TILE_GAP: f32 = 12.0;
 const HOME_TILE_HEIGHT: f32 = 66.0;
 const HOME_TILE_RADIUS: f32 = 12.0;
-const HOME_TILE_PLAY_DIAMETER: f32 = 38.0;
-const HOME_TILE_ROWS: usize = 3;
+const HOME_TILE_PLAY: f32 = 38.0;
 
 /// How far a row of cards reaches out in Electron, where it starts with their covers.
 pub(crate) const ROW_REACH: f32 = 10.0;
 const CARD_BLEED: f32 = 24.0;
 const FEATURE_GAP: f32 = 18.0;
-const GRID_SPACING: f32 = 12.0;
-const TILE_SPACING: f32 = 12.0;
 
-/// Home, Explore, New releases, Charts, Moods and genres, the listening history and the pages that they
-/// lead to, as Electron's `BrowseView.vue`.
-pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
+pub fn home_browse_view(state: &UiState) -> Element<'_, UiMessage> {
     let p = state.palette;
-    let pad_x = page_pad_x(state);
-    let is_home_root = matches!(state.route, Route::Home);
-    let show_page_h1 = should_show_page_h1(state);
-    let heading = page_heading(state);
-
-    // 1. Offline mode friendly state when no cached page is available.
-    if state.config.downloads.offline_mode && state.current_page.is_none() {
-        let open_downloads_btn = button(
-            row![
-                icons::DOWNLOAD_SIMPLE.at(15.0, p.on_accent),
-                text("Open Downloads")
-                    .size(14.0)
-                    .font(theme::FONT_SEMIBOLD)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(8.0)
-            .align_y(Vertical::Center),
-        )
-        .padding(Padding::from([10.0_f32, 18.0_f32]))
-        .style(theme::accent_button_style(p))
-        .on_press(UiMessage::Navigate(Route::Downloads {
-            collection_id: None,
-        }));
-
-        let go_online_btn = button(
-            row![
-                icons::WIFI_HIGH.at(15.0, p.ink),
-                text("Turn off Offline mode")
-                    .size(14.0)
-                    .font(theme::FONT_SEMIBOLD)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(8.0)
-            .align_y(Vertical::Center),
-        )
-        .padding(Padding::from([10.0_f32, 18.0_f32]))
-        .style(theme::secondary_button_style(p))
-        .on_press(UiMessage::ToggleOfflineMode(false));
-
-        let actions: Element<'a, UiMessage> = row![open_downloads_btn, go_online_btn]
-            .spacing(10.0)
-            .align_y(Vertical::Center)
-            .wrap()
-            .vertical_spacing(8.0)
-            .into();
-
-        let offline_body = empty_state(
-            icons::CLOUD_SLASH.at(28.0, p.ink2),
-            "You're offline",
-            "Turn off Offline mode to browse YouTube Music, or listen to your Downloads.",
-            Some(actions),
-            p,
-        );
-
-        let mut offline_col = Column::new().width(Length::Fill).height(Length::Fill);
-        if show_page_h1 {
-            offline_col = offline_col.push(padded_header(page_title(state, heading).into(), pad_x));
-        }
-        return offline_col.push(offline_body).into();
+    let mut content = Column::new().width(Length::Fill);
+    if let Some(title) = page_heading(state) {
+        let title = container(page_title(state, title)).padding(Padding::ZERO.bottom(24.0));
+        content = content.push(title);
+    }
+    if matches!(state.route, Route::Home) {
+        content = content.push(jump_back(state));
     }
 
-    // 2. Signed-out History gate (BrowseView.vue hides chips and shows Sign in invite).
-    if matches!(state.route, Route::History) && !state.account.signed_in {
-        let sign_in_btn = button(
-            row![
-                icons::SIGN_IN.at(15.0, p.well),
-                text("Sign in")
-                    .size(14.0)
-                    .font(theme::FONT_SEMIBOLD)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(8.0)
-            .align_y(Vertical::Center),
-        )
-        .height(Length::Fixed(38.0))
-        .padding(Padding::from([0.0_f32, 20.0_f32]))
+    let is_history = matches!(state.route, Route::History);
+    if is_history && !state.account.signed_in {
+        let invite = "Sign in to see the songs and videos you have listened to.";
+        return with_room(state, content.push(sign_in(invite, p)));
+    }
+    let page = state.current_page.as_ref();
+    let chips = page.map_or(&state.kept_chips, |page| &page.chips);
+    if !chips.is_empty() {
+        let chips = chips_bar(chips, p, |chip| UiMessage::SelectChip(chip.browse.clone()));
+        content = content.push(container(chips).padding(Padding::ZERO.bottom(32.0)));
+    }
+    let parts = match page {
+        None => skeleton_shelves(inner_pane_width(state), state.skeleton_palette()),
+        Some(page) if is_history => history(state, &page.sections),
+        Some(page) => render_sections(state, &page.sections, Form::Home),
+    };
+    with_room(state, content.push(parts))
+}
+
+/// What a page says that needs an account.
+pub(crate) fn sign_in(invite: &str, p: Palette) -> Element<'_, UiMessage> {
+    let sign_in = button(text("Sign in").font(theme::FONT_SEMIBOLD))
+        .padding([9.0, 18.0])
         .style(theme::primary_button_style(p))
         .on_press(UiMessage::OpenSignInModal);
-
-        let invite = Column::new()
-            .spacing(16.0)
-            .width(Length::Fill)
-            .push(
-                text("Sign in to see the songs and videos you have listened to.")
-                    .size(14.5)
-                    .color(p.ink2)
-                    .shaping(text::Shaping::Auto),
-            )
-            .push(sign_in_btn);
-
-        let content = Column::new()
-            .width(Length::Fill)
-            .spacing(24.0)
-            .push(page_title(state, heading))
-            .push(invite);
-
-        return with_room(content.into(), pad_x);
-    }
-
-    let error_msg = state
-        .page_error
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    // 3. Empty state when there is nothing to display (no error, not loading).
-    if !state.page_loading && error_msg.is_none() {
-        match state.current_page.as_ref() {
-            Some(page) if page.sections.is_empty() => {
-                let mut full_col = Column::new().width(Length::Fill).height(Length::Fill);
-
-                if show_page_h1 {
-                    full_col =
-                        full_col.push(padded_header(page_title(state, heading).into(), pad_x));
-                }
-
-                if !page.chips.is_empty() {
-                    full_col = full_col.push(
-                        container(chips_bar(&page.chips, p, |_, chip| {
-                            UiMessage::SelectChip(chip.browse.clone())
-                        }))
-                        .width(Length::Fill)
-                        .padding(Padding {
-                            top: if show_page_h1 { 24.0 } else { PAGE_PAD_TOP },
-                            right: pad_x,
-                            bottom: 0.0,
-                            left: pad_x,
-                        }),
-                    );
-                }
-
-                full_col = full_col.push(build_empty_browse_state(state, p));
-                return full_col.into();
-            }
-            None => {
-                let mut full_col = Column::new().width(Length::Fill).height(Length::Fill);
-                if show_page_h1 {
-                    full_col =
-                        full_col.push(padded_header(page_title(state, heading).into(), pad_x));
-                }
-                return full_col.push(build_empty_browse_state(state, p)).into();
-            }
-            Some(_) => {}
-        }
-    }
-
-    // 4. Scrollable page body matching BrowseView.vue + JumpBack.vue + Sections.vue.
-    let mut content = Column::new().width(Length::Fill).spacing(0.0);
-
-    // 4a. JumpBack (unfiltered Home with >= 4 personal collections) OR standard editorial H1.
-    let jump_back_entries = if is_home_root {
-        collect_jump_back_entries(state)
-    } else {
-        Vec::new()
-    };
-
-    if is_home_root && jump_back_entries.len() > 3 {
-        let jump_back_block = Column::new()
-            .width(Length::Fill)
-            .spacing(24.0)
-            .push(page_title(state, heading))
-            .push(render_jump_back_grid(state, jump_back_entries, p));
-
-        content = content.push(
-            container(jump_back_block)
-                .width(Length::Fill)
-                .padding(Padding {
-                    top: 0.0,
-                    right: 0.0,
-                    bottom: SECTION_GAP,
-                    left: 0.0,
-                }),
-        );
-    } else if show_page_h1 {
-        content = content.push(
-            container(page_title(state, heading))
-                .width(Length::Fill)
-                .padding(Padding {
-                    top: 0.0,
-                    right: 0.0,
-                    bottom: 24.0,
-                    left: 0.0,
-                }),
-        );
-    }
-
-    if state.config.downloads.offline_mode {
-        content = content.push(
-            container(build_offline_cached_banner(p))
-                .width(Length::Fill)
-                .padding(Padding {
-                    top: 0.0,
-                    right: 0.0,
-                    bottom: 20.0,
-                    left: 0.0,
-                }),
-        );
-    }
-
-    if let Some(err) = error_msg {
-        content = content.push(
-            container(build_error_banner(err, p))
-                .width(Length::Fill)
-                .padding(Padding {
-                    top: 0.0,
-                    right: 0.0,
-                    bottom: 20.0,
-                    left: 0.0,
-                }),
-        );
-    }
-
-    match state.current_page.as_ref() {
-        Some(page) => {
-            // Chips strip right above Sections (BrowseView.vue: `.chips { margin-bottom: 32px; }`).
-            if !page.chips.is_empty() {
-                content = content.push(chips_above(&page.chips, p));
-            }
-
-            if page.sections.is_empty() && state.page_loading {
-                content = content.push(build_loading_skeleton(state));
-            } else if matches!(state.route, Route::History) {
-                content = content.push(render_history_sections(state, &page.sections, p));
-            } else if !page.sections.is_empty() {
-                content = content.push(render_sections(state, &page.sections, true));
-            }
-        }
-        None => {
-            if state.page_loading {
-                if !state.kept_chips.is_empty() {
-                    content = content.push(chips_above(&state.kept_chips, p));
-                }
-                content = content.push(build_loading_skeleton(state));
-            }
-        }
-    }
-
-    with_room(content.into(), pad_x)
+    let invite = text(invite).line_height(1.4).color(p.ink2);
+    column![invite, sign_in].spacing(16.0).into()
 }
 
-fn chips_above(chips: &[Chip], palette: Palette) -> Element<'_, UiMessage> {
-    let chips = chips_bar(chips, palette, |_, chip| {
-        UiMessage::SelectChip(chip.browse.clone())
-    });
-    container(chips)
-        .width(Length::Fill)
-        .padding(Padding::ZERO.bottom(32.0))
-        .into()
-}
-
-/// The parts of a page, as Electron's `Sections.vue`. With `home`, songs are tiles and the first shelf of
-/// albums or playlists has large cards.
-pub fn render_sections<'a>(
-    state: &'a UiState,
-    sections: &'a [Section],
-    home: bool,
-) -> Element<'a, UiMessage> {
+fn history<'a>(state: &'a UiState, days: &'a [Section]) -> Element<'a, UiMessage> {
     let p = state.palette;
-    let mut blocks: Vec<Element<'a, UiMessage>> = Vec::with_capacity(sections.len());
-
-    let lead = if home {
-        sections.iter().position(|section| {
-            section.layout == SectionLayout::Cards
-                && section.items.len() > 3
-                && section
-                    .items
-                    .iter()
-                    .all(|item| matches!(item.kind, ItemKind::Playlist | ItemKind::Album))
-        })
-    } else {
-        None
-    };
-
-    for (at, section) in sections.iter().enumerate() {
-        let block = match section.layout {
-            SectionLayout::Message => render_message_section(section, p),
-            SectionLayout::Feature => render_feature_section(state, section, p),
-            SectionLayout::Tracks => {
-                if section.items.is_empty() {
-                    None
-                } else if home {
-                    Some(render_home_tiles_shelf(state, section, p))
-                } else {
-                    Some(render_tracks_section(state, section, p))
-                }
-            }
-            SectionLayout::Cards => {
-                if section.items.is_empty() {
-                    None
-                } else if lead == Some(at) {
-                    Some(render_lead_feature_shelf(state, section, p))
-                } else {
-                    Some(render_cards_shelf_section(state, section, p))
-                }
-            }
-            SectionLayout::Grid => {
-                if section.items.is_empty() {
-                    None
-                } else {
-                    Some(render_cards_grid_section(state, section, p))
-                }
-            }
-            SectionLayout::Moods => {
-                // Shortcuts to other pages, which the sidebar already has, have no colour
-                let is_shown = section.items.iter().any(|item| item.colour.is_some());
-                is_shown.then(|| render_moods_section(state, section, p))
-            }
+    let said = |words: &'a str| text(words).line_height(1.4).color(p.ink2);
+    if days.is_empty() {
+        return said("No listening history yet.").into();
+    }
+    let days = days.iter().map(|day| {
+        let title = day.title.as_deref().map(|title| {
+            text(title)
+                .size(20.0)
+                .font(theme::FONT_BOLD)
+                .line_height(1.4)
+                .color(p.ink)
+        });
+        let songs = if day.items.is_empty() {
+            said(day.text.as_deref().unwrap_or_default()).into()
+        } else {
+            render_track_table(state, &day.items)
         };
-
-        if let Some(el) = block {
-            blocks.push(el);
-        }
-    }
-
-    if blocks.is_empty() {
-        return space().height(Length::Fixed(0.0)).into();
-    }
-
-    Column::with_children(blocks)
-        .spacing(SECTION_GAP)
+        column![].push(title).push(songs).spacing(10.0).into()
+    });
+    Column::with_children(days)
+        .spacing(36.0)
         .width(Length::Fill)
         .into()
 }
 
-// ---------------------------------------------------------------------------
-// JumpBack Grid (JumpBack.vue: 2-col < 1100px / 4-col >= 1100px, 72px tiles)
-// ---------------------------------------------------------------------------
-
-struct JumpBackEntry {
-    title: String,
-    thumb: Option<String>,
-    browse: BrowseTarget,
-    playlist_id: Option<String>,
-    item: Item,
+/// Where the parts of a page are shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Form {
+    /// Songs are tiles, and the first shelf of albums or playlists has large cards.
+    Home,
+    Page,
+    /// In the side panel.
+    Narrow,
 }
 
-fn collect_jump_back_entries(state: &UiState) -> Vec<JumpBackEntry> {
-    if !state.account.signed_in {
-        return Vec::new();
+impl Form {
+    const fn heading_size(self) -> f32 {
+        match self {
+            Self::Narrow => 17.0,
+            _ => 25.0,
+        }
     }
 
-    let mut entries: Vec<JumpBackEntry> = Vec::with_capacity(MAX_JUMP_BACK_ITEMS);
-    let mut seen_ids: HashSet<String> = HashSet::new();
-    let mut seen_titles: HashSet<String> = HashSet::new();
-
-    let mut push_unique = |entry: JumpBackEntry| {
-        if entries.len() >= MAX_JUMP_BACK_ITEMS {
-            return;
+    const fn below_heading(self) -> f32 {
+        match self {
+            Self::Narrow => 8.0,
+            _ => 14.0,
         }
-        let norm_browse = normalize_playlist_id(&entry.browse.id).to_ascii_lowercase();
-        let norm_pl = entry
-            .playlist_id
-            .as_deref()
-            .map(|id| normalize_playlist_id(id).to_ascii_lowercase());
-        let title_key = entry.title.trim().to_ascii_lowercase();
-
-        if title_key.is_empty()
-            || seen_titles.contains(&title_key)
-            || (!norm_browse.is_empty() && seen_ids.contains(&norm_browse))
-            || norm_pl.as_deref().is_some_and(|id| seen_ids.contains(id))
-        {
-            return;
-        }
-
-        if !norm_browse.is_empty() {
-            seen_ids.insert(norm_browse);
-        }
-        if let Some(pl) = norm_pl {
-            seen_ids.insert(pl);
-        }
-        seen_titles.insert(title_key);
-        entries.push(entry);
-    };
-
-    // 1. Pinned collections (playlists, albums, podcasts) first.
-    for pin in &state.pins {
-        if !pin.kind.is_collection() {
-            continue;
-        }
-        let item = Item {
-            key: format!("jb:pin:{}", pin.id),
-            kind: pin.kind,
-            title: pin.title.clone(),
-            artists: Vec::new(),
-            album: None,
-            details: Vec::new(),
-            thumbs: pin
-                .thumb
-                .as_ref()
-                .map(|url| {
-                    vec![ytmusic_core::Thumbnail {
-                        url: url.clone(),
-                        width: 226,
-                        height: 226,
-                    }]
-                })
-                .unwrap_or_default(),
-            duration: None,
-            plays: None,
-            explicit: false,
-            unavailable: false,
-            video_id: None,
-            playlist_id: pin.playlist_id.clone(),
-            set_video_id: None,
-            play: pin.playlist_id.as_ref().map(|pid| WatchEndpoint {
-                video_id: None,
-                playlist_id: Some(normalize_playlist_id(pid).to_owned()),
-                params: None,
-                index: None,
-            }),
-            shuffle: None,
-            radio: None,
-            browse: Some(pin.browse.clone()),
-            like_status: None,
-            in_library: Some(true),
-            library_tokens: None,
-            colour: None,
-        };
-        push_unique(JumpBackEntry {
-            title: pin.title.clone(),
-            thumb: pin.thumb.clone(),
-            browse: pin.browse.clone(),
-            playlist_id: pin.playlist_id.clone(),
-            item,
-        });
     }
 
-    // 2. User library playlists & albums (matching JumpBack.vue).
-    for item in state
-        .sidebar_library
-        .playlists
-        .iter()
-        .chain(state.sidebar_library.albums.iter())
-    {
-        let Some(browse) = item.browse.clone() else {
-            continue;
-        };
-        let thumb = best_thumbnail(&item.thumbs, 226).map(str::to_owned);
-        push_unique(JumpBackEntry {
-            title: item.title.clone(),
-            thumb,
-            browse,
-            playlist_id: item.playlist_id.clone(),
-            item: item.clone(),
-        });
-    }
-
-    // 3. Downloaded collections (most recently updated first).
-    let mut downloaded: Vec<&ytmusic_core::DownloadedCollection> =
-        state.downloads.collections.values().collect();
-    downloaded.sort_by_key(|a| std::cmp::Reverse(a.updated_at_ms));
-    for col in downloaded {
-        let browse = BrowseTarget {
-            id: col.id.clone(),
-            params: None,
-            kind: Some(col.kind),
-        };
-        let item = Item {
-            key: format!("jb:dl:{}", col.id),
-            kind: col.kind,
-            title: col.title.clone(),
-            artists: Vec::new(),
-            album: None,
-            details: Vec::new(),
-            thumbs: col
-                .cover
-                .as_ref()
-                .map(|url| {
-                    vec![ytmusic_core::Thumbnail {
-                        url: url.clone(),
-                        width: 226,
-                        height: 226,
-                    }]
-                })
-                .unwrap_or_default(),
-            duration: None,
-            plays: None,
-            explicit: false,
-            unavailable: false,
-            video_id: None,
-            playlist_id: col.playlist_id.clone(),
-            set_video_id: None,
-            play: col.playlist_id.as_ref().map(|pid| WatchEndpoint {
-                video_id: None,
-                playlist_id: Some(normalize_playlist_id(pid).to_owned()),
-                params: None,
-                index: None,
-            }),
-            shuffle: None,
-            radio: None,
-            browse: Some(browse.clone()),
-            like_status: None,
-            in_library: Some(true),
-            library_tokens: None,
-            colour: None,
-        };
-        push_unique(JumpBackEntry {
-            title: col.title.clone(),
-            thumb: col.cover.clone(),
-            browse,
-            playlist_id: col.playlist_id.clone(),
-            item,
-        });
-    }
-
-    // 3. Top listened albums from listening history.
-    for ranked in &state.listening.summary.top_albums {
-        let Some(browse) = ranked.browse.clone() else {
-            continue;
-        };
-        let item = Item {
-            key: format!("jb:alb:{}", ranked.key),
-            kind: ItemKind::Album,
-            title: ranked.title.clone(),
-            artists: ranked.artists.clone(),
-            album: None,
-            details: Vec::new(),
-            thumbs: ranked
-                .thumb
-                .as_ref()
-                .map(|url| {
-                    vec![ytmusic_core::Thumbnail {
-                        url: url.clone(),
-                        width: 226,
-                        height: 226,
-                    }]
-                })
-                .unwrap_or_default(),
-            duration: None,
-            plays: None,
-            explicit: false,
-            unavailable: false,
-            video_id: None,
-            playlist_id: None,
-            set_video_id: None,
-            play: None,
-            shuffle: None,
-            radio: None,
-            browse: Some(browse.clone()),
-            like_status: None,
-            in_library: Some(true),
-            library_tokens: None,
-            colour: None,
-        };
-        push_unique(JumpBackEntry {
-            title: ranked.title.clone(),
-            thumb: ranked.thumb.clone(),
-            browse,
-            playlist_id: None,
-            item,
-        });
-    }
-
-    entries
-}
-
-fn jump_back_columns(state: &UiState) -> usize {
-    if main_pane_width(state) >= 1100.0 {
-        4
-    } else {
-        2
+    const fn heading_pad(self) -> f32 {
+        match self {
+            Self::Narrow => 6.0,
+            _ => 0.0,
+        }
     }
 }
 
-fn render_jump_back_grid<'a>(
+pub(crate) fn render_sections<'a>(
     state: &'a UiState,
-    entries: Vec<JumpBackEntry>,
-    p: Palette,
+    sections: impl IntoIterator<Item = &'a Section> + Clone,
+    form: Form,
 ) -> Element<'a, UiMessage> {
-    let cols = jump_back_columns(state);
-    let show_play_disc = main_pane_width(state) > 620.0;
-
-    let tiles: Vec<Element<'a, UiMessage>> = entries
-        .into_iter()
-        .map(|entry| build_jump_back_tile(state, entry, show_play_disc, p))
-        .collect();
-
-    card_grid(tiles, cols, TILE_SPACING)
-}
-
-fn build_jump_back_tile<'a>(
-    state: &'a UiState,
-    entry: JumpBackEntry,
-    show_play_disc: bool,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    let is_current = is_jump_back_current(state, &entry);
-    let is_playing = is_current && state.is_playing();
-
-    let cover_url = entry.thumb.as_deref();
-    let no_cover = cover_url.is_none_or(|url| state.images.get(url).is_none());
-    let art_radius = border::Radius {
-        top_left: JUMP_BACK_RADIUS,
-        top_right: 0.0,
-        bottom_right: 0.0,
-        bottom_left: JUMP_BACK_RADIUS,
+    let is_list = |item: &Item| matches!(item.kind, ItemKind::Playlist | ItemKind::Album);
+    let is_lead = |section: &&Section| {
+        section.layout == SectionLayout::Cards
+            && section.items.len() > 3
+            && section.items.iter().all(is_list)
     };
-    let artwork = if entry.browse.id == "VLLM" && no_cover {
-        let grad_end = if p.dark {
-            Color::from_rgb(
-                p.accent.r * 0.55 + p.glow[0].r * 0.45,
-                p.accent.g * 0.55 + p.glow[0].g * 0.45,
-                p.accent.b * 0.55 + p.glow[0].b * 0.45,
-            )
-        } else {
-            Color::from_rgb(p.accent.r * 0.72, p.accent.g * 0.72, p.accent.b * 0.72)
-        };
-        let bg = iced::gradient::Linear::new(iced::Radians(140.0_f32.to_radians()))
-            .add_stop(0.0, p.accent)
-            .add_stop(1.0, grad_end);
-        container(icons::HEART.fill().at(26.0, p.on_accent))
-            .width(Length::Fixed(JUMP_BACK_HEIGHT))
-            .height(Length::Fixed(JUMP_BACK_HEIGHT))
-            .center(Length::Fixed(JUMP_BACK_HEIGHT))
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Gradient(iced::Gradient::Linear(bg))),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: art_radius,
-                },
-                ..container::Style::default()
-            })
-            .into()
-    } else {
-        sleeve(
-            cover_url,
-            Size::new(JUMP_BACK_HEIGHT, JUMP_BACK_HEIGHT),
-            art_radius,
-            false,
-            &state.images,
-            Blank::on(p),
-        )
-    };
+    let mut all = sections.clone().into_iter();
+    let lead = all.find(is_lead).filter(|_| form == Form::Home);
 
-    let title_color = if is_current { p.accent } else { p.ink };
-    let title_box = container(
-        text(entry.title)
-            .size(15.0)
-            .font(theme::FONT_SEMIBOLD)
-            .line_height(1.25_f32)
-            .color(title_color)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::WordOrGlyph),
-    )
-    .width(Length::Fill)
-    .max_height(38.0)
-    .align_y(Vertical::Center)
-    .clip(true);
-
-    let right_pad = if show_play_disc && is_current {
-        JUMP_BACK_PLAY_DIAMETER + 22.0
-    } else {
-        14.0
-    };
-
-    let row_body = row![artwork, title_box]
-        .spacing(12.0)
-        .align_y(Vertical::Center)
-        .width(Length::Fill)
-        .height(Length::Fixed(JUMP_BACK_HEIGHT));
-
-    let open = UiMessage::OpenBrowse(entry.browse.clone());
-    let hint = open.hint();
-    let tile_btn = button(row_body)
-        .width(Length::Fill)
-        .height(Length::Fixed(JUMP_BACK_HEIGHT))
-        .padding(Padding {
-            top: 0.0,
-            right: right_pad,
-            bottom: 0.0,
-            left: 0.0,
-        })
-        .clip(true)
-        .style(jump_back_tile_style(p))
-        .on_press(open);
-
-    let play_msg = if is_current {
-        Some(UiMessage::TogglePlayPause)
-    } else {
-        play_action_for_item(&entry.item, &Arc::default(), None, false)
-    };
-    let menu_msg = menu_message(&entry.item);
-
-    let interactive: Element<'a, UiMessage> = if show_play_disc {
-        if let Some(play_action) = play_msg {
-            let disc_layer = container(play_disc_button(
-                is_playing,
-                JUMP_BACK_PLAY_DIAMETER,
-                p,
-                Some(play_action),
-            ))
-            .width(Length::Fill)
-            .height(Length::Fixed(JUMP_BACK_HEIGHT))
-            .align_x(Horizontal::Right)
-            .align_y(Vertical::Center)
-            .padding(Padding {
-                top: 0.0,
-                right: 12.0,
-                bottom: 0.0,
-                left: 0.0,
-            });
-
-            if is_current {
-                stack![tile_btn, disc_layer]
-                    .width(Length::Fill)
-                    .height(Length::Fixed(JUMP_BACK_HEIGHT))
-                    .into()
-            } else {
-                hover(tile_btn, disc_layer)
+    let blocks = sections.into_iter().filter_map(|section| {
+        let has_items = !section.items.is_empty();
+        match section.layout {
+            SectionLayout::Message => Some(message(section, form, state.palette)),
+            // Shortcuts to other pages, which the sidebar already has, have no colour
+            SectionLayout::Moods => {
+                let is_shown = section.items.iter().any(|item| item.colour.is_some());
+                is_shown.then(|| moods(state, section, form))
             }
-        } else {
-            tile_btn.into()
+            _ if !has_items => None,
+            SectionLayout::Tracks if form == Form::Narrow => Some(few_songs(state, section)),
+            SectionLayout::Tracks => Some(songs(state, section, form)),
+            SectionLayout::Grid if form != Form::Narrow => Some(grid(state, section, form)),
+            _ if lead.is_some_and(|lead| std::ptr::eq(lead, section)) => {
+                Some(features(state, section))
+            }
+            _ => Some(cards(state, section, form)),
         }
+    });
+    let gap = if form == Form::Narrow {
+        30.0
     } else {
-        tile_btn.into()
+        SECTION_GAP
     };
-
-    let tile = ahead(mouse_area(interactive).on_right_press(menu_msg), hint);
-    lights_page(&entry.item, tile)
+    Column::with_children(blocks)
+        .spacing(gap)
+        .width(Length::Fill)
+        .into()
 }
 
-fn is_jump_back_current(state: &UiState, entry: &JumpBackEntry) -> bool {
-    let active_pl = state
-        .player
-        .playlist_id
-        .as_deref()
-        .or_else(|| {
-            state
-                .player
-                .track
-                .as_ref()
-                .and_then(|t| t.playlist_id.as_deref())
-        })
-        .map(normalize_playlist_id)
-        .filter(|id| !id.is_empty());
-
-    let Some(active_pl) = active_pl else {
-        return false;
+fn page_heading(state: &UiState) -> Option<&str> {
+    let of_page = || {
+        let header = state.current_page.as_ref()?.header.as_ref()?;
+        Some(header.title.trim()).filter(|title| !title.is_empty())
     };
-
-    if entry
-        .playlist_id
-        .as_deref()
-        .map(normalize_playlist_id)
-        .is_some_and(|pid| pid == active_pl)
-    {
-        return true;
-    }
-
-    let norm_browse = normalize_playlist_id(&entry.browse.id);
-    !norm_browse.is_empty() && norm_browse == active_pl
-}
-
-fn jump_back_tile_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: JUMP_BACK_RADIUS.into(),
-        };
-
-        match status {
-            button::Status::Active => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.09))),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.18))),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.24))),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.05))),
-                text_color: p.ink3,
-                border,
-                ..button::Style::default()
-            },
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Header, Loading, Error, Offline & Pagination Builders
-// ---------------------------------------------------------------------------
-
-fn greeting_for_hour(hour: u32) -> &'static str {
-    match hour {
-        5..=11 => "Good morning",
-        12..=17 => "Good afternoon",
-        _ => "Good evening",
-    }
-}
-
-fn should_show_page_h1(state: &UiState) -> bool {
-    // Electron BrowseView.vue: Home never renders a standalone page H1; the
-    // time-of-day greeting H1 only appears inside JumpBack when JumpBack has items.
-    if matches!(state.route, Route::Home) {
-        return false;
-    }
-    let is_filtered_home =
-        matches!(&state.route, Route::Browse { target } if target.id == "FEmusic_home");
-    if is_filtered_home {
-        return state
-            .current_page
-            .as_ref()
-            .and_then(|pg| pg.header.as_ref())
-            .is_some_and(|h| !h.title.trim().is_empty());
-    }
-    true
-}
-
-fn page_heading(state: &UiState) -> &str {
     match &state.route {
-        Route::Home => greeting_for_hour(Local::now().hour()),
-        Route::Explore => "Explore",
-        Route::NewReleases => "New releases",
-        Route::Charts => "Charts",
-        Route::Moods => "Moods and genres",
-        Route::History => "Listening history",
-        _ => state
-            .current_page
-            .as_ref()
-            .and_then(|page| page.header.as_ref())
-            .map(|h| h.title.trim())
-            .filter(|t| !t.is_empty())
-            .unwrap_or("Browse"),
+        Route::Explore => Some("Explore"),
+        Route::NewReleases => Some("New releases"),
+        Route::Charts => Some("Charts"),
+        Route::Moods => Some("Moods and genres"),
+        Route::History => Some("Listening history"),
+        // It greets instead, where it has something of one's own
+        Route::Home => None,
+        _ => of_page(),
     }
 }
 
@@ -924,595 +230,229 @@ pub(crate) fn page_title<'a>(
         .wrapping(text::Wrapping::WordOrGlyph)
 }
 
-fn padded_header<'a>(header: Element<'a, UiMessage>, pad_x: f32) -> Element<'a, UiMessage> {
-    container(header)
-        .width(Length::Fill)
-        .padding(Padding {
-            top: PAGE_PAD_TOP,
-            right: pad_x,
-            bottom: 0.0,
-            left: pad_x,
-        })
-        .into()
-}
-
-fn with_room<'a>(content: Element<'a, UiMessage>, pad_x: f32) -> Element<'a, UiMessage> {
+pub(crate) fn with_room<'a>(
+    state: &UiState,
+    content: impl Into<Element<'a, UiMessage>>,
+) -> Element<'a, UiMessage> {
+    let pad = page_pad_x(state);
     container(content)
         .width(Length::Fill)
         .padding(Padding {
             top: PAGE_PAD_TOP,
-            right: pad_x,
+            right: pad,
             bottom: PAGE_PAD_BOTTOM,
-            left: pad_x,
+            left: pad,
         })
         .into()
 }
 
-fn build_loading_skeleton<'a>(state: &UiState) -> Element<'a, UiMessage> {
-    skeleton_shelves(inner_pane_width(state), state.skeleton_palette())
-}
-
-fn build_error_banner<'a>(err: &'a str, p: Palette) -> Element<'a, UiMessage> {
-    let try_again_btn = button(
-        row![
-            icons::ARROW_CLOCKWISE.bold().at(13.0, p.ink),
-            text("Try again")
-                .size(13.0)
-                .font(theme::FONT_SEMIBOLD)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(6.0)
-        .align_y(Vertical::Center),
-    )
-    .padding(Padding::from([7.0_f32, 14.0_f32]))
-    .style(theme::secondary_button_style(p))
-    .on_press(UiMessage::RefreshPage);
-
-    let copy = column![
-        text("Couldn't load this page")
-            .size(14.0)
-            .font(theme::FONT_SEMIBOLD)
-            .line_height(1.25)
-            .color(p.ink)
-            .shaping(text::Shaping::Auto),
-        text(err)
-            .size(13.0)
-            .line_height(1.35)
-            .color(p.ink2)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::WordOrGlyph),
-    ]
-    .spacing(3.0)
-    .width(Length::Fill);
-
-    let content = row![
-        icons::WARNING_CIRCLE.fill().at(18.0, p.danger),
-        copy,
-        try_again_btn
-    ]
-    .spacing(12.0)
-    .align_y(Vertical::Center)
-    .width(Length::Fill);
-
-    container(content)
-        .width(Length::Fill)
-        .padding(Padding::from([12.0_f32, 16.0_f32]))
-        .style(move |_theme: &Theme| container::Style {
-            text_color: Some(p.ink),
-            background: Some(Background::Color(p.danger.scale_alpha(if p.dark {
-                0.14
-            } else {
-                0.08
-            }))),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 14.0.into(),
-            },
-            ..container::Style::default()
-        })
-        .into()
-}
-
-fn build_offline_cached_banner<'a>(p: Palette) -> Element<'a, UiMessage> {
-    let go_online_btn = button(
-        text("Go online")
-            .size(13.0)
-            .font(theme::FONT_SEMIBOLD)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
-    )
-    .padding(Padding::from([7.0_f32, 14.0_f32]))
-    .style(theme::secondary_button_style(p))
-    .on_press(UiMessage::ToggleOfflineMode(false));
-
-    let downloads_btn = button(
-        text("Downloads")
-            .size(13.0)
-            .font(theme::FONT_SEMIBOLD)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
-    )
-    .padding(Padding::from([7.0_f32, 14.0_f32]))
-    .style(theme::secondary_button_style(p))
-    .on_press(UiMessage::Navigate(Route::Downloads {
-        collection_id: None,
-    }));
-
-    let content = row![
-        icons::CLOUD_SLASH.at(16.0, p.ink2),
-        text("Offline mode — showing cached content.")
-            .size(13.5)
-            .color(p.ink2)
-            .width(Length::Fill)
-            .shaping(text::Shaping::Auto),
-        downloads_btn,
-        go_online_btn,
-    ]
-    .spacing(10.0)
-    .align_y(Vertical::Center)
-    .width(Length::Fill);
-
-    container(content)
-        .width(Length::Fill)
-        .padding(Padding::from([12.0_f32, 16.0_f32]))
-        .style(move |_theme: &Theme| container::Style {
-            text_color: Some(p.ink),
-            background: Some(Background::Color(p.ink.scale_alpha(0.07))),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 14.0.into(),
-            },
-            ..container::Style::default()
-        })
-        .into()
-}
-
-fn build_empty_browse_state<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    if matches!(state.route, Route::History) {
-        if !state.account.signed_in {
-            let sign_in_btn = button(
-                row![
-                    icons::SIGN_IN.at(15.0, p.on_accent),
-                    text("Sign in")
-                        .size(14.0)
-                        .font(theme::FONT_SEMIBOLD)
-                        .shaping(text::Shaping::Auto)
-                        .wrapping(text::Wrapping::None),
-                ]
-                .spacing(8.0)
-                .align_y(Vertical::Center),
-            )
-            .padding(Padding::from([10.0_f32, 20.0_f32]))
-            .style(theme::accent_button_style(p))
-            .on_press(UiMessage::OpenSignInModal);
-
-            return empty_state(
-                icons::CLOCK_COUNTER_CLOCKWISE.at(28.0, p.ink2),
-                "Sign in to see your history",
-                "Your recently played songs and videos across YouTube Music appear here when signed in.",
-                Some(sign_in_btn.into()),
-                p,
-            );
-        }
-
-        return empty_state(
-            icons::CLOCK_COUNTER_CLOCKWISE.at(28.0, p.ink2),
-            "No listening history yet",
-            "Tracks you play on YouTube Music will show up here.",
-            None,
-            p,
-        );
-    }
-
-    let refresh_btn = button(
-        row![
-            icons::ARROW_CLOCKWISE.bold().at(14.0, p.ink),
-            text("Refresh")
-                .size(14.0)
-                .font(theme::FONT_SEMIBOLD)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(7.0)
-        .align_y(Vertical::Center),
-    )
-    .padding(Padding::from([10.0_f32, 20.0_f32]))
-    .style(theme::secondary_button_style(p))
-    .on_press(UiMessage::RefreshPage);
-
-    empty_state(
-        icons::MUSIC_NOTES.at(28.0, p.ink2),
-        "Nothing to show here yet",
-        "Try refreshing this page or picking another category.",
-        Some(refresh_btn.into()),
-        p,
-    )
-}
-
-// ---------------------------------------------------------------------------
-// Shared Shelf Header & Calm Strapline Formatting (Sections.vue + Shelf.vue)
-// ---------------------------------------------------------------------------
+// YouTube Music shouts its small print. "MORE FROM" belongs in front of the title, the rest under it.
 
 fn is_lead_strap(strap: &str) -> bool {
-    let trimmed = strap.trim();
-    let Some(last) = trimmed.split_whitespace().last() else {
-        return false;
-    };
-    last.eq_ignore_ascii_case("from")
-        || last.eq_ignore_ascii_case("to")
-        || last.eq_ignore_ascii_case("with")
+    let last = strap.split_whitespace().last().unwrap_or_default();
+    ["from", "to", "with"]
+        .iter()
+        .any(|word| last.eq_ignore_ascii_case(word))
 }
 
-fn calm_uppercase(input: &str) -> String {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let has_alpha = trimmed.chars().any(char::is_alphabetic);
-    if has_alpha && trimmed == trimmed.to_uppercase() {
-        let mut chars = trimmed.chars();
-        if let Some(first) = chars.next() {
-            let mut out = String::with_capacity(trimmed.len());
-            out.push(first);
-            out.push_str(&chars.as_str().to_lowercase());
-            return out;
+fn calm(input: &str) -> String {
+    let input = input.trim();
+    let mut letters = input.chars();
+    match letters.next() {
+        Some(first) if input == input.to_uppercase() => {
+            format!("{first}{}", letters.as_str().to_lowercase())
         }
+        _ => input.to_owned(),
     }
-    trimmed.to_owned()
 }
 
-/// Applies `Sections.vue`'s calm strapline rules:
-/// `"MORE FROM"` + `"Daft Punk"` -> title `"More from Daft Punk"`, strap `None`.
-/// `"START RADIO FROM A SONG"` + `"Quick picks"` -> title `"Quick picks"`, strap `"Start radio from a song"`.
-pub(crate) fn calm_section_title_and_strap(section: &Section) -> (Option<String>, Option<String>) {
-    let title = section
-        .title
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let strap = section
-        .strapline
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+fn said(words: &Option<String>) -> Option<&str> {
+    let words = words.as_deref().map(str::trim);
+    words.filter(|words| !words.is_empty())
+}
 
-    match (strap, title) {
-        (Some(s), Some(t)) if is_lead_strap(s) => {
-            (Some(format!("{} {t}", calm_uppercase(s))), None)
+fn title_and_strap(section: &Section) -> (Option<String>, Option<String>) {
+    match (said(&section.strapline), said(&section.title)) {
+        (Some(strap), Some(title)) if is_lead_strap(strap) => {
+            (Some(format!("{} {title}", calm(strap))), None)
         }
-        (Some(s), Some(t)) => (Some(t.to_owned()), Some(calm_uppercase(s))),
-        (Some(s), None) => (Some(calm_uppercase(s)), None),
-        (None, Some(t)) => (Some(t.to_owned()), None),
-        (None, None) => (None, None),
+        (strap, title) => (title.map(str::to_owned), strap.map(calm)),
     }
 }
 
-/// Renders an Electron `Shelf.vue` header (`25px` `line_height: 1.15`,
-/// optional calm `14px` `ink2` strapline underneath, and quiet `"Show all"` button).
+/// The heading of a shelf, with a way to all that belongs in it.
 pub(crate) fn shelf_header<'a>(
-    title: impl Into<String>,
+    title: impl Into<Cow<'a, str>>,
     strap: Option<String>,
-    more_label: Option<&'a str>,
     on_more: Option<UiMessage>,
+    form: Form,
     p: Palette,
 ) -> Element<'a, UiMessage> {
-    let title_str: String = title.into();
-    let mut heading_col = Column::new().spacing(3.0).width(Length::Fill);
-
-    if !title_str.is_empty() {
-        let title_text = text(title_str)
-            .size(25.0)
-            .font(theme::FONT_HEADING)
-            .line_height(1.15_f32)
-            .color(p.ink)
-            .shaping(text::Shaping::Auto);
-
-        if let Some(ref more_msg) = on_more {
-            let title_btn = button(title_text)
-                .padding(Padding::ZERO)
-                .style(shelf_title_link_style(p))
-                .on_press(more_msg.clone());
-            heading_col = heading_col.push(title_btn);
-        } else {
-            heading_col = heading_col.push(title_text);
-        }
-    }
-
-    if let Some(sub) = strap.filter(|s| !s.trim().is_empty()) {
-        heading_col = heading_col.push(
-            text(sub)
-                .size(14.0)
-                .line_height(1.4)
-                .color(p.ink2)
-                .shaping(text::Shaping::Auto),
-        );
-    }
-
-    let mut header_row = Row::new()
+    let title = links(p.ink, p.ink)
+        .link(title, on_more.clone())
+        .size(form.heading_size())
+        .font(theme::FONT_HEADING)
+        .line_height(1.15)
+        .lines(3)
+        .underlined(5.0, 2.0);
+    let title = container(title).padding([0.0, form.heading_pad()]);
+    let strap = strap.map(|strap| text(strap).line_height(1.4).color(p.ink2));
+    let words = column![title].push(strap).spacing(3.0);
+    let more = on_more.map(|more| {
+        let label = text("Show all")
+            .font(theme::FONT_SEMIBOLD)
+            .wrapping(text::Wrapping::None);
+        button(container(label).center_y(Length::Fill))
+            .height(38.0)
+            .padding([0.0, 18.0])
+            .style(quiet_pill_button_style(p))
+            .on_press(more)
+    });
+    row![words.width(Length::Fill)]
+        .push(more)
         .spacing(8.0)
-        .width(Length::Fill)
-        .align_y(Vertical::Bottom)
-        .push(heading_col);
-
-    if let Some(msg) = on_more {
-        let label = more_label
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Show all");
-
-        let more_btn = button(
-            container(
-                text(label)
-                    .size(14.0)
-                    .font(theme::FONT_SEMIBOLD)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            )
-            .height(Length::Fill)
-            .align_y(Vertical::Center),
-        )
-        .height(Length::Fixed(38.0))
-        .padding(Padding::from([0.0_f32, 18.0_f32]))
-        .style(quiet_pill_button_style(p))
-        .on_press(msg);
-
-        header_row = header_row.push(more_btn);
-    }
-
-    container(header_row)
-        .width(Length::Fill)
         .align_y(Vertical::Bottom)
         .into()
-}
-
-fn shelf_title_link_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme, status| button::Style {
-        background: None,
-        text_color: match status {
-            button::Status::Hovered | button::Status::Pressed => p.ink.scale_alpha(0.84),
-            _ => p.ink,
-        },
-        border: Border::default(),
-        ..button::Style::default()
-    }
 }
 
 pub(crate) fn quiet_pill_button_style(
     p: Palette,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 19.0.into(),
+        let (wash, ink) = match status {
+            button::Status::Active | button::Status::Disabled => (None, p.ink2),
+            button::Status::Hovered => (Some(0.09), p.ink),
+            button::Status::Pressed => (Some(0.15), p.ink),
         };
-        match status {
-            button::Status::Active => button::Style {
-                background: None,
-                text_color: p.ink2,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.09))),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.15))),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: None,
-                text_color: p.ink3.scale_alpha(0.45),
-                border,
-                ..button::Style::default()
-            },
+        button::Style {
+            background: wash.map(|strength| p.ink.scale_alpha(strength).into()),
+            text_color: ink,
+            border: border::rounded(19.0),
+            ..button::Style::default()
         }
     }
 }
 
-// ---------------------------------------------------------------------------
-// Per-Layout Section Renderers (Sections.vue + Feature.vue + Tile.vue)
-// ---------------------------------------------------------------------------
+fn section_heading(section: &Section, form: Form, p: Palette) -> Option<Element<'_, UiMessage>> {
+    let (title, strap) = title_and_strap(section);
+    let more = section.more.clone().map(UiMessage::OpenBrowse);
+    let has_heading = title.is_some() || strap.is_some() || more.is_some();
+    has_heading.then(|| shelf_header(title.unwrap_or_default(), strap, more, form, p))
+}
 
-fn wrap_with_section_header<'a>(
+/// Puts the title above what does not move sideways.
+fn titled<'a>(
     section: &'a Section,
-    body: Element<'a, UiMessage>,
+    body: impl Into<Element<'a, UiMessage>>,
+    form: Form,
     p: Palette,
 ) -> Element<'a, UiMessage> {
-    match section_heading(section, p) {
-        Some(heading) => column![heading, body].spacing(12.0).into(),
-        None => body,
-    }
-}
-
-fn section_heading<'a>(section: &'a Section, p: Palette) -> Option<Element<'a, UiMessage>> {
-    let (title, strap) = calm_section_title_and_strap(section);
-    let on_more = section
-        .more
-        .as_ref()
-        .map(|target| UiMessage::OpenBrowse(target.clone()));
-    (title.is_some() || strap.is_some() || on_more.is_some())
-        .then(|| shelf_header(title.unwrap_or_default(), strap, None, on_more, p))
-}
-
-/// The heading of what does not move sideways.
-fn plain_heading<'a>(section: &'a Section, p: Palette) -> Option<Element<'a, UiMessage>> {
-    let (title, _) = calm_section_title_and_strap(section);
-    let title = text(title?)
-        .size(25.0)
-        .font(theme::FONT_HEADING)
-        .line_height(1.4)
-        .color(p.ink);
-    Some(title.into())
-}
-
-fn with_plain_heading<'a>(
-    section: &'a Section,
-    body: Element<'a, UiMessage>,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    match plain_heading(section, p) {
-        Some(heading) if section.more.is_none() => column![heading, body].spacing(14.0).into(),
-        Some(_) => wrap_with_section_header(section, body, p),
-        None => body,
-    }
-}
-
-/// History view day-grouped sections (`BrowseView.vue` `.day`).
-fn render_history_sections<'a>(
-    state: &'a UiState,
-    sections: &'a [Section],
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    if sections.is_empty() {
-        return text("No listening history yet.")
-            .size(14.5)
-            .color(p.ink2)
-            .shaping(text::Shaping::Auto)
-            .into();
-    }
-
-    let mut day_blocks: Vec<Element<'a, UiMessage>> = Vec::with_capacity(sections.len());
-
-    for section in sections {
-        let mut day_col = Column::new().spacing(10.0).width(Length::Fill);
-
-        if let Some(title) = section
-            .title
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            day_col = day_col.push(
-                text(title)
-                    .size(20.0)
-                    .font(theme::FONT_BOLD)
-                    .line_height(1.2_f32)
-                    .color(p.ink)
-                    .shaping(text::Shaping::Auto),
-            );
-        }
-
-        if !section.items.is_empty() {
-            day_col = day_col.push(render_track_table(state, &section.items));
-        } else if let Some(msg) = section
-            .text
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            day_col = day_col.push(
-                text(msg)
-                    .size(14.0)
-                    .color(p.ink2)
-                    .shaping(text::Shaping::Auto),
-            );
-        }
-
-        day_blocks.push(day_col.into());
-    }
-
-    Column::with_children(day_blocks)
-        .spacing(36.0)
+    let (title, _) = title_and_strap(section);
+    let title = title.map(|title| {
+        let title = text(title)
+            .size(form.heading_size())
+            .font(theme::FONT_HEADING)
+            .line_height(1.4)
+            .color(p.ink);
+        container(title).padding([0.0, form.heading_pad()])
+    });
+    let parts = column![].push(title).push(body);
+    parts
+        .spacing(form.below_heading())
         .width(Length::Fill)
         .into()
 }
 
-/// Home `Tracks` shelf (`Sections.vue` `.columns.tiles` + `Tile.vue`):
-/// 3 stacked `66px`-tall tiles per column in a responsive horizontal shelf rail.
-fn render_home_tiles_shelf<'a>(
-    state: &'a UiState,
+fn section_shelf<'a>(
     section: &'a Section,
+    parts: Vec<Element<'a, UiMessage>>,
+    gap: f32,
+    rail: Rail,
     p: Palette,
 ) -> Element<'a, UiMessage> {
-    let inner_w = inner_pane_width(state);
-    let visible_cols = home_tiles_visible_columns(state);
-    let col_w = ((inner_w - TILE_SPACING * (visible_cols.saturating_sub(1) as f32))
-        / visible_cols as f32)
-        .floor()
-        .max(240.0);
+    let heading = section_heading(section, Form::Page, p);
+    shelf(&section.key, heading, parts, gap, rail, p)
+}
 
-    let context_items = playable_context(&section.items);
-    let fallback_pl = page_header_playlist_id(state.current_page.as_ref());
-
-    let num_cols = section.items.len().div_ceil(HOME_TILE_ROWS);
-    if num_cols <= visible_cols {
-        // Fits cleanly without horizontal overflow — fill exact width with zero scrollbar.
-        let mut row_cells: Vec<Element<'a, UiMessage>> = Vec::with_capacity(visible_cols);
-        for chunk in section.items.chunks(HOME_TILE_ROWS) {
-            let mut col = Column::with_capacity(chunk.len())
-                .spacing(TILE_SPACING)
-                .width(Length::Fill);
-
-            for item in chunk {
-                let is_current = is_item_current(state, item);
-                let is_playing = is_current && state.is_playing();
-                let on_play = if is_current {
-                    UiMessage::TogglePlayPause
-                } else {
-                    play_message_for_track(item, context_items.clone(), fallback_pl)
-                };
-                col = col.push(build_home_tile(
-                    state,
-                    item,
-                    is_current,
-                    is_playing,
-                    p,
-                    on_play,
-                    menu_message(item),
-                ));
-            }
-            row_cells.push(col.into());
-        }
-        while row_cells.len() < visible_cols && row_cells.len() > 1 {
-            row_cells.push(space().width(Length::Fill).into());
-        }
-        let tiles = Row::with_children(row_cells)
-            .spacing(TILE_SPACING)
-            .width(Length::Fill);
-        wrap_with_section_header(section, tiles.into(), p)
+fn songs<'a>(state: &'a UiState, section: &'a Section, form: Form) -> Element<'a, UiMessage> {
+    let p = state.palette;
+    let songs = playable_context(&section.items);
+    let (rows, gap, row_gap) = if form == Form::Home {
+        (3, TILE_GAP, TILE_GAP)
     } else {
-        let mut columns: Vec<Element<'a, UiMessage>> = Vec::with_capacity(num_cols);
-        for chunk in section.items.chunks(HOME_TILE_ROWS) {
-            let mut col = Column::with_capacity(chunk.len())
-                .spacing(TILE_SPACING)
-                .width(Length::Fixed(col_w));
-
-            for item in chunk {
-                let is_current = is_item_current(state, item);
-                let is_playing = is_current && state.is_playing();
-                let on_play = if is_current {
-                    UiMessage::TogglePlayPause
-                } else {
-                    play_message_for_track(item, context_items.clone(), fallback_pl)
-                };
-                col = col.push(build_home_tile(
-                    state,
-                    item,
-                    is_current,
-                    is_playing,
-                    p,
-                    on_play,
-                    menu_message(item),
-                ));
+        (4, 18.0, 2.0)
+    };
+    let columns = song_columns(state);
+    let width = fitting_width(inner_pane_width(state), columns as f32, gap);
+    let columns = section.items.chunks(rows).map(|items| {
+        let items = items.iter().map(|item| {
+            if form == Form::Home {
+                home_tile(state, item, &songs)
+            } else {
+                small_song(state, item, Arc::clone(&songs))
             }
+        });
+        let column = Column::with_children(items).spacing(row_gap);
+        column.width(width).into()
+    });
+    section_shelf(section, columns.collect(), gap, Rail::PLAIN, p)
+}
 
-            columns.push(col.into());
-        }
-        section_shelf(section, columns, TILE_SPACING, Rail::PLAIN, p)
+/// How many columns of songs are seen at once.
+fn song_columns(state: &UiState) -> usize {
+    match main_pane_width(state) {
+        1700.0.. => 4,
+        1100.0.. => 3,
+        600.0.. => 2,
+        _ => 1,
     }
 }
 
+fn few_songs<'a>(state: &'a UiState, section: &'a Section) -> Element<'a, UiMessage> {
+    let songs = playable_context(&section.items);
+    let rows = section.items.iter().take(6);
+    let rows = rows.map(|item| small_song(state, item, Arc::clone(&songs)));
+    titled(
+        section,
+        Column::with_children(rows),
+        Form::Narrow,
+        state.palette,
+    )
+}
+
+fn small_song<'a>(
+    state: &'a UiState,
+    item: &'a Item,
+    songs: Arc<[Item]>,
+) -> Element<'a, UiMessage> {
+    let now = TrackRowState::of(state, item);
+    let play = move || {
+        if now.is_current {
+            UiMessage::TogglePlayPause
+        } else {
+            play_message_for_track(item, Arc::clone(&songs))
+        }
+    };
+    let like = item_video_id(item).map(|id| {
+        let wanted = if now.is_liked {
+            LikeStatus::Indifferent
+        } else {
+            LikeStatus::Like
+        };
+        UiMessage::ToggleLikeVideo(id.to_owned(), wanted)
+    });
+    let actions = TrackRowActions {
+        play: Box::new(play),
+        like,
+        artist: Rc::new(UiMessage::open_page),
+        album: Rc::new(UiMessage::open_page),
+        menu: Rc::new(|| menu_message(item)),
+    };
+    small_row(item, now, &state.images, state.palette, actions)
+}
+
 /// Its sleeve lights the page once the pointer is on it.
-fn lights_page<'a>(
+pub(super) fn lights_page<'a>(
     item: &Item,
     content: impl Into<Element<'a, UiMessage>>,
 ) -> Element<'a, UiMessage> {
@@ -1524,270 +464,97 @@ fn lights_page<'a>(
     }
 }
 
-fn section_shelf<'a>(
-    section: &'a Section,
-    cards: Vec<Element<'a, UiMessage>>,
-    gap: f32,
-    rail: Rail,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    let heading = section_heading(section, p);
-    shelf(&section.key, heading, cards, gap, rail, p)
-}
-
-fn home_tiles_visible_columns(state: &UiState) -> usize {
-    let w = main_pane_width(state);
-    if w >= 1700.0 {
-        4
-    } else if w >= 1100.0 {
-        3
-    } else if w >= 600.0 {
-        2
-    } else {
-        1
-    }
-}
-
-/// Exact `Tile.vue` (`66px` tall, `12px` radius, `ink @ 0.08` -> `0.16` hover,
-/// flush-left `66×66` square artwork, `15px` semibold title, `13px` `ink2` artist,
-/// hover/playing `38px` accent play disc).
-fn build_home_tile<'a>(
+/// As Electron's `Tile.vue`.
+fn home_tile<'a>(
     state: &'a UiState,
     item: &'a Item,
-    is_current: bool,
-    is_playing: bool,
-    p: Palette,
-    on_play: UiMessage,
-    on_menu: UiMessage,
+    songs: &Arc<[Item]>,
 ) -> Element<'a, UiMessage> {
-    let thumb_url = best_thumbnail(&item.thumbs, 132);
-    let art_radius = border::Radius {
-        top_left: HOME_TILE_RADIUS,
-        top_right: 0.0,
-        bottom_right: 0.0,
-        bottom_left: HOME_TILE_RADIUS,
+    let p = state.palette;
+    let is_current = is_item_current(state, item);
+    let is_playing = is_current && state.is_playing();
+    let play = if is_current {
+        UiMessage::TogglePlayPause
+    } else {
+        play_message_for_track(item, Arc::clone(songs))
     };
-    let artwork = sleeve(
-        thumb_url,
+    let play = (!item.unavailable).then_some(play);
+    let art = sleeve(
+        best_thumbnail(&item.thumbs, 132),
         Size::new(HOME_TILE_HEIGHT, HOME_TILE_HEIGHT),
-        art_radius,
+        border::left(HOME_TILE_RADIUS),
         item.kind == ItemKind::Artist,
         &state.images,
         Blank::on(p),
     );
 
-    let title_color = if item.unavailable {
-        p.ink3
-    } else if is_current {
-        p.accent
-    } else {
-        p.ink
+    let title_color = match () {
+        () if item.unavailable => p.ink3,
+        () if is_current => p.accent,
+        () => p.ink,
     };
+    let title = clip_text(item.title.as_str())
+        .size(15.0)
+        .font(theme::FONT_SEMIBOLD)
+        .color(title_color);
+    let by = links(p.ink2, p.ink)
+        .names(said_below(item), UiMessage::open_page)
+        .size(13.0);
+    let words = column![title, by].width(Length::Fill);
 
-    let title_row = container(
-        clip_text(item.title.as_str())
-            .size(15.0)
-            .font(theme::FONT_SEMIBOLD)
-            .line_height(1.22_f32)
-            .color(title_color),
-    )
-    .width(Length::Fill)
-    .height(Length::Fixed(21.0))
-    .align_y(Vertical::Center)
-    .clip(true);
-
-    let subtitle_color = if item.unavailable {
-        p.ink3.scale_alpha(0.75)
-    } else {
-        p.ink2
-    };
-    let subtitle_row = container(
-        links(subtitle_color, p.ink)
-            .names(said_below(item), UiMessage::open_page)
-            .size(13.0)
-            .line_height(1.22),
-    )
-    .width(Length::Fill)
-    .height(Length::Fixed(18.0))
-    .align_y(Vertical::Center)
-    .clip(true);
-
-    let words = column![title_row, subtitle_row]
-        .spacing(2.0)
-        .width(Length::Fill);
-
-    let right_pad = if is_current {
-        HOME_TILE_PLAY_DIAMETER + 22.0
+    let right = if is_current {
+        HOME_TILE_PLAY + 22.0
     } else {
         14.0
     };
-
-    let tile_btn = button(
-        row![artwork, words]
-            .spacing(14.0)
-            .align_y(Vertical::Center)
-            .width(Length::Fill)
-            .height(Length::Fixed(HOME_TILE_HEIGHT)),
-    )
-    .width(Length::Fill)
-    .height(Length::Fixed(HOME_TILE_HEIGHT))
-    .padding(Padding {
-        top: 0.0,
-        right: right_pad,
-        bottom: 0.0,
-        left: 0.0,
-    })
-    .clip(true)
-    .style(home_tile_style(p, is_current))
-    .on_press_maybe((!item.unavailable).then_some(on_play.clone()));
-
-    let disc = play_disc_button(
-        is_playing,
-        HOME_TILE_PLAY_DIAMETER,
-        p,
-        (!item.unavailable).then_some(on_play),
-    );
-    let disc_overlay = container(disc)
+    let tile = row![art, words].spacing(14.0).align_y(Vertical::Center);
+    let tile = button(tile)
         .width(Length::Fill)
-        .height(Length::Fixed(HOME_TILE_HEIGHT))
-        .align_x(Horizontal::Right)
-        .align_y(Vertical::Center)
-        .padding(Padding {
-            top: 0.0,
-            right: 12.0,
-            bottom: 0.0,
-            left: 0.0,
-        });
+        .height(HOME_TILE_HEIGHT)
+        .padding(Padding::ZERO.right(right))
+        .clip(true)
+        .style(move |_: &Theme, status| {
+            let strength = match status {
+                button::Status::Hovered | button::Status::Pressed => 0.16,
+                _ => 0.08,
+            };
+            button::Style {
+                background: Some(p.ink.scale_alpha(strength).into()),
+                border: border::rounded(HOME_TILE_RADIUS),
+                ..button::Style::default()
+            }
+        })
+        .on_press_maybe(play.clone());
 
-    let interactive: Element<'a, UiMessage> = if is_current {
-        stack![tile_btn, disc_overlay]
-            .width(Length::Fill)
-            .height(Length::Fixed(HOME_TILE_HEIGHT))
-            .into()
+    let disc = play_disc_button(is_playing, HOME_TILE_PLAY, p, play);
+    let disc = container(tip(disc, play_label(item, is_playing), p))
+        .align_right(Length::Fill)
+        .center_y(HOME_TILE_HEIGHT)
+        .padding(Padding::ZERO.right(12.0));
+    let tile = if is_current {
+        stack![tile, disc].into()
     } else {
-        hover(tile_btn, disc_overlay)
+        hover(tile, disc)
     };
-
-    let tile = mouse_area(interactive).on_right_press(on_menu);
+    let tile = mouse_area(tile).on_right_press(menu_message(item));
     draggable(lights_page(item, tile), item)
 }
 
-fn home_tile_style(
-    p: Palette,
-    is_current: bool,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let rest_alpha = if is_current { 0.13 } else { 0.08 };
-    let hover_alpha = if is_current { 0.18 } else { 0.16 };
-
-    move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: HOME_TILE_RADIUS.into(),
-        };
-        match status {
-            button::Status::Active => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(rest_alpha))),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(hover_alpha))),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.22))),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.05))),
-                text_color: p.ink3,
-                border,
-                ..button::Style::default()
-            },
-        }
-    }
-}
-
-/// Home `lead` section (`Sections.vue` `.features` + `Feature.vue`):
-/// horizontal shelf of vertical always-dark editorial poster cards.
-fn render_lead_feature_shelf<'a>(
-    state: &'a UiState,
-    section: &'a Section,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    let card_w = feature_card_width(state);
-    let lines = feature_lines(&section.items, card_w);
-    let context_items = playable_context(&section.items);
-    let fallback_pl = page_header_playlist_id(state.current_page.as_ref());
-
-    let cards: Vec<Element<'a, UiMessage>> = section
-        .items
-        .iter()
-        .map(|item| {
-            let is_current = is_item_current(state, item);
-            let is_playing = is_current && state.is_playing();
-            let on_open = open_message_for_item(item, &context_items, fallback_pl, is_current);
-            let hint = on_open.hint();
-            let on_play = play_action_for_item(item, &context_items, fallback_pl, is_current);
-
-            let card = ahead(
-                vertical_feature_card(
-                    item,
-                    card_w,
-                    lines,
-                    is_current,
-                    is_playing,
-                    &state.images,
-                    p,
-                    CardActions {
-                        on_open,
-                        on_play,
-                        on_menu: Some(menu_message(item)),
-                        on_link: UiMessage::open_page,
-                    },
-                ),
-                hint,
-            );
-            draggable(lights_page(item, card), item)
-        })
-        .collect();
-
-    section_shelf(section, cards, FEATURE_GAP, Rail::FEATURES, p)
-}
-
-fn feature_shelf_fit(state: &UiState) -> usize {
-    let w = main_pane_width(state);
-    if w >= 1700.0 {
-        6
-    } else if w >= 1400.0 {
-        5
-    } else if w >= 860.0 {
-        4
-    } else if w >= 600.0 {
-        3
-    } else {
-        2
-    }
-}
-
-fn feature_card_width(state: &UiState) -> f32 {
-    let fit = feature_shelf_fit(state) as f32;
-    fitting_width(inner_pane_width(state), fit, FEATURE_GAP)
-}
-
-pub(crate) fn render_tracks_section<'a>(
-    state: &'a UiState,
-    section: &'a Section,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    let table = render_track_table(state, &section.items);
-    wrap_with_section_header(section, table, p)
+/// Large cards.
+fn features<'a>(state: &'a UiState, section: &'a Section) -> Element<'a, UiMessage> {
+    let p = state.palette;
+    let width = feature_card_width(state);
+    let lines = feature_lines(&section.items, width);
+    let songs = playable_context(&section.items);
+    let cards = section.items.iter().map(|item| {
+        let is_current = is_item_current(state, item);
+        let now = is_current.then(|| state.is_playing());
+        let actions = card_actions(item, &songs, is_current);
+        let hint = actions.on_open.hint();
+        let card = vertical_feature_card(item, width, lines, now, &state.images, p, actions);
+        draggable(lights_page(item, ahead(card, hint)), item)
+    });
+    section_shelf(section, cards.collect(), FEATURE_GAP, Rail::FEATURES, p)
 }
 
 /// Lets rows reach out of the page's padding, so that what is in them lines up with the headings.
@@ -1812,14 +579,7 @@ pub(crate) fn render_these_tracks<'a>(
     shown: Option<&[usize]>,
 ) -> Element<'a, UiMessage> {
     let config = TrackTableConfig::fitting(items.iter(), inner_pane_width(state) + ROW_REACH * 2.0);
-
-    let context_items = playable_context(items);
-    // Under a playlist these are other songs than its own
-    let page = state.current_page.as_ref().filter(|page| {
-        let header = page.header.as_ref();
-        header.is_none_or(|header| !header.kind.is_collection())
-    });
-    let fallback_pl = page_header_playlist_id(page);
+    let songs = playable_context(items);
 
     let callbacks = TrackRowCallbacks::new(
         move |_idx, item| {
@@ -1827,7 +587,7 @@ pub(crate) fn render_these_tracks<'a>(
                 if item_video_id(item).is_some_and(|id| state.is_track_current(id)) {
                     UiMessage::TogglePlayPause
                 } else {
-                    play_message_for_track(item, context_items.clone(), fallback_pl)
+                    play_message_for_track(item, Arc::clone(&songs))
                 }
             })
         },
@@ -1860,44 +620,23 @@ pub(crate) fn render_these_tracks<'a>(
     ))
 }
 
-fn is_wide_video_item(item: &Item) -> bool {
-    item.kind == ItemKind::Video
-        && item
-            .thumbs
-            .last()
-            .is_some_and(|t| t.height > 0 && (t.width as f32) > (t.height as f32) * 1.5)
+/// Whether all of them are videos with pictures in their own shape.
+fn are_wide<'a>(items: impl IntoIterator<Item = &'a Item>) -> bool {
+    let is_wide = |item: &Item| {
+        let picture = item.thumbs.last();
+        let is_wide = picture.is_some_and(|picture| {
+            picture.height > 0 && f64::from(picture.width) > f64::from(picture.height) * 1.5
+        });
+        item.kind == ItemKind::Video && is_wide
+    };
+    let mut items = items.into_iter().peekable();
+    items.peek().is_some() && items.all(is_wide)
 }
 
-/// Exact `Sections.vue` check: returns `true` when every item in the slice is a
-/// landscape (`height > 0 && width > height * 1.5`) music video.
-pub(crate) fn is_wide_video_items(items: &[Item]) -> bool {
-    !items.is_empty() && items.iter().all(is_wide_video_item)
-}
-
-pub(crate) fn is_wide_video_item_refs(items: &[&Item]) -> bool {
-    !items.is_empty() && items.iter().all(|item| is_wide_video_item(item))
-}
-
-fn render_cards_shelf_section<'a>(
-    state: &'a UiState,
-    section: &'a Section,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    let wide = is_wide_video_items(&section.items);
-    let refs: Vec<&'a Item> = section.items.iter().collect();
-    let heading = section_heading(section, p);
-    render_cards_shelf(state, &section.key, heading, &refs, wide, p)
-}
-
-pub(crate) fn render_cards_shelf_items<'a>(
-    state: &'a UiState,
-    items: &'a [Item],
-    wide: bool,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    let refs: Vec<&'a Item> = items.iter().collect();
-    let of = items.first().map(|item| &item.key);
-    render_cards_shelf(state, of, None, &refs, wide, p)
+fn cards<'a>(state: &'a UiState, section: &'a Section, form: Form) -> Element<'a, UiMessage> {
+    let items: Vec<&Item> = section.items.iter().collect();
+    let heading = section_heading(section, form, state.palette);
+    render_cards_shelf(state, &section.key, heading, &items, form)
 }
 
 pub(crate) fn render_cards_shelf<'a>(
@@ -1905,65 +644,44 @@ pub(crate) fn render_cards_shelf<'a>(
     of: impl Hash,
     heading: Option<Element<'a, UiMessage>>,
     items: &[&'a Item],
-    wide: bool,
-    p: Palette,
+    form: Form,
 ) -> Element<'a, UiMessage> {
-    let width = shelf_card_width(state, wide);
-    let context_items = playable_context_refs(items);
-    let fallback_pl = page_header_playlist_id(state.current_page.as_ref());
-
-    let cards: Vec<Element<'a, UiMessage>> = items
+    let is_wide = are_wide(items.iter().copied());
+    let (width, rail) = if form == Form::Narrow {
+        let fit = if is_wide { 1.3 } else { 2.2 };
+        let room = Rail::NARROW.room(side_panel::inner_width(state));
+        (fitting_width(room, fit, 0.0), Rail::NARROW)
+    } else {
+        (shelf_card_width(state, is_wide), Rail::CARDS)
+    };
+    let songs = playable_context(items.iter().copied());
+    let cards = items
         .iter()
-        .map(|&item| {
-            if wide {
-                build_wide_video_card(state, item, width, &context_items, fallback_pl, p)
-            } else {
-                build_item_card(state, item, width, &context_items, fallback_pl, p)
-            }
-        })
-        .collect();
-
-    shelf(of, heading, cards, 0.0, Rail::CARDS, p)
+        .map(|item| item_card(state, item, width, is_wide, &songs));
+    shelf(of, heading, cards.collect(), 0.0, rail, state.palette)
 }
 
-fn render_cards_grid_section<'a>(
-    state: &'a UiState,
-    section: &'a Section,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    let wide = is_wide_video_items(&section.items);
-    let refs: Vec<&'a Item> = section.items.iter().collect();
-    let grid = render_cards_grid_refs(state, &refs, wide, p);
-    with_plain_heading(section, grid, p)
+fn grid<'a>(state: &'a UiState, section: &'a Section, form: Form) -> Element<'a, UiMessage> {
+    let items: Vec<&Item> = section.items.iter().collect();
+    let grid = render_cards_grid(state, &items);
+    titled(section, grid, form, state.palette)
 }
 
-pub(crate) fn render_cards_grid_refs<'a>(
+pub(crate) fn render_cards_grid<'a>(
     state: &'a UiState,
     items: &[&'a Item],
-    wide: bool,
-    p: Palette,
 ) -> Element<'a, UiMessage> {
-    let cols = if wide {
-        wide_grid_columns(state)
-    } else {
-        grid_columns(state)
-    };
-    let width = fitting_width(inner_pane_width(state) + CARD_BLEED, cols as f32, 0.0);
-    let context_items = playable_context_refs(items);
-    let fallback_pl = page_header_playlist_id(state.current_page.as_ref());
-
-    let mut cards = items.iter().map(|&item| {
-        if wide {
-            build_wide_video_card(state, item, width, &context_items, fallback_pl, p)
-        } else {
-            build_item_card(state, item, width, &context_items, fallback_pl, p)
-        }
-    });
-    let rows = (0..items.len().div_ceil(cols))
-        .map(|_| Row::with_children(cards.by_ref().take(cols)).into())
-        .collect::<Vec<_>>();
-    // The cards have room around them, so the covers line up with the headings
-    container(Column::with_children(rows).spacing(GRID_SPACING))
+    let is_wide = are_wide(items.iter().copied());
+    let columns = grid_columns(state, is_wide);
+    let space = inner_pane_width(state) + CARD_BLEED;
+    let width = fitting_width(space, columns as f32, 0.0);
+    let songs = playable_context(items.iter().copied());
+    let mut cards = items
+        .iter()
+        .map(|item| item_card(state, item, width, is_wide, &songs));
+    let rows = (0..items.len().div_ceil(columns))
+        .map(|_| Row::with_children(cards.by_ref().take(columns)).into());
+    container(Column::with_children(rows).spacing(TILE_GAP))
         .padding(
             Padding::ZERO
                 .left(-CARD_BLEED / 2.0)
@@ -1973,325 +691,104 @@ pub(crate) fn render_cards_grid_refs<'a>(
         .into()
 }
 
-fn render_moods_section<'a>(
-    state: &'a UiState,
-    section: &'a Section,
-    p: Palette,
-) -> Element<'a, UiMessage> {
+fn moods<'a>(state: &'a UiState, section: &'a Section, form: Form) -> Element<'a, UiMessage> {
+    let p = state.palette;
     let mut tiles = section.items.iter().filter_map(|item| {
-        Some(mood_tile(
-            item,
-            p,
-            UiMessage::OpenBrowse(item.browse.clone()?),
-        ))
+        let open = UiMessage::OpenBrowse(item.browse.clone()?);
+        Some(mood_tile(item, p, open))
     });
 
-    if section.more.is_none() {
-        let grid = card_grid(tiles.collect(), mood_columns(state), TILE_SPACING);
-        return with_plain_heading(section, grid, p);
+    if section.more.is_none() || form == Form::Narrow {
+        let room = if form == Form::Narrow {
+            side_panel::inner_width(state)
+        } else {
+            inner_pane_width(state)
+        };
+        let columns = auto_fill(room, 200.0, TILE_GAP);
+        let grid = card_grid(tiles.collect(), columns, TILE_GAP);
+        return titled(section, grid, form, p);
     }
     let columns = (0..section.items.len().div_ceil(2))
         .map(|_| {
             Column::with_children(tiles.by_ref().take(2))
-                .spacing(TILE_SPACING)
+                .spacing(TILE_GAP)
                 .width(210.0)
                 .into()
         })
         .collect();
-    section_shelf(section, columns, TILE_SPACING, Rail::PLAIN, p)
+    section_shelf(section, columns, TILE_GAP, Rail::PLAIN, p)
 }
 
-fn render_feature_section<'a>(
-    state: &'a UiState,
-    section: &'a Section,
-    p: Palette,
-) -> Option<Element<'a, UiMessage>> {
-    let top = section.items.first()?;
-    let dark = Palette::forced_dark(p.seed);
-    let context_items = playable_context(&section.items);
-    let fallback_pl = page_header_playlist_id(state.current_page.as_ref());
-
-    let is_current = is_item_current(state, top);
-    let is_playing = is_current && state.is_playing();
-    let on_open = open_message_for_item(top, &context_items, fallback_pl, is_current);
-    let hint = on_open.hint();
-    let on_play = play_action_for_item(top, &context_items, fallback_pl, is_current);
-
-    let hero = ahead(
-        feature_card(
-            top,
-            is_current,
-            is_playing,
-            &state.images,
-            dark,
-            on_open,
-            on_play,
-            menu_message(top),
-        ),
-        hint,
-    );
-    let hero = draggable(hero, top);
-
-    let body: Element<'a, UiMessage> = if section.items.len() > 1 {
-        let extras = &section.items[1..];
-        let sub_el: Element<'a, UiMessage> = if extras
-            .iter()
-            .any(|i| i.kind.is_playable_track() || i.video_id.is_some())
-        {
-            render_track_table(state, extras)
-        } else {
-            render_cards_shelf_items(state, extras, is_wide_video_items(extras), p)
-        };
-
-        Column::new()
-            .spacing(16.0)
+/// What there is to read, such as about an artist. It can lead somewhere, like to what was meant.
+fn message(section: &Section, form: Form, p: Palette) -> Element<'_, UiMessage> {
+    let (title, words) = (said(&section.title), said(&section.text));
+    if let Some(target) = section.more.clone() {
+        let title = title.map(|title| text(title).size(15.0).font(theme::FONT_SEMIBOLD));
+        let words = words.map(|words| text(words).line_height(1.5).color(p.ink2));
+        let copy = column![].push(title).push(words).spacing(4.0);
+        let line = row![
+            icons::INFO.at(17.0, p.ink2),
+            copy.width(Length::Fill),
+            icons::CARET_RIGHT.at(16.0, p.accent),
+        ];
+        return button(line.spacing(12.0).align_y(Vertical::Center))
             .width(Length::Fill)
-            .push(hero)
-            .push(sub_el)
-            .into()
-    } else {
-        hero
-    };
-
-    Some(wrap_with_section_header(section, body, p))
-}
-
-fn render_message_section<'a>(section: &'a Section, p: Palette) -> Option<Element<'a, UiMessage>> {
-    let strapline = section
-        .strapline
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let title = section
-        .title
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let body = section
-        .text
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    if strapline.is_none() && title.is_none() && body.is_none() {
-        return None;
-    }
-
-    // Sections.vue `.about`: open borderless editorial text block when no link action is attached.
-    if section.more.is_none() {
-        let mut col = Column::new().spacing(12.0).width(Length::Fill);
-
-        if let Some(heading) = title {
-            col = col.push(
-                text(heading)
-                    .size(25.0)
-                    .font(theme::FONT_HEADING)
-                    .line_height(1.4)
-                    .color(p.ink)
-                    .shaping(text::Shaping::Auto),
-            );
-        }
-
-        if let Some(msg) = body {
-            col = col.push(
-                container(
-                    text(msg)
-                        .size(15.0)
-                        .line_height(1.6_f32)
-                        .color(p.ink2)
-                        .shaping(text::Shaping::Auto)
-                        .wrapping(text::Wrapping::WordOrGlyph),
-                )
-                .width(Length::Fill)
-                .max_width(700.0),
-            );
-        }
-
-        if let Some(strap) = strapline {
-            col = col.push(
-                text(strap)
-                    .size(14.0)
-                    .line_height(1.4_f32)
-                    .color(p.ink3)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::WordOrGlyph),
-            );
-        }
-
-        return Some(col.into());
-    }
-
-    // Clickable notice / spell-correction banner.
-    let mut copy = Column::new().spacing(4.0).width(Length::Fill);
-
-    if let Some(strap) = strapline {
-        copy = copy.push(
-            text(strap)
-                .size(12.0)
-                .font(theme::FONT_SEMIBOLD)
-                .line_height(1.25)
-                .color(p.ink3)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::WordOrGlyph),
-        );
-    }
-
-    if let Some(heading) = title {
-        copy = copy.push(
-            text(heading)
-                .size(15.0)
-                .font(theme::FONT_SEMIBOLD)
-                .line_height(1.3)
-                .color(p.ink)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::WordOrGlyph),
-        );
-    }
-
-    if let Some(msg) = body {
-        copy = copy.push(
-            text(msg)
-                .size(14.0)
-                .line_height(1.5)
-                .color(p.ink2)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::WordOrGlyph),
-        );
-    }
-
-    let banner_row = row![
-        icons::INFO.at(17.0, p.ink2),
-        copy,
-        icons::CARET_RIGHT.at(16.0, p.accent),
-    ]
-    .spacing(12.0)
-    .align_y(Vertical::Center)
-    .width(Length::Fill);
-
-    let target = section.more.clone()?;
-    Some(
-        button(banner_row)
-            .width(Length::Fill)
-            .padding(Padding::from([14.0_f32, 16.0_f32]))
-            .style(info_banner_button_style(p))
+            .padding([14.0, 16.0])
+            .style(notice_style(p))
             .on_press(UiMessage::OpenBrowse(target))
-            .into(),
-    )
+            .into();
+    }
+    let words = words.map(|words| {
+        let words = text(words).size(15.0).line_height(1.6).color(p.ink2);
+        container(words.wrapping(text::Wrapping::WordOrGlyph)).max_width(700.0)
+    });
+    let small = said(&section.strapline).map(|strap| {
+        let strap = text(strap).line_height(1.4).color(p.ink3);
+        container(strap).padding(Padding::ZERO.top(12.0))
+    });
+    let body = container(column![].push(words).push(small)).padding([0.0, form.heading_pad()]);
+    titled(section, body, form, p)
 }
 
-fn info_banner_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+fn notice_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 14.0.into(),
+        let strength = match status {
+            button::Status::Hovered => 0.11,
+            button::Status::Pressed => 0.16,
+            _ => 0.06,
         };
-        match status {
-            button::Status::Active => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.06))),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.11))),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.16))),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.04))),
-                text_color: p.ink3,
-                border,
-                ..button::Style::default()
-            },
+        button::Style {
+            background: Some(p.ink.scale_alpha(strength).into()),
+            text_color: p.ink,
+            border: border::rounded(14.0),
+            ..button::Style::default()
         }
     }
 }
 
-// ---------------------------------------------------------------------------
-// Card, Wide Video Card, Playback, Identity & Responsive Geometry Helpers
-// ---------------------------------------------------------------------------
-
-fn build_item_card<'a>(
-    state: &'a UiState,
-    item: &'a Item,
-    width: f32,
-    context_items: &Arc<[Item]>,
-    fallback_playlist_id: Option<&str>,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    let is_current = is_item_current(state, item);
-    let is_playing = is_current && state.is_playing();
-    let is_downloaded = is_item_downloaded(state, item);
-
-    let on_open = open_message_for_item(item, context_items, fallback_playlist_id, is_current);
-    let hint = on_open.hint();
-    let on_play = play_action_for_item(item, context_items, fallback_playlist_id, is_current);
-
-    let card = ahead(
-        card(
-            item,
-            width,
-            is_current,
-            is_playing,
-            is_downloaded,
-            &state.images,
-            p,
-            CardActions {
-                on_open,
-                on_play,
-                on_menu: Some(menu_message(item)),
-                on_link: UiMessage::open_page,
-            },
-        ),
-        hint,
-    );
-    draggable(card, item)
+fn card_actions(item: &Item, songs: &Arc<[Item]>, is_current: bool) -> CardActions<UiMessage> {
+    CardActions {
+        on_open: open_message_for_item(item, songs, is_current),
+        on_play: play_action_for_item(item, songs, is_current),
+        on_menu: menu_message(item),
+        on_link: UiMessage::open_page,
+    }
 }
 
-/// 16:9 landscape music video card matching `Card.vue` `:wide="true"`,
-/// capped at `248px` width so ~3 wide cards fit cleanly across a desktop shelf.
-fn build_wide_video_card<'a>(
+fn item_card<'a>(
     state: &'a UiState,
     item: &'a Item,
     width: f32,
-    context_items: &Arc<[Item]>,
-    fallback_playlist_id: Option<&str>,
-    p: Palette,
+    is_wide: bool,
+    songs: &Arc<[Item]>,
 ) -> Element<'a, UiMessage> {
     let is_current = is_item_current(state, item);
-    let is_playing = is_current && state.is_playing();
-    let is_downloaded = is_item_downloaded(state, item);
-    let on_open = open_message_for_item(item, context_items, fallback_playlist_id, is_current);
-    let hint = on_open.hint();
-    let on_play = play_action_for_item(item, context_items, fallback_playlist_id, is_current);
-
-    let card = ahead(
-        wide_card(
-            item,
-            width,
-            is_current,
-            is_playing,
-            is_downloaded,
-            &state.images,
-            p,
-            CardActions {
-                on_open,
-                on_play,
-                on_menu: Some(menu_message(item)),
-                on_link: UiMessage::open_page,
-            },
-        ),
-        hint,
-    );
-    draggable(card, item)
+    let now = is_current.then(|| state.is_playing());
+    let actions = card_actions(item, songs, is_current);
+    let hint = actions.on_open.hint();
+    let p = state.palette;
+    let card = card(item, width, is_wide, now, &state.images, p, actions);
+    draggable(ahead(card, hint), item)
 }
 
 pub(crate) fn item_video_id(item: &Item) -> Option<&str> {
@@ -2306,7 +803,7 @@ pub(crate) fn item_video_id(item: &Item) -> Option<&str> {
         })
 }
 
-pub(crate) fn item_playlist_id(item: &Item) -> Option<&str> {
+fn item_playlist_id(item: &Item) -> Option<&str> {
     item.playlist_id
         .as_deref()
         .filter(|id| !id.is_empty())
@@ -2318,80 +815,42 @@ pub(crate) fn item_playlist_id(item: &Item) -> Option<&str> {
         })
 }
 
-fn page_header_playlist_id(page: Option<&Page>) -> Option<&str> {
-    page.and_then(|p| p.header.as_ref())
-        .and_then(|h| h.playlist_id.as_deref())
-        .filter(|id| !id.is_empty())
-}
-
 pub(crate) fn is_item_current(state: &UiState, item: &Item) -> bool {
     if let Some(vid) = item_video_id(item) {
         return state.is_track_current(vid);
     }
-    if let (Some(active_pl), Some(item_pl)) =
-        (state.player.playlist_id.as_deref(), item_playlist_id(item))
-    {
-        return normalize_playlist_id(active_pl) == normalize_playlist_id(item_pl);
-    }
-    false
+    let list = item_playlist_id(item);
+    let browse = item.browse.as_ref().map(|browse| browse.id.as_str());
+    let track = state.player.track.as_ref();
+    let album = track.and_then(|track| track.album.as_ref()?.browse.as_ref());
+    let is_its_album = item.kind == ItemKind::Album
+        && album.is_some_and(|album| Some(album.id.as_str()) == browse);
+    let Some(playing) = state.player.playlist_id.as_deref() else {
+        return is_its_album;
+    };
+    let playing = normalize_playlist_id(playing);
+    let mut ids = [list, browse].into_iter().flatten();
+    // Not every album says which list it is
+    ids.any(|id| normalize_playlist_id(id) == playing)
+        || is_its_album && list.is_none() && playing.starts_with("OLAK")
 }
 
-fn is_item_downloaded(state: &UiState, item: &Item) -> bool {
-    if let Some(vid) = item_video_id(item) {
-        return state.is_track_downloaded(vid);
-    }
-    if let Some(browse) = item.browse.as_ref()
-        && state.downloads.collections.contains_key(&browse.id)
-    {
-        return true;
-    }
-    if let Some(pl) = item_playlist_id(item) {
-        let norm = normalize_playlist_id(pl);
-        if state.downloads.collections.contains_key(pl)
-            || state.downloads.collections.contains_key(norm)
-        {
-            return true;
-        }
-    }
-    false
+fn playable_context<'a>(items: impl IntoIterator<Item = &'a Item>) -> Arc<[Item]> {
+    let can_play = |item: &&Item| {
+        !item.unavailable && (item.kind.is_playable_track() || item.video_id.is_some())
+    };
+    items.into_iter().filter(can_play).cloned().collect()
 }
 
-fn playable_context(items: &[Item]) -> Arc<[Item]> {
-    items
-        .iter()
-        .filter(|item| {
-            !item.unavailable && (item.kind.is_playable_track() || item.video_id.is_some())
-        })
-        .cloned()
-        .collect()
-}
-
-fn playable_context_refs(items: &[&Item]) -> Arc<[Item]> {
-    items
-        .iter()
-        .filter(|item| {
-            !item.unavailable && (item.kind.is_playable_track() || item.video_id.is_some())
-        })
-        .map(|item| (*item).clone())
-        .collect()
-}
-
-fn play_message_for_track(
-    item: &Item,
-    context_items: Arc<[Item]>,
-    fallback_playlist_id: Option<&str>,
-) -> UiMessage {
+fn play_message_for_track(item: &Item, songs: Arc<[Item]>) -> UiMessage {
     if item.unavailable {
         return UiMessage::Noop;
     }
     if item.kind.is_playable_track() || item.video_id.is_some() {
-        let playlist_id = item_playlist_id(item)
-            .or(fallback_playlist_id)
-            .map(str::to_owned);
         return UiMessage::PlayItem {
             item: item.clone(),
-            context_items,
-            playlist_id,
+            context_items: songs,
+            playlist_id: item_playlist_id(item).map(str::to_owned),
         };
     }
     if let Some(ep) = item.play.as_ref() {
@@ -2405,8 +864,7 @@ fn play_message_for_track(
 
 pub(crate) fn play_action_for_item(
     item: &Item,
-    context_items: &Arc<[Item]>,
-    fallback_playlist_id: Option<&str>,
+    songs: &Arc<[Item]>,
     is_current: bool,
 ) -> Option<UiMessage> {
     if item.unavailable {
@@ -2416,43 +874,27 @@ pub(crate) fn play_action_for_item(
         return Some(UiMessage::TogglePlayPause);
     }
     if item.kind.is_playable_track() || item.video_id.is_some() {
-        let play = play_message_for_track(item, Arc::clone(context_items), fallback_playlist_id);
-        return Some(play.watching(false));
+        return Some(play_message_for_track(item, Arc::clone(songs)).watching(false));
     }
-    if let Some(ep) = item.play.as_ref() {
-        return Some(UiMessage::PlayWatchEndpoint(ep.clone()));
-    }
-    if let Some(ep) = item.shuffle.as_ref() {
+    if let Some(ep) = item.play.as_ref().or(item.shuffle.as_ref()) {
         return Some(UiMessage::PlayWatchEndpoint(ep.clone()));
     }
     if let Some(ep) = item.radio.as_ref() {
         return Some(UiMessage::StartRadio(ep.clone()));
     }
-    if let Some(pid) = item_playlist_id(item) {
-        return Some(UiMessage::PlayWatchEndpoint(WatchEndpoint {
-            video_id: None,
-            playlist_id: Some(normalize_playlist_id(pid).to_owned()),
-            params: None,
-            index: None,
-        }));
-    }
-    if let Some(browse) = item.browse.as_ref()
-        && browse.id.starts_with("VL")
-    {
-        return Some(UiMessage::PlayWatchEndpoint(WatchEndpoint {
-            video_id: None,
-            playlist_id: Some(normalize_playlist_id(&browse.id).to_owned()),
-            params: None,
-            index: None,
-        }));
-    }
-    None
+    let browse = item.browse.as_ref().map(|browse| browse.id.as_str());
+    let list = item_playlist_id(item).or(browse.filter(|id| id.starts_with("VL")))?;
+    Some(UiMessage::PlayWatchEndpoint(WatchEndpoint {
+        video_id: None,
+        playlist_id: Some(normalize_playlist_id(list).to_owned()),
+        params: None,
+        index: None,
+    }))
 }
 
 pub(crate) fn open_message_for_item(
     item: &Item,
-    context_items: &Arc<[Item]>,
-    fallback_playlist_id: Option<&str>,
+    songs: &Arc<[Item]>,
     is_current: bool,
 ) -> UiMessage {
     if let Some(target) = item.browse.as_ref() {
@@ -2465,8 +907,7 @@ pub(crate) fn open_message_for_item(
         return UiMessage::TogglePlayPause;
     }
     if item.kind.is_playable_track() || item.video_id.is_some() {
-        return play_message_for_track(item, Arc::clone(context_items), fallback_playlist_id)
-            .watching(true);
+        return play_message_for_track(item, Arc::clone(songs)).watching(true);
     }
     if let Some(ep) = item.play.as_ref() {
         return UiMessage::PlayWatchEndpoint(ep.clone());
@@ -2474,7 +915,7 @@ pub(crate) fn open_message_for_item(
     UiMessage::Noop
 }
 
-fn menu_message(item: &Item) -> UiMessage {
+pub(super) fn menu_message(item: &Item) -> UiMessage {
     UiMessage::OpenMenu(MenuAbout::Item(item.clone()))
 }
 
@@ -2521,6 +962,17 @@ fn shelf_card_width(state: &UiState, wide: bool) -> f32 {
     fitting_width(Rail::CARDS.room(inner_pane_width(state)), fit, 0.0)
 }
 
+fn feature_card_width(state: &UiState) -> f32 {
+    let fit = match main_pane_width(state) {
+        1700.0.. => 6.0,
+        1400.0.. => 5.0,
+        860.0.. => 4.0,
+        600.0.. => 3.0,
+        _ => 2.0,
+    };
+    fitting_width(inner_pane_width(state), fit, FEATURE_GAP)
+}
+
 /// How wide each of `fit` cards in a row is.
 fn fitting_width(space: f32, fit: f32, spacing: f32) -> f32 {
     ((space - (fit.ceil() - 1.0) * spacing) / fit).floor()
@@ -2531,29 +983,16 @@ fn auto_fill(space: f32, least: f32, gap: f32) -> usize {
     ((space + gap) / (least + gap)).floor().max(1.0) as usize
 }
 
-fn grid_columns(state: &UiState) -> usize {
-    auto_fill(inner_pane_width(state) + CARD_BLEED, 190.0, 0.0)
-}
-
-fn wide_grid_columns(state: &UiState) -> usize {
-    auto_fill(inner_pane_width(state) + CARD_BLEED, 280.0, 0.0)
-}
-
-#[allow(dead_code)]
-fn quick_picks_columns(state: &UiState) -> usize {
-    let inner_w = (main_pane_width(state) - PAGE_PAD_X * 2.0).max(280.0);
-    if inner_w >= 920.0 { 3 } else { 2 }
-}
-
-fn mood_columns(state: &UiState) -> usize {
-    auto_fill(inner_pane_width(state), 200.0, 12.0)
+fn grid_columns(state: &UiState, is_wide: bool) -> usize {
+    let least = if is_wide { 280.0 } else { 190.0 };
+    auto_fill(inner_pane_width(state) + CARD_BLEED, least, 0.0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::theme::Seed;
-    use ytmusic_core::{BrowseTarget, Chip, Header, ItemKind, Link, PinnedItem, Thumbnail};
+    use ytmusic_core::{BrowseTarget, Chip, Header, Link, Page, PinnedItem, Thumbnail};
 
     fn sample_track(idx: usize) -> Item {
         Item {
@@ -2576,28 +1015,19 @@ mod tests {
                     kind: Some(ItemKind::Album),
                 }),
             }),
-            details: Vec::new(),
-            thumbs: Vec::new(),
             duration: Some("3:24".to_owned()),
             plays: Some("12M plays".to_owned()),
             explicit: idx % 3 == 0,
-            unavailable: false,
             video_id: Some(format!("vid_{idx}")),
             playlist_id: Some("PL_test".to_owned()),
-            set_video_id: None,
             play: Some(WatchEndpoint {
                 video_id: Some(format!("vid_{idx}")),
                 playlist_id: Some("PL_test".to_owned()),
                 params: None,
                 index: Some(idx),
             }),
-            shuffle: None,
-            radio: None,
-            browse: None,
             like_status: Some(LikeStatus::Indifferent),
-            in_library: None,
-            library_tokens: None,
-            colour: None,
+            ..Item::default()
         }
     }
 
@@ -2610,33 +1040,19 @@ mod tests {
                 text: "Artist Name".to_owned(),
                 browse: None,
             }],
-            album: None,
-            details: Vec::new(),
-            thumbs: Vec::new(),
-            duration: None,
-            plays: None,
-            explicit: false,
-            unavailable: false,
-            video_id: None,
             playlist_id: Some(format!("OLAK5uy_{idx}")),
-            set_video_id: None,
             play: Some(WatchEndpoint {
                 video_id: None,
                 playlist_id: Some(format!("OLAK5uy_{idx}")),
                 params: None,
                 index: None,
             }),
-            shuffle: None,
-            radio: None,
             browse: Some(BrowseTarget {
                 id: format!("MPREb_{idx}"),
                 params: None,
                 kind: Some(ItemKind::Album),
             }),
-            like_status: None,
-            in_library: None,
-            library_tokens: None,
-            colour: None,
+            ..Item::default()
         }
     }
 
@@ -2645,29 +1061,12 @@ mod tests {
             key: format!("mood:{idx}"),
             kind: ItemKind::Mood,
             title: title.to_owned(),
-            artists: Vec::new(),
-            album: None,
-            details: Vec::new(),
-            thumbs: Vec::new(),
-            duration: None,
-            plays: None,
-            explicit: false,
-            unavailable: false,
-            video_id: None,
-            playlist_id: None,
-            set_video_id: None,
-            play: None,
-            shuffle: None,
-            radio: None,
             browse: Some(BrowseTarget {
                 id: "FEmusic_moods_and_genres_category".to_owned(),
                 params: Some(format!("mood_{idx}")),
                 kind: Some(ItemKind::Mood),
             }),
-            like_status: None,
-            in_library: None,
-            library_tokens: None,
-            colour: None,
+            ..Item::default()
         }
     }
 
@@ -2786,42 +1185,27 @@ mod tests {
     }
 
     #[test]
-    fn greeting_covers_full_24h_cycle() {
-        assert_eq!(greeting_for_hour(0), "Good evening");
-        assert_eq!(greeting_for_hour(4), "Good evening");
-        assert_eq!(greeting_for_hour(5), "Good morning");
-        assert_eq!(greeting_for_hour(11), "Good morning");
-        assert_eq!(greeting_for_hour(12), "Good afternoon");
-        assert_eq!(greeting_for_hour(17), "Good afternoon");
-        assert_eq!(greeting_for_hour(18), "Good evening");
-        assert_eq!(greeting_for_hour(23), "Good evening");
-    }
-
-    #[test]
     fn page_headings_match_all_browse_routes() {
         let mut state = UiState {
             route: Route::Home,
             ..UiState::default()
         };
-        assert!(matches!(
-            page_heading(&state),
-            "Good morning" | "Good afternoon" | "Good evening"
-        ));
+        assert_eq!(page_heading(&state), None);
 
         state.route = Route::Explore;
-        assert_eq!(page_heading(&state), "Explore");
+        assert_eq!(page_heading(&state), Some("Explore"));
 
         state.route = Route::NewReleases;
-        assert_eq!(page_heading(&state), "New releases");
+        assert_eq!(page_heading(&state), Some("New releases"));
 
         state.route = Route::Charts;
-        assert_eq!(page_heading(&state), "Charts");
+        assert_eq!(page_heading(&state), Some("Charts"));
 
         state.route = Route::Moods;
-        assert_eq!(page_heading(&state), "Moods and genres");
+        assert_eq!(page_heading(&state), Some("Moods and genres"));
 
         state.route = Route::History;
-        assert_eq!(page_heading(&state), "Listening history");
+        assert_eq!(page_heading(&state), Some("Listening history"));
 
         state.route = Route::Browse {
             target: BrowseTarget {
@@ -2852,7 +1236,7 @@ mod tests {
             sections: Vec::new(),
             continuation: None,
         });
-        assert_eq!(page_heading(&state), "Focus");
+        assert_eq!(page_heading(&state), Some("Focus"));
     }
 
     #[test]
@@ -2861,35 +1245,32 @@ mod tests {
 
         // Default 1380 - 280 - 348 - 40 = 712
         assert_eq!(main_pane_width(&state), 712.0);
-        assert_eq!(grid_columns(&state), 3);
-        assert_eq!(quick_picks_columns(&state), 2);
-        assert_eq!(mood_columns(&state), 3);
-        assert_eq!(jump_back_columns(&state), 2);
+        assert_eq!(grid_columns(&state, false), 3);
 
         // Panel closed: 1412 - 280 - 30 = 1102
         state.viewport_w = 1412.0;
         state.config.appearance.panel_open = false;
         assert_eq!(main_pane_width(&state), 1102.0);
-        assert_eq!(grid_columns(&state), 5);
-        assert_eq!(quick_picks_columns(&state), 3);
-        assert_eq!(mood_columns(&state), 4);
-        assert_eq!(jump_back_columns(&state), 4);
+        assert_eq!(grid_columns(&state, false), 5);
 
         // In a narrow window the sidebar is slim and the panel is not there
         state.viewport_w = 720.0;
         state.config.appearance.panel_open = true;
         let slim = crate::shell::sidebar::current_width(&state);
         assert_eq!(main_pane_width(&state), 720.0 - 30.0 - slim);
-        assert_eq!(grid_columns(&state), 3);
-        assert_eq!(mood_columns(&state), 2);
+        assert_eq!(grid_columns(&state, false), 3);
 
         // Defensive NaN handling
         state.viewport_w = f32::NAN;
-        assert!((2..=7).contains(&grid_columns(&state)));
+        assert!((2..=7).contains(&grid_columns(&state, false)));
     }
 
     #[test]
-    fn calm_section_title_and_strap_matches_electron_rules() {
+    fn small_print_is_calm_and_leads_the_title_where_it_belongs() {
+        let said = |section: &Section| {
+            let (title, strap) = title_and_strap(section);
+            (title.unwrap_or_default(), strap.unwrap_or_default())
+        };
         let lead = Section {
             key: "s1".to_owned(),
             title: Some("Daft Punk".to_owned()),
@@ -2900,10 +1281,7 @@ mod tests {
             more: None,
             continuation: None,
         };
-        assert_eq!(
-            calm_section_title_and_strap(&lead),
-            (Some("More from Daft Punk".to_owned()), None)
-        );
+        assert_eq!(said(&lead), ("More from Daft Punk".into(), String::new()));
 
         let sub = Section {
             key: "s2".to_owned(),
@@ -2915,13 +1293,8 @@ mod tests {
             more: None,
             continuation: None,
         };
-        assert_eq!(
-            calm_section_title_and_strap(&sub),
-            (
-                Some("Quick picks".to_owned()),
-                Some("Start radio from a song".to_owned())
-            )
-        );
+        let words = ("Quick picks".into(), "Start radio from a song".into());
+        assert_eq!(said(&sub), words);
     }
 
     #[test]
@@ -2930,75 +1303,27 @@ mod tests {
             key: "pl:1".to_owned(),
             kind: ItemKind::Playlist,
             title: "Late Night Synth".to_owned(),
-            artists: Vec::new(),
-            album: None,
-            details: Vec::new(),
             thumbs: vec![Thumbnail {
                 url: "https://example.invalid/pl.jpg".to_owned(),
                 width: 226,
                 height: 226,
             }],
-            duration: None,
-            plays: None,
-            explicit: false,
-            unavailable: false,
-            video_id: None,
-            playlist_id: None,
-            set_video_id: None,
-            play: None,
-            shuffle: None,
-            radio: None,
             browse: Some(BrowseTarget {
                 id: "VLPL_synth".to_owned(),
                 params: None,
                 kind: Some(ItemKind::Playlist),
             }),
-            like_status: None,
-            in_library: None,
-            library_tokens: None,
-            colour: None,
+            ..Item::default()
         };
 
         assert!(matches!(
-            play_action_for_item(&vl_playlist, &Arc::default(), None, false),
+            play_action_for_item(&vl_playlist, &Arc::default(), false),
             Some(UiMessage::PlayWatchEndpoint(ep)) if ep.playlist_id.as_deref() == Some("PL_synth")
         ));
     }
 
     #[test]
-    fn home_hides_standalone_heading_without_jump_back_and_keeps_other_route_headings() {
-        let mut state = UiState {
-            route: Route::Home,
-            ..UiState::default()
-        };
-        assert!(!should_show_page_h1(&state));
-        assert!(collect_jump_back_entries(&state).is_empty());
-
-        // Filtered Home without a page header title also hides the standalone H1.
-        state.route = Route::Browse {
-            target: BrowseTarget {
-                id: "FEmusic_home".to_owned(),
-                params: Some("relax".to_owned()),
-                kind: None,
-            },
-        };
-        assert!(!should_show_page_h1(&state));
-
-        // Explicit browse routes keep their page headings.
-        for route in [
-            Route::Explore,
-            Route::NewReleases,
-            Route::Charts,
-            Route::Moods,
-            Route::History,
-        ] {
-            state.route = route;
-            assert!(should_show_page_h1(&state));
-        }
-    }
-
-    #[test]
-    fn is_wide_video_items_matches_electron_exact_rules() {
+    fn only_videos_with_wide_pictures_are_wide() {
         let mut wide_video = sample_track(1);
         wide_video.kind = ItemKind::Video;
         wide_video.thumbs = vec![Thumbnail {
@@ -3029,14 +1354,13 @@ mod tests {
         wide_song.kind = ItemKind::Song;
         wide_song.thumbs = wide_video.thumbs.clone();
 
-        assert!(!is_wide_video_items(&[]));
-        assert!(is_wide_video_items(&[wide_video.clone()]));
-        assert!(is_wide_video_item_refs(&[&wide_video]));
-        assert!(!is_wide_video_items(&[square_video]));
-        assert!(!is_wide_video_items(&[zero_height_video]));
-        assert!(!is_wide_video_items(&[wide_playlist]));
-        assert!(!is_wide_video_items(&[wide_song]));
-        assert!(!is_wide_video_items(&[wide_video, sample_album(2)]));
+        assert!(!are_wide(&[]));
+        assert!(are_wide(&[wide_video.clone()]));
+        assert!(!are_wide(&[square_video]));
+        assert!(!are_wide(&[zero_height_video]));
+        assert!(!are_wide(&[wide_playlist]));
+        assert!(!are_wide(&[wide_song]));
+        assert!(!are_wide(&[wide_video, sample_album(2)]));
     }
 
     #[test]
@@ -3158,7 +1482,9 @@ mod tests {
                 palette,
                 ..UiState::default()
             };
-            let _ = render_sections(&reuse_state, &page.sections, false);
+            for form in [Form::Home, Form::Page, Form::Narrow] {
+                let _ = render_sections(&reuse_state, &page.sections, form);
+            }
         }
     }
 }

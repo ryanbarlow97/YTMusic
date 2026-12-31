@@ -15,12 +15,12 @@ use crate::state::UiMessage;
 use crate::widgets::ahead::{Hints, Rest};
 use crate::widgets::clip_text::Shape;
 
-/// How far below the letters the line goes, and how thick it is.
 const UNDERLINE: (f32, f32) = (3.0, 1.0);
 
 pub struct Links<'a, M> {
     parts: Vec<Part<'a, M>>,
     shape: Shape,
+    underline: (f32, f32),
     color: Color,
     lit: Color,
 }
@@ -35,6 +35,7 @@ pub fn links<'a, M>(color: Color, lit: Color) -> Links<'a, M> {
     Links {
         parts: Vec::new(),
         shape: Shape::ONE_LINE,
+        underline: UNDERLINE,
         color,
         lit,
     }
@@ -104,6 +105,13 @@ impl<'a, M> Links<'a, M> {
     #[must_use]
     pub const fn centred(mut self) -> Self {
         self.shape.align = text::Alignment::Center;
+        self
+    }
+
+    /// How far below the letters the line under a link goes, and how thick it is.
+    #[must_use]
+    pub const fn underlined(mut self, below: f32, thick: f32) -> Self {
+        self.underline = (below, thick);
         self
     }
 
@@ -320,6 +328,7 @@ impl<M: Clone + Hints> Widget<M, Theme, iced::Renderer> for Links<'_, M> {
         let Some(over) = state.over.filter(|_| bounds.intersects(viewport)) else {
             return;
         };
+        let (below, thick) = self.underline;
         for line in state.paragraph.buffer().layout_runs() {
             let letters = line.glyphs.iter().filter(|letter| letter.metadata == over);
             let ends = letters.map(|letter| (letter.x, letter.x + letter.w));
@@ -327,9 +336,9 @@ impl<M: Clone + Hints> Widget<M, Theme, iced::Renderer> for Links<'_, M> {
             if let Some((from, to)) = ends {
                 let line = Rectangle {
                     x: bounds.x + from,
-                    y: (bounds.y + line.line_y + UNDERLINE.0).round(),
+                    y: (bounds.y + line.line_y + below).round(),
                     width: to - from,
-                    height: UNDERLINE.1,
+                    height: thick,
                 };
                 renderer.fill_quad(
                     Quad {
@@ -358,12 +367,13 @@ impl<M> std::fmt::Display for Links<'_, M> {
 }
 
 /// What is under the title of something in a list: the artists, or else what there is to say about it.
-pub fn said_below(item: &Item) -> &[Link] {
-    if item.artists.is_empty() {
-        &item.details
-    } else {
-        &item.artists
-    }
+pub fn said_below(item: &Item) -> impl Iterator<Item = &Link> {
+    let year = item.year();
+    let details = item.details.iter();
+    let details = details.filter(move |link| Some(link.text.trim()) != year);
+    let has_artists = !item.artists.is_empty();
+    let artists = item.artists.iter();
+    artists.chain(details.filter(move |_| !has_artists))
 }
 
 /// Who plays a song. Sometimes only the channel is known.

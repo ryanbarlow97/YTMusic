@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Minimum playback duration (in seconds) required before a play is recorded in history.
 pub const MIN_RECORDED_PLAY_SECONDS: u32 = 20;
+/// The oldest one goes when there are more.
+const MOST_PINS: i64 = 16;
 
 /// Maximum number of cached browse/catalog pages retained in SQLite (LRU eviction).
 pub const MAX_CACHED_PAGES: usize = 120;
@@ -207,6 +209,18 @@ impl Storage {
             params![row, i64::from(seconds)],
         )?;
         Ok(())
+    }
+
+    /// The lists and albums that were played last, the newest first. Radios are none of them.
+    pub fn lately(&self) -> CoreResult<Vec<String>> {
+        let conn = self.lock()?;
+        let mut lists = conn.prepare(
+            "SELECT playlist_id FROM plays
+             WHERE playlist_id <> '' AND playlist_id NOT LIKE 'RD%'
+             GROUP BY playlist_id ORDER BY MAX(at_ms) DESC LIMIT 24",
+        )?;
+        let lists = lists.query_map([], |row| row.get(0))?;
+        Ok(lists.collect::<Result<_, _>>()?)
     }
 
     /// Computes listening statistics, time-series bars, 24-hour time-of-day buckets, and top
@@ -589,16 +603,17 @@ impl Storage {
         Ok(pins)
     }
 
-    /// Idempotently adds or updates a sidebar pin, preserving its position if already pinned.
+    /// A new pin goes on top, and one that is known stays where it is.
     pub fn add_pin(&self, pin: &PinnedItem) -> CoreResult<()> {
         let kind_json = serde_json::to_string(&pin.kind)?;
         let browse_json = serde_json::to_string(&pin.browse)?;
-        let conn = self.lock()?;
-        conn.execute(
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT INTO pins (id, kind, title, subtitle, thumb, browse, playlist_id, position)
              VALUES (
                  ?1, ?2, ?3, ?4, ?5, ?6, ?7,
-                 COALESCE((SELECT MAX(position) + 1 FROM pins), 0)
+                 COALESCE((SELECT MIN(position) - 1 FROM pins), 0)
              )
              ON CONFLICT(id) DO UPDATE SET
                  kind = excluded.kind,
@@ -617,6 +632,13 @@ impl Storage {
                 pin.playlist_id,
             ],
         )?;
+        tx.execute(
+            "DELETE FROM pins WHERE id NOT IN (
+                 SELECT id FROM pins ORDER BY position ASC, rowid ASC LIMIT ?1
+             )",
+            params![MOST_PINS],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -652,41 +674,6 @@ impl Storage {
             |r| r.get(0),
         )?;
         Ok(exists != 0)
-    }
-
-    /// Moves the pin at `from_index` to `to_index` (clamped to valid bounds), updating positions atomically.
-    pub fn reorder_pin(&self, from_index: usize, to_index: usize) -> CoreResult<()> {
-        let mut conn = self.lock()?;
-        let tx = conn.transaction()?;
-        let mut ids: Vec<String> = {
-            let mut stmt = tx.prepare("SELECT id FROM pins ORDER BY position ASC, rowid ASC")?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-            rows.collect::<Result<Vec<_>, _>>()?
-        };
-
-        if ids.is_empty() || from_index >= ids.len() {
-            tx.commit()?;
-            return Ok(());
-        }
-
-        let target = to_index.min(ids.len() - 1);
-        if from_index == target {
-            tx.commit()?;
-            return Ok(());
-        }
-
-        let moved = ids.remove(from_index);
-        ids.insert(target, moved);
-
-        for (idx, pin_id) in ids.iter().enumerate() {
-            tx.execute(
-                "UPDATE pins SET position = ?1 WHERE id = ?2",
-                params![idx as i64, pin_id],
-            )?;
-        }
-
-        tx.commit()?;
-        Ok(())
     }
 
     // -----------------------------------------------------------------------
@@ -2169,6 +2156,28 @@ mod tests {
     }
 
     #[test]
+    fn lists_played_lately_come_once_and_newest_first() {
+        let storage = Storage::open_in_memory().expect("open in-memory db");
+        let plays = [
+            (1, Some("PL_old")),
+            (2, Some("OLAK_album")),
+            (3, Some("PL_old")),
+            (4, None),
+            (5, Some("RDAMVM_radio")),
+            (6, Some("PL_new")),
+        ];
+        for (at, list) in plays {
+            let mut play = make_play(at, "v", "Track", ("a", "Band"), None, 60, false);
+            play.playlist_id = list.map(str::to_owned);
+            storage.record_play(&play).unwrap();
+        }
+        assert_eq!(
+            storage.lately().unwrap(),
+            ["PL_new", "PL_old", "OLAK_album"]
+        );
+    }
+
+    #[test]
     fn tracks_go_by_plays_and_artists_by_time() {
         let storage = Storage::open_in_memory().expect("open in-memory db");
         let now_ms = utc_ms(2026, 6, 15, 12, 0, 0, 0);
@@ -2455,10 +2464,9 @@ mod tests {
     }
 
     #[test]
-    fn pins_add_reorder_remove_and_search_and_eq_presets() {
+    fn pins_add_remove_and_search_and_eq_presets() {
         let storage = Storage::open_in_memory().expect("open in-memory db");
 
-        // Pins add (idempotent), reorder, remove.
         let pin_a = sample_pin("a", "Playlist A");
         let pin_b = sample_pin("b", "Playlist B");
         let pin_c = sample_pin("c", "Playlist C");
@@ -2468,39 +2476,29 @@ mod tests {
         assert!(storage.is_pinned("b").unwrap());
         assert!(!storage.is_pinned("missing").unwrap());
 
-        // Re-adding "a" with updated title keeps its position (0).
-        let mut pin_a_updated = pin_a.clone();
-        pin_a_updated.title = "Playlist A (Renamed)".into();
-        storage.add_pin(&pin_a_updated).unwrap();
+        let order = || {
+            let pins = storage.list_pins().unwrap();
+            pins.into_iter().map(|pin| pin.id).collect::<Vec<_>>()
+        };
+        assert_eq!(order(), ["c", "b", "a"]);
+        // One that is known is renamed where it is
+        let renamed = sample_pin("a", "Playlist A (Renamed)");
+        storage.add_pin(&renamed).unwrap();
+        assert_eq!(order(), ["c", "b", "a"]);
+        assert_eq!(storage.list_pins().unwrap()[2].title, renamed.title);
 
-        let pins = storage.list_pins().unwrap();
-        assert_eq!(
-            pins.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
-            vec!["a", "b", "c"]
-        );
-        assert_eq!(pins[0].title, "Playlist A (Renamed)");
-
-        // Reorder index 0 -> 2: [b, c, a], then 2 -> 1: [b, a, c].
-        storage.reorder_pin(0, 2).unwrap();
-        assert_eq!(
-            storage
-                .list_pins()
-                .unwrap()
-                .iter()
-                .map(|p| p.id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["b", "c", "a"]
-        );
-        storage.reorder_pin(2, 1).unwrap();
-        assert_eq!(
-            storage
-                .list_pins()
-                .unwrap()
-                .iter()
-                .map(|p| p.id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["b", "a", "c"]
-        );
+        for place in 0..14 {
+            let id = format!("more-{place}");
+            storage.add_pin(&sample_pin(&id, "One more")).unwrap();
+        }
+        assert_eq!(order().len(), 16);
+        assert_eq!(order()[14..], ["c", "b"]);
+        storage.add_pin(&renamed).unwrap();
+        for place in 0..14 {
+            storage.remove_pin(&format!("more-{place}")).unwrap();
+        }
+        assert_eq!(order(), ["a", "c"]);
+        storage.add_pin(&pin_b).unwrap();
 
         assert!(storage.remove_pin("a").unwrap());
         assert!(!storage.remove_pin("a").unwrap());

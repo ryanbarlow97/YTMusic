@@ -3973,6 +3973,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "218ebf2ec539038fbd9ffbc292e78a186586efcf1e39e51a2df102d0b9b4ef46"
 dependencies = [
  "futures-lite",
+ "image",
+ "lazy_static",
  "log",
  "mac-notification-sys",
  "serde",
@@ -8649,6 +8651,7 @@ dependencies = [
  "discord-rich-presence",
  "global-hotkey",
  "hex",
+ "image",
  "md-5",
  "mdns-sd",
  "notify-rust",

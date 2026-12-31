@@ -370,13 +370,6 @@ impl ImageCache {
         self.ambient.contains_key(url)
     }
 
-    /// Inserts the regular image handle from encoded image bytes AND generates/caches
-    /// its blurred room/page ambient handles and `8x8` flow grid in a single decode pass.
-    pub fn insert_with_ambient(&mut self, url: String, bytes: &[u8]) {
-        self.insert(url.clone(), image::Handle::from_bytes(bytes.to_vec()));
-        self.insert_ambient_from_bytes(&url, bytes);
-    }
-
     /// Inserts the regular image handle from raw RGBA pixels AND generates/caches
     /// its blurred room/page ambient handles and `8x8` flow grid.
     pub fn insert_rgba_with_ambient(&mut self, url: String, rgba: Vec<u8>, w: u32, h: u32) {

@@ -19,9 +19,9 @@ use std::sync::Arc;
 use ytmusic_audio::{SpectrumFrame, VideoScreen};
 use ytmusic_core::{
     AccountInfo, AppConfig, AppearanceScheme, AudioQuality, BrowseTarget, Chip, DownloadQuality,
-    DownloadSnapshot, DownloadedCollection, EqPreset, Item, ItemKind, LibraryTab, LikeStatus,
-    ListeningSummary, Lyrics, Page, PanelTab, PinnedItem, PlayerSnapshot, Route, SearchSuggestion,
-    SettingsTab, SidebarLibraryTab, StatsRange, TrayIconStyle, UpdateInfo, VideoQuality, VideoType,
+    DownloadSnapshot, DownloadedCollection, EqPreset, Item, ItemKind, LikeStatus, ListeningSummary,
+    Lyrics, Page, PanelTab, PinnedItem, PlayerSnapshot, Route, SearchSuggestion, SettingsTab,
+    SidebarLibraryTab, StatsRange, TrayIconStyle, UpdateInfo, VideoQuality, VideoType,
     WatchEndpoint, active_line_index,
 };
 
@@ -267,6 +267,7 @@ pub struct IntegrationsUiState {
     pub lastfm_auth_pending: bool,
     pub companion_err: Option<String>,
     pub companion_apps: Vec<(String, String, String)>, // (app_id, app_name, app_version)
+    pub accepts_companions: bool,
     pub recording_hotkey: Option<HotkeySlot>,
     pub autostart_enabled: bool,
     pub update_checking: bool,
@@ -386,6 +387,8 @@ pub struct UiState {
     pub collection: CollectionUiState,
     /// Those of the home page, while what one of them leads to is on its way.
     pub kept_chips: Vec<Chip>,
+    /// The ids of the lists and albums that were played last, the newest first.
+    pub lately: Vec<String>,
     pub selection: Selection,
     /// The row of the queue that the keyboard is at.
     pub queue_at: Option<usize>,
@@ -468,6 +471,7 @@ impl Default for UiState {
             listening: ListeningUiState::default(),
             collection: CollectionUiState::default(),
             kept_chips: Vec::new(),
+            lately: Vec::new(),
             selection: Selection::default(),
             queue_at: None,
             downloads: DownloadSnapshot::default(),
@@ -757,11 +761,6 @@ pub enum UiMessage {
     ToggleSubscribeArtist,
     TogglePinCurrentHeader,
     TogglePinItem(Item),
-    RemovePin(String),
-    ReorderPin {
-        from: usize,
-        to: usize,
-    },
     /// With the songs to put in it.
     OpenCreatePlaylistModal(Vec<String>),
     OpenRenamePlaylistModal {
@@ -933,7 +932,8 @@ pub enum UiMessage {
     LastFmFinishAuth,
     LastFmDisconnect,
     ToggleCompanionServer(bool),
-    ToggleCompanionAllowPairing(bool),
+    AcceptCompanions(bool),
+    ToggleCompanionWebPages(bool),
     CompanionRevokeApp(String),
     CompanionRespondPairing {
         code: String,
@@ -987,11 +987,6 @@ pub enum UiMessage {
     ToastAction(u64),
     CopyText(String),
     Noop,
-}
-
-/// Convenience helper for converting `LibraryTab` into its `Route`.
-pub fn library_route(tab: LibraryTab) -> Route {
-    Route::Library { tab }
 }
 
 #[cfg(test)]

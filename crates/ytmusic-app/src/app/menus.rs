@@ -88,7 +88,7 @@ impl YtMusicApp {
     /// Puts all songs of an album or a playlist into the queue.
     pub(super) fn queue_list(&mut self, item: Item, next: bool) -> Task<AppMessage> {
         if self.ui.config.downloads.offline_mode {
-            self.push_error_toast("Turn off Offline mode to add this to the queue.");
+            self.push_error_toast("Turn off Offline mode to add this to the queue");
             return Task::none();
         }
         let list = item.playlist_id.as_deref();

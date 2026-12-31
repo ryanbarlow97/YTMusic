@@ -11,7 +11,7 @@ use iced::advanced::widget::{Id, Operation, Tree, tree};
 use iced::advanced::{Clipboard, Renderer as _, Shell, Widget, overlay};
 use iced::alignment::Vertical;
 use iced::time::Instant;
-use iced::widget::{Row, Space, scrollable};
+use iced::widget::{Row, Space, container, scrollable};
 use iced::{
     Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size, Theme, Vector, mouse,
     window,
@@ -19,6 +19,7 @@ use iced::{
 
 use super::lyrics_follow::Glide;
 use super::smooth_scroll::smooth;
+use super::tip::tip;
 use crate::icons;
 use crate::theme::Palette;
 
@@ -51,6 +52,11 @@ impl Rail {
     /// Cards have 12 px of padding of their own.
     pub const CARDS: Self = Self {
         bleed: 12.0,
+        ..Self::PLAIN
+    };
+    /// In the side panel.
+    pub const NARROW: Self = Self {
+        bleed: 6.0,
         ..Self::PLAIN
     };
     pub const FEATURES: Self = Self {
@@ -104,13 +110,22 @@ pub fn shelf<'a, Message: 'a>(
         parts: [
             heading.unwrap_or_else(|| Space::new().into()),
             row,
-            icons::CARET_LEFT.bold().size(18.0).into(),
-            icons::CARET_RIGHT.bold().size(18.0).into(),
+            arrow(icons::CARET_LEFT, "Scroll back", palette),
+            arrow(icons::CARET_RIGHT, "Scroll on", palette),
         ],
         rail,
         ink: palette.ink,
         rest: palette.ink2,
     })
+}
+
+fn arrow<'a, Message: 'a>(
+    icon: icons::Icon,
+    name: &'static str,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let sign = container(icon.bold().size(18.0)).center(ARROW);
+    tip(sign, name, palette)
 }
 
 struct Shelf<'a, Message> {
@@ -212,6 +227,15 @@ impl<Message> Shelf<'_, Message> {
         reading.place
     }
 
+    /// Where the parts are that can be seen.
+    fn shown(layout: Layout<'_>) -> impl Iterator<Item = (usize, Layout<'_>)> {
+        let places = layout.children().enumerate();
+        places.filter_map(|(part, place)| match part {
+            0 | 1 => Some((part, place)),
+            _ => (place.bounds().width > 0.0).then(|| (part, place.child(0))),
+        })
+    }
+
     /// The arrow under the pointer that does something.
     fn arrow_at(place: Place, layout: Layout<'_>, cursor: mouse::Cursor) -> Option<usize> {
         (0..2).find(|&arrow| {
@@ -291,12 +315,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Shelf<'_, Message> {
             } else {
                 Size::ZERO
             };
-            let middle = Point::new(
-                (ARROW - sign.size().width) / 2.0,
-                (ARROW - sign.size().height) / 2.0,
-            );
-            layout::Node::with_children(size, vec![sign.move_to(middle)])
-                .move_to(Point::new(x, top - ARROW))
+            layout::Node::with_children(size, vec![sign]).move_to(Point::new(x, top - ARROW))
         };
         let back = arrow(2, width - arrows);
         let on = arrow(3, width - ARROW);
@@ -402,11 +421,11 @@ impl<Message> Widget<Message, Theme, Renderer> for Shelf<'_, Message> {
             _ => {}
         }
 
-        for part in 0..2 {
+        for (part, layout) in Self::shown(layout) {
             self.parts[part].as_widget_mut().update(
                 &mut tree.children[part],
                 event,
-                layout.child(part),
+                layout,
                 cursor,
                 renderer,
                 clipboard,
@@ -516,12 +535,10 @@ impl<Message> Widget<Message, Theme, Renderer> for Shelf<'_, Message> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        self.parts
-            .iter_mut()
-            .zip(&mut tree.children)
-            .zip(layout.children())
-            .take(2)
-            .find_map(|((part, tree), layout)| {
+        let parts = self.parts.iter_mut().zip(&mut tree.children);
+        parts
+            .zip(Self::shown(layout))
+            .find_map(|((part, tree), (_, layout))| {
                 part.as_widget_mut()
                     .overlay(tree, layout, renderer, viewport, translation)
             })

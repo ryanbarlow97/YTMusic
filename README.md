@@ -45,7 +45,7 @@
   - Last.fm scrobbling & Now Playing updates
   - Configurable OS-wide global hotkeys (Windows, macOS, Linux/X11)
   - Launch on boot support
-  - Optional Companion HTTP/WebSocket remote control API (`127.0.0.1:9863` by default, interactive 4-digit pairing, HMAC-signed bearer tokens, and mDNS discovery)
+  - Optional companion server for apps such as a Stream Deck, compatible with version 1 of the YTMDesktop API (port 9863, each app has to be allowed once)
 
 ## Architecture
 

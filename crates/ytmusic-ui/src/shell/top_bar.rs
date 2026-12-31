@@ -356,9 +356,17 @@ fn window_controls<'a>(maximized: bool, palette: Palette) -> Element<'a, UiMessa
         .style(window_close_button_style(palette));
 
     container(
-        row![minimize_btn, maximize_btn, close_btn]
-            .spacing(0.0)
-            .align_y(Alignment::Center),
+        row![
+            tip(minimize_btn, "Minimise", palette),
+            tip(
+                maximize_btn,
+                if maximized { "Restore" } else { "Maximise" },
+                palette
+            ),
+            tip(close_btn, "Close", palette),
+        ]
+        .spacing(0.0)
+        .align_y(Alignment::Center),
     )
     .padding(Padding {
         top: 0.0,
@@ -981,12 +989,21 @@ impl<M: Clone> Widget<M, Theme, Renderer> for SearchFocusTrigger<'_, M> {
             }
             _ => false,
         };
+        // Beside the field it counts as its nearest end
+        let field = layout.children().last().map(|field| field.bounds());
+        let within = match (cursor.position(), field) {
+            (Some(at), Some(field)) if pressed_inside && !field.contains(at) => {
+                let x = at.x.clamp(field.x, field.x + field.width - 1.0);
+                mouse::Cursor::Available(Point::new(x, field.center_y()))
+            }
+            _ => cursor,
+        };
 
         self.content.as_widget_mut().update(
             &mut tree.children[0],
             event,
             layout,
-            cursor,
+            within,
             renderer,
             clipboard,
             shell,
@@ -1465,20 +1482,8 @@ mod tests {
                 height: 120,
             }],
             duration: Some("5:20".to_owned()),
-            plays: None,
-            explicit: false,
-            unavailable: false,
             video_id: Some("video-1".to_owned()),
-            playlist_id: None,
-            set_video_id: None,
-            play: None,
-            shuffle: None,
-            radio: None,
-            browse: None,
-            like_status: None,
-            in_library: None,
-            library_tokens: None,
-            colour: None,
+            ..Item::default()
         }
     }
 

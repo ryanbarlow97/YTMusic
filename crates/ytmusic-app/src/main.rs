@@ -118,8 +118,12 @@ fn main() -> iced::Result {
     .subscription(YtMusicApp::subscription)
     .theme(YtMusicApp::theme)
     .scale_factor(YtMusicApp::scale_factor)
-    .default_font(ytmusic_ui::theme::SANS)
-    .antialiasing(true);
+    .settings(iced::Settings {
+        default_font: ytmusic_ui::theme::SANS,
+        default_text_size: 14.0.into(),
+        antialiasing: true,
+        ..iced::Settings::default()
+    });
     FONTS
         .into_iter()
         .fold(app, |app, font| app.font(font))

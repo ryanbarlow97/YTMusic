@@ -1,26 +1,16 @@
-//! Search view for `ytmusic-ui`.
-//!
-//! Mirrors Electron's `SearchView.vue` and `PageFrame.vue`:
-//! - Prepended `"Everything"` filter chip alongside search filter chips (`margin-bottom: 26px`)
-//! - Always-dark 18px-radius Top Result spotlight card paired side-by-side with
-//!   the top 6 `"Songs"` table (2fr / 3fr split above `760px`, `44px` bottom gap)
-//! - Grouped horizontal shelves in Electron's exact order: Artists, Albums,
-//!   Videos (16:9 wide), Playlists, and Podcasts and episodes (`46px` rhythm)
-//! - Filtered mode rendering either a full-width `TrackTable` (Songs/Videos/Episodes)
-//!   or a responsive wrapping card grid (Artists/Albums/Playlists/Podcasts)
-//! - Generous `132px` bottom clearance above `PlayerDock`.
+//! What a search has found, as in Electron's `SearchView.vue`.
 
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use iced::alignment::{self, Vertical};
+use iced::alignment::Vertical;
 use iced::widget::{
-    Column, Row, button, container, image, mouse_area, row, scrollable, space, stack, text,
+    Column, Row, button, column, container, image, mouse_area, row, space, stack, text,
 };
 use iced::{
-    Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Radians,
-    Shadow, Theme, Vector, gradient,
+    Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Radians, Shadow,
+    Theme, Vector, gradient,
 };
 use ytmusic_core::{
     BrowseTarget, Chip, Item, ItemKind, LikeStatus, Page, Route, Section, SectionLayout,
@@ -32,20 +22,17 @@ use crate::icons;
 use crate::menus::MenuAbout;
 use crate::selection::with_keys;
 use crate::state::{UiMessage, UiState};
-use crate::theme::{
-    self, FONT_BOLD, FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, Palette, oklch_to_color,
-};
+use crate::theme::{FONT_HEADING, FONT_SEMIBOLD, Palette, oklch_to_color};
 use crate::views::home_browse::{
-    ROW_REACH, inner_pane_width, is_item_current, is_wide_video_item_refs, main_pane_width,
-    open_message_for_item, page_pad_x, page_title, play_action_for_item, reach_out,
-    render_cards_grid_refs, render_cards_shelf, shelf_header,
+    Form, ROW_REACH, inner_pane_width, is_item_current, main_pane_width, open_message_for_item,
+    page_pad_x, play_action_for_item, reach_out, render_cards_grid, render_cards_shelf,
+    render_sections, shelf_header,
 };
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::drag::{draggable, song_id};
 use crate::widgets::fit_title::{fit_title, fitted_height};
 use crate::widgets::links::links;
-use crate::widgets::media::{cover, empty_state, skeleton_cards, skeleton_rows};
-use crate::widgets::smooth_scroll::smooth;
+use crate::widgets::media::{chips_row, cover, skeleton_shelves};
 use crate::widgets::track_table::{
     SongRows, TRACK_ROW_HEIGHT, TrackRowActions, TrackRowOptions, TrackRowState, TrackTableConfig,
     track_row, track_rows, want_covers,
@@ -53,208 +40,16 @@ use crate::widgets::track_table::{
 
 const PAGE_PAD_TOP: f32 = 24.0;
 const PAGE_PAD_BOTTOM: f32 = 132.0;
-const MAX_HISTORY_CHIP_CHARS: usize = 42;
 const MAX_BEST_SONGS: usize = 6;
 const BEST_HEADING_HEIGHT: f32 = 36.0;
 
-/// Renders the Search page for the active `query`.
-///
-/// - When `query.trim().is_empty()`, shows the `"Search"` heading, clickable
-///   recent search history pills (with per-item removal and `"Clear"`), and the
-///   Search empty state.
-/// - When offline with no cached page, shows an offline banner linking straight
-///   to Downloads.
-/// - When a search [`Page`] is loaded, renders the `"Everything"` + category
-///   filter chips, either the filtered `TrackTable`/`Grid` or the unfiltered
-///   Top Result spotlight + Songs 2-column hero and grouped Artists / Albums /
-///   Videos / Playlists / Podcasts shelves, plus `"Load more"` pagination.
 pub fn search_view<'a>(state: &'a UiState, query: &'a str) -> Element<'a, UiMessage> {
-    let p = state.palette;
+    let query = query.trim();
     let pad_x = page_pad_x(state);
-    let trimmed = query.trim();
-    let offline = state.config.downloads.offline_mode;
-
-    let mut content: Column<'a, UiMessage> = Column::new().spacing(0.0).width(Length::Fill);
-
-    if trimmed.is_empty() {
-        let mut landing = Column::new().spacing(24.0).width(Length::Fill);
-        landing = landing.push(page_title(state, "Search"));
-
-        if offline {
-            landing = landing.push(offline_compact_banner(
-                "Offline mode is active — search needs an internet connection.",
-                p,
-            ));
-        }
-
-        let history_terms: Vec<&'a str> = state
-            .search
-            .history
-            .iter()
-            .map(String::as_str)
-            .filter(|entry| !entry.trim().is_empty())
-            .collect();
-
-        if !history_terms.is_empty() {
-            landing = landing.push(recent_history_section(&history_terms, p));
-        }
-
-        landing = landing.push(empty_state(
-            icons::MAGNIFYING_GLASS.at(26.0, p.ink2),
-            "Search YouTube Music",
-            "Find songs, albums, artists, playlists, and podcasts.",
-            None,
-            p,
-        ));
-
-        content = content.push(landing);
-    } else if offline && state.current_page.is_none() {
-        content = content.push(offline_full_banner(p));
-    } else if let Some(page) = state.current_page.as_ref() {
-        let active_params = match &state.route {
-            Route::Search { params, .. } => params.as_deref().filter(|s| !s.is_empty()),
-            _ => None,
-        };
-        let is_filtered = active_params.is_some() || page.chips.iter().any(|c| c.selected);
-
-        if offline {
-            content = content.push(
-                container(offline_compact_banner(
-                    "Offline mode — showing cached search results.",
-                    p,
-                ))
-                .width(Length::Fill)
-                .padding(Padding {
-                    top: 0.0,
-                    right: 0.0,
-                    bottom: 20.0,
-                    left: 0.0,
-                }),
-            );
-        }
-
-        if let Some(err) = state
-            .page_error
-            .as_deref()
-            .map(str::trim)
-            .filter(|msg| !msg.is_empty())
-        {
-            content = content.push(
-                container(inline_error_banner(err, p))
-                    .width(Length::Fill)
-                    .padding(Padding {
-                        top: 0.0,
-                        right: 0.0,
-                        bottom: 20.0,
-                        left: 0.0,
-                    }),
-            );
-        }
-
-        // Filter chips bar with prepended "Everything" chip (SearchView.vue: `.chips { margin-bottom: 26px }`).
-        if !page.chips.is_empty() {
-            content = content.push(
-                container(build_search_chips_bar(
-                    trimmed,
-                    &page.chips,
-                    !is_filtered,
-                    p,
-                ))
-                .width(Length::Fill)
-                .padding(Padding {
-                    top: 0.0,
-                    right: 0.0,
-                    bottom: 26.0,
-                    left: 0.0,
-                }),
-            );
-        }
-
-        let messages: Vec<&'a Section> = page
-            .sections
-            .iter()
-            .filter(|s| {
-                s.layout == SectionLayout::Message
-                    && s.text.as_deref().is_some_and(|t| !t.trim().is_empty())
-            })
-            .collect();
-
-        let nothing = page.sections.iter().all(|s| s.items.is_empty()) && messages.is_empty();
-
-        if nothing {
-            if state.page_loading {
-                content = content.push(search_loading_skeleton(state.skeleton_palette()));
-            } else {
-                content = content.push(nothing_found_block(trimmed, p));
-            }
-        } else if is_filtered {
-            if !messages.is_empty() {
-                content = content.push(
-                    container(render_message_sections(&messages, p))
-                        .width(Length::Fill)
-                        .padding(Padding {
-                            top: 0.0,
-                            right: 0.0,
-                            bottom: 24.0,
-                            left: 0.0,
-                        }),
-                );
-            }
-            content = content.push(render_filtered_results(state, page, p));
-        } else {
-            if !messages.is_empty() {
-                content = content.push(
-                    container(render_message_sections(&messages, p))
-                        .width(Length::Fill)
-                        .padding(Padding {
-                            top: 0.0,
-                            right: 0.0,
-                            bottom: 28.0,
-                            left: 0.0,
-                        }),
-                );
-            }
-            content = content.push(render_everything_results(state, page, p));
-        }
-
-        if page.continuation.is_some() {
-            let loading_more = state.collection.loading_more || state.page_loading;
-            content = content.push(
-                container(load_more_footer(loading_more, offline, p))
-                    .width(Length::Fill)
-                    .padding(Padding {
-                        top: 24.0,
-                        right: 0.0,
-                        bottom: 0.0,
-                        left: 0.0,
-                    }),
-            );
-        }
-    } else if state.page_loading {
-        content = content.push(search_loading_skeleton(state.skeleton_palette()));
-    } else if let Some(err) = state
-        .page_error
-        .as_deref()
-        .map(str::trim)
-        .filter(|msg| !msg.is_empty())
-    {
-        content = content.push(empty_state(
-            icons::WARNING_CIRCLE.fill().at(26.0, p.danger),
-            "Couldn't load search results",
-            err,
-            Some(retry_button(p)),
-            p,
-        ));
-    } else {
-        content = content.push(empty_state(
-            icons::MAGNIFYING_GLASS.at(26.0, p.ink2),
-            "No results yet",
-            "Refresh to search YouTube Music for this query.",
-            Some(retry_button(p)),
-            p,
-        ));
-    }
-
+    let content = match state.current_page.as_ref() {
+        Some(page) => found(state, page, query),
+        None => skeleton_shelves(inner_pane_width(state), state.skeleton_palette()),
+    };
     container(content)
         .width(Length::Fill)
         .padding(Padding {
@@ -266,83 +61,73 @@ pub fn search_view<'a>(state: &'a UiState, query: &'a str) -> Element<'a, UiMess
         .into()
 }
 
-// ---------------------------------------------------------------------------
-// Search Filter Chips Strip (Prepends "Everything" matching SearchView.vue)
-// ---------------------------------------------------------------------------
+fn found<'a>(state: &'a UiState, page: &'a Page, query: &'a str) -> Element<'a, UiMessage> {
+    let has_words = |section: &&Section| {
+        let words = section.text.as_deref().unwrap_or_default();
+        section.layout == SectionLayout::Message && !words.trim().is_empty()
+    };
+    let is_filtered = page.chips.iter().any(|chip| chip.selected)
+        || matches!(&state.route, Route::Search { params: Some(params), .. } if !params.is_empty());
+    let has_items = page
+        .sections
+        .iter()
+        .any(|section| !section.items.is_empty());
 
-fn build_search_chips_bar<'a>(
-    query: &'a str,
-    chips: &'a [Chip],
-    everything_selected: bool,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    let mut strip: Row<'a, UiMessage> = Row::with_capacity(chips.len() + 1)
-        .spacing(8.0)
-        .align_y(Alignment::Center)
-        .padding(Padding {
-            top: 2.0,
-            right: 2.0,
-            bottom: 6.0,
-            left: 2.0,
-        });
-
-    let all_chip = button(
-        container(
-            text("Everything")
-                .size(13.5)
-                .font(FONT_SEMIBOLD)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        )
-        .height(Length::Fill)
-        .align_y(Vertical::Center),
-    )
-    .height(Length::Fixed(36.0))
-    .padding([0.0_f32, 15.0_f32])
-    .style(theme::pill_button_style(p, everything_selected))
-    .on_press(UiMessage::Navigate(Route::Search {
-        query: query.to_owned(),
-        params: None,
-    }));
-
-    strip = strip.push(all_chip);
-
-    for chip in chips {
-        let pill = button(
-            container(
-                text(chip.text.as_str())
-                    .size(13.5)
-                    .font(FONT_SEMIBOLD)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            )
-            .height(Length::Fill)
-            .align_y(Vertical::Center),
-        )
-        .height(Length::Fixed(36.0))
-        .padding([0.0_f32, 15.0_f32])
-        .style(theme::pill_button_style(p, chip.selected))
-        .on_press(UiMessage::SelectChip(chip.browse.clone()));
-
-        strip = strip.push(pill);
-    }
-
-    smooth(
-        scrollable(strip)
-            .direction(scrollable::Direction::Horizontal(
-                scrollable::Scrollbar::new()
-                    .width(4.0)
-                    .scroller_width(4.0)
-                    .margin(0.0),
-            ))
-            .width(Length::Fill)
-            .style(theme::subtle_scrollable_style(p)),
-    )
+    let messages: Vec<&Section> = page.sections.iter().filter(has_words).collect();
+    let messages = (!messages.is_empty()).then(|| {
+        let messages = render_sections(state, messages, Form::Page);
+        container(messages).padding(Padding::ZERO.bottom(28.0))
+    });
+    let results = match () {
+        () if !has_items && messages.is_some() => None,
+        () if !has_items => Some(nothing_found(state, query)),
+        () if is_filtered => Some(filtered_results(state, page)),
+        () => Some(render_everything_results(state, page, state.palette)),
+    };
+    column![]
+        .push(filters(page, query, !is_filtered, state.palette))
+        .push(messages)
+        .push(results)
+        .width(Length::Fill)
+        .into()
 }
 
-// ---------------------------------------------------------------------------
-// Unfiltered "Everything" Layout (SearchView.vue: Top Result + Songs + Grouped Shelves)
-// ---------------------------------------------------------------------------
+fn filters<'a>(
+    page: &'a Page,
+    query: &str,
+    shows_all: bool,
+    p: Palette,
+) -> Option<Element<'a, UiMessage>> {
+    if page.chips.is_empty() {
+        return None;
+    }
+    let everything = UiMessage::Navigate(Route::Search {
+        query: query.to_owned(),
+        params: None,
+    });
+    let others = page.chips.iter().map(|chip| {
+        let pick = UiMessage::SelectChip(chip.browse.clone());
+        (chip.text.as_str(), chip.selected, pick)
+    });
+    let chips = std::iter::once(("Everything", shows_all, everything)).chain(others);
+    let chips = chips_row(chips, Length::Fill, p);
+    Some(container(chips).padding(Padding::ZERO.bottom(26.0)).into())
+}
+
+fn nothing_found<'a>(state: &UiState, query: &str) -> Element<'a, UiMessage> {
+    let p = state.palette;
+    let title = text(format!("Nothing found for “{query}”"))
+        .size(25.0)
+        .font(FONT_HEADING)
+        .color(p.ink)
+        .wrapping(text::Wrapping::WordOrGlyph);
+    let hint = text("Check the spelling, or search for fewer words.")
+        .line_height(1.4)
+        .color(p.ink2);
+    container(column![title, hint].spacing(8.0))
+        .padding([state.viewport_h * 0.12, 0.0])
+        .into()
+}
 
 struct EverythingGroups<'a> {
     lead: Option<&'a Item>,
@@ -378,7 +163,7 @@ fn partition_everything<'a>(page: &'a Page) -> EverythingGroups<'a> {
         }
     }
     for (idx, section) in page.sections.iter().enumerate() {
-        if Some(idx) == top_idx || section.layout == SectionLayout::Message {
+        if Some(idx) == top_idx {
             continue;
         }
         for item in &section.items {
@@ -421,19 +206,6 @@ fn partition_everything<'a>(page: &'a Page) -> EverythingGroups<'a> {
             title,
             items,
             more_chip,
-        });
-    }
-
-    let leftover: Vec<&'a Item> = rest
-        .iter()
-        .copied()
-        .filter(|item| matches!(item.kind, ItemKind::Other | ItemKind::Mood))
-        .collect();
-    if !leftover.is_empty() {
-        shelves.push(GroupedShelf {
-            title: "More results",
-            items: leftover,
-            more_chip: None,
         });
     }
 
@@ -532,28 +304,16 @@ fn render_everything_results<'a>(
 
     // 2. Grouped horizontal shelves (Artists, Albums, Videos, Playlists, Podcasts & episodes).
     if !groups.shelves.is_empty() {
-        let mut shelf_blocks: Vec<Element<'a, UiMessage>> =
-            Vec::with_capacity(groups.shelves.len());
-
-        for shelf in groups.shelves {
-            let on_more = shelf
+        let shelves = groups.shelves.into_iter().map(|group| {
+            let more = group
                 .more_chip
                 .map(|chip| UiMessage::SelectChip(chip.browse.clone()));
-            let wide = is_wide_video_item_refs(&shelf.items);
-            let heading = shelf_header(shelf.title, None, Some("Show all"), on_more, p);
-            let of = (shelf.title, shelf.items.first().map(|item| &item.key));
-            shelf_blocks.push(render_cards_shelf(
-                state,
-                of,
-                Some(heading),
-                &shelf.items,
-                wide,
-                p,
-            ));
-        }
-
+            let heading = shelf_header(group.title, None, more, Form::Page, p);
+            let of = (group.title, group.items.first().map(|item| &item.key));
+            render_cards_shelf(state, of, Some(heading), &group.items, Form::Page)
+        });
         blocks = blocks.push(
-            Column::with_children(shelf_blocks)
+            Column::with_children(shelves)
                 .spacing(46.0)
                 .width(Length::Fill),
         );
@@ -637,7 +397,7 @@ fn build_lead_spotlight_card<'a>(
 
     // Actions row: white primary Play/Shuffle pill + translucent dark-glass More pill
     let context: Arc<[Item]> = [lead.clone()].into();
-    let play_action = play_action_for_item(lead, &context, None, is_current);
+    let play_action = play_action_for_item(lead, &context, is_current);
     let menu_msg = UiMessage::OpenMenu(MenuAbout::Item(lead.clone()));
 
     let mut actions = Row::new().spacing(8.0).align_y(Vertical::Center);
@@ -731,7 +491,7 @@ fn build_lead_spotlight_card<'a>(
     let others = 48.0 + 150.0 + 28.0 + (8.0 + 21.0) + (18.0 + 38.0);
     let height = Length::Fixed((others + title_height).max(beside));
 
-    let open_msg = open_message_for_item(lead, &context, None, is_current);
+    let open_msg = open_message_for_item(lead, &context, is_current);
     let hint = open_msg.hint();
 
     let mut layers = stack![container(inner).padding(24.0).height(height)]
@@ -863,7 +623,7 @@ fn build_best_songs_block<'a>(
     p: Palette,
 ) -> Element<'a, UiMessage> {
     let on_more = song_chip.map(|chip| UiMessage::SelectChip(chip.browse.clone()));
-    let heading = container(shelf_header("Songs", None, Some("Show all"), on_more, p))
+    let heading = container(shelf_header("Songs", None, on_more, Form::Page, p))
         .height(Length::Fixed(BEST_HEADING_HEIGHT))
         .align_y(Vertical::Center);
     let shown = &songs[..songs.len().min(MAX_BEST_SONGS)];
@@ -881,40 +641,16 @@ fn build_best_songs_block<'a>(
 // Filtered Search Results (`SearchView.vue` lines 88-93 & 134-149)
 // ---------------------------------------------------------------------------
 
-fn render_filtered_results<'a>(
-    state: &'a UiState,
-    page: &'a Page,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    let mut seen: HashSet<&'a str> = HashSet::new();
-    let mut items: Vec<&'a Item> = Vec::new();
-    for section in &page.sections {
-        if section.layout == SectionLayout::Message {
-            continue;
-        }
-        for item in &section.items {
-            if seen.insert(item.key.as_str()) {
-                items.push(item);
-            }
-        }
-    }
-
-    if items.is_empty() {
-        return space().height(Length::Fixed(0.0)).into();
-    }
-
-    let all_tracks = items.iter().all(|item| {
-        matches!(
-            item.kind,
-            ItemKind::Song | ItemKind::Video | ItemKind::Episode
-        )
-    });
-
-    if all_tracks {
+fn filtered_results<'a>(state: &'a UiState, page: &'a Page) -> Element<'a, UiMessage> {
+    let items: Vec<&Item> = page
+        .sections
+        .iter()
+        .flat_map(|section| &section.items)
+        .collect();
+    if items.iter().all(|item| item.kind.is_playable_track()) {
         render_search_track_table(state, &items, inner_pane_width(state))
     } else {
-        let wide = is_wide_video_item_refs(&items);
-        render_cards_grid_refs(state, &items, wide, p)
+        render_cards_grid(state, &items)
     }
 }
 
@@ -992,550 +728,6 @@ fn render_search_track_table<'a>(
     reach_out(with_keys(state, song_rows, rows))
 }
 
-fn render_message_sections<'a>(messages: &[&'a Section], p: Palette) -> Element<'a, UiMessage> {
-    let mut col = Column::new().spacing(12.0).width(Length::Fill);
-
-    for &section in messages {
-        let Some(body) = section
-            .text
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-
-        let copy = Column::new().spacing(4.0).width(Length::Fill);
-        let copy = if let Some(title) = section
-            .title
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            copy.push(
-                text(title)
-                    .size(16.0)
-                    .font(FONT_BOLD)
-                    .color(p.ink)
-                    .shaping(text::Shaping::Auto),
-            )
-            .push(
-                text(body)
-                    .size(14.0)
-                    .color(p.ink2)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::WordOrGlyph),
-            )
-        } else {
-            copy.push(
-                text(body)
-                    .size(14.5)
-                    .color(p.ink2)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::WordOrGlyph),
-            )
-        };
-
-        if let Some(target) = section.more.as_ref() {
-            let btn = button(
-                row![copy, icons::CARET_RIGHT.at(16.0, p.accent)]
-                    .spacing(12.0)
-                    .align_y(Vertical::Center)
-                    .width(Length::Fill),
-            )
-            .width(Length::Fill)
-            .padding(Padding::from([12.0_f32, 16.0_f32]))
-            .style(theme::secondary_button_style(p))
-            .on_press(UiMessage::OpenBrowse(target.clone()));
-            col = col.push(btn);
-        } else {
-            col = col.push(copy);
-        }
-    }
-
-    col.into()
-}
-
-fn nothing_found_block<'a>(query: &'a str, p: Palette) -> Element<'a, UiMessage> {
-    container(
-        Column::new()
-            .spacing(8.0)
-            .width(Length::Fill)
-            .push(
-                text(format!("Nothing found for “{query}”"))
-                    .size(25.0)
-                    .font(FONT_HEADING)
-                    .color(p.ink)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::WordOrGlyph),
-            )
-            .push(
-                text("Check the spelling, or search for fewer words.")
-                    .size(14.5)
-                    .color(p.ink2)
-                    .shaping(text::Shaping::Auto),
-            ),
-    )
-    .width(Length::Fill)
-    .padding(Padding::from([72.0_f32, 0.0_f32]))
-    .into()
-}
-
-// ---------------------------------------------------------------------------
-// Recent Search History, Offline Banners, Loading & Footer Helpers
-// ---------------------------------------------------------------------------
-
-fn recent_history_section<'a>(history: &[&'a str], p: Palette) -> Element<'a, UiMessage> {
-    let title_row = row![
-        icons::CLOCK_COUNTER_CLOCKWISE.at(14.0, p.ink3),
-        text("Recent searches")
-            .size(13.5)
-            .font(FONT_SEMIBOLD)
-            .color(p.ink2)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
-        space().width(Length::Fill),
-        button(
-            row![
-                icons::TRASH.at(13.0, p.ink3),
-                text("Clear")
-                    .size(13.0)
-                    .font(FONT_MEDIUM)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(5.0)
-            .align_y(Alignment::Center),
-        )
-        .padding(Padding::from([5.0_f32, 10.0_f32]))
-        .style(theme::ghost_button_style(p))
-        .on_press(UiMessage::SearchClearHistory),
-    ]
-    .spacing(8.0)
-    .align_y(Alignment::Center)
-    .width(Length::Fill);
-
-    let mut chips_row: Row<'a, UiMessage> = Row::with_capacity(history.len())
-        .spacing(8.0)
-        .width(Length::Fill);
-
-    for &term in history {
-        chips_row = chips_row.push(history_chip(term, p));
-    }
-
-    let wrapped_chips: Element<'a, UiMessage> = chips_row.wrap().vertical_spacing(8.0).into();
-
-    Column::new()
-        .spacing(12.0)
-        .width(Length::Fill)
-        .push(title_row)
-        .push(wrapped_chips)
-        .into()
-}
-
-fn history_chip<'a>(term: &'a str, p: Palette) -> Element<'a, UiMessage> {
-    let display_label = truncate_chip_label(term, MAX_HISTORY_CHIP_CHARS);
-
-    let pick_btn = button(
-        row![
-            icons::CLOCK_COUNTER_CLOCKWISE.at(12.5, p.ink3),
-            text(display_label)
-                .size(13.5)
-                .font(FONT_MEDIUM)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(6.0)
-        .align_y(Alignment::Center),
-    )
-    .padding(Padding {
-        top: 7.0,
-        right: 6.0,
-        bottom: 7.0,
-        left: 13.0,
-    })
-    .style(history_pick_button_style(p))
-    .on_press(UiMessage::SearchPickSuggestion(term.to_owned()));
-
-    let remove_btn = button(icons::X.at(12.0, p.ink3))
-        .padding(Padding::from([6.0_f32, 8.0_f32]))
-        .style(history_remove_button_style(p))
-        .on_press(UiMessage::SearchRemoveHistory(term.to_owned()));
-
-    let chip_bg = p.ink.scale_alpha(if p.dark { 0.09 } else { 0.07 });
-
-    container(
-        row![pick_btn, remove_btn]
-            .spacing(2.0)
-            .align_y(Alignment::Center),
-    )
-    .padding(Padding {
-        top: 0.0,
-        right: 4.0,
-        bottom: 0.0,
-        left: 0.0,
-    })
-    .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(chip_bg)),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 999.0.into(),
-        },
-        ..container::Style::default()
-    })
-    .into()
-}
-
-fn history_pick_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hover_bg = p.ink.scale_alpha(if p.dark { 0.12 } else { 0.09 });
-    let press_bg = p.ink.scale_alpha(if p.dark { 0.18 } else { 0.14 });
-
-    move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 999.0.into(),
-        };
-
-        match status {
-            button::Status::Active => button::Style {
-                background: None,
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Color(hover_bg)),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(press_bg)),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: None,
-                text_color: p.ink3,
-                border,
-                ..button::Style::default()
-            },
-        }
-    }
-}
-
-fn history_remove_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hover_alpha = if p.dark { 0.12 } else { 0.09 };
-    let press_alpha = if p.dark { 0.18 } else { 0.14 };
-
-    move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 999.0.into(),
-        };
-
-        match status {
-            button::Status::Active => button::Style {
-                background: None,
-                text_color: p.ink3,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(hover_alpha))),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(press_alpha))),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: None,
-                text_color: p.ink3.scale_alpha(0.45),
-                border,
-                ..button::Style::default()
-            },
-        }
-    }
-}
-
-fn offline_full_banner<'a>(p: Palette) -> Element<'a, UiMessage> {
-    let icon_badge = container(icons::CLOUD_SLASH.at(22.0, p.accent))
-        .center_x(Length::Fixed(48.0))
-        .center_y(Length::Fixed(48.0))
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(p.ink.scale_alpha(if p.dark {
-                0.09
-            } else {
-                0.07
-            }))),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 24.0.into(),
-            },
-            ..container::Style::default()
-        });
-
-    let copy = Column::new()
-        .spacing(4.0)
-        .width(Length::Fill)
-        .push(
-            text("You're offline")
-                .size(16.0)
-                .font(FONT_BOLD)
-                .line_height(1.2_f32)
-                .color(p.ink)
-                .shaping(text::Shaping::Auto),
-        )
-        .push(
-            text("Search requires an internet connection. Open Downloads to play your saved music offline.")
-                .size(13.5)
-                .line_height(1.4_f32)
-                .color(p.ink2)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::WordOrGlyph),
-        );
-
-    let downloads_btn = button(
-        row![
-            icons::DOWNLOAD_SIMPLE.at(15.0, p.well),
-            text("Open Downloads")
-                .size(13.5)
-                .font(FONT_SEMIBOLD)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(7.0)
-        .align_y(Alignment::Center),
-    )
-    .padding(Padding::from([9.0_f32, 18.0_f32]))
-    .style(theme::primary_button_style(p))
-    .on_press(UiMessage::Navigate(Route::Downloads {
-        collection_id: None,
-    }));
-
-    let go_online_btn = button(
-        text("Go online")
-            .size(13.5)
-            .font(FONT_MEDIUM)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
-    )
-    .padding(Padding::from([9.0_f32, 15.0_f32]))
-    .style(theme::secondary_button_style(p))
-    .on_press(UiMessage::ToggleOfflineMode(false));
-
-    let actions = row![go_online_btn, downloads_btn]
-        .spacing(10.0)
-        .align_y(Alignment::Center);
-
-    let banner_row = row![icon_badge, copy, actions]
-        .spacing(16.0)
-        .align_y(Alignment::Center)
-        .width(Length::Fill);
-
-    container(banner_row)
-        .width(Length::Fill)
-        .padding(Padding::from([18.0_f32, 20.0_f32]))
-        .style(move |_theme: &Theme| subtle_strip_style(p, 14.0))
-        .into()
-}
-
-fn offline_compact_banner<'a>(message: &'a str, p: Palette) -> Element<'a, UiMessage> {
-    let downloads_btn = button(
-        row![
-            icons::DOWNLOAD_SIMPLE.at(13.5, p.ink),
-            text("Open Downloads")
-                .size(12.5)
-                .font(FONT_SEMIBOLD)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(6.0)
-        .align_y(Alignment::Center),
-    )
-    .padding(Padding::from([6.0_f32, 13.0_f32]))
-    .style(theme::secondary_button_style(p))
-    .on_press(UiMessage::Navigate(Route::Downloads {
-        collection_id: None,
-    }));
-
-    let strip = row![
-        icons::CLOUD_SLASH.at(15.0, p.ink2),
-        text(message)
-            .size(13.0)
-            .font(FONT_MEDIUM)
-            .color(p.ink2)
-            .width(Length::Fill)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::WordOrGlyph),
-        downloads_btn,
-    ]
-    .spacing(10.0)
-    .align_y(Alignment::Center)
-    .width(Length::Fill);
-
-    container(strip)
-        .width(Length::Fill)
-        .padding(Padding::from([11.0_f32, 15.0_f32]))
-        .style(move |_theme: &Theme| subtle_strip_style(p, 14.0))
-        .into()
-}
-
-fn inline_error_banner<'a>(error: &'a str, p: Palette) -> Element<'a, UiMessage> {
-    let retry_btn = button(
-        row![
-            icons::ARROW_CLOCKWISE.bold().at(13.0, p.ink),
-            text("Retry")
-                .size(12.5)
-                .font(FONT_SEMIBOLD)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(5.0)
-        .align_y(Alignment::Center),
-    )
-    .padding(Padding::from([6.0_f32, 12.0_f32]))
-    .style(theme::secondary_button_style(p))
-    .on_press(UiMessage::RefreshPage);
-
-    let strip = row![
-        icons::WARNING_CIRCLE.fill().at(15.0, p.danger),
-        text(error)
-            .size(13.0)
-            .color(p.ink)
-            .width(Length::Fill)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::WordOrGlyph),
-        retry_btn,
-    ]
-    .spacing(10.0)
-    .align_y(Alignment::Center)
-    .width(Length::Fill);
-
-    container(strip)
-        .width(Length::Fill)
-        .padding(Padding::from([11.0_f32, 15.0_f32]))
-        .style(move |_theme: &Theme| container::Style {
-            text_color: Some(p.ink),
-            background: Some(Background::Color(p.raise.scale_alpha(0.72))),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 14.0.into(),
-            },
-            ..container::Style::default()
-        })
-        .into()
-}
-
-fn subtle_strip_style(p: Palette, radius: f32) -> container::Style {
-    container::Style {
-        text_color: Some(p.ink),
-        background: Some(Background::Color(p.ink.scale_alpha(if p.dark {
-            0.07
-        } else {
-            0.06
-        }))),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: radius.into(),
-        },
-        ..container::Style::default()
-    }
-}
-
-fn retry_button<'a>(p: Palette) -> Element<'a, UiMessage> {
-    button(
-        row![
-            icons::ARROW_CLOCKWISE.bold().at(14.0, p.well),
-            text("Try again")
-                .size(13.5)
-                .font(FONT_SEMIBOLD)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(7.0)
-        .align_y(Alignment::Center),
-    )
-    .padding(Padding::from([9.0_f32, 20.0_f32]))
-    .style(theme::primary_button_style(p))
-    .on_press(UiMessage::RefreshPage)
-    .into()
-}
-
-fn search_loading_skeleton<'a>(p: Palette) -> Element<'a, UiMessage> {
-    Column::new()
-        .spacing(28.0)
-        .width(Length::Fill)
-        .push(skeleton_rows(4, p))
-        .push(skeleton_cards(4, p))
-        .into()
-}
-
-fn load_more_footer<'a>(loading: bool, offline: bool, p: Palette) -> Element<'a, UiMessage> {
-    let label_content: Element<'a, UiMessage> = if loading {
-        text("Loading more…")
-            .size(13.5)
-            .font(FONT_SEMIBOLD)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None)
-            .into()
-    } else {
-        row![
-            text("Load more")
-                .size(13.5)
-                .font(FONT_SEMIBOLD)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-            icons::CARET_DOWN.at(14.0, if offline { p.ink3 } else { p.ink2 }),
-        ]
-        .spacing(6.0)
-        .align_y(Alignment::Center)
-        .into()
-    };
-
-    let btn = button(label_content)
-        .padding(Padding::from([10.0_f32, 24.0_f32]))
-        .style(theme::secondary_button_style(p))
-        .on_press_maybe((!loading && !offline).then_some(UiMessage::LoadMorePage));
-
-    container(btn)
-        .width(Length::Fill)
-        .align_x(alignment::Horizontal::Center)
-        .padding(Padding {
-            top: 6.0,
-            right: 0.0,
-            bottom: 12.0,
-            left: 0.0,
-        })
-        .into()
-}
-
-fn truncate_chip_label(input: &str, max_chars: usize) -> String {
-    let trimmed = input.trim();
-    if max_chars == 0 {
-        return String::new();
-    }
-    if trimmed.chars().count() <= max_chars {
-        trimmed.to_owned()
-    } else {
-        let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
-        out.push('…');
-        out
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1563,7 +755,6 @@ mod tests {
                     kind: Some(ItemKind::Album),
                 }),
             }),
-            details: Vec::new(),
             thumbs: vec![Thumbnail {
                 url: "https://example.invalid/art.jpg".to_owned(),
                 width: if kind == ItemKind::Video { 320 } else { 226 },
@@ -1571,12 +762,9 @@ mod tests {
             }],
             duration: (kind == ItemKind::Song).then(|| "3:44".to_owned()),
             plays: (kind == ItemKind::Song).then(|| "120M plays".to_owned()),
-            explicit: false,
-            unavailable: false,
             video_id: (kind == ItemKind::Song || kind == ItemKind::Video)
                 .then(|| format!("vid_{key}")),
             playlist_id: (kind == ItemKind::Playlist).then(|| format!("PL_{key}")),
-            set_video_id: None,
             play: Some(WatchEndpoint {
                 video_id: (kind == ItemKind::Song).then(|| format!("vid_{key}")),
                 playlist_id: (kind == ItemKind::Playlist).then(|| format!("PL_{key}")),
@@ -1589,49 +777,12 @@ mod tests {
                 params: None,
                 index: None,
             }),
-            radio: None,
             browse: Some(BrowseTarget {
                 id: format!("id_{key}"),
                 params: None,
                 kind: Some(kind),
             }),
-            like_status: None,
-            in_library: None,
-            library_tokens: None,
-            colour: None,
-        }
-    }
-
-    #[test]
-    fn truncate_chip_label_respects_unicode_char_bounds() {
-        assert_eq!(truncate_chip_label("  daft punk  ", 42), "daft punk");
-        assert_eq!(truncate_chip_label("東京事変", 4), "東京事変");
-        assert_eq!(truncate_chip_label("東京事変バンド", 5), "東京事変…");
-    }
-
-    #[test]
-    fn search_view_builds_empty_history_and_offline_states() {
-        for dark in [true, false] {
-            let mut state = UiState {
-                palette: Palette::build(Seed::DEFAULT, dark),
-                ..UiState::default()
-            };
-            state.search.history = vec!["Daft Punk".to_owned(), "Boards of Canada".to_owned()];
-
-            drop(search_view(&state, ""));
-            drop(search_view(&state, "   "));
-
-            state.config.downloads.offline_mode = true;
-            drop(search_view(&state, ""));
-            drop(search_view(&state, "Daft Punk"));
-
-            state.config.downloads.offline_mode = false;
-            state.page_loading = true;
-            drop(search_view(&state, "Daft Punk"));
-
-            state.page_loading = false;
-            state.page_error = Some("Network unreachable".to_owned());
-            drop(search_view(&state, "Daft Punk"));
+            ..Item::default()
         }
     }
 
@@ -1719,6 +870,11 @@ mod tests {
                 ..UiState::default()
             };
             drop(search_view(&state, "Daft Punk"));
+            state.current_page = Some(Page::default());
+            drop(search_view(&state, "Daft Punk"));
+            state.current_page = None;
+            drop(search_view(&state, "Daft Punk"));
+            state.current_page = Some(page.clone());
 
             // Narrow viewport stack
             state.viewport_w = 720.0;

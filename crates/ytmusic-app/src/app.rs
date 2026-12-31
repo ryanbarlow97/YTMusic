@@ -4,7 +4,9 @@ use crate::subscriptions;
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::{self, image as iced_image};
-use iced::{Element, Size, Subscription, Task, Theme, clipboard, system, theme, window};
+use iced::{
+    Element, Point, Size, Subscription, Task, Theme, Vector, clipboard, system, theme, window,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,7 +30,7 @@ use ytmusic_core::{
 };
 use ytmusic_integrations::awake::{Awake, Keep};
 use ytmusic_integrations::taskbar::Taskbar;
-use ytmusic_integrations::{IntegrationEvent, IntegrationManager, PairingDecision};
+use ytmusic_integrations::{AuthorizedApp, IntegrationEvent, IntegrationManager, PairingDecision};
 use ytmusic_ui::commands::matching_commands;
 use ytmusic_ui::menus::{MenuAbout, MenuState, PLAYLIST_FIELD_ID};
 use ytmusic_ui::overlays::sound_panel::SOUND_PRESET_NAME_INPUT_ID;
@@ -67,12 +69,15 @@ const BARS_FADE_SECS: f32 = 0.5;
 const RECORD_TURN: f32 = 3.49;
 const TOAST_LIFETIME: Duration = Duration::from_secs(4);
 const MOST_TOASTS: usize = 3;
+/// What a song is called until YouTube has told its name.
+pub(crate) const UNNAMED: &str = "Loading track…";
 const PLAY_RECORD_THRESHOLD_SECS: f64 = 20.0;
 const PLAY_RECORD_STEP_SECS: f64 = 10.0;
 const INTEGRATION_PROGRESS_THROTTLE: Duration = Duration::from_secs(1);
 
 /// YouTube takes a moment until it lists what has just changed.
 const LISTED_AFTER: Duration = Duration::from_millis(1200);
+const ACCEPTS_FOR: Duration = Duration::from_mins(5);
 
 mod card;
 mod menus;
@@ -154,6 +159,8 @@ pub struct YtMusicApp {
 
     // Multi-window lifecycle
     main_window: Option<window::Id>,
+    /// Where it is, if it knows. On Wayland no window does.
+    main_at: Option<Point>,
     mini_window: Option<window::Id>,
     closing_app: bool,
 
@@ -192,6 +199,8 @@ pub struct YtMusicApp {
     video_presses: u64,
     video_pressed: Option<Instant>,
     last_integration_push: Option<Instant>,
+    /// Goes up whenever new companions are accepted or not any more.
+    accepting_since: u64,
     config_dirty: bool,
     toast_actions: HashMap<u64, ToastActionKind>,
     toast_deadlines: HashMap<u64, Instant>,
@@ -257,6 +266,7 @@ impl YtMusicApp {
         };
         ui.player.volume = initial_vol;
         ui.search.history = search_history;
+        ui.lately = services.storage.lately().unwrap_or_default();
         ui.sound.presets = eq_presets;
         ui.account.signed_in = services.client.is_signed_in();
         ui.integrations.autostart_enabled = autostart_enabled;
@@ -307,6 +317,7 @@ impl YtMusicApp {
             shell_tint: Tint::default(),
             page_tint: Tint::default(),
             main_window: Some(main_id),
+            main_at: None,
             mini_window: None,
             closing_app: false,
             pending_stream_autoplay: true,
@@ -331,6 +342,7 @@ impl YtMusicApp {
             video_presses: 0,
             video_pressed: None,
             last_integration_push: None,
+            accepting_since: 0,
             config_dirty: false,
             toast_actions: HashMap::new(),
             toast_deadlines: HashMap::new(),
@@ -554,6 +566,16 @@ impl YtMusicApp {
                 Task::none()
             }
 
+            AppMessage::WindowMoved(id, at) => {
+                if Some(id) == self.main_window {
+                    self.main_at = Some(at);
+                } else if Some(id) == self.mini_window {
+                    self.ui.config.window.mini_at = Some((at.x, at.y));
+                    self.config_dirty = true;
+                }
+                Task::none()
+            }
+
             AppMessage::WindowMaximizedChecked(is_max) => {
                 self.ui.window_maximized = is_max;
                 if self.verify_dir.is_none() && self.ui.config.window.maximized != is_max {
@@ -584,6 +606,7 @@ impl YtMusicApp {
             AppMessage::SystemThemeDetected(mode) => {
                 let dark = !matches!(mode, theme::Mode::Light);
                 self.ui.system_dark = dark;
+                self.services.integrations.system_is_dark(dark);
                 if self.verify_dir.is_none() {
                     self.rebuild_palette();
                 }
@@ -706,13 +729,37 @@ impl YtMusicApp {
                 self.handle_queue_loaded(generation, parsed)
             }
 
-            AppMessage::ListToDownload { target, result } => match result {
+            AppMessage::ListToDownload {
+                target,
+                title,
+                result,
+            } => match result {
                 Ok(page) => self.download_page(target, page),
                 Err(reason) => {
-                    self.push_error_toast(format!("Could not download it. {reason}"));
+                    self.push_error_toast(format!("Could not download {title}. {reason}"));
                     Task::none()
                 }
             },
+
+            AppMessage::AcceptedLongEnough(since) if since == self.accepting_since => {
+                self.accept_companions(false)
+            }
+
+            AppMessage::AcceptedLongEnough(_) => Task::none(),
+
+            AppMessage::QueuedByCompanion { index, items } => {
+                let was_empty = self.queue.is_empty();
+                for (place, mut item) in (index..).zip(items) {
+                    self.enrich_track_local(&mut item.track);
+                    item.is_automix = false;
+                    self.queue.insert(item, place);
+                }
+                if was_empty && !self.queue.is_empty() {
+                    return self.handle_ui(UiMessage::PlayQueueIndex(0));
+                }
+                self.sync_queue_to_ui();
+                self.push_integration_snapshot()
+            }
 
             AppMessage::ListForQueue { title, next, items } => {
                 self.put_list_in_queue(&title, next, items)
@@ -918,6 +965,25 @@ impl YtMusicApp {
                 Task::batch([done, playlists_change_soon(Some(playlist_id))])
             }
 
+            AppMessage::PlaylistDeleted {
+                playlist_id,
+                result,
+            } => {
+                if result.is_ok() {
+                    let storage = &self.services.storage;
+                    let bare = normalize_playlist_id(&playlist_id).to_owned();
+                    for id in [&playlist_id, &format!("VL{bare}"), &bare] {
+                        let _ = storage.remove_pin(id);
+                    }
+                    self.ui.pins = storage.list_pins().unwrap_or_default();
+                    self.services.integrations.playlist_deleted(bare);
+                }
+                self.update(AppMessage::PlaylistEdited {
+                    playlist_id,
+                    result,
+                })
+            }
+
             AppMessage::StartedAgain(link) => {
                 let shown = self.show_main_window();
                 let Some(endpoint) = link.as_deref().and_then(parse_ytm_url) else {
@@ -970,6 +1036,8 @@ impl YtMusicApp {
                             params: None,
                             kind: Some(ItemKind::Playlist),
                         };
+                        let integrations = &self.services.integrations;
+                        integrations.playlist_created(id, title.clone());
                         self.push_action_toast(
                             format!("Created {title}"),
                             "Open",
@@ -1134,13 +1202,12 @@ impl YtMusicApp {
                 self.ui.config.downloads.directory = Some(path.to_string_lossy().into_owned());
                 self.persist_config();
                 let dl = self.services.downloads.clone();
-                let display_path = path.display().to_string();
                 Task::perform(
                     async move {
                         dl.set_directory(path)
                             .await
-                            .map(|()| format!("Download folder updated to {display_path}"))
-                            .map_err(|e| format!("Failed to update download folder: {e}"))
+                            .map(|()| "Updated downloads folder".to_owned())
+                            .map_err(|e| format!("Could not change the downloads folder. {e}"))
                     },
                     |result| AppMessage::MutationFinished {
                         result,
@@ -1661,6 +1728,13 @@ impl YtMusicApp {
                         video_ids.push(item.track.id.clone());
                     }
                 }
+                if video_ids.is_empty() {
+                    self.push_info_toast("Nothing in the queue to save");
+                    return Task::none();
+                }
+                if !self.require_signed_in_toast("save playlists") {
+                    return Task::none();
+                }
                 self.handle_ui(UiMessage::OpenCreatePlaylistModal(video_ids))
             }
 
@@ -1753,20 +1827,8 @@ impl YtMusicApp {
 
             UiMessage::TogglePinItem(item) => self.toggle_pin_item(item),
 
-            UiMessage::RemovePin(id) => {
-                let _ = self.services.storage.remove_pin(&id);
-                self.ui.pins = self.services.storage.list_pins().unwrap_or_default();
-                Task::none()
-            }
-
-            UiMessage::ReorderPin { from, to } => {
-                let _ = self.services.storage.reorder_pin(from, to);
-                self.ui.pins = self.services.storage.list_pins().unwrap_or_default();
-                Task::none()
-            }
-
             UiMessage::OpenCreatePlaylistModal(video_ids) => {
-                if !self.require_signed_in_toast("create playlists") {
+                if !self.require_signed_in_toast("use playlists") {
                     return Task::none();
                 }
                 self.ui.modal = Some(ModalKind::CreatePlaylist {
@@ -1785,7 +1847,7 @@ impl YtMusicApp {
                 title,
                 description,
             } => {
-                if !self.require_signed_in_toast("rename playlists") {
+                if !self.require_signed_in_toast("use playlists") {
                     return Task::none();
                 }
                 self.ui.modal = Some(ModalKind::RenamePlaylist {
@@ -1799,7 +1861,7 @@ impl YtMusicApp {
             }
 
             UiMessage::OpenAddToPlaylistModal { video_id, title } => {
-                if !self.require_signed_in_toast("add tracks to playlists") {
+                if !self.require_signed_in_toast("use playlists") {
                     return Task::none();
                 }
                 self.ui.modal = Some(ModalKind::AddToPlaylist {
@@ -1822,23 +1884,20 @@ impl YtMusicApp {
             }
 
             UiMessage::RequestDeletePlaylist { playlist_id, title } => {
-                self.pending_confirm = Some(PendingConfirm::DeletePlaylist {
-                    playlist_id,
-                    title: title.clone(),
-                });
+                let question = format!("Delete {title}?");
+                self.pending_confirm = Some(PendingConfirm::DeletePlaylist { playlist_id, title });
                 self.ui.modal = Some(ModalKind::Confirm {
-                    title: "Delete playlist?".to_owned(),
-                    body: format!(
-                        "Are you sure you want to permanently delete \"{title}\"? This cannot be undone."
-                    ),
-                    confirm_label: "Delete".to_owned(),
+                    title: question,
+                    body: "This removes the playlist from your YouTube Music account. It cannot be undone."
+                        .to_owned(),
+                    confirm_label: "Delete playlist".to_owned(),
                     danger: true,
                 });
                 Task::none()
             }
 
             UiMessage::RemoveFromCurrentPlaylist(songs) => {
-                if !self.require_signed_in_toast("edit playlists") {
+                if !self.require_signed_in_toast("use playlists") {
                     return Task::none();
                 }
                 let playlist_id = self
@@ -2361,16 +2420,20 @@ impl YtMusicApp {
             // -- Downloads & Offline Mode --
             UiMessage::DownloadTrack(item) => {
                 if self.ui.config.downloads.offline_mode {
-                    self.push_error_toast("Turn off Offline mode to download new tracks.");
+                    self.push_error_toast("Turn off Offline mode to download");
                     return Task::none();
                 }
                 let Some(req) = download_track_request_from_item(&item) else {
-                    self.push_error_toast("This track cannot be downloaded.");
+                    self.push_error_toast("This track cannot be downloaded");
                     return Task::none();
                 };
+                if self.ui.is_track_downloaded(&req.video_id) {
+                    self.push_info_toast("Already downloaded");
+                    return Task::none();
+                }
                 match self.services.downloads.enqueue_track(req) {
-                    Ok(()) => self.push_info_toast(format!("Downloading \"{}\"", item.title)),
-                    Err(err) => self.push_error_toast(format!("Download failed: {err}")),
+                    Ok(()) => self.push_info_toast(format!("Downloading {}", item.title)),
+                    Err(err) => self.push_error_toast(format!("Could not download. {err}")),
                 }
                 Task::none()
             }
@@ -2386,7 +2449,7 @@ impl YtMusicApp {
 
             UiMessage::RevealDownload(video_id) => {
                 let Some(file) = self.services.downloads.resolve_local_file(&video_id) else {
-                    self.push_error_toast("The file is not there any more.");
+                    self.push_error_toast("File not found on disk");
                     return Task::none();
                 };
                 Task::perform(services::reveal(file), |_| AppMessage::Ui(UiMessage::Noop))
@@ -2401,7 +2464,7 @@ impl YtMusicApp {
                         dl.remove_track(&video_id)
                             .await
                             .map(|()| "Removed download".to_owned())
-                            .map_err(|e| format!("Failed to remove download: {e}"))
+                            .map_err(|e| format!("Could not remove the download. {e}"))
                     },
                     |result| AppMessage::MutationFinished {
                         result,
@@ -2423,7 +2486,7 @@ impl YtMusicApp {
                     title: title.clone(),
                 });
                 self.ui.modal = Some(ModalKind::Confirm {
-                    title: format!("Remove {title}?"),
+                    title: format!("Remove {title} from downloads?"),
                     body: "Deletes downloaded audio files that are not used by any other saved download."
                         .to_owned(),
                     confirm_label: "Remove download".to_owned(),
@@ -2440,14 +2503,14 @@ impl YtMusicApp {
             UiMessage::CancelDownloadCollection(collection_id) => {
                 self.growing_downloads.remove(&collection_id);
                 self.services.downloads.cancel_collection(&collection_id);
-                self.push_info_toast("Download cancelled");
+                self.push_info_toast("Cancelled downloads");
                 Task::none()
             }
 
             UiMessage::CancelAllDownloads => {
                 self.growing_downloads.clear();
                 self.services.downloads.cancel_all();
-                self.push_info_toast("Cancelled active downloads");
+                self.push_info_toast("Cancelled downloads");
                 Task::none()
             }
 
@@ -2500,7 +2563,7 @@ impl YtMusicApp {
                 let dir = self.services.downloads.directory();
                 let _ = std::fs::create_dir_all(&dir);
                 if let Err(err) = open::that(&dir) {
-                    self.push_error_toast(format!("Could not open folder: {err}"));
+                    self.push_error_toast(format!("Could not open the folder. {err}"));
                 }
                 Task::none()
             }
@@ -2518,9 +2581,9 @@ impl YtMusicApp {
                 self.services.client.set_offline(offline);
                 self.persist_config();
                 self.push_info_toast(if offline {
-                    "Offline mode enabled"
+                    "Offline mode on"
                 } else {
-                    "Offline mode disabled"
+                    "Offline mode off"
                 });
                 if !offline && (self.ui.page_error.is_some() || self.ui.current_page.is_none()) {
                     return self.refresh_current_route(true);
@@ -2861,32 +2924,27 @@ impl YtMusicApp {
                 self.ui.config.integrations.lastfm_username = None;
                 self.ui.config.integrations.lastfm_enabled = false;
                 self.persist_config();
-                self.push_info_toast("Disconnected Last.fm");
+                self.push_info_toast("Signed out of Last.fm");
                 self.apply_integrations_config()
             }
 
             UiMessage::ToggleCompanionServer(on) => {
                 self.ui.config.integrations.companion_server = on;
                 self.persist_config();
-                self.apply_integrations_config()
+                let accepting = self.accept_companions(false);
+                Task::batch([accepting, self.apply_integrations_config()])
             }
 
-            UiMessage::ToggleCompanionAllowPairing(on) => {
-                self.ui.config.integrations.companion_allow_pairing = on;
+            UiMessage::AcceptCompanions(on) => self.accept_companions(on),
+
+            UiMessage::ToggleCompanionWebPages(on) => {
+                self.ui.config.integrations.companion_web_pages = on;
                 self.persist_config();
                 self.apply_integrations_config()
             }
 
             UiMessage::CompanionRevokeApp(app_id) => {
                 self.services.integrations.revoke_companion_app(&app_id);
-                self.ui.integrations.companion_apps = self
-                    .services
-                    .integrations
-                    .authorized_companion_apps()
-                    .into_iter()
-                    .map(|a| (a.app_id, a.app_name, a.app_version))
-                    .collect();
-                self.push_info_toast("Revoked remote app access");
                 Task::none()
             }
 
@@ -2902,18 +2960,6 @@ impl YtMusicApp {
                 self.services
                     .integrations
                     .respond_companion_pairing(&code, decision);
-                self.ui.integrations.companion_apps = self
-                    .services
-                    .integrations
-                    .authorized_companion_apps()
-                    .into_iter()
-                    .map(|a| (a.app_id, a.app_name, a.app_version))
-                    .collect();
-                self.push_info_toast(if allow {
-                    "Remote app paired"
-                } else {
-                    "Pairing request denied"
-                });
                 Task::none()
             }
 
@@ -3104,7 +3150,12 @@ impl YtMusicApp {
                 } else {
                     Task::none()
                 };
-                Task::batch([close, self.handle_ui(command.action)])
+                let message = self.done_from_palette(&command.action);
+                let run = self.handle_ui(command.action);
+                if let Some(message) = message {
+                    self.push_info_toast(message);
+                }
+                Task::batch([close, run])
             }
 
             UiMessage::ToggleShortcutSheet => {
@@ -3163,7 +3214,7 @@ impl YtMusicApp {
                 return schedule_verify_step(7, 350);
             }
         }
-        Task::none()
+        window::position(id).and_then(move |at| Task::done(AppMessage::WindowMoved(id, at)))
     }
 
     fn handle_window_close_requested(&mut self, id: window::Id) -> Task<AppMessage> {
@@ -3214,7 +3265,10 @@ impl YtMusicApp {
             saved.width.clamp(560.0, 3840.0),
             saved.height.clamp(420.0, 2160.0),
         );
-        let (id, opened) = window::open(main_window_settings(size, saved.maximized));
+        let (id, opened) = window::open(window::Settings {
+            position: placed(self.main_at),
+            ..main_window_settings(size, saved.maximized)
+        });
         self.main_window = Some(id);
         self.sync_audio_spectrum_and_video();
         tasks.push(opened.map(AppMessage::WindowOpened));
@@ -3719,7 +3773,6 @@ impl YtMusicApp {
                         self.ui.player.volume = saved;
                         self.services.audio.send(AudioCommand::SetVolume(saved));
                     }
-                    self.push_info_toast("Sleep timer finished — playback paused.");
                     return self.push_integration_snapshot();
                 }
             }
@@ -3780,7 +3833,7 @@ impl YtMusicApp {
                 self.load_the_rest()
             }
             Err(err) => {
-                self.push_error_toast(format!("Could not load more items: {err}"));
+                self.push_error_toast(format!("Could not load more. {err}"));
                 Task::none()
             }
         }
@@ -3938,7 +3991,15 @@ impl YtMusicApp {
             }
         }
         match tab {
-            SidebarLibraryTab::Playlists => self.ui.sidebar_library.playlists = items,
+            SidebarLibraryTab::Playlists => {
+                let about = |item: &Item| {
+                    let id = normalize_playlist_id(&item.browse.as_ref()?.id).to_owned();
+                    Some((id, item.title.clone()))
+                };
+                let playlists = items.iter().filter_map(about).collect();
+                self.services.integrations.set_playlists(playlists);
+                self.ui.sidebar_library.playlists = items;
+            }
             SidebarLibraryTab::Albums => self.ui.sidebar_library.albums = items,
             SidebarLibraryTab::Artists => self.ui.sidebar_library.artists = items,
         }
@@ -4460,13 +4521,14 @@ impl YtMusicApp {
         if parsed.related_browse_id.is_some() {
             self.current_related_browse_id = parsed.related_browse_id.clone();
         }
+        self.ui.related_loading = false;
 
         let mut tasks = Vec::new();
 
         if parsed.items.is_empty() {
             if starting_playlist.is_some() {
                 self.ui.player.state = PlaybackState::Stopped;
-                self.push_error_toast("Couldn't load tracks for this playlist.");
+                self.push_error_toast("Could not load the tracks of this playlist");
                 return self.push_integration_snapshot();
             }
         } else {
@@ -4503,7 +4565,7 @@ impl YtMusicApp {
                 && let Some(rich) = parsed.items.iter().find(|q| q.track.id == *vid)
                 && let Some(cur) = self.ui.player.track.as_mut()
             {
-                if cur.title == "Loading track…" || cur.title.is_empty() {
+                if cur.title == UNNAMED || cur.title.is_empty() {
                     cur.title = rich.track.title.clone();
                 }
                 // A link or a list may not have told whether it is a video
@@ -4736,7 +4798,6 @@ impl YtMusicApp {
                     self.ui.sound.sleep_left = None;
                     self.ui.sound.sleep_end_of_track = false;
                     let _ = self.pause();
-                    self.push_info_toast("Sleep timer finished — playback paused.");
                     return self.push_integration_snapshot();
                 }
 
@@ -4881,7 +4942,10 @@ impl YtMusicApp {
             channel_id: track.channel_id.clone(),
         };
         match storage.record_play(&record) {
-            Ok(row) => self.kept_play = Some((row, heard)),
+            Ok(row) => {
+                self.kept_play = Some((row, heard));
+                self.ui.lately = storage.lately().unwrap_or_default();
+            }
             Err(error) => tracing::warn!("The play could not be kept: {error}"),
         }
     }
@@ -4954,6 +5018,8 @@ impl YtMusicApp {
         }
         let Some(browse_id) = self.current_related_browse_id.clone() else {
             if self.growth.asked {
+                // The queue that is on its way says it
+                self.ui.related_loading = true;
                 return Task::none();
             }
             self.ui.related_loading = true;
@@ -5044,12 +5110,32 @@ impl YtMusicApp {
             IntegrationEvent::ToggleLike => self.handle_ui(UiMessage::ToggleLikeCurrent),
             IntegrationEvent::ToggleDislike => self.handle_ui(UiMessage::ToggleDislikeCurrent),
             IntegrationEvent::PlayQueueIndex(idx) => self.handle_ui(UiMessage::PlayQueueIndex(idx)),
+            IntegrationEvent::QueueRemove(at) => self.handle_ui(UiMessage::QueueRemoveIndex(at)),
+            IntegrationEvent::QueueMove { from, to } => {
+                self.handle_ui(UiMessage::QueueMoveItem { from, to })
+            }
+            IntegrationEvent::QueueAdd {
+                video_id,
+                playlist_id,
+                index,
+            } => {
+                let client = self.services.client.clone();
+                Task::perform(
+                    services::fetch_queue_for_watch(client, video_id.clone(), playlist_id, None),
+                    move |found| {
+                        let mut items = found.unwrap_or_default().items;
+                        // What follows a song is its radio
+                        items.truncate(video_id.as_ref().map_or(usize::MAX, |_| 1));
+                        AppMessage::QueuedByCompanion { index, items }
+                    },
+                )
+            }
             IntegrationEvent::PlayVideo {
                 video_id,
                 playlist_id,
             } => self.play_watch_endpoint(
                 WatchEndpoint {
-                    video_id: Some(video_id),
+                    video_id,
                     playlist_id,
                     params: None,
                     index: None,
@@ -5061,23 +5147,42 @@ impl YtMusicApp {
                 Some(id) => self.hide_main_window(id),
                 None => self.show_main_window(),
             },
-            IntegrationEvent::ToggleMiniplayer => self.toggle_miniplayer(),
             IntegrationEvent::QuitApp => self.begin_shutdown(),
-            IntegrationEvent::CompanionAuthRequested {
-                app_id,
-                app_name,
-                app_version,
-                code,
-            } => {
-                self.ui.modal = Some(ModalKind::CompanionPairing {
-                    app_id,
-                    app_name,
-                    app_version,
-                    code,
-                });
+            IntegrationEvent::CompanionAuthRequested { app_name, code } => {
+                self.ui.modal = Some(ModalKind::CompanionPairing { app_name, code });
                 self.show_main_window()
             }
+            IntegrationEvent::CompanionAuthOver { code: over } => {
+                if matches!(&self.ui.modal, Some(ModalKind::CompanionPairing { code, .. }) if *code == over)
+                {
+                    self.ui.modal = None;
+                }
+                Task::none()
+            }
+            IntegrationEvent::CompanionsChanged(apps) => {
+                let known = self.ui.integrations.companion_apps.len();
+                self.ui.integrations.companion_apps = shown_companions(apps);
+                if self.ui.integrations.companion_apps.len() > known {
+                    // One at a time
+                    return self.accept_companions(false);
+                }
+                Task::none()
+            }
         }
+    }
+
+    /// Nobody has to remember to switch it off again.
+    fn accept_companions(&mut self, on: bool) -> Task<AppMessage> {
+        self.ui.integrations.accepts_companions = on;
+        self.services.integrations.accept_companions(on);
+        self.accepting_since += 1;
+        if !on {
+            return Task::none();
+        }
+        let since = self.accepting_since;
+        Task::perform(tokio::time::sleep(ACCEPTS_FOR), move |()| {
+            AppMessage::AcceptedLongEnough(since)
+        })
     }
 
     fn apply_integrations_config(&mut self) -> Task<AppMessage> {
@@ -5094,9 +5199,10 @@ impl YtMusicApp {
             return Task::none();
         }
         self.last_integration_push = Some(Instant::now());
-        self.services
-            .integrations
-            .update_snapshot(self.ui.player.clone());
+        let mut now = self.ui.player.clone();
+        // Nobody else has to hear of a song before its name is known
+        now.track = now.track.filter(|track| track.title != UNNAMED);
+        self.services.integrations.update_snapshot(now);
         Task::none()
     }
 
@@ -5108,13 +5214,8 @@ impl YtMusicApp {
         self.ui.integrations.hotkeys_err = h.hotkeys;
         self.ui.integrations.lastfm_err = h.lastfm;
         self.ui.integrations.companion_err = h.companion;
-        self.ui.integrations.companion_apps = self
-            .services
-            .integrations
-            .authorized_companion_apps()
-            .into_iter()
-            .map(|a| (a.app_id, a.app_name, a.app_version))
-            .collect();
+        let apps = self.services.integrations.authorized_companion_apps();
+        self.ui.integrations.companion_apps = shown_companions(apps);
     }
 
     // -----------------------------------------------------------------------
@@ -5136,8 +5237,15 @@ impl YtMusicApp {
         } else {
             window::Level::Normal
         };
+        let kept = self.ui.config.window.mini_at;
+        let kept = kept.map(|(x, y)| Point::new(x, y));
+        // In the lower right corner of the window it stands in for
+        let corner =
+            Vector::new(self.ui.viewport_w, self.ui.viewport_h) - Vector::new(344.0, 344.0);
+        let at = kept.or(self.main_at.map(|main| main + corner));
         let settings = window::Settings {
             size: Size::new(w, h),
+            position: placed(at),
             min_size: Some(smallest),
             level,
             decorations: false,
@@ -5197,7 +5305,11 @@ impl YtMusicApp {
     }
 
     fn rate_video(&mut self, video_id: String, next_status: LikeStatus) -> Task<AppMessage> {
-        if !self.require_signed_in_toast("rate songs") {
+        let wants = match next_status {
+            LikeStatus::Dislike => "rate songs",
+            _ => "like songs",
+        };
+        if !self.require_signed_in_toast(wants) {
             return Task::none();
         }
         let before = self.ui.like_overrides.insert(video_id.clone(), next_status);
@@ -5238,7 +5350,7 @@ impl YtMusicApp {
                         .like(&video_id, next_status)
                         .await
                         .map(|()| msg)
-                        .map_err(|e| format!("Failed to update rating: {e}"))
+                        .map_err(|e| format!("Could not save the rating. {e}"))
                 },
                 |result| AppMessage::MutationFinished {
                     result,
@@ -5249,7 +5361,7 @@ impl YtMusicApp {
     }
 
     fn toggle_save_current_collection(&mut self) -> Task<AppMessage> {
-        if !self.require_signed_in_toast("save collections to your library") {
+        if !self.require_signed_in_toast("save to your library") {
             return Task::none();
         }
         let page = self.ui.current_page.as_mut();
@@ -5278,35 +5390,33 @@ impl YtMusicApp {
     }
 
     fn toggle_subscribe_current_artist(&mut self) -> Task<AppMessage> {
-        if !self.require_signed_in_toast("subscribe to artists") {
+        if !self.require_signed_in_toast("subscribe") {
             return Task::none();
         }
-        let Some(ch) = self
-            .ui
-            .current_page
-            .as_mut()
-            .and_then(|p| p.header.as_mut())
-            .and_then(|h| h.channel.as_mut())
-        else {
+        let page = self.ui.current_page.as_mut();
+        let Some(header) = page.and_then(|page| page.header.as_mut()) else {
+            return Task::none();
+        };
+        let Some(ch) = header.channel.as_mut() else {
             return Task::none();
         };
         let next_sub = !ch.subscribed;
         ch.subscribed = next_sub;
         let channel_id = ch.id.clone();
+        let title = &header.title;
         let client = self.services.client.clone();
         let msg = if next_sub {
-            "Subscribed to artist"
+            format!("Subscribed to {title}")
         } else {
-            "Unsubscribed from artist"
-        }
-        .to_owned();
+            format!("Unsubscribed from {title}")
+        };
         Task::perform(
             async move {
                 client
                     .subscribe(&channel_id, next_sub)
                     .await
                     .map(|()| msg)
-                    .map_err(|e| format!("Subscription update failed: {e}"))
+                    .map_err(|e| format!("Could not change the subscription. {e}"))
             },
             |result| AppMessage::MutationFinished {
                 result,
@@ -5319,70 +5429,55 @@ impl YtMusicApp {
         let Route::Browse { target } = self.ui.route.clone() else {
             return Task::none();
         };
-        let id = target.id.clone();
-        if self.ui.is_pinned(&id) {
-            let _ = self.services.storage.remove_pin(&id);
-            self.ui.pins = self.services.storage.list_pins().unwrap_or_default();
-            self.push_info_toast("Unpinned from sidebar");
-            return Task::none();
-        }
-        let Some(header) = self
-            .ui
-            .current_page
-            .as_ref()
-            .and_then(|p| p.header.as_ref())
-        else {
+        let page = self.ui.current_page.as_ref();
+        let Some(header) = page.and_then(|page| page.header.as_ref()) else {
             return Task::none();
         };
-        let pin = PinnedItem {
-            id,
+        let by = header.by.first().map(|by| by.text.clone());
+        self.toggle_pin(PinnedItem {
+            id: target.id.clone(),
             kind: header.kind,
             title: header.title.clone(),
-            subtitle: header
-                .subtitle
-                .clone()
-                .or_else(|| header.by.first().map(|l| l.text.clone()))
-                .unwrap_or_default(),
+            subtitle: header.subtitle.clone().or(by).unwrap_or_default(),
             thumb: best_thumbnail(&header.thumbs, 120).map(str::to_owned),
             browse: target,
             playlist_id: header.playlist_id.clone(),
-        };
-        let _ = self.services.storage.add_pin(&pin);
-        self.ui.pins = self.services.storage.list_pins().unwrap_or_default();
-        self.push_info_toast(format!("Pinned \"{}\"", pin.title));
-        let mut tasks = Vec::new();
-        self.enqueue_pin_images(&mut tasks);
-        batch_tasks(tasks)
+        })
     }
 
     fn toggle_pin_item(&mut self, item: Item) -> Task<AppMessage> {
-        let Some(browse) = item.browse.clone() else {
+        let Some(browse) = item.browse else {
             return Task::none();
         };
-        if self.ui.is_pinned(&browse.id) {
-            let _ = self.services.storage.remove_pin(&browse.id);
-            self.ui.pins = self.services.storage.list_pins().unwrap_or_default();
-            self.push_info_toast("Unpinned from sidebar");
-            return Task::none();
-        }
-        let subtitle = item
-            .artists
-            .iter()
-            .map(|a| a.text.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let pin = PinnedItem {
+        let by: Vec<&str> = item.artists.iter().map(|by| by.text.as_str()).collect();
+        self.toggle_pin(PinnedItem {
             id: browse.id.clone(),
             kind: item.kind,
-            title: item.title.clone(),
-            subtitle,
+            subtitle: by.join(", "),
+            title: item.title,
             thumb: best_thumbnail(&item.thumbs, 120).map(str::to_owned),
             browse,
-            playlist_id: item.playlist_id.clone(),
+            playlist_id: item.playlist_id,
+        })
+    }
+
+    fn toggle_pin(&mut self, pin: PinnedItem) -> Task<AppMessage> {
+        let storage = &self.services.storage;
+        let title = &pin.title;
+        let (kept, message) = if self.ui.is_pinned(&pin.id) {
+            let kept = storage.remove_pin(&pin.id).map(|_| ());
+            (kept, format!("Unpinned {title}"))
+        } else {
+            let kept = storage.add_pin(&pin);
+            (kept, format!("Pinned {title} to sidebar"))
         };
-        let _ = self.services.storage.add_pin(&pin);
-        self.ui.pins = self.services.storage.list_pins().unwrap_or_default();
-        self.push_info_toast(format!("Pinned \"{}\"", pin.title));
+        self.ui.pins = storage.list_pins().unwrap_or_default();
+        match kept {
+            Ok(()) => self.push_info_toast(message),
+            Err(error) => {
+                self.push_error_toast(format!("Could not change what is pinned. {error}"));
+            }
+        }
         let mut tasks = Vec::new();
         self.enqueue_pin_images(&mut tasks);
         batch_tasks(tasks)
@@ -5412,11 +5507,11 @@ impl YtMusicApp {
                         let result = client
                             .delete_playlist(&playlist_id)
                             .await
-                            .map(|()| format!("Deleted \"{title}\""))
+                            .map(|()| format!("Deleted {title}"))
                             .map_err(|e| format!("Could not delete the playlist. {e}"));
                         (playlist_id, result)
                     },
-                    |(playlist_id, result)| AppMessage::PlaylistEdited {
+                    |(playlist_id, result)| AppMessage::PlaylistDeleted {
                         playlist_id,
                         result,
                     },
@@ -5460,7 +5555,7 @@ impl YtMusicApp {
                         dl.remove_collection(&collection_id)
                             .await
                             .map(|()| format!("Removed {title} from downloads"))
-                            .map_err(|e| format!("Failed to remove collection: {e}"))
+                            .map_err(|e| format!("Could not remove the download. {e}"))
                     },
                     |result| AppMessage::MutationFinished {
                         result,
@@ -5528,8 +5623,8 @@ impl YtMusicApp {
                         let result = client
                             .rename_playlist(&pid, &clean_title, Some(&desc))
                             .await
-                            .map(|()| format!("Saved \"{clean_title}\""))
-                            .map_err(|e| format!("Failed to update playlist: {e}"));
+                            .map(|()| "Saved changes".to_owned())
+                            .map_err(|e| format!("Could not save the playlist. {e}"));
                         (pid, result)
                     },
                     |(playlist_id, result)| AppMessage::PlaylistEdited {
@@ -5631,7 +5726,7 @@ impl YtMusicApp {
                 let Some(video_id) = song_id(&item).map(str::to_owned) else {
                     return Task::none();
                 };
-                if !self.require_signed_in_toast("add songs to playlists") {
+                if !self.require_signed_in_toast("use playlists") {
                     return Task::none();
                 }
                 // Songs get in there by being liked
@@ -5802,11 +5897,13 @@ impl YtMusicApp {
         }
         let client = self.services.client.clone();
         let storage = self.services.storage.clone();
-        self.push_info_toast(format!("Preparing \"{}\"", item.title));
+        let title = item.title.clone();
+        self.push_info_toast(format!("Preparing {title} for download"));
         Task::perform(
             services::fetch_page_for_route(client, storage, route, false),
             move |result| AppMessage::ListToDownload {
                 target: target.clone(),
+                title: title.clone(),
                 result,
             },
         )
@@ -5814,24 +5911,26 @@ impl YtMusicApp {
 
     fn download_page(&mut self, target: BrowseTarget, page: Page) -> Task<AppMessage> {
         if self.ui.config.downloads.offline_mode {
-            self.push_error_toast("Turn off Offline mode to download collections.");
+            self.push_error_toast("Turn off Offline mode to download");
             return Task::none();
         }
         let Some(req) = download_request(&target, &page) else {
-            self.push_error_toast("No downloadable tracks found in this collection.");
+            self.push_error_toast("No playable tracks to download");
             return Task::none();
         };
-        let title = req.title.clone();
+        let (title, count) = (req.title.clone(), req.tracks.len());
         if let Err(err) = self.services.downloads.enqueue_collection(req) {
-            self.push_error_toast(format!("Download failed: {err}"));
+            self.push_error_toast(format!("Could not download {title}. {err}"));
             return Task::none();
         }
-        self.push_info_toast(format!("Downloading \"{title}\""));
 
         // The page has only as much of a long list as was scrolled to
         if page.more_tracks().is_none() {
+            let count = plural(count, "track");
+            self.push_info_toast(format!("Downloading {title} ({count})"));
             return Task::none();
         }
+        self.push_info_toast(format!("Downloading {title}"));
         self.growing_downloads.insert(target.id.clone());
         Task::perform(
             services::fetch_whole_list(self.services.client.clone(), page),
@@ -5858,10 +5957,10 @@ impl YtMusicApp {
         };
         let (title, count) = (req.title.clone(), req.tracks.len());
         if let Err(err) = self.services.downloads.enqueue_collection(req) {
-            self.push_error_toast(format!("Download failed: {err}"));
+            self.push_error_toast(format!("Could not download {title}. {err}"));
         } else if let Some(error) = error {
             self.push_error_toast(format!(
-                "Only the first {count} songs of \"{title}\" are being downloaded: {error}"
+                "Only the first {count} tracks of {title} are being downloaded. {error}"
             ));
         }
         Task::none()
@@ -6014,12 +6113,37 @@ impl YtMusicApp {
         }
     }
 
+    /// What cannot be seen from where the palette was opened.
+    fn done_from_palette(&self, action: &UiMessage) -> Option<String> {
+        let message = match action {
+            UiMessage::ApplyEqPreset(id) => {
+                let mut presets = self.ui.sound.presets.iter();
+                let preset = presets.find(|preset| preset.id == *id)?;
+                format!("Equaliser: {}", preset.name)
+            }
+            UiMessage::PickSpeed(speed) => format!("Playback speed {speed}×"),
+            UiMessage::SleepCancel => "Sleep timer cancelled".to_owned(),
+            UiMessage::SetAppearanceScheme(scheme) => match scheme {
+                AppearanceScheme::System => "Using system theme",
+                AppearanceScheme::Dark => "Switched to dark mode",
+                AppearanceScheme::Light => "Switched to light mode",
+            }
+            .to_owned(),
+            UiMessage::ToggleColourFromArtwork(true) => {
+                "Window colours follow the sleeve".to_owned()
+            }
+            UiMessage::ToggleColourFromArtwork(false) => "Using one calm palette".to_owned(),
+            _ => return None,
+        };
+        Some(message)
+    }
+
     fn require_signed_in_toast(&mut self, action: &str) -> bool {
         if self.ui.account.signed_in {
             return true;
         }
         self.push_action_toast(
-            format!("Sign in to YouTube Music to {action}."),
+            format!("Sign in to {action}"),
             "Sign in",
             ToastActionKind::OpenSignIn,
         );
@@ -6212,74 +6336,37 @@ impl YtMusicApp {
             },
         ];
 
-        self.ui.sidebar_library.playlists = vec![
-            Item {
-                key: "lib_liked".to_owned(),
-                kind: ItemKind::Playlist,
-                title: "Liked Music".to_owned(),
-                artists: Vec::new(),
-                album: None,
-                details: vec![Link {
-                    text: "Auto playlist".to_owned(),
-                    browse: None,
-                }],
-                thumbs: Vec::new(),
-                duration: None,
-                plays: None,
-                explicit: false,
-                unavailable: false,
-                video_id: None,
-                playlist_id: Some("LM".to_owned()),
-                set_video_id: None,
-                play: None,
-                shuffle: None,
-                radio: None,
-                browse: Some(BrowseTarget {
-                    id: "VLLM".to_owned(),
-                    params: None,
-                    kind: Some(ItemKind::Playlist),
-                }),
-                like_status: None,
-                in_library: Some(true),
-                library_tokens: None,
-                colour: None,
-            },
-            Item {
-                key: "lib_recap_2026".to_owned(),
-                kind: ItemKind::Playlist,
-                title: "2026 Recap".to_owned(),
-                artists: Vec::new(),
-                album: None,
-                details: vec![Link {
-                    text: "100 tracks".to_owned(),
-                    browse: None,
-                }],
-                thumbs: vec![Thumbnail {
-                    url: "verify://cover_4".to_owned(),
-                    width: 160,
-                    height: 160,
-                }],
-                duration: None,
-                plays: None,
-                explicit: false,
-                unavailable: false,
-                video_id: None,
-                playlist_id: Some("PL_recap_2026".to_owned()),
-                set_video_id: None,
-                play: None,
-                shuffle: None,
-                radio: None,
-                browse: Some(BrowseTarget {
-                    id: "VLPL_recap_2026".to_owned(),
-                    params: None,
-                    kind: Some(ItemKind::Playlist),
-                }),
-                like_status: None,
-                in_library: Some(true),
-                library_tokens: None,
-                colour: None,
-            },
+        let library = [
+            ("LM", "Liked Music", "Auto playlist", None),
+            ("PL_recap_2026", "2026 Recap", "100 tracks", Some(4)),
+            ("PL_deep_focus", "Deep Focus Flow", "58 tracks", Some(3)),
+            ("PL_coastal", "Coastal Drive", "36 tracks", Some(5)),
+            ("PL_vinyl", "Warm Analog Vinyl", "44 tracks", Some(1)),
         ];
+        let listed = |(id, title, about, cover): (&str, &str, &str, Option<u8>)| Item {
+            key: format!("lib_{id}"),
+            kind: ItemKind::Playlist,
+            title: title.to_owned(),
+            details: vec![Link {
+                text: about.to_owned(),
+                browse: None,
+            }],
+            thumbs: Vec::from_iter(cover.map(|cover| Thumbnail {
+                url: format!("verify://cover_{cover}"),
+                width: 160,
+                height: 160,
+            })),
+            playlist_id: Some(id.to_owned()),
+            browse: Some(BrowseTarget {
+                id: format!("VL{id}"),
+                params: None,
+                kind: Some(ItemKind::Playlist),
+            }),
+            in_library: Some(true),
+            ..Item::default()
+        };
+        self.ui.sidebar_library.playlists = library.map(listed).into();
+        self.ui.lately = vec!["PL_coastal".to_owned()];
 
         // 3. Active playing track + queue + live 48-band spectrum + synced lyrics
         let sample_tracks = build_verify_tracks();
@@ -6608,6 +6695,12 @@ fn batch_tasks(mut tasks: Vec<Task<AppMessage>>) -> Task<AppMessage> {
     }
 }
 
+/// The id, name and version of each, as the settings list them.
+fn shown_companions(apps: Vec<AuthorizedApp>) -> Vec<(String, String, String)> {
+    let shown = |app: AuthorizedApp| (app.app_id, app.app_name, app.app_version);
+    apps.into_iter().map(shown).collect()
+}
+
 /// Once YouTube lists what has just changed, which takes it a moment.
 fn playlists_change_soon(changed: Option<String>) -> Task<AppMessage> {
     Task::perform(tokio::time::sleep(LISTED_AFTER), move |()| {
@@ -6622,6 +6715,10 @@ fn schedule_verify_step(step: usize, delay_ms: u64) -> Task<AppMessage> {
         },
         move |()| AppMessage::VerifyStep(step),
     )
+}
+
+fn placed(at: Option<Point>) -> window::Position {
+    at.map_or(window::Position::Default, window::Position::Specific)
 }
 
 fn main_window_settings(size: Size, maximized: bool) -> window::Settings {
@@ -6721,6 +6818,12 @@ fn download_request(target: &BrowseTarget, page: &Page) -> Option<DownloadCollec
             .map(str::to_owned),
         tracks,
     })
+}
+
+/// "1 track", "2 tracks"
+fn plural(count: usize, noun: &str) -> String {
+    let end = if count == 1 { "" } else { "s" };
+    format!("{count} {noun}{end}")
 }
 
 fn download_track_request_from_item(item: &Item) -> Option<DownloadTrackRequest> {
@@ -7111,28 +7214,20 @@ fn build_verify_home_page() -> Page {
             text: album.to_owned(),
             browse: None,
         }),
-        details: Vec::new(),
         thumbs: verify_thumb(cover),
         duration: Some(dur.to_owned()),
         plays: Some("4.2M plays".to_owned()),
-        explicit: false,
-        unavailable: false,
         video_id: Some(id.to_owned()),
         playlist_id: Some("PL_late_night".to_owned()),
-        set_video_id: None,
         play: Some(WatchEndpoint {
             video_id: Some(id.to_owned()),
             playlist_id: Some("PL_late_night".to_owned()),
             params: None,
             index: None,
         }),
-        shuffle: None,
-        radio: None,
-        browse: None,
         like_status: Some(like),
         in_library: Some(true),
-        library_tokens: None,
-        colour: None,
+        ..Item::default()
     })
     .collect();
 
@@ -7189,28 +7284,14 @@ fn build_verify_home_page() -> Page {
             text: sub.to_owned(),
             browse: None,
         }],
-        album: None,
-        details: Vec::new(),
         thumbs: verify_thumb(cover),
-        duration: None,
-        plays: None,
-        explicit: false,
-        unavailable: false,
-        video_id: None,
-        playlist_id: None,
-        set_video_id: None,
-        play: None,
-        shuffle: None,
-        radio: None,
         browse: Some(BrowseTarget {
             id: id.to_owned(),
             params: None,
             kind: Some(kind),
         }),
-        like_status: None,
         in_library: Some(true),
-        library_tokens: None,
-        colour: None,
+        ..Item::default()
     })
     .collect();
 
@@ -7255,28 +7336,14 @@ fn build_verify_home_page() -> Page {
             text: sub.to_owned(),
             browse: None,
         }],
-        album: None,
-        details: Vec::new(),
         thumbs: verify_thumb(cover),
-        duration: None,
-        plays: None,
-        explicit: false,
-        unavailable: false,
-        video_id: None,
         playlist_id: Some(id.to_owned()),
-        set_video_id: None,
-        play: None,
-        shuffle: None,
-        radio: None,
         browse: Some(BrowseTarget {
             id: id.to_owned(),
             params: None,
             kind: Some(ItemKind::Playlist),
         }),
-        like_status: None,
-        in_library: None,
-        library_tokens: None,
-        colour: None,
+        ..Item::default()
     })
     .collect();
 

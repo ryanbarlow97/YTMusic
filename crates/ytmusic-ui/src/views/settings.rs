@@ -418,11 +418,17 @@ fn connections(state: &UiState, p: Palette) -> Rows<'_> {
         rows.push(setting(
             p,
             "Accept new companions",
-            "You are asked about each of them.",
+            "Turns itself off after one companion connects, or after 5 minutes.",
+            toggle(p, health.accepts_companions, UiMessage::AcceptCompanions),
+        ));
+        rows.push(setting(
+            p,
+            "Accept requests from web pages",
+            "Any website you visit can then reach the companion server. Leave this off unless a companion needs it.",
             toggle(
                 p,
-                now.companion_allow_pairing,
-                UiMessage::ToggleCompanionAllowPairing,
+                now.companion_web_pages,
+                UiMessage::ToggleCompanionWebPages,
             ),
         ));
         rows.extend(health.companion_apps.iter().map(|(id, name, version)| {

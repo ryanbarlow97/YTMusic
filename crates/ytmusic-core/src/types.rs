@@ -39,7 +39,7 @@ pub struct Link {
     pub browse: Option<BrowseTarget>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemKind {
     Song,
@@ -50,6 +50,7 @@ pub enum ItemKind {
     Artist,
     Podcast,
     Mood,
+    #[default]
     Other,
 }
 
@@ -74,7 +75,15 @@ pub enum SectionLayout {
     Message,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Which way something goes in a chart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Trend {
+    Up,
+    Down,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
     /// Stable cross-section identity key (never depends on per-section index).
     pub key: String,
@@ -101,6 +110,11 @@ pub struct Item {
     /// Of a mood, as `0xRRGGBB`. Other pages have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colour: Option<u32>,
+    /// Its place in a chart or on an album, if YouTube says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trend: Option<Trend>,
 }
 
 impl Item {
@@ -161,7 +175,7 @@ pub struct Header {
     pub channel: Option<ChannelInfo>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Page {
     pub header: Option<Header>,
     pub chips: Vec<Chip>,
@@ -739,7 +753,9 @@ pub struct IntegrationsSettings {
     #[serde(default = "half")]
     pub lastfm_percent: u8,
     pub companion_server: bool,
-    pub companion_allow_pairing: bool,
+    /// Whether scripts on web pages may ask the companion server too.
+    #[serde(default)]
+    pub companion_web_pages: bool,
     pub companion_port: u16,
     pub check_for_updates: bool,
 }
@@ -760,7 +776,7 @@ impl Default for IntegrationsSettings {
             lastfm_username: None,
             lastfm_percent: half(),
             companion_server: false,
-            companion_allow_pairing: false,
+            companion_web_pages: false,
             companion_port: 9863,
             check_for_updates: true,
         }
@@ -790,6 +806,9 @@ pub struct WindowState {
     pub maximized: bool,
     pub mini_width: f32,
     pub mini_height: f32,
+    /// Its upper left corner, where windows know their place.
+    #[serde(default)]
+    pub mini_at: Option<(f32, f32)>,
     pub mini_always_on_top: bool,
     pub last_video_id: Option<String>,
     pub last_playlist_id: Option<String>,
@@ -804,6 +823,7 @@ impl Default for WindowState {
             maximized: false,
             mini_width: 320.0,
             mini_height: 320.0,
+            mini_at: None,
             mini_always_on_top: true,
             last_video_id: None,
             last_playlist_id: None,

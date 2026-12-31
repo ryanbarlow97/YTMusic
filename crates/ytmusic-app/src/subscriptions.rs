@@ -40,11 +40,10 @@ pub fn build_subscriptions(
     Subscription::batch(subs)
 }
 
-fn filter_keyboard_event(
-    event: Event,
-    status: Status,
-    _window_id: window::Id,
-) -> Option<AppMessage> {
+fn filter_keyboard_event(event: Event, status: Status, window: window::Id) -> Option<AppMessage> {
+    if let Event::Window(window::Event::Moved(at)) = event {
+        return Some(AppMessage::WindowMoved(window, at));
+    }
     // Hardware mouse Back / Forward buttons (Linux Wayland/X11, Windows, macOS)
     // should always navigate history even when hovering interactive widgets.
     if let Event::Mouse(mouse::Event::ButtonPressed(button)) = event {

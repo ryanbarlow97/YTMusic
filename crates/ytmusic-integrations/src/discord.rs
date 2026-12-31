@@ -7,7 +7,7 @@
 
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient, activity};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use url::Url;
@@ -47,7 +47,10 @@ const ZERO_WIDTH_SPACE: char = '\u{200B}';
 const ELLIPSIS: &str = "…";
 const FALLBACK_TRACK_TITLE: &str = "Unknown Track";
 const FALLBACK_APP_NAME: &str = "YouTube Music";
-const PAUSED_LABEL: &str = "Paused";
+/// A pause that lasts longer is not worth showing.
+const PAUSE_SHOWN: Duration = Duration::from_secs(30);
+
+const PICTURES: &str = "https://raw.githubusercontent.com/ryanbarlow97/YTMusic/main/assets/discord";
 
 /// Resolve the Discord Application ID from an explicit override, environment
 /// variable (`YTMUSIC_DISCORD_APP_ID`), or [`DEFAULT_DISCORD_APP_ID`].
@@ -309,14 +312,27 @@ fn format_artists(track: &Track) -> String {
     }
 }
 
+/// The channel or the album that is behind a name.
+fn page_url(of: &str, id: Option<&str>) -> Option<String> {
+    let id = id.map(str::trim).filter(|id| {
+        let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_';
+        !id.is_empty() && id.len() <= 64 && id.bytes().all(is_plain)
+    })?;
+    Some(format!("https://music.youtube.com/{of}/{id}"))
+}
+
 /// Sanitized, ready-to-send Discord Rich Presence payload derived from a
 /// [`PlayerSnapshot`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PresencePayload {
+    pub is_playing: bool,
     pub details: String,
+    pub details_url: Option<String>,
     pub state: String,
-    pub large_image: Option<String>,
+    pub state_url: Option<String>,
+    pub large_image: String,
     pub large_text: Option<String>,
+    pub large_url: Option<String>,
     pub timestamps: Option<(i64, i64)>,
     pub button_url: Option<String>,
 }
@@ -351,25 +367,20 @@ impl PresencePayload {
         let state =
             sanitize_discord_text(&artists_raw).unwrap_or_else(|| FALLBACK_APP_NAME.to_owned());
 
-        let large_image = select_safe_thumbnail(&track.thumbnails);
+        let details_url = watch_button_url(&track.id);
+        let artist = track
+            .artists
+            .iter()
+            .find_map(|artist| artist.browse.as_ref());
+        let artist = artist.map(|browse| browse.id.as_str());
+        let state_url = page_url("channel", artist.or(track.channel_id.as_deref()));
 
-        let large_text = large_image.as_ref().map(|_| {
-            let album_text = track
-                .album
-                .as_ref()
-                .map(|a| a.text.trim())
-                .filter(|s| !s.is_empty());
-
-            match (snapshot.state == PlaybackState::Paused, album_text) {
-                (true, Some(album)) => sanitize_discord_text(&format!("{album} ({PAUSED_LABEL})"))
-                    .unwrap_or_else(|| PAUSED_LABEL.to_owned()),
-                (true, None) => PAUSED_LABEL.to_owned(),
-                (false, Some(album)) => {
-                    sanitize_discord_text(album).unwrap_or_else(|| FALLBACK_APP_NAME.to_owned())
-                }
-                (false, None) => FALLBACK_APP_NAME.to_owned(),
-            }
-        });
+        let large_image = select_safe_thumbnail(&track.thumbnails)
+            .unwrap_or_else(|| format!("{PICTURES}/logo.png"));
+        let album = track.album.as_ref();
+        let large_text = album.and_then(|album| sanitize_discord_text(&album.text));
+        let album = album.and_then(|album| album.browse.as_ref());
+        let large_url = page_url("browse", album.map(|browse| browse.id.as_str()));
 
         let timestamps = if snapshot.state == PlaybackState::Playing
             && snapshot.duration_secs > 0.0
@@ -389,17 +400,17 @@ impl PresencePayload {
             None
         };
 
-        let button_url = if show_buttons {
-            watch_button_url(&track.id)
-        } else {
-            None
-        };
+        let button_url = details_url.clone().filter(|_| show_buttons);
 
         Some(Self {
+            is_playing: snapshot.state == PlaybackState::Playing,
             details,
+            details_url,
             state,
+            state_url,
             large_image,
             large_text,
+            large_url,
             timestamps,
             button_url,
         })
@@ -410,12 +421,11 @@ impl PresencePayload {
     /// updates on every playback progress tick.
     #[must_use]
     pub fn is_equivalent(&self, other: &Self) -> bool {
-        if self.details != other.details
-            || self.state != other.state
-            || self.large_image != other.large_image
-            || self.large_text != other.large_text
-            || self.button_url != other.button_url
-        {
+        let without_times = |payload: &Self| Self {
+            timestamps: None,
+            ..payload.clone()
+        };
+        if without_times(self) != without_times(other) {
             return false;
         }
 
@@ -432,17 +442,33 @@ impl PresencePayload {
     /// Convert this payload into a `discord-rich-presence` [`activity::Activity`].
     #[must_use]
     pub fn to_activity(&self) -> activity::Activity<'_> {
+        let (sign, doing) = if self.is_playing {
+            ("playing", "Playing")
+        } else {
+            ("paused", "Paused")
+        };
+        let mut assets = activity::Assets::new()
+            .large_image(self.large_image.as_str())
+            .small_image(format!("{PICTURES}/{sign}.png"))
+            .small_text(doing);
+        if let Some(text) = self.large_text.as_deref() {
+            assets = assets.large_text(text);
+        }
+        if let Some(url) = self.large_url.as_deref() {
+            assets = assets.large_url(url);
+        }
         let mut act = activity::Activity::new()
             .activity_type(activity::ActivityType::Listening)
+            // The list of friends says who is listened to
+            .status_display_type(activity::StatusDisplayType::State)
             .details(self.details.as_str())
-            .state(self.state.as_str());
-
-        if let Some(image_url) = self.large_image.as_deref() {
-            let mut assets = activity::Assets::new().large_image(image_url);
-            if let Some(text) = self.large_text.as_deref() {
-                assets = assets.large_text(text);
-            }
-            act = act.assets(assets);
+            .state(self.state.as_str())
+            .assets(assets);
+        if let Some(url) = self.details_url.as_deref() {
+            act = act.details_url(url);
+        }
+        if let Some(url) = self.state_url.as_deref() {
+            act = act.state_url(url);
         }
 
         if let Some((start, end)) = self.timestamps {
@@ -457,14 +483,11 @@ impl PresencePayload {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum DesiredPresence {
-    Clear,
-    Active(PresencePayload),
-}
-
 struct WorkerState {
-    desired: DesiredPresence,
+    /// Nothing is shown without it.
+    desired: Option<PresencePayload>,
+    /// When a pause has been shown for long enough.
+    until: Option<Instant>,
     reset_backoff: bool,
     shutdown: bool,
 }
@@ -493,7 +516,8 @@ impl DiscordPresence {
         let resolved_app_id = resolve_app_id(app_id);
         let shared = Arc::new((
             Mutex::new(WorkerState {
-                desired: DesiredPresence::Clear,
+                desired: None,
+                until: None,
                 reset_backoff: false,
                 shutdown: false,
             }),
@@ -564,14 +588,8 @@ impl DiscordPresence {
     /// [`PlaybackState::Stopped`], the worker clears any active presence and
     /// disconnects cleanly.
     pub fn update(&self, snapshot: &PlayerSnapshot, enabled: bool, show_buttons: bool) {
-        let next_desired = if enabled {
-            match PresencePayload::from_snapshot(snapshot, show_buttons) {
-                Some(payload) => DesiredPresence::Active(payload),
-                None => DesiredPresence::Clear,
-            }
-        } else {
-            DesiredPresence::Clear
-        };
+        let shown = || PresencePayload::from_snapshot(snapshot, show_buttons);
+        let next_desired = enabled.then(shown).flatten();
 
         let (lock, cvar) = &*self.shared;
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -579,12 +597,10 @@ impl DiscordPresence {
             return;
         }
 
-        let was_clear = matches!(state.desired, DesiredPresence::Clear);
+        let was_clear = state.desired.is_none();
         let unchanged = match (&state.desired, &next_desired) {
-            (DesiredPresence::Clear, DesiredPresence::Clear) => true,
-            (DesiredPresence::Active(prev), DesiredPresence::Active(next)) => {
-                prev.is_equivalent(next)
-            }
+            (None, None) => true,
+            (Some(prev), Some(next)) => prev.is_equivalent(next),
             _ => false,
         };
 
@@ -592,9 +608,13 @@ impl DiscordPresence {
             return;
         }
 
-        if was_clear && matches!(next_desired, DesiredPresence::Active(_)) {
+        if was_clear && next_desired.is_some() {
             state.reset_backoff = true;
         }
+        state.until = match &next_desired {
+            Some(payload) if !payload.is_playing => Some(Instant::now() + PAUSE_SHOWN),
+            _ => None,
+        };
         state.desired = next_desired;
         drop(state);
         cvar.notify_one();
@@ -607,7 +627,7 @@ impl DiscordPresence {
             let (lock, cvar) = &*self.shared;
             let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
             state.shutdown = true;
-            state.desired = DesiredPresence::Clear;
+            state.desired = None;
             cvar.notify_all();
         }
 
@@ -645,6 +665,22 @@ fn disconnect_client(client: &mut Option<RpcClient>, connected: &AtomicBool) {
     connected.store(false, Ordering::Release);
 }
 
+/// Waits until something else is asked for, or until then.
+fn wait<'a>(
+    signal: &Condvar,
+    state: MutexGuard<'a, WorkerState>,
+    until: Option<Instant>,
+) -> MutexGuard<'a, WorkerState> {
+    match until {
+        None => signal.wait(state).unwrap_or_else(|e| e.into_inner()),
+        Some(until) => {
+            let left = until.saturating_duration_since(Instant::now());
+            let waited = signal.wait_timeout(state, left);
+            waited.unwrap_or_else(|e| e.into_inner()).0
+        }
+    }
+}
+
 fn run_worker(
     app_id: String,
     shared: Arc<(Mutex<WorkerState>, Condvar)>,
@@ -675,38 +711,38 @@ fn run_worker(
                     next_retry_at = None;
                 }
 
-                match &state.desired {
-                    DesiredPresence::Clear => {
+                let until = state.until;
+                let is_shown = until.is_none_or(|until| until > Instant::now());
+                let wanted = state.desired.as_ref().filter(|_| is_shown);
+                match wanted {
+                    None => {
                         if client.is_some() {
-                            break DesiredPresence::Clear;
+                            break None;
                         }
                         backoff_step = 0;
                         next_retry_at = None;
                         state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
                     }
-                    DesiredPresence::Active(payload) => {
+                    Some(payload) => {
                         if client.is_some() {
                             if last_sent
                                 .as_ref()
                                 .is_some_and(|sent| sent.is_equivalent(payload))
                             {
-                                state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
+                                state = wait(cvar, state, until);
                             } else {
-                                break DesiredPresence::Active(payload.clone());
+                                break Some(payload.clone());
                             }
                         } else if let Some(deadline) = next_retry_at {
                             let now = Instant::now();
                             if now < deadline {
-                                let remaining = deadline.saturating_duration_since(now);
-                                let (guard, _) = cvar
-                                    .wait_timeout(state, remaining)
-                                    .unwrap_or_else(|e| e.into_inner());
-                                state = guard;
+                                let until = until.map_or(deadline, |until| until.min(deadline));
+                                state = wait(cvar, state, Some(until));
                             } else {
-                                break DesiredPresence::Active(payload.clone());
+                                break Some(payload.clone());
                             }
                         } else {
-                            break DesiredPresence::Active(payload.clone());
+                            break Some(payload.clone());
                         }
                     }
                 }
@@ -714,7 +750,7 @@ fn run_worker(
         };
 
         match desired {
-            DesiredPresence::Clear => {
+            None => {
                 disconnect_client(&mut client, &connected);
                 last_sent = None;
                 backoff_step = 0;
@@ -722,7 +758,7 @@ fn run_worker(
                 set_error(&last_error, None);
                 tracing::debug!("Discord Rich Presence cleared and disconnected");
             }
-            DesiredPresence::Active(payload) => {
+            Some(payload) => {
                 if client.is_none() {
                     match RpcClient::connect(&app_id) {
                         Ok(rpc) => {
@@ -882,21 +918,6 @@ impl RpcClient {
             #[cfg(unix)]
             Self::UnixFallback(c) => c.close(),
         }
-    }
-}
-
-/// Checks whether a Discord IPC socket appears to exist in standard or Flatpak
-/// locations on Unix platforms. On Windows, returns `true` so named pipes are
-/// probed directly by [`DiscordIpcClient`].
-#[must_use]
-pub fn is_discord_ipc_present() -> bool {
-    #[cfg(unix)]
-    {
-        !unix_ipc::discover_ipc_sockets().is_empty()
-    }
-    #[cfg(not(unix))]
-    {
-        true
     }
 }
 
@@ -1088,7 +1109,7 @@ mod unix_ipc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ytmusic_core::{LikeStatus, Link, VideoType};
+    use ytmusic_core::{BrowseTarget, LikeStatus, Link, VideoType};
 
     fn sample_track(title: &str, artist: &str, thumbs: Vec<Thumbnail>) -> Track {
         Track {
@@ -1335,6 +1356,10 @@ mod tests {
             "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
         );
 
+        assert_eq!(wire["status_display_type"], 1);
+        assert_eq!(wire["details_url"], wire["buttons"][0]["url"]);
+        assert_eq!(wire["assets"]["small_text"], "Playing");
+
         // Paused clears timestamps so Discord never shows a drifting timer
         let paused = PlayerSnapshot {
             state: PlaybackState::Paused,
@@ -1347,6 +1372,7 @@ mod tests {
         let paused_wire = serde_json::to_value(paused_payload.to_activity()).unwrap();
         assert!(paused_wire.get("timestamps").is_none());
         assert!(paused_wire.get("buttons").is_none());
+        assert_eq!(paused_wire["assets"]["small_text"], "Paused");
 
         // Zero duration clears timestamps even when Playing
         let zero_dur = PlayerSnapshot {
@@ -1370,6 +1396,43 @@ mod tests {
             PresencePayload::from_snapshot_at(&PlayerSnapshot::default(), true, 1_700_000_100.0),
             None
         );
+    }
+
+    #[test]
+    fn names_lead_to_their_pages() {
+        let link = |text: &str, id: &str| Link {
+            text: text.to_owned(),
+            browse: Some(BrowseTarget {
+                id: id.to_owned(),
+                params: None,
+                kind: None,
+            }),
+        };
+        let mut track = sample_track("Nightcall", "Kavinsky", Vec::new());
+        track.artists = vec![link("Kavinsky", "UCartist")];
+        track.album = Some(link("OutRun", "MPREb_album"));
+        let snapshot = PlayerSnapshot {
+            track: Some(track),
+            state: PlaybackState::Playing,
+            ..PlayerSnapshot::default()
+        };
+        let payload = PresencePayload::from_snapshot(&snapshot, false).unwrap();
+        let wire = serde_json::to_value(payload.to_activity()).unwrap();
+        assert_eq!(
+            wire["state_url"],
+            "https://music.youtube.com/channel/UCartist"
+        );
+        assert_eq!(
+            wire["assets"]["large_url"],
+            "https://music.youtube.com/browse/MPREb_album"
+        );
+        assert_eq!(wire["assets"]["large_text"], "OutRun");
+        // Without a sleeve it is the logo
+        assert_eq!(
+            wire["assets"]["large_image"],
+            format!("{PICTURES}/logo.png")
+        );
+        assert_eq!(page_url("channel", Some("no/id")), None);
     }
 
     #[test]

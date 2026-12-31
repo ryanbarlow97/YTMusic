@@ -668,7 +668,7 @@ pub async fn fetch_lyrics_pipeline(
         || !has_new_counterpart
         || track.duration_seconds == 0
         || track.author.trim().is_empty()
-        || track.title == "Loading track…";
+        || track.title == crate::app::UNNAMED;
 
     let watch_fut = async {
         if need_watch {
@@ -696,7 +696,7 @@ pub async fn fetch_lyrics_pipeline(
         .and_then(|p| p.items.iter().find(|q| q.track.id == track.id))
         .map(|q| &q.track);
 
-    let video_title = if track.title.trim().is_empty() || track.title == "Loading track…" {
+    let video_title = if track.title.trim().is_empty() || track.title == crate::app::UNNAMED {
         watch_track
             .map(|t| t.title.clone())
             .unwrap_or_else(|| track.title.clone())

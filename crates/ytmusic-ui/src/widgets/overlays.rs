@@ -22,6 +22,7 @@ use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::pointer_moves::pointer_moves;
 use crate::widgets::scroll_bar;
 use crate::widgets::smooth_scroll::smooth;
+use crate::widgets::tip::tip;
 use iced::advanced::widget::Id;
 use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, scroll_to};
 use iced::advanced::widget::operation::{Operation, Outcome, Scrollable};
@@ -50,8 +51,6 @@ const MODAL_SCRIM: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.50);
 const COMMAND_PALETTE_SCRIM: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.48);
 const ADD_TO_PLAYLIST_MAX_HEIGHT: f32 = 340.0;
 const COMMAND_PALETTE_MAX_HEIGHT: f32 = 428.0;
-
-const FONT_MONO_BOLD: Font = FONT_BOLD;
 
 // ---------------------------------------------------------------------------
 // 2. Modal Dialogs
@@ -131,9 +130,7 @@ pub enum ModalKind {
         error: Option<String>,
     },
     CompanionPairing {
-        app_id: String,
         app_name: String,
-        app_version: String,
         code: String,
     },
 }
@@ -292,15 +289,8 @@ pub fn modal_dialog_overlay<'a, M: Clone + 'a>(
             callbacks.on_cookie_input_change,
             callbacks.on_cookie_submit,
         ),
-        ModalKind::CompanionPairing {
-            app_id,
+        ModalKind::CompanionPairing { app_name, code } => companion_pairing_modal(
             app_name,
-            app_version,
-            code,
-        } => companion_pairing_modal(
-            app_id,
-            app_name,
-            app_version,
             code,
             palette,
             callbacks.on_pairing_allow,
@@ -964,147 +954,48 @@ fn sign_in_browser_chips<'a, M: Clone + 'a>(
 }
 
 fn companion_pairing_modal<'a, M: Clone + 'a>(
-    app_id: &'a str,
     app_name: &'a str,
-    app_version: &'a str,
     code: &'a str,
     palette: Palette,
     on_allow: M,
     on_deny: M,
 ) -> Element<'a, M> {
-    let header = modal_header(
-        "Pair remote device",
-        Some("A companion client is requesting remote control access."),
-        None,
-        palette,
-        on_deny.clone(),
-    );
-
-    let mut app_title_row = row![
-        text(app_name)
-            .size(15.0)
-            .font(FONT_SEMIBOLD)
-            .color(palette.ink)
-            .wrapping(text::Wrapping::WordOrGlyph),
-    ]
-    .spacing(8.0)
-    .align_y(Alignment::Center);
-
-    let clean_ver = app_version.trim();
-    if !clean_ver.is_empty() {
-        let ver_text = if clean_ver.starts_with('v') || clean_ver.starts_with('V') {
-            clean_ver.to_owned()
-        } else {
-            format!("v{clean_ver}")
-        };
-        app_title_row = app_title_row.push(
-            container(
-                text(ver_text)
-                    .size(11.5)
-                    .font(FONT_MEDIUM)
-                    .color(palette.ink2),
-            )
-            .padding([2.0, 8.0])
-            .style(move |_| container::Style {
-                background: Some(Background::Color(palette.ink.scale_alpha(0.10))),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 999.0.into(),
-                },
-                ..container::Style::default()
-            }),
-        );
-    }
-
-    let app_card = container(
-        column![
-            app_title_row,
-            text(app_id)
-                .size(12.0)
-                .font(Font::MONOSPACE)
-                .color(palette.ink3)
-                .wrapping(text::Wrapping::WordOrGlyph),
-        ]
-        .spacing(4.0)
-        .width(Length::Fill),
+    let title = text(format!("Let {app_name} control your music?"))
+        .size(34.0)
+        .line_height(1.06)
+        .font(FONT_BOLD)
+        .color(palette.ink)
+        .wrapping(text::Wrapping::WordOrGlyph);
+    let about = text(
+        "It will see what is playing and can play, skip and change the volume. Only allow it if it shows this same code.",
     )
-    .width(Length::Fill)
-    .padding([12.0, 14.0])
-    .style(move |_| container::Style {
-        background: Some(Background::Color(palette.ink.scale_alpha(0.06))),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 12.0.into(),
-        },
-        ..container::Style::default()
-    });
-
-    let instruction = text(
-        "Confirm that this 4-digit pairing code matches the code displayed on the remote device:",
-    )
-    .size(13.5)
+    .size(15.0)
     .line_height(1.4)
-    .color(palette.ink2)
-    .wrapping(text::Wrapping::WordOrGlyph);
-
-    let display_chars: Vec<char> = if code.trim().is_empty() {
-        vec!['-', '-', '-', '-']
-    } else {
-        code.trim().chars().collect()
-    };
-
-    let mut digit_tiles: Vec<Element<'a, M>> = Vec::with_capacity(display_chars.len());
-    for ch in display_chars {
-        let tile = container(
-            text(ch.to_string())
-                .size(28.0)
-                .font(FONT_MONO_BOLD)
-                .color(palette.ink),
-        )
-        .center_x(Length::Fixed(52.0))
-        .center_y(Length::Fixed(58.0))
-        .style(move |_| container::Style {
-            background: Some(Background::Color(palette.ink.scale_alpha(0.09))),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 12.0.into(),
-            },
-            ..container::Style::default()
-        });
-        digit_tiles.push(tile.into());
-    }
-
-    let code_row = container(row(digit_tiles).spacing(10.0).align_y(Alignment::Center))
-        .width(Length::Fill)
-        .align_x(Alignment::Center)
-        .padding([6.0, 0.0]);
-
-    let deny_btn = button(pill_label("Deny"))
+    .color(palette.ink2);
+    let code = text(code)
+        .size(56.0)
+        .line_height(1.0)
+        .font(FONT_BOLD)
+        .color(palette.ink);
+    let deny = button(pill_label("Don’t allow"))
         .height(Length::Fixed(38.0))
-        .padding([0.0, 20.0])
+        .padding([0.0, 18.0])
         .style(secondary_button_style(palette))
         .on_press(on_deny);
-
-    let allow_btn = button(pill_label("Allow"))
+    let allow = button(pill_label("Allow"))
         .height(Length::Fixed(38.0))
-        .padding([0.0, 24.0])
+        .padding([0.0, 18.0])
         .style(primary_button_style(palette))
         .on_press(on_allow);
-
-    let footer = row![space::horizontal(), deny_btn, allow_btn]
-        .spacing(8.0)
-        .align_y(Alignment::Center);
-
-    let content = column![header, app_card, instruction, code_row, footer]
-        .spacing(16.0)
-        .width(Length::Fill);
-
+    let content = column![
+        title,
+        container(about).padding(iced::Padding::ZERO.top(12.0)),
+        container(code).padding(iced::Padding::ZERO.top(26.0).bottom(30.0)),
+        row![deny, allow].spacing(10.0),
+    ];
     container(content)
-        .width(Length::Fixed(440.0))
-        .padding(24.0)
+        .width(Length::Fixed(560.0))
+        .padding([40.0, 48.0])
         .style(move |_| opaque_modal_card_style(palette))
         .into()
 }
@@ -1155,6 +1046,7 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
         .padding(0.0)
         .style(circular_icon_button_style(palette))
         .on_press(on_close.clone());
+    let close_btn = tip(close_btn, "Close (Esc)", palette);
 
     let search_bar = container(
         row![
@@ -1612,6 +1504,7 @@ fn modal_header_sized<'a, M: Clone + 'a>(
         .padding(0.0)
         .style(circular_icon_button_style(palette))
         .on_press(on_close);
+    let close_btn = tip(close_btn, "Close", palette);
 
     row![left_col, close_btn]
         .spacing(12.0)
@@ -2524,9 +2417,7 @@ mod tests {
                     error: None,
                 },
                 ModalKind::CompanionPairing {
-                    app_id: "remote-ios-01".into(),
                     app_name: "Living Room Remote".into(),
-                    app_version: "1.2.0".into(),
                     code: "4829".into(),
                 },
             ];

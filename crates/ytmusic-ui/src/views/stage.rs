@@ -956,12 +956,16 @@ fn queue_drawer<'a>(state: &'a UiState, dark: Palette, plan: Plan) -> Element<'a
             .font(FONT_BOLD)
             .color(dark.ink)
             .width(Length::Fill),
-        icon_button(
-            icons::X.at(18.0, dark.ink2).into(),
-            36.0,
-            false,
-            dark,
-            Some(UiMessage::StageToggleQueueDrawer),
+        tip(
+            icon_button(
+                icons::X.at(18.0, dark.ink2).into(),
+                36.0,
+                false,
+                dark,
+                Some(UiMessage::StageToggleQueueDrawer),
+            ),
+            "Close queue",
+            dark
         ),
     ]
     .align_y(Alignment::Center);

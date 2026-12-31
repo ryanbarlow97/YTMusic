@@ -10,7 +10,3 @@ pub use source::{
 };
 pub use types::*;
 pub use video::{Picture, VideoScreen};
-
-pub fn crate_ready() -> &'static str {
-    "ytmusic-audio"
-}

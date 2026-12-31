@@ -1,23 +1,23 @@
 //! Artist profile view, laid out as in Electron's `ArtistView.vue`: the photo goes out like a light behind
 //! the name and the actions, then the top songs, the releases and what is written about the artist.
 
-use iced::alignment::{Horizontal, Vertical};
+use iced::alignment::Vertical;
 use iced::widget::{Column, Row, Stack, button, column, container, row, shader, space, text};
 use iced::{
     Background, Border, Color, Element, Gradient, Length, Padding, Radians, Theme, border, gradient,
 };
-use ytmusic_core::{Header, Item, Page, Route, Section, SectionLayout, best_thumbnail};
+use ytmusic_core::{Header, Item, Page, Section, SectionLayout, best_thumbnail};
 
 use crate::icons;
 use crate::shaders::FadingPhoto;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette};
 use crate::views::home_browse::{
-    main_pane_width, page_pad_x, render_sections, render_track_table, shelf_header,
+    Form, main_pane_width, page_pad_x, render_sections, render_track_table, shelf_header,
 };
 use crate::widgets::controls::play_disc_button;
 use crate::widgets::fit_title::fit_title;
-use crate::widgets::media::{chips_bar, empty_state, skeleton_cards, skeleton_rows};
+use crate::widgets::media::{skeleton_cards, skeleton_rows};
 use crate::widgets::tip::tip;
 
 /// How far the photo reaches below the name, as a share of the space above.
@@ -25,7 +25,6 @@ const PHOTO_REACH: f32 = 1.18;
 const PLAY_DISC_SIZE: f32 = 58.0;
 const ACTION_PILL_HEIGHT: f32 = 38.0;
 const ICON_BUTTON_SIZE: f32 = 36.0;
-const ABOUT_MAX_WIDTH: f32 = 720.0;
 const PAGE_PAD_BOTTOM: f32 = 132.0;
 
 /// Renders the full Artist view for `browse_id`.
@@ -35,73 +34,8 @@ pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, Ui
     let hero_h = hero_height(state);
 
     let Some(page) = state.current_page.as_ref() else {
-        if state.config.downloads.offline_mode {
-            let downloads_btn = action_accent_button(
-                icons::DOWNLOAD_SIMPLE.at(14.0, palette.on_accent).into(),
-                "Open Downloads",
-                palette,
-                UiMessage::Navigate(Route::Downloads {
-                    collection_id: None,
-                }),
-            );
-            return empty_state(
-                icons::CLOUD_SLASH.at(26.0, palette.ink2),
-                "You're offline",
-                "Turn off Offline mode to view artist profiles, or listen to your Downloads.",
-                Some(downloads_btn),
-                palette,
-            );
-        }
-
-        if state.page_loading {
-            return artist_loading_skeleton(hero_h, pad_x, state.skeleton_palette());
-        }
-
-        if let Some(err) = state.page_error.as_deref() {
-            let subtitle = if err.trim().is_empty() {
-                "Please check your connection and try again."
-            } else {
-                err.trim()
-            };
-            let retry_btn = action_accent_button(
-                icons::ARROW_CLOCKWISE
-                    .bold()
-                    .at(14.0, palette.on_accent)
-                    .into(),
-                "Try again",
-                palette,
-                UiMessage::RefreshPage,
-            );
-            return empty_state(
-                icons::WARNING_CIRCLE.fill().at(26.0, palette.danger),
-                "Couldn't load artist",
-                subtitle,
-                Some(retry_btn),
-                palette,
-            );
-        }
-
-        let reload_btn = action_accent_button(
-            icons::ARROW_CLOCKWISE
-                .bold()
-                .at(14.0, palette.on_accent)
-                .into(),
-            "Reload",
-            palette,
-            UiMessage::RefreshPage,
-        );
-        return empty_state(
-            icons::USER.at(26.0, palette.ink3),
-            "Artist unavailable",
-            "We couldn't find any details for this artist right now.",
-            Some(reload_btn),
-            palette,
-        );
-    };
-
-    if state.page_loading && page.header.is_none() && page.sections.is_empty() {
         return artist_loading_skeleton(hero_h, pad_x, state.skeleton_palette());
-    }
+    };
 
     let header = page.header.as_ref();
 
@@ -117,120 +51,21 @@ pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, Ui
             left: pad_x,
         });
 
-    // 2. `.rest`: Top Songs table + Discography shelves + optional About biography.
-    let mut rest: Column<'a, UiMessage> = Column::new().spacing(46.0).width(Length::Fill);
-
-    if let Some(err) = state
-        .page_error
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        rest = rest.push(inline_error_banner(err, palette));
-    }
-
-    if !page.chips.is_empty() {
-        rest = rest.push(chips_bar(&page.chips, palette, |_idx, chip| {
-            UiMessage::SelectChip(chip.browse.clone())
-        }));
-    }
-
-    // Match ArtistView.vue: first section as Top Songs table when `layout == Tracks`.
-    let has_leading_top = page
-        .sections
-        .first()
-        .is_some_and(|s| s.layout == SectionLayout::Tracks && !s.items.is_empty());
-
-    let (top_section, discography_sections): (Option<&'a Section>, &'a [Section]) =
-        if has_leading_top {
-            (Some(&page.sections[0]), &page.sections[1..])
-        } else {
-            (None, &page.sections[..])
-        };
-
-    if let Some(top) = top_section {
-        let heading = top
-            .title
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Top songs");
-        let on_more = top
-            .more
-            .as_ref()
-            .map(|target| UiMessage::OpenBrowse(target.clone()));
-
-        let top_block = Column::new()
-            .spacing(10.0)
-            .width(Length::Fill)
-            .push(shelf_header(
-                heading,
-                None,
-                Some("Show all"),
-                on_more,
-                palette,
-            ))
-            .push(render_track_table(state, &top.items));
-        rest = rest.push(top_block);
-    }
-
-    if !discography_sections.is_empty() {
-        rest = rest.push(render_sections(state, discography_sections, false));
-    } else if top_section.is_none() && header.is_none() {
-        rest = rest.push(
-            container(
-                text("No releases or tracks are available for this artist yet.")
-                    .size(14.0)
-                    .color(palette.ink2)
-                    .shaping(text::Shaping::Auto),
-            )
-            .width(Length::Fill)
-            .padding(Padding::from([20.0_f32, 4.0_f32])),
-        );
-    }
-
-    if page.continuation.is_some() {
-        let loading_more = state.page_loading || state.collection.loading_more;
-        let label = if loading_more {
-            "Loading more…"
-        } else {
-            "Load more"
-        };
-        let load_more_btn = button(
-            container(
-                text(label)
-                    .size(14.0)
-                    .font(theme::FONT_SEMIBOLD)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            )
-            .height(Length::Fill)
-            .align_y(Vertical::Center),
-        )
-        .height(Length::Fixed(ACTION_PILL_HEIGHT))
-        .padding(Padding::from([0.0_f32, 22.0_f32]))
-        .style(theme::secondary_button_style(palette))
-        .on_press_maybe((!loading_more).then_some(UiMessage::LoadMorePage));
-
-        rest = rest.push(
-            container(load_more_btn)
-                .width(Length::Fill)
-                .align_x(Horizontal::Center),
-        );
-    }
-
-    // Open borderless About section — rendered ONLY when `header.description` is non-empty
-    // and not already duplicated by a parsed About message section.
-    let has_about_section = discography_sections.iter().any(|s| {
-        s.layout == SectionLayout::Message
-            && s.title
-                .as_deref()
-                .is_some_and(|t| t.trim().eq_ignore_ascii_case("about"))
-            && s.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+    // The first songs are a table, and all else are shelves.
+    let is_top = |section: &&Section| section.layout == SectionLayout::Tracks;
+    let top = page.sections.first().filter(is_top);
+    let others = &page.sections[usize::from(top.is_some())..];
+    let top = top.map(|top| {
+        let title = top.title.as_deref().unwrap_or("Top songs");
+        let more = top.more.clone().map(UiMessage::OpenBrowse);
+        let heading = shelf_header(title, None, more, Form::Page, palette);
+        column![heading, render_track_table(state, &top.items)].spacing(10.0)
     });
-    if !has_about_section && let Some(description) = extract_about_description(header) {
-        rest = rest.push(about_section(description, palette));
-    }
+    let rest = column![]
+        .push(top)
+        .push(render_sections(state, others, Form::Page))
+        .spacing(46.0)
+        .width(Length::Fill);
 
     let rest_padded = container(rest).width(Length::Fill).padding(Padding {
         top: 30.0,
@@ -365,11 +200,14 @@ fn artist_action_bar<'a>(
 
     let mut action_row: Row<'a, UiMessage> =
         Row::new().spacing(12.0).align_y(Vertical::Center).push(
-            container(play_disc_button(
-                is_artist_playing,
-                PLAY_DISC_SIZE,
+            container(tip(
+                play_disc_button(is_artist_playing, PLAY_DISC_SIZE, palette, play_msg),
+                if is_artist_playing {
+                    "Pause"
+                } else {
+                    "Shuffle this artist"
+                },
                 palette,
-                play_msg,
             ))
             .padding(Padding {
                 top: 0.0,
@@ -399,7 +237,7 @@ fn artist_action_bar<'a>(
     // "Radio" borderless pill (when `header.radio` is present)
     if let Some(radio_ep) = header.and_then(|h| h.radio.clone()) {
         let radio_btn = action_pill_button(
-            Some(icons::BROADCAST.bold().at(17.0, palette.ink).into()),
+            Some(icons::BROADCAST.bold().at(18.0, palette.ink).into()),
             "Radio",
             false,
             palette,
@@ -445,10 +283,10 @@ fn artist_action_bar<'a>(
         .unwrap_or(browse_id);
     action_row = action_row.push(tip(
         ghost_icon_button(
-            icons::LINK_SIMPLE.at(18.0, palette.ink2).into(),
+            icons::LINK_SIMPLE.at(20.0, palette.ink2).into(),
             false,
             palette,
-            UiMessage::CopyText(format!(
+            UiMessage::CopyLink(format!(
                 "https://music.youtube.com/channel/{share_channel_id}"
             )),
         ),
@@ -577,31 +415,6 @@ fn action_pill_style(p: Palette, active: bool) -> impl Fn(&Theme, button::Status
 }
 
 // ---------------------------------------------------------------------------
-// Open Borderless About Section (Rendered Only When Description Is Non-Empty)
-// ---------------------------------------------------------------------------
-
-fn about_section(description: &str, palette: Palette) -> Element<'_, UiMessage> {
-    let heading = shelf_header("About", None, None, None, palette);
-
-    let body_text = text(description)
-        .size(15.0)
-        .line_height(1.6_f32)
-        .color(palette.ink2)
-        .shaping(text::Shaping::Auto)
-        .wrapping(text::Wrapping::WordOrGlyph);
-
-    column![
-        heading,
-        container(body_text)
-            .width(Length::Fill)
-            .max_width(ABOUT_MAX_WIDTH),
-    ]
-    .spacing(12.0)
-    .width(Length::Fill)
-    .into()
-}
-
-// ---------------------------------------------------------------------------
 // Loading Skeleton & Supporting Widgets
 // ---------------------------------------------------------------------------
 
@@ -708,92 +521,9 @@ fn skeleton_bar<'a>(
         .into()
 }
 
-fn inline_error_banner(message: &str, palette: Palette) -> Element<'_, UiMessage> {
-    let retry_btn = button(
-        row![
-            icons::ARROW_CLOCKWISE.bold().at(13.0, palette.ink),
-            text("Retry")
-                .size(13.0)
-                .font(theme::FONT_SEMIBOLD)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(6.0)
-        .align_y(Vertical::Center),
-    )
-    .padding(Padding::from([7.0_f32, 14.0_f32]))
-    .style(theme::secondary_button_style(palette))
-    .on_press(UiMessage::RefreshPage);
-
-    let inner = row![
-        icons::WARNING_CIRCLE.fill().at(16.0, palette.danger),
-        text(message)
-            .size(13.5)
-            .color(palette.ink)
-            .width(Length::Fill)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::WordOrGlyph),
-        retry_btn,
-    ]
-    .spacing(12.0)
-    .align_y(Vertical::Center)
-    .width(Length::Fill);
-
-    container(inner)
-        .width(Length::Fill)
-        .padding(Padding::from([12.0_f32, 16.0_f32]))
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(
-                palette
-                    .danger
-                    .scale_alpha(if palette.dark { 0.14 } else { 0.09 }),
-            )),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: border::radius(14.0),
-            },
-            ..container::Style::default()
-        })
-        .into()
-}
-
-fn action_accent_button<'a>(
-    icon: Element<'a, UiMessage>,
-    label: &'a str,
-    palette: Palette,
-    on_press: UiMessage,
-) -> Element<'a, UiMessage> {
-    button(
-        row![
-            icon,
-            text(label)
-                .size(14.0)
-                .font(theme::FONT_SEMIBOLD)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(8.0)
-        .height(Length::Fill)
-        .align_y(Vertical::Center),
-    )
-    .height(Length::Fixed(ACTION_PILL_HEIGHT))
-    .padding(Padding::from([0.0_f32, 18.0_f32]))
-    .style(theme::accent_button_style(palette))
-    .on_press(on_press)
-    .into()
-}
-
 // ---------------------------------------------------------------------------
 // Data & Playback Helpers
 // ---------------------------------------------------------------------------
-
-fn extract_about_description(header: Option<&Header>) -> Option<&str> {
-    header
-        .and_then(|h| h.description.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
 
 fn is_bare_count(text: &str) -> bool {
     let trimmed = text.trim();
@@ -982,7 +712,6 @@ mod tests {
                 text: "Midnight Signal".to_owned(),
                 browse: None,
             }),
-            details: Vec::new(),
             thumbs: vec![Thumbnail {
                 url: "https://example.invalid/song.jpg".to_owned(),
                 width: 226,
@@ -990,19 +719,11 @@ mod tests {
             }],
             duration: Some("3:45".to_owned()),
             plays: Some("4.1M plays".to_owned()),
-            explicit: false,
             unavailable,
             video_id: Some(id.to_owned()),
             playlist_id: Some("RDAMVMtop".to_owned()),
-            set_video_id: None,
-            play: None,
-            shuffle: None,
-            radio: None,
-            browse: None,
             like_status: Some(LikeStatus::Indifferent),
-            in_library: None,
-            library_tokens: None,
-            colour: None,
+            ..Item::default()
         }
     }
 
@@ -1120,21 +841,6 @@ mod tests {
     }
 
     #[test]
-    fn about_description_is_hidden_when_empty_or_whitespace() {
-        let empty_hdr = sample_artist_header(true, false, Some("   \n\t  "));
-        assert!(extract_about_description(Some(&empty_hdr)).is_none());
-
-        let none_hdr = sample_artist_header(true, false, None);
-        assert!(extract_about_description(Some(&none_hdr)).is_none());
-
-        let filled_hdr = sample_artist_header(true, false, Some("  Electronic duo from Lyon.  "));
-        assert_eq!(
-            extract_about_description(Some(&filled_hdr)),
-            Some("Electronic duo from Lyon.")
-        );
-    }
-
-    #[test]
     fn currently_playing_detects_matching_artist_track_or_playlist() {
         let page = sample_artist_page(false, false, None);
         let mut state = UiState::default();
@@ -1193,13 +899,8 @@ mod tests {
             state.page_loading = true;
             let _ = artist_view(&state, "UCartist123");
 
-            // Error state
-            state.page_loading = false;
-            state.page_error = Some("Network unreachable".to_owned());
-            let _ = artist_view(&state, "UCartist123");
-
             // Full artist page with description, pinned, subscribed
-            state.page_error = None;
+            state.page_loading = false;
             state.pins.push(PinnedItem {
                 id: "UCartist123".to_owned(),
                 kind: ItemKind::Artist,

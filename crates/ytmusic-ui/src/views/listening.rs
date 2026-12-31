@@ -29,6 +29,7 @@ use crate::widgets::clip_text::clip_text;
 use crate::widgets::drag::{Drags, drag_source};
 use crate::widgets::fit_title::text_width;
 use crate::widgets::media::{cover, skeleton_rows};
+use crate::widgets::tip::tip;
 
 const STATS_RANGES: [(StatsRange, &str); 3] = [
     (StatsRange::Week, "7 days"),
@@ -392,6 +393,7 @@ fn track_row<'a>(
                 ..button::Style::default()
             })
             .on_press(play.clone());
+    let over = tip(over, format!("Play {}", item.title), p);
     let light = container(space::horizontal())
         .width(Length::Fill)
         .height(Length::Fill)
@@ -424,7 +426,6 @@ fn as_item(ranked: &RankedItem) -> Item {
         title: ranked.title.clone(),
         artists: ranked.artists.clone(),
         album: ranked.album.clone(),
-        details: Vec::new(),
         thumbs: ranked
             .thumb
             .iter()
@@ -434,21 +435,8 @@ fn as_item(ranked: &RankedItem) -> Item {
                 height: 240,
             })
             .collect(),
-        duration: None,
-        plays: None,
-        explicit: false,
-        unavailable: false,
         video_id: ranked.video_id.clone(),
-        playlist_id: None,
-        set_video_id: None,
-        play: None,
-        shuffle: None,
-        radio: None,
-        browse: None,
-        like_status: None,
-        in_library: None,
-        library_tokens: None,
-        colour: None,
+        ..Item::default()
     }
 }
 
@@ -471,7 +459,8 @@ fn artist_row<'a>(
         .padding(0.0)
         .style(open_button_style(p, item.browse.is_some(), 12.0))
         .on_press_maybe(open);
-    ahead(row, hint)
+    let name = item.browse.as_ref().map(|_| format!("Open {}", item.title));
+    ahead(tip(row, name.unwrap_or_default(), p), hint)
 }
 
 // ---------------------------------------------------------------------------

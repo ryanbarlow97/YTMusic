@@ -1373,6 +1373,11 @@ fn build_downloaded_track_row_content<'a>(
         .align_y(Vertical::Center);
 
     let artwork = cover(cover_key, 44.0, 7.0, false, &state.images, p);
+    let artwork = if show_hover && !is_current {
+        tip(artwork, format!("Play {}", track.title), p)
+    } else {
+        artwork
+    };
 
     let title_el = container(
         clip_text(track.title.as_str())
@@ -1764,28 +1769,18 @@ fn downloaded_track_to_item(
         title: track.title.clone(),
         artists: track.artists.clone(),
         album: track.album.clone(),
-        details: Vec::new(),
         thumbs,
         duration,
-        plays: None,
-        explicit: false,
-        unavailable: false,
         video_id: Some(track.video_id.clone()),
         playlist_id: playlist_id.clone(),
-        set_video_id: None,
         play: Some(WatchEndpoint {
             video_id: Some(track.video_id.clone()),
             playlist_id,
             params: None,
             index: None,
         }),
-        shuffle: None,
-        radio: None,
-        browse: None,
         like_status: Some(state.effective_like(&track.video_id, LikeStatus::Indifferent)),
-        in_library: None,
-        library_tokens: None,
-        colour: None,
+        ..Item::default()
     }
 }
 

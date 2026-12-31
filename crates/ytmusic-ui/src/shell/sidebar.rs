@@ -1980,24 +1980,11 @@ fn item_from_pin(pin: &PinnedItem) -> Item {
         kind: pin.kind,
         title: pin.title.clone(),
         artists,
-        album: None,
         details,
         thumbs,
-        duration: None,
-        plays: None,
-        explicit: false,
-        unavailable: false,
-        video_id: None,
         playlist_id: pin.playlist_id.clone(),
-        set_video_id: None,
-        play: None,
-        shuffle: None,
-        radio: None,
         browse: Some(pin.browse.clone()),
-        like_status: None,
-        in_library: None,
-        library_tokens: None,
-        colour: None,
+        ..Item::default()
     }
 }
 
@@ -2360,7 +2347,6 @@ mod tests {
                     browse: None,
                 })
                 .collect(),
-            album: None,
             details: details
                 .iter()
                 .map(|part| Link {
@@ -2368,27 +2354,15 @@ mod tests {
                     browse: None,
                 })
                 .collect(),
-            thumbs: Vec::new(),
-            duration: None,
-            plays: None,
-            explicit: false,
-            unavailable: false,
-            video_id: None,
             playlist_id: (kind == ItemKind::Playlist)
                 .then(|| id.trim_start_matches("VL").to_owned()),
-            set_video_id: None,
-            play: None,
-            shuffle: None,
-            radio: None,
             browse: Some(BrowseTarget {
                 id: id.to_owned(),
                 params: None,
                 kind: Some(kind),
             }),
-            like_status: None,
             in_library: Some(true),
-            library_tokens: None,
-            colour: None,
+            ..Item::default()
         }
     }
 

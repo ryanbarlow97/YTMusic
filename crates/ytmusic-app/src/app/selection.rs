@@ -36,7 +36,7 @@ impl YtMusicApp {
 
     pub(super) fn download_songs(&mut self, items: &[Item]) -> Task<AppMessage> {
         if self.ui.config.downloads.offline_mode {
-            self.push_error_toast("Turn off Offline mode to download new tracks.");
+            self.push_error_toast("Turn off Offline mode to download");
             return Task::none();
         }
         let mut count = 0;
@@ -47,21 +47,20 @@ impl YtMusicApp {
             match self.services.downloads.enqueue_track(request) {
                 Ok(()) => count += 1,
                 Err(reason) => {
-                    self.push_error_toast(format!("Download failed: {reason}"));
+                    self.push_error_toast(format!("Could not download. {reason}"));
                     return Task::none();
                 }
             }
         }
         self.push_info_toast(match count {
-            0 => "These are downloaded already".to_owned(),
-            1 => "Downloading 1 track".to_owned(),
-            count => format!("Downloading {count} tracks"),
+            0 => "Already downloaded".to_owned(),
+            count => format!("Downloading {}", plural(count, "track")),
         });
         Task::none()
     }
 
     pub(super) fn like_songs(&mut self, items: &[Item]) -> Task<AppMessage> {
-        if !self.require_signed_in_toast("rate songs") {
+        if !self.require_signed_in_toast("like songs") {
             return Task::none();
         }
         let mut tasks = Vec::new();
@@ -85,7 +84,7 @@ impl YtMusicApp {
             // Songs get in there by being liked
             DropTarget::Playlist { id, .. } if id == "LM" => self.like_songs(items),
             DropTarget::Playlist { id, title } => {
-                if !self.require_signed_in_toast("add songs to playlists") {
+                if !self.require_signed_in_toast("use playlists") {
                     return Task::none();
                 }
                 let addition = PlaylistAddition {

@@ -1,5 +1,5 @@
 use crate::autostart;
-use crate::companion::{AuthorizedApp, CompanionHandle};
+use crate::companion::{AuthorizedApp, CompanionConfig, CompanionHandle};
 use crate::discord::DiscordPresence;
 use crate::hotkeys::HotkeyBridge;
 use crate::lastfm::LastFmScrobbler;
@@ -23,12 +23,17 @@ pub struct IntegrationManager {
     hotkeys: Option<HotkeyBridge>,
     lastfm: LastFmScrobbler,
     companion: Option<CompanionHandle>,
-    companion_port: u16,
+    /// The port it was started with, and whether web pages may ask.
+    companion_at: Option<(u16, bool)>,
+    accepts_companions: bool,
+    playlists: Vec<(String, String)>,
     health: IntegrationHealth,
     media_enabled: bool,
     discord_enabled: bool,
     discord_buttons: bool,
     notify_enabled: bool,
+    tray_style: TrayIconStyle,
+    is_dark: bool,
 }
 
 impl IntegrationManager {
@@ -45,12 +50,16 @@ impl IntegrationManager {
             hotkeys: None,
             lastfm: LastFmScrobbler::from_settings(&config.integrations),
             companion: None,
-            companion_port: config.integrations.companion_port,
+            companion_at: None,
+            accepts_companions: false,
+            playlists: Vec::new(),
             health: IntegrationHealth::default(),
             media_enabled: false,
             discord_enabled: false,
             discord_buttons: true,
             notify_enabled: false,
+            tray_style: config.appearance.tray_icon_style,
+            is_dark: true,
         };
         mgr.apply_config(config);
         (mgr, event_rx)
@@ -86,10 +95,11 @@ impl IntegrationManager {
         }
 
         // 2. System Tray (pure-Rust ksni / Win32 / NSStatusBar)
+        self.tray_style = config.appearance.tray_icon_style;
         if let Some(tray) = self.tray.as_mut() {
-            tray.set_style(config.appearance.tray_icon_style);
+            tray.set_style(self.tray_style, self.is_dark);
         } else {
-            match TrayBridge::new(config.appearance.tray_icon_style, self.event_tx.clone()) {
+            match TrayBridge::new(self.tray_style, self.is_dark, self.event_tx.clone()) {
                 Ok(tray) => {
                     self.tray = Some(tray);
                     self.health.tray = None;
@@ -143,43 +153,55 @@ impl IntegrationManager {
         self.lastfm.configure(&config.integrations);
         self.health.lastfm = self.lastfm.last_error().map(ToString::to_string);
 
-        // 5. Companion HTTP/WS Remote Server
-        let want_companion = config.integrations.companion_server;
-        let port_changed = self.companion_port != config.integrations.companion_port;
-        if (!want_companion || port_changed)
-            && let Some(handle) = self.companion.take()
-        {
-            handle.stop();
+        // 5. Companion server
+        let wanted = &config.integrations;
+        let wanted = wanted
+            .companion_server
+            .then_some((wanted.companion_port, wanted.companion_web_pages));
+        if self.companion_at != wanted {
+            self.companion = None;
+            self.health.companion = None;
+            self.companion_at = wanted;
         }
-        self.companion_port = config.integrations.companion_port;
-        if want_companion {
-            if let Some(handle) = self.companion.as_ref() {
-                handle.set_allow_pairing(config.integrations.companion_allow_pairing);
-            } else {
-                match CompanionHandle::start(
-                    config.integrations.companion_port,
-                    config.integrations.companion_allow_pairing,
-                    self.snapshot_tx.subscribe(),
-                    self.event_tx.clone(),
-                ) {
-                    Ok(handle) => {
-                        self.companion = Some(handle);
-                        self.health.companion = None;
-                    }
-                    Err(err) => {
-                        tracing::warn!("Companion server failed to start: {err}");
-                        self.health.companion = Some(err);
-                    }
+        if let Some((port, web_pages)) = wanted
+            && self.companion.is_none()
+        {
+            let config = CompanionConfig::new(port, web_pages);
+            let now = self.snapshot_tx.subscribe();
+            match CompanionHandle::start(&config, now, self.event_tx.clone()) {
+                Ok(server) => {
+                    server.set_playlists(self.playlists.clone());
+                    server.accept_new(self.accepts_companions);
+                    self.companion = Some(server);
+                    self.health.companion = None;
+                }
+                Err(why) => {
+                    tracing::warn!("the companion server did not start: {why}");
+                    self.health.companion = Some(why);
                 }
             }
-        } else {
-            self.health.companion = None;
         }
     }
 
-    pub fn set_tray_style(&mut self, style: TrayIconStyle) {
+    fn accept_companions(&mut self, on: bool) {
+        self.accepts_companions = on;
+        if let Some(server) = self.companion.as_ref() {
+            server.accept_new(on);
+        }
+    }
+
+    fn set_playlists(&mut self, playlists: Vec<(String, String)>) {
+        if let Some(server) = self.companion.as_ref() {
+            server.set_playlists(playlists.clone());
+        }
+        self.playlists = playlists;
+    }
+
+    /// Whether the desktop is dark, which the icon in the tray goes by.
+    fn set_dark(&mut self, is_dark: bool) {
+        self.is_dark = is_dark;
         if let Some(tray) = self.tray.as_mut() {
-            tray.set_style(style);
+            tray.set_style(self.tray_style, is_dark);
         }
     }
 
@@ -193,20 +215,20 @@ impl IntegrationManager {
 
     pub fn respond_companion_pairing(&self, code: &str, decision: PairingDecision) {
         if let Some(handle) = self.companion.as_ref() {
-            handle.respond_pairing(code, decision);
+            handle.answer(code, decision);
         }
     }
 
     pub fn authorized_companion_apps(&self) -> Vec<AuthorizedApp> {
         self.companion
             .as_ref()
-            .map(CompanionHandle::list_authorized_apps)
+            .map(CompanionHandle::apps)
             .unwrap_or_default()
     }
 
     pub fn revoke_companion_app(&self, app_id: &str) {
         if let Some(handle) = self.companion.as_ref() {
-            handle.revoke_token(app_id);
+            handle.forget(app_id);
         }
     }
 
@@ -232,7 +254,7 @@ impl IntegrationManager {
             && snapshot.state == PlaybackState::Playing
             && let Some(track) = snapshot.track.as_ref()
         {
-            self.notifier.notify_track_change(track);
+            self.notifier.song_plays(track);
         }
 
         self.lastfm.update(snapshot).await;
@@ -246,9 +268,7 @@ impl IntegrationManager {
         self.discord.shutdown();
         self.tray = None;
         self.hotkeys = None;
-        if let Some(handle) = self.companion.take() {
-            handle.stop();
-        }
+        self.companion = None;
     }
 }
 
@@ -260,12 +280,20 @@ impl Drop for IntegrationManager {
 
 enum IntegrationCmd {
     ApplyConfig(Box<AppConfig>),
+    SystemIsDark(bool),
     UpdateSnapshot(Box<PlayerSnapshot>),
     RespondPairing {
         code: String,
         decision: PairingDecision,
     },
     RevokeCompanion(String),
+    AcceptCompanions(bool),
+    Playlists(Vec<(String, String)>),
+    PlaylistCreated {
+        id: String,
+        title: String,
+    },
+    PlaylistDeleted(String),
     Shutdown,
 }
 
@@ -322,6 +350,7 @@ impl IntegrationHandle {
                                 mgr.apply_config(&cfg);
                                 sync_shared(&shared_worker, &mgr);
                             }
+                            IntegrationCmd::SystemIsDark(is_dark) => mgr.set_dark(is_dark),
                             IntegrationCmd::UpdateSnapshot(snap) => {
                                 mgr.update_snapshot(&snap).await;
                                 sync_shared(&shared_worker, &mgr);
@@ -333,6 +362,18 @@ impl IntegrationHandle {
                             IntegrationCmd::RevokeCompanion(app_id) => {
                                 mgr.revoke_companion_app(&app_id);
                                 sync_shared(&shared_worker, &mgr);
+                            }
+                            IntegrationCmd::AcceptCompanions(on) => mgr.accept_companions(on),
+                            IntegrationCmd::Playlists(playlists) => mgr.set_playlists(playlists),
+                            IntegrationCmd::PlaylistCreated { id, title } => {
+                                if let Some(server) = mgr.companion.as_ref() {
+                                    server.playlist_created(&id, &title);
+                                }
+                            }
+                            IntegrationCmd::PlaylistDeleted(id) => {
+                                if let Some(server) = mgr.companion.as_ref() {
+                                    server.playlist_deleted(&id);
+                                }
                             }
                             IntegrationCmd::Shutdown => {
                                 mgr.shutdown();
@@ -354,6 +395,10 @@ impl IntegrationHandle {
             .send(IntegrationCmd::ApplyConfig(Box::new(config.clone())));
     }
 
+    pub fn system_is_dark(&self, is_dark: bool) {
+        let _ = self.cmd_tx.send(IntegrationCmd::SystemIsDark(is_dark));
+    }
+
     pub fn update_snapshot(&self, snapshot: PlayerSnapshot) {
         let _ = self
             .cmd_tx
@@ -371,6 +416,24 @@ impl IntegrationHandle {
         let _ = self
             .cmd_tx
             .send(IntegrationCmd::RevokeCompanion(app_id.to_string()));
+    }
+
+    pub fn accept_companions(&self, on: bool) {
+        let _ = self.cmd_tx.send(IntegrationCmd::AcceptCompanions(on));
+    }
+
+    /// Tells companions the ids and titles of the listener's playlists.
+    pub fn set_playlists(&self, playlists: Vec<(String, String)>) {
+        let _ = self.cmd_tx.send(IntegrationCmd::Playlists(playlists));
+    }
+
+    pub fn playlist_created(&self, id: String, title: String) {
+        let created = IntegrationCmd::PlaylistCreated { id, title };
+        let _ = self.cmd_tx.send(created);
+    }
+
+    pub fn playlist_deleted(&self, id: String) {
+        let _ = self.cmd_tx.send(IntegrationCmd::PlaylistDeleted(id));
     }
 
     pub fn health(&self) -> IntegrationHealth {

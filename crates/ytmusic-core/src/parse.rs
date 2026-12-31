@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::types::{
     AccountInfo, BrowseTarget, ChannelInfo, Chip, Header, Item, ItemKind, LikeStatus, Link,
     LyricLine, Lyrics, Page, PlaylistOption, QueueItem, SearchSuggestion, Section, SectionLayout,
-    Segment, Thumbnail, Track, VideoType, WatchEndpoint,
+    Segment, Thumbnail, Track, Trend, VideoType, WatchEndpoint,
 };
 
 const SHUFFLE_PARAMS: &str = "wAEB8gECKAE%3D";
@@ -1451,6 +1451,9 @@ fn parse_collection_header(
     {
         // YouTube has other words for some of them, such as "Chart"
         ItemKind::Playlist
+    } else if find_key(&root["contents"], "musicMultiRowListItemRenderer").is_some() {
+        // It has no word for these, only episodes in them
+        ItemKind::Podcast
     } else {
         playlist_id
             .as_deref()
@@ -1748,7 +1751,6 @@ fn parse_two_row(node: &Value, fallback_index: usize) -> Option<Item> {
     let playlist_id = play.as_ref().and_then(|w| w.playlist_id.clone());
 
     let mut item = Item {
-        key: String::new(),
         kind,
         title,
         artists: meta.artists,
@@ -1758,10 +1760,8 @@ fn parse_two_row(node: &Value, fallback_index: usize) -> Option<Item> {
         duration: meta.duration,
         plays: meta.plays,
         explicit: is_explicit(&node["subtitleBadges"]),
-        unavailable: false,
         video_id,
         playlist_id,
-        set_video_id: None,
         play,
         shuffle: menu.shuffle,
         radio: menu.radio,
@@ -1769,7 +1769,7 @@ fn parse_two_row(node: &Value, fallback_index: usize) -> Option<Item> {
         like_status: menu.like_status,
         in_library: menu.in_library,
         library_tokens: menu.library_tokens,
-        colour: None,
+        ..Item::default()
     };
     item.key = stable_item_key(&item, fallback_index);
     Some(item)
@@ -1868,6 +1868,13 @@ fn parse_list_item(node: &Value, fallback_index: usize) -> Option<Item> {
     let video_id = if is_track { raw_video_id } else { None };
     let set_video_id = non_empty_str(&node["playlistItemData"]["playlistSetVideoId"]);
     let playlist_id = play.as_ref().and_then(|w| w.playlist_id.clone());
+    let chart = &node["customIndexColumn"]["musicCustomIndexColumnRenderer"];
+    let number = runs_text_opt(&chart["text"]).or_else(|| runs_text_opt(&node["index"]));
+    let trend = match chart["icon"]["iconType"].as_str() {
+        Some("ARROW_DROP_UP") => Some(Trend::Up),
+        Some("ARROW_DROP_DOWN") => Some(Trend::Down),
+        _ => None,
+    };
     let final_browse = if is_track && !is_episode {
         None
     } else {
@@ -1875,7 +1882,6 @@ fn parse_list_item(node: &Value, fallback_index: usize) -> Option<Item> {
     };
 
     let mut item = Item {
-        key: String::new(),
         kind,
         title,
         artists: meta.artists,
@@ -1896,7 +1902,9 @@ fn parse_list_item(node: &Value, fallback_index: usize) -> Option<Item> {
         like_status: menu.like_status,
         in_library: menu.in_library,
         library_tokens: menu.library_tokens,
-        colour: None,
+        number,
+        trend,
+        ..Item::default()
     };
     item.key = stable_item_key(&item, fallback_index);
     Some(item)
@@ -1915,9 +1923,11 @@ fn parse_multi_row(node: &Value, fallback_index: usize) -> Option<Item> {
     groups.extend(split_run_groups(&node["secondTitle"]));
 
     let mut meta = classify_groups(&groups, false);
-    if let Some(desc) = runs_text_opt(&node["description"]) {
+    // There is one line for it
+    if let Some(about) = runs_text_opt(&node["description"]) {
+        let words = about.split_whitespace().collect::<Vec<_>>().join(" ");
         meta.details.push(Link {
-            text: desc,
+            text: words.chars().take(300).collect(),
             browse: None,
         });
     }
@@ -1940,7 +1950,6 @@ fn parse_multi_row(node: &Value, fallback_index: usize) -> Option<Item> {
         || (video_id.is_none() && browse.is_none());
 
     let mut item = Item {
-        key: String::new(),
         kind,
         title,
         artists: meta.artists,
@@ -1953,7 +1962,6 @@ fn parse_multi_row(node: &Value, fallback_index: usize) -> Option<Item> {
         unavailable,
         video_id,
         playlist_id,
-        set_video_id: None,
         play,
         shuffle: menu.shuffle,
         radio: menu.radio,
@@ -1961,7 +1969,7 @@ fn parse_multi_row(node: &Value, fallback_index: usize) -> Option<Item> {
         like_status: menu.like_status,
         in_library: menu.in_library,
         library_tokens: menu.library_tokens,
-        colour: None,
+        ..Item::default()
     };
     item.key = stable_item_key(&item, fallback_index);
     Some(item)
@@ -1973,30 +1981,13 @@ fn parse_mood_button(node: &Value, fallback_index: usize) -> Option<Item> {
     let kind = ItemKind::Mood;
 
     let mut item = Item {
-        key: String::new(),
         kind,
         title,
-        artists: Vec::new(),
-        album: None,
-        details: Vec::new(),
-        thumbs: Vec::new(),
-        duration: None,
-        plays: None,
-        explicit: false,
-        unavailable: false,
-        video_id: None,
-        playlist_id: None,
-        set_video_id: None,
-        play: None,
-        shuffle: None,
-        radio: None,
         browse: Some(browse),
-        like_status: None,
-        in_library: None,
-        library_tokens: None,
         colour: node["solid"]["leftStripeColor"]
             .as_u64()
             .map(|argb| (argb & 0x00ff_ffff) as u32),
+        ..Item::default()
     };
     item.key = stable_item_key(&item, fallback_index);
     Some(item)
@@ -2064,7 +2055,6 @@ fn parse_card_item(card: &Value) -> Option<Item> {
     let playlist_id = play.as_ref().and_then(|w| w.playlist_id.clone());
 
     let mut item = Item {
-        key: String::new(),
         kind,
         title,
         artists: meta.artists,
@@ -2074,10 +2064,8 @@ fn parse_card_item(card: &Value) -> Option<Item> {
         duration: meta.duration,
         plays: meta.plays,
         explicit: is_explicit(&card["subtitleBadges"]),
-        unavailable: false,
         video_id,
         playlist_id,
-        set_video_id: None,
         play,
         shuffle: shuffle_btn.or(menu.shuffle),
         radio: radio_btn.or(menu.radio),
@@ -2085,7 +2073,7 @@ fn parse_card_item(card: &Value) -> Option<Item> {
         like_status: menu.like_status,
         in_library: menu.in_library,
         library_tokens: menu.library_tokens,
-        colour: None,
+        ..Item::default()
     };
     item.key = stable_item_key(&item, 0);
     Some(item)
@@ -4064,6 +4052,36 @@ mod tests {
     }
 
     #[test]
+    fn rows_know_their_place_in_a_chart_and_on_an_album() {
+        let row = |more: Value| {
+            let mut row = json!({ "flexColumns": [{
+                "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [
+                    { "text": "Song", "navigationEndpoint": { "watchEndpoint": { "videoId": "id" } } }
+                ] } }
+            }] });
+            row.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            let item = parse_list_item(&row, 0).unwrap();
+            (item.number, item.trend)
+        };
+        let chart = |icon: &str| {
+            row(
+                json!({ "customIndexColumn": { "musicCustomIndexColumnRenderer": {
+                "text": { "runs": [{ "text": "4" }] }, "icon": { "iconType": icon }
+            } } }),
+            )
+        };
+        let four = || Some("4".to_owned());
+        assert_eq!(chart("ARROW_DROP_UP"), (four(), Some(Trend::Up)));
+        assert_eq!(chart("ARROW_DROP_DOWN"), (four(), Some(Trend::Down)));
+        assert_eq!(chart("ARROW_CHART_NEUTRAL"), (four(), None));
+        let on_album = json!({ "index": { "runs": [{ "text": "4" }] } });
+        assert_eq!(row(on_album), (four(), None));
+        assert_eq!(row(json!({})), (None, None));
+    }
+
+    #[test]
     fn rows_of_a_carousel_are_songs_only_if_most_can_be_played() {
         let row = |n: usize, video: bool| {
             let target = if video {
@@ -4253,6 +4271,39 @@ mod tests {
         assert!(opts[0].contains);
         assert_eq!(opts[1].id, "PL_TWO");
         assert!(!opts[1].contains);
+    }
+
+    #[test]
+    fn a_page_of_episodes_is_a_podcast() {
+        let page = |rows: Value| {
+            let shelf = json!({ "musicShelfRenderer": { "contents": [rows] } });
+            let header = json!({ "musicResponsiveHeaderRenderer": {
+                "title": { "runs": [{ "text": "The Rest Is History" }] },
+                "subtitle": {},
+            } });
+            let list = |rows| json!({ "sectionListRenderer": { "contents": [rows] } });
+            parse_browse_page(&json!({ "contents": { "twoColumnBrowseResultsRenderer": {
+                "tabs": [{ "tabRenderer": { "content": list(header) } }],
+                "secondaryContents": list(shelf),
+            } } }))
+        };
+        let words = |text: &str| json!({ "runs": [{ "text": text }] });
+        let watch = json!({ "watchEndpoint": { "videoId": "ep1" } });
+        let episodes = page(json!({ "musicMultiRowListItemRenderer": {
+            "title": words("Merlin"),
+            "subtitle": words("19 Oct"),
+            "description": words("What are the origins\n\nof Merlin?"),
+            "onTap": watch,
+        } }));
+        assert_eq!(episodes.header.unwrap().kind, ItemKind::Podcast);
+        let details = &episodes.sections[0].items[0].details;
+        let details: Vec<_> = details.iter().map(|link| link.text.as_str()).collect();
+        assert_eq!(details, ["19 Oct", "What are the origins of Merlin?"]);
+        let songs = page(json!({ "musicResponsiveListItemRenderer": {
+            "playlistItemData": { "videoId": "song1" },
+            "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": { "text": words("Song") } }],
+        } }));
+        assert_eq!(songs.header.unwrap().kind, ItemKind::Album);
     }
 
     #[test]

@@ -7,6 +7,7 @@
 //!    X-axis label thinning.
 //! 2. [`RecordPlayer`] / [`record_player`] — The record of the full screen player with the music around
 //!    it, as in `RecordPlayer.vue`.
+//! 3. [`progress_ring`] — How much of an album or playlist is downloaded.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -14,7 +15,7 @@ use iced::alignment;
 use iced::border;
 use iced::mouse;
 use iced::widget::{canvas, text};
-use iced::{Color, Element, Length, Pixels, Point, Rectangle, Renderer, Size, Theme};
+use iced::{Color, Element, Length, Pixels, Point, Radians, Rectangle, Renderer, Size, Theme};
 use ytmusic_audio::SpectrumFrame;
 use ytmusic_core::{BarPoint, LEVEL_BANDS, duration_text};
 
@@ -562,6 +563,58 @@ pub fn record_player<'a, M: 'a>(record: RecordPlayer, side: f32) -> Element<'a, 
         .width(Length::Fixed(side))
         .height(Length::Fixed(side))
         .into()
+}
+
+/// How much of a download is done, as a ring that fills up from its top.
+pub fn progress_ring<'a, M: 'a>(percent: u8, palette: Palette) -> Element<'a, M> {
+    const SIZE: f32 = 38.0;
+    canvas(ProgressRing { percent, palette })
+        .width(SIZE)
+        .height(SIZE)
+        .into()
+}
+
+struct ProgressRing {
+    percent: u8,
+    palette: Palette,
+}
+
+impl<M> canvas::Program<M> for ProgressRing {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        const RADIUS: f32 = 16.0;
+        let stroke = |color: Color| {
+            canvas::Stroke::default()
+                .with_width(2.5)
+                .with_line_cap(canvas::LineCap::Round)
+                .with_color(color)
+        };
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let center = frame.center();
+        let rest = canvas::Path::circle(center, RADIUS);
+        frame.stroke(&rest, stroke(with_alpha(self.palette.ink, 0.18)));
+        if self.percent > 0 {
+            let share = f32::from(self.percent.min(100)) / 100.0;
+            let done = canvas::Path::new(|path| {
+                path.arc(canvas::path::Arc {
+                    center,
+                    radius: RADIUS,
+                    start_angle: Radians(-FRAC_PI_2),
+                    end_angle: Radians(TAU * share - FRAC_PI_2),
+                });
+            });
+            frame.stroke(&done, stroke(self.palette.accent));
+        }
+        vec![frame.into_geometry()]
+    }
 }
 
 /// A part of a ring between two angles.

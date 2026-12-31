@@ -6,7 +6,6 @@
 //! floating-dock scroll clearance, and color-only synced lyric transitions.
 
 use std::ops::Range;
-use std::sync::Arc;
 
 use iced::advanced::widget::Operation;
 use iced::advanced::widget::tree::{self, Tree};
@@ -14,15 +13,15 @@ use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, overlay, renderer
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     Column, Row, button, column, container, hover, mouse_area, opaque, row, scrollable, space,
-    stack, text,
+    stack, text, tooltip,
 };
 use iced::{
     Background, Border, Color, Element, Event, Length, Padding, Rectangle, Renderer, Shadow, Size,
     Theme, Vector, border, mouse,
 };
 use ytmusic_core::{
-    AppearanceSettings, Item, ItemKind, LikeStatus, Lyrics, PanelTab, QueueItem, Section,
-    SectionLayout, Track, VideoType, WatchEndpoint, best_thumbnail, clock,
+    AppearanceSettings, Item, ItemKind, LikeStatus, Lyrics, PanelTab, QueueItem, Track, VideoType,
+    WatchEndpoint, best_thumbnail, clock,
 };
 
 use crate::icons;
@@ -33,25 +32,23 @@ use crate::state::{PreviewLine, UiMessage, UiState};
 use crate::theme::{
     self, FONT_BOLD, FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, FONT_TITLE, Palette,
 };
-use crate::widgets::ahead::{Hints, ahead};
+use crate::views::home_browse::{Form, render_sections};
 use crate::widgets::balance::balanced_width;
-use crate::widgets::cards::{self, CardActions};
 use crate::widgets::clip_text::clip_text;
-use crate::widgets::drag::{DropTarget, Mark, drag_source, draggable, drop_target};
+use crate::widgets::drag::{DropTarget, Mark, drag_source, drop_target};
 use crate::widgets::fade::strips;
 use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::hover_row::{Frame, hover_row};
 use crate::widgets::key_list::{Keys, Press, Ring, key_list};
-use crate::widgets::links::{links, players, said_below};
+use crate::widgets::links::players;
 use crate::widgets::long_list::long_list;
 use crate::widgets::lyrics_follow::{Follow, lyrics_follow};
 use crate::widgets::lyrics_preview::lyrics_preview;
-use crate::widgets::media::{cover, cover_rect, dim_cover, empty_state, skeleton_rows};
-use crate::widgets::mood_tile::mood_tile;
+use crate::widgets::media::{cover, cover_rect, dim_cover};
 use crate::widgets::playing_bars::playing_bars;
 use crate::widgets::scroll_bar;
 use crate::widgets::smooth_scroll::{pulled, smooth};
-use crate::widgets::tip::tip;
+use crate::widgets::tip::{tip, tip_at};
 use crate::widgets::video::video;
 use crate::widgets::waiting::late;
 
@@ -124,7 +121,6 @@ const QUEUE_ROW_RADIUS: f32 = 11.0;
 const QUEUE_TAIL: f32 = 24.0;
 /// What the song that is being moved is drawn with.
 const LIFTED: f32 = 0.35;
-const RELATED_CARD_WIDTH: f32 = 136.0;
 const UP_NEXT_PREVIEW_LIMIT: usize = 3;
 const CARD_PADDING: f32 = 16.0;
 const CARD_RADIUS: f32 = 14.0;
@@ -371,13 +367,8 @@ fn playing_tab<'a>(
     panel_width: f32,
 ) -> Element<'a, UiMessage> {
     let Some(track) = state.player.track.as_ref() else {
-        return empty_state(
-            icons::MUSIC_NOTES.at(26.0, palette.ink3),
-            "Nothing playing yet",
-            "Play something and its sleeve, lyrics and what comes next show up here.",
-            None,
-            palette,
-        );
+        let nothing = "Play something and its sleeve, lyrics and what comes next show up here.";
+        return nothing_here(nothing, palette);
     };
 
     const PAD_X: f32 = 16.0;
@@ -425,13 +416,15 @@ fn playing_tab<'a>(
             None => art,
         };
 
-        button(art)
+        let art = button(art)
             .width(Length::Fixed(art_w))
             .height(Length::Fixed(art_h))
             .padding(0.0)
             .style(sleeve_button_style(palette, SLEEVE_RADIUS))
-            .on_press(UiMessage::OpenStage(true))
-            .into()
+            .on_press(UiMessage::OpenStage(true));
+        // It is too large for a hint below it
+        let at = tooltip::Position::FollowCursor;
+        tip_at(art, "Open the full screen player (F)", at, palette)
     };
 
     let media_centered = container(media_stage)
@@ -446,16 +439,16 @@ fn playing_tab<'a>(
         .line_height(1.16)
         .lines(2);
 
-    let title_el: Element<'a, UiMessage> =
-        if let Some(target) = track.album.as_ref().and_then(|a| a.browse.as_ref()) {
-            button(title_text)
-                .padding(0.0)
-                .style(title_link_button_style(palette))
-                .on_press(UiMessage::OpenBrowse(target.clone()))
-                .into()
-        } else {
-            title_text.color(palette.ink).into()
-        };
+    let album = track.album.as_ref().and_then(|album| album.browse.as_ref());
+    let title_el: Element<'a, UiMessage> = match album {
+        Some(album) => button(title_text)
+            .padding(0.0)
+            .style(title_link_button_style(palette))
+            .on_press(UiMessage::OpenBrowse(album.clone()))
+            .into(),
+        None => title_text.color(palette.ink).into(),
+    };
+    let title_el = tip(title_el, track.title.as_str(), palette);
 
     let players = players(track, palette.ink2).size(15.0).lines(4);
     let players = (!players.is_empty()).then_some(players);
@@ -582,7 +575,7 @@ fn lyrics_card<'a>(
     let ground = palette.glow[0];
     let hovered = theme::mix_oklab(ground, over, share);
 
-    button(lyrics_preview(lines, ink, ink.scale_alpha(rest)))
+    let card = button(lyrics_preview(lines, ink, ink.scale_alpha(rest)))
         .width(Length::Fill)
         .padding(CARD_PADDING)
         .style(move |_theme: &Theme, status| button::Style {
@@ -593,8 +586,9 @@ fn lyrics_card<'a>(
             border: border::rounded(CARD_RADIUS),
             ..button::Style::default()
         })
-        .on_press(UiMessage::SelectPanelTab(PanelTab::Lyrics))
-        .into()
+        .on_press(UiMessage::SelectPanelTab(PanelTab::Lyrics));
+    let at = tooltip::Position::FollowCursor;
+    tip_at(card, "Open lyrics (L)", at, palette)
 }
 
 fn upcoming_queue_items(state: &UiState, limit: usize) -> Vec<(usize, &QueueItem)> {
@@ -780,11 +774,8 @@ pub fn queue_list<'a>(state: &'a UiState, palette: Palette, below: f32) -> Eleme
             .into()
     };
     if queue.is_empty() {
-        return anywhere(empty_state(
-            icons::QUEUE.at(26.0, palette.ink3),
-            "Queue is empty",
+        return anywhere(nothing_here(
             "Play something and the tracks after it line up here. Right click any track to add it.",
-            None,
             palette,
         ));
     }
@@ -809,8 +800,7 @@ pub fn queue_list<'a>(state: &'a UiState, palette: Palette, below: f32) -> Eleme
             .iter()
             .map(|q| u64::from(q.track.duration_seconds))
             .sum();
-        let header =
-            queue_section_header(state, total, all_secs, upcoming_count > 0, false, palette);
+        let header = queue_section_header(total, all_secs, upcoming_count > 0, false, palette);
         list = list.push(drop_target(header, drag, own.first()));
     }
 
@@ -847,7 +837,6 @@ pub fn queue_list<'a>(state: &'a UiState, palette: Palette, below: f32) -> Eleme
             list = list.push(rows(from..idx));
             from = idx;
             let header = queue_section_header(
-                state,
                 manual_upcoming_count,
                 manual_upcoming_secs,
                 upcoming_count > 0,
@@ -861,8 +850,7 @@ pub fn queue_list<'a>(state: &'a UiState, palette: Palette, below: f32) -> Eleme
             shown_autoplay_header = true;
             list = list.push(rows(from..idx));
             from = idx;
-            let show_clear_here = !shown_next_header && upcoming_count > 0;
-            list = list.push(autoplay_section_header(palette, show_clear_here));
+            list = list.push(autoplay_section_header(palette));
         }
 
         if is_current {
@@ -933,7 +921,6 @@ fn queue_keys<'a>(
 }
 
 fn queue_section_header<'a>(
-    state: &'a UiState,
     track_count: usize,
     total_secs: u64,
     show_clear: bool,
@@ -970,13 +957,11 @@ fn queue_section_header<'a>(
         let button = borderless_icon_button(icon, 28.0, false, palette, Some(message));
         tip(button, name, palette)
     };
-    let save = state.account.signed_in.then(|| {
-        head_button(
-            icons::PLAYLIST,
-            "Save queue as playlist",
-            UiMessage::SaveQueueAsPlaylist,
-        )
-    });
+    let save = head_button(
+        icons::PLAYLIST,
+        "Save queue as playlist",
+        UiMessage::SaveQueueAsPlaylist,
+    );
     let clear =
         show_clear.then(|| head_button(icons::TRASH, "Clear queue", UiMessage::QueueClearUpcoming));
     header_row = header_row.push(row![].push(save).push(clear).spacing(2.0));
@@ -992,39 +977,13 @@ fn queue_section_header<'a>(
         .into()
 }
 
-fn autoplay_section_header<'a>(palette: Palette, show_clear: bool) -> Element<'a, UiMessage> {
-    let mut header_row = Row::new()
-        .spacing(6.0)
-        .align_y(Vertical::Center)
-        .width(Length::Fill)
-        .push(
-            text("Playing after the queue")
-                .size(15.0)
-                .font(FONT_BOLD)
-                .color(palette.ink)
-                .wrapping(text::Wrapping::None),
-        )
-        .push(space::horizontal());
-
-    if show_clear {
-        header_row = header_row.push(borderless_icon_button(
-            icons::TRASH.size(15.5).into(),
-            28.0,
-            false,
-            palette,
-            Some(UiMessage::QueueClearUpcoming),
-        ));
-    }
-
-    container(header_row)
-        .width(Length::Fill)
-        .padding(Padding {
-            top: 22.0,
-            right: 6.0,
-            bottom: 8.0,
-            left: 8.0,
-        })
-        .into()
+fn autoplay_section_header<'a>(palette: Palette) -> Element<'a, UiMessage> {
+    let title = text("Playing after the queue")
+        .size(15.0)
+        .font(FONT_BOLD)
+        .line_height(1.4)
+        .color(palette.ink);
+    container(title).padding(Padding::new(8.0).top(22.0)).into()
 }
 
 fn queue_row<'a>(
@@ -1092,6 +1051,11 @@ fn queue_row<'a>(
             palette,
             strength,
         );
+        let thumb = if hovered && !is_current {
+            tip(thumb, format!("Play {}", track.title), palette)
+        } else {
+            thumb
+        };
         let (title_color, artist_color) = if is_current {
             (palette.accent, palette.ink2)
         } else if is_past {
@@ -1101,16 +1065,14 @@ fn queue_row<'a>(
         };
         let words = column![
             clip_text(track.title.as_str())
-                .size(14.0)
                 .font(FONT_SEMIBOLD)
-                .line_height(1.2)
+                .line_height(1.4)
                 .color(title_color),
             clip_text(display_track_artists(track))
                 .size(13.0)
-                .line_height(1.2)
+                .line_height(1.4)
                 .color(artist_color),
         ]
-        .spacing(2.0)
         .width(Length::Fill);
 
         let content = row![thumb, words]
@@ -1129,7 +1091,11 @@ fn queue_row<'a>(
             palette.ink3.scale_alpha(if hovered { 1.0 } else { 0.25 }),
         );
         content
-            .push(queue_row_end(track, idx, hovered, palette))
+            .push(queue_row_end(
+                track,
+                (hovered && !q_item.is_automix).then_some(idx),
+                palette,
+            ))
             .push((!q_item.is_automix).then_some(grip))
             .into()
     });
@@ -1152,8 +1118,7 @@ fn queue_row<'a>(
 /// How long a song is, or what takes it out of the queue while the pointer is on the row.
 fn queue_row_end<'a>(
     track: &Track,
-    idx: usize,
-    hovered: bool,
+    removed: Option<usize>,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
     let length = if track.duration_seconds > 0 {
@@ -1163,7 +1128,7 @@ fn queue_row_end<'a>(
     };
     let time = text(length)
         .size(13.0)
-        .color(if hovered {
+        .color(if removed.is_some() {
             Color::TRANSPARENT
         } else {
             palette.ink3
@@ -1172,15 +1137,11 @@ fn queue_row_end<'a>(
     let time = container(column![space().width(36.0), time].align_x(Horizontal::Right))
         .height(28.0)
         .align_y(Vertical::Center);
-    let remove = hovered.then(|| {
-        container(borderless_icon_button(
-            icons::X.size(14.0).into(),
-            28.0,
-            false,
-            palette,
-            Some(UiMessage::QueueRemoveIndex(idx)),
-        ))
-        .align_right(Length::Fill)
+    let remove = removed.map(|place| {
+        let remove = Some(UiMessage::QueueRemoveIndex(place));
+        let sign = icons::X.size(14.0).into();
+        let button = borderless_icon_button(sign, 28.0, false, palette, remove);
+        container(tip(button, "Remove from queue", palette)).align_right(Length::Fill)
     });
     stack![time].push(remove).into()
 }
@@ -1529,429 +1490,41 @@ fn lyrics_hint_banner<'a>(
 // Tab 4: Related
 // ---------------------------------------------------------------------------
 
-fn related_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {
-    if state.related_loading && state.related_page.is_none() {
-        return container(skeleton_rows(6, palette))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(Padding {
-                top: 8.0,
-                right: 12.0 + scroll_bar::ROOM,
-                bottom: below(state, DOCK_SCROLL_CLEARANCE),
-                left: 12.0,
-            })
-            .into();
-    }
-
-    let Some(page) = state.related_page.as_ref() else {
-        if state.player.track.is_none() {
-            return empty_state(
-                icons::COMPASS.at(26.0, palette.ink3),
-                "Nothing playing yet",
-                "Music like the current track shows up here.",
-                None,
-                palette,
-            );
-        }
-        return empty_state(
-            icons::COMPASS.at(26.0, palette.ink3),
-            "No related music yet",
-            "Nothing related was found for this track.",
-            None,
-            palette,
-        );
-    };
-
-    let visible_sections: Vec<&Section> = page
-        .sections
-        .iter()
-        .filter(|s| {
-            !s.items.is_empty() || s.text.as_deref().is_some_and(|txt| !txt.trim().is_empty())
-        })
-        .collect();
-
-    if visible_sections.is_empty() {
-        return empty_state(
-            icons::COMPASS.at(26.0, palette.ink3),
-            "No related music yet",
-            "Nothing related was found for this track.",
-            None,
-            palette,
-        );
-    }
-
-    let mut sections_col = Column::with_capacity(visible_sections.len())
+/// What a tab of the panel says while there is nothing to show in it.
+fn nothing_here(words: &str, p: Palette) -> Element<'_, UiMessage> {
+    let words = text(words).line_height(1.4).color(p.ink2);
+    container(words)
         .width(Length::Fill)
-        .spacing(30.0)
-        .padding(Padding {
-            top: 0.0,
-            right: 12.0 + scroll_bar::ROOM,
-            bottom: below(state, DOCK_SCROLL_CLEARANCE),
-            left: 12.0,
-        });
+        .height(Length::Fill)
+        .padding([8.0, 18.0])
+        .into()
+}
 
-    for section in visible_sections {
-        sections_col = sections_col.push(related_section(state, section, palette));
+fn related_tab(state: &UiState, p: Palette) -> Element<'_, UiMessage> {
+    let page = state.related_page.as_ref();
+    let sections = page.map_or(&[][..], |page| &page.sections);
+    if state.player.track.is_none() {
+        return nothing_here("Music like the current track shows up here.", p);
     }
-
+    if page.is_none() && state.related_loading {
+        return late(nothing_here("Finding related music", p));
+    }
+    if sections.is_empty() {
+        return nothing_here("Nothing related was found for this track.", p);
+    }
+    let sections = container(render_sections(state, sections, Form::Narrow)).padding(Padding {
+        top: 0.0,
+        right: 12.0 + scroll_bar::ROOM,
+        bottom: below(state, DOCK_SCROLL_CLEARANCE),
+        left: 12.0,
+    });
     smooth(
-        scrollable(sections_col)
+        scrollable(sections)
             .width(Length::Fill)
             .height(Length::Fill)
             .direction(scroll_bar::over())
-            .style(scroll_bar::style(palette)),
+            .style(scroll_bar::style(p)),
     )
-}
-
-fn related_section<'a>(
-    state: &'a UiState,
-    section: &'a Section,
-    palette: Palette,
-) -> Element<'a, UiMessage> {
-    let mut col = Column::new().width(Length::Fill).spacing(10.0);
-
-    let title_str = section
-        .title
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let strap_str = section
-        .strapline
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    if title_str.is_some() || strap_str.is_some() || section.more.is_some() {
-        let mut heading_col = Column::new().spacing(2.0).width(Length::Fill);
-        if let Some(strap) = strap_str {
-            heading_col = heading_col.push(
-                text(strap.to_uppercase())
-                    .size(10.5)
-                    .font(FONT_SEMIBOLD)
-                    .color(palette.ink3)
-                    .wrapping(text::Wrapping::None),
-            );
-        }
-        if let Some(title) = title_str {
-            heading_col = heading_col.push(
-                text(title)
-                    .size(17.0)
-                    .font(FONT_HEADING)
-                    .color(palette.ink)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::WordOrGlyph),
-            );
-        }
-
-        let mut header_row = Row::new()
-            .spacing(8.0)
-            .align_y(Vertical::Center)
-            .width(Length::Fill)
-            .push(heading_col);
-
-        if let Some(more_target) = section.more.as_ref() {
-            let more_btn = button(
-                row![
-                    text("More")
-                        .size(12.5)
-                        .font(FONT_SEMIBOLD)
-                        .wrapping(text::Wrapping::None),
-                    icons::CARET_RIGHT.at(13.0, palette.ink3),
-                ]
-                .spacing(3.0)
-                .align_y(Vertical::Center),
-            )
-            .padding([4.0, 6.0])
-            .style(subtle_text_action_style(palette))
-            .on_press(UiMessage::OpenBrowse(more_target.clone()));
-
-            header_row = header_row.push(more_btn);
-        }
-
-        col = col.push(container(header_row).padding(Padding {
-            top: 0.0,
-            right: 6.0,
-            bottom: 0.0,
-            left: 6.0,
-        }));
-    }
-
-    match section.layout {
-        SectionLayout::Message => {
-            if let Some(body_text) = section
-                .text
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let bio_card = container(
-                    text(body_text)
-                        .size(13.0)
-                        .line_height(1.5_f32)
-                        .color(palette.ink2)
-                        .shaping(text::Shaping::Auto)
-                        .wrapping(text::Wrapping::WordOrGlyph)
-                        .width(Length::Fill),
-                )
-                .width(Length::Fill)
-                .padding([12.0, 14.0])
-                .style(move |_theme: &Theme| container::Style {
-                    background: Some(Background::Color(palette.ink.scale_alpha(0.06))),
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: 12.0.into(),
-                    },
-                    ..container::Style::default()
-                });
-
-                col = col.push(bio_card);
-            }
-        }
-        SectionLayout::Moods => {
-            let tiles: Vec<Element<'a, UiMessage>> = section
-                .items
-                .iter()
-                .filter_map(|item| {
-                    let target = item.browse.clone()?;
-                    Some(mood_tile(item, palette, UiMessage::OpenBrowse(target)))
-                })
-                .collect();
-
-            if !tiles.is_empty() {
-                col = col.push(cards::card_grid(tiles, 2, 8.0));
-            }
-        }
-        SectionLayout::Tracks => {
-            col = col.push(related_tracks_list(state, section, palette));
-        }
-        SectionLayout::Cards | SectionLayout::Grid | SectionLayout::Feature => {
-            let all_playable_without_browse = !section.items.is_empty()
-                && section
-                    .items
-                    .iter()
-                    .all(|it| it.kind.is_playable_track() && it.browse.is_none());
-
-            if all_playable_without_browse {
-                col = col.push(related_tracks_list(state, section, palette));
-            } else {
-                let songs: Arc<[Item]> = section.items.as_slice().into();
-                let card_els: Vec<Element<'a, UiMessage>> = section
-                    .items
-                    .iter()
-                    .map(|item| related_card(state, item, &songs, palette))
-                    .collect();
-
-                col = col.push(cards::card_shelf(card_els, 10.0));
-            }
-        }
-    }
-
-    col.into()
-}
-
-fn related_tracks_list<'a>(
-    state: &'a UiState,
-    section: &'a Section,
-    palette: Palette,
-) -> Element<'a, UiMessage> {
-    // As in `Sections.vue` and `TrackRow.vue` for narrow lists
-    const MOST: usize = 6;
-    const ROW_HEIGHT: f32 = 56.0;
-    let mut rows = Column::with_capacity(MOST).width(Length::Fill);
-
-    let is_playing = state.is_playing();
-    let songs: Arc<[Item]> = section.items.as_slice().into();
-
-    for item in section.items.iter().take(MOST) {
-        let video_id = item
-            .video_id
-            .as_deref()
-            .or_else(|| item.play.as_ref().and_then(|ep| ep.video_id.as_deref()));
-        let is_current = video_id.is_some_and(|vid| state.is_track_current(vid));
-        let thumb_url = item_cover_url(item, &state.images, 96);
-
-        let thumb = cover(
-            thumb_url,
-            44.0,
-            8.0,
-            item.kind == ItemKind::Artist,
-            &state.images,
-            palette,
-        );
-
-        let title_color = if item.unavailable {
-            palette.ink3
-        } else if is_current {
-            palette.accent
-        } else {
-            palette.ink
-        };
-
-        let title_text = container(
-            clip_text(item.title.as_str())
-                .size(15.0)
-                .font(FONT_SEMIBOLD)
-                .line_height(1.4)
-                .color(title_color),
-        )
-        .width(Length::Fill)
-        .clip(true);
-
-        let below = links(palette.ink2, palette.ink).names(said_below(item), UiMessage::open_page);
-        let meta_col = column![title_text, below].width(Length::Fill);
-
-        let mut content_row = Row::new()
-            .spacing(12.0)
-            .align_y(Vertical::Center)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .push(thumb)
-            .push(meta_col);
-
-        if is_current {
-            content_row = content_row.push(playing_bars(is_playing, palette.accent, 14.0));
-        } else if let Some(dur) = item
-            .duration
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            content_row = content_row.push(
-                text(dur)
-                    .size(14.0)
-                    .color(palette.ink2)
-                    .wrapping(text::Wrapping::None),
-            );
-        }
-
-        let row_btn = button(content_row)
-            .width(Length::Fill)
-            .height(Length::Fixed(ROW_HEIGHT))
-            .padding(Padding {
-                top: 0.0,
-                right: 4.0,
-                bottom: 0.0,
-                left: 6.0,
-            })
-            .clip(true)
-            .style(borderless_row_button_style(palette, is_current))
-            .on_press_maybe(
-                (!item.unavailable)
-                    .then(|| related_item_primary_action(item, &songs))
-                    .flatten(),
-            );
-
-        let row_el: Element<'a, UiMessage> = if item.kind.is_playable_track() && !item.unavailable {
-            let add_pill = container(compact_row_action_btn(
-                icons::PLUS.size(13.0).into(),
-                palette,
-                Some(UiMessage::AddToQueueItem(item.clone())),
-            ))
-            .padding(3.0)
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(palette.raise.scale_alpha(0.94))),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 14.0.into(),
-                },
-                ..container::Style::default()
-            });
-
-            let add_overlay = container(add_pill)
-                .width(Length::Fill)
-                .height(Length::Fixed(ROW_HEIGHT))
-                .align_x(Horizontal::Right)
-                .align_y(Vertical::Center)
-                .padding(Padding {
-                    top: 0.0,
-                    right: 8.0,
-                    bottom: 0.0,
-                    left: 0.0,
-                });
-
-            hover(row_btn, add_overlay)
-        } else {
-            row_btn.into()
-        };
-
-        let menu = UiMessage::OpenMenu(MenuAbout::Item(item.clone()));
-        let row_el = mouse_area(row_el).on_right_press(menu);
-        rows = rows.push(draggable(row_el, item));
-    }
-
-    rows.into()
-}
-
-fn related_card<'a>(
-    state: &'a UiState,
-    item: &'a Item,
-    section_items: &Arc<[Item]>,
-    palette: Palette,
-) -> Element<'a, UiMessage> {
-    let video_id = item
-        .video_id
-        .as_deref()
-        .or_else(|| item.play.as_ref().and_then(|ep| ep.video_id.as_deref()));
-    let is_current = video_id.is_some_and(|vid| state.is_track_current(vid));
-    let is_downloaded = video_id.is_some_and(|vid| state.is_track_downloaded(vid));
-
-    let on_open = if let Some(target) = item.browse.as_ref() {
-        UiMessage::OpenBrowse(target.clone())
-    } else if let Some(msg) = related_item_primary_action(item, section_items) {
-        msg.watching(true)
-    } else {
-        UiMessage::Noop
-    };
-
-    let hint = on_open.hint();
-    let on_play = if item.kind.is_playable_track() {
-        related_item_primary_action(item, section_items).map(|play| play.watching(false))
-    } else {
-        item.play
-            .as_ref()
-            .map(|ep| UiMessage::PlayWatchEndpoint(ep.clone()))
-    };
-
-    let card = ahead(
-        cards::card(
-            item,
-            RELATED_CARD_WIDTH,
-            is_current,
-            state.is_playing(),
-            is_downloaded,
-            &state.images,
-            palette,
-            CardActions {
-                on_open,
-                on_play,
-                on_menu: Some(UiMessage::OpenMenu(MenuAbout::Item(item.clone()))),
-                on_link: UiMessage::open_page,
-            },
-        ),
-        hint,
-    );
-    draggable(card, item)
-}
-
-fn related_item_primary_action(item: &Item, section_items: &Arc<[Item]>) -> Option<UiMessage> {
-    if item.kind.is_playable_track() {
-        Some(UiMessage::PlayItem {
-            item: item.clone(),
-            context_items: Arc::clone(section_items),
-            playlist_id: item
-                .playlist_id
-                .clone()
-                .or_else(|| item.play.as_ref().and_then(|ep| ep.playlist_id.clone())),
-        })
-    } else if let Some(target) = item.browse.as_ref() {
-        Some(UiMessage::OpenBrowse(target.clone()))
-    } else {
-        item.play
-            .as_ref()
-            .map(|ep| UiMessage::PlayWatchEndpoint(ep.clone()))
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1972,6 +1545,11 @@ pub(crate) fn current_width(state: &UiState) -> f32 {
     } else {
         wanted
     }
+}
+
+/// How wide the related music is.
+pub(crate) fn inner_width(state: &UiState) -> f32 {
+    current_width(state) - scroll_bar::ROOM - 24.0
 }
 
 /// What the panel leaves free below what is in it, `clearance` where the dock is over it.
@@ -2013,23 +1591,6 @@ fn track_cover_url<'a>(track: &'a Track, images: &ImageCache, min_size: u32) -> 
     }
     best_thumbnail(&track.thumbnails, min_size)
         .or_else(|| track.local_cover_path.as_deref().filter(|s| !s.is_empty()))
-}
-
-fn item_cover_url<'a>(item: &'a Item, images: &ImageCache, min_size: u32) -> Option<&'a str> {
-    if let Some(best) = best_thumbnail(&item.thumbs, min_size)
-        && images.get(best).is_some()
-    {
-        return Some(best);
-    }
-    if let Some(any_cached) = item
-        .thumbs
-        .iter()
-        .map(|t| t.url.as_str())
-        .find(|u| !u.is_empty() && images.has(u))
-    {
-        return Some(any_cached);
-    }
-    best_thumbnail(&item.thumbs, min_size)
 }
 
 fn display_track_artists(track: &Track) -> String {
@@ -2111,28 +1672,18 @@ pub fn item_from_track(track: &Track) -> Item {
         title: track.title.clone(),
         artists: track.artists.clone(),
         album: track.album.clone(),
-        details: Vec::new(),
         thumbs: track.thumbnails.clone(),
         duration: (track.duration_seconds > 0).then(|| clock(f64::from(track.duration_seconds))),
-        plays: None,
-        explicit: false,
-        unavailable: false,
         video_id: Some(track.id.clone()),
         playlist_id: track.playlist_id.clone(),
-        set_video_id: None,
         play: Some(WatchEndpoint {
             video_id: Some(track.id.clone()),
             playlist_id: track.playlist_id.clone(),
             params: None,
             index: None,
         }),
-        shuffle: None,
-        radio: None,
-        browse: None,
         like_status: Some(track.like_status),
-        in_library: None,
-        library_tokens: None,
-        colour: None,
+        ..Item::default()
     }
 }
 
@@ -2499,14 +2050,6 @@ fn borderless_icon_button<'a>(
         .into()
 }
 
-fn compact_row_action_btn<'a>(
-    icon: Element<'a, UiMessage>,
-    palette: Palette,
-    on_press: Option<UiMessage>,
-) -> Element<'a, UiMessage> {
-    borderless_icon_button(icon, 24.0, false, palette, on_press)
-}
-
 fn typographic_tab_style(
     palette: Palette,
     active: bool,
@@ -2589,43 +2132,6 @@ fn inline_link_button_style(
             text_color,
             border: Border::default(),
             ..button::Style::default()
-        }
-    }
-}
-
-fn subtle_text_action_style(palette: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 8.0.into(),
-        };
-
-        match status {
-            button::Status::Active => button::Style {
-                background: None,
-                text_color: palette.ink3,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Color(palette.ink.scale_alpha(0.09))),
-                text_color: palette.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(palette.ink.scale_alpha(0.15))),
-                text_color: palette.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: None,
-                text_color: palette.ink3.scale_alpha(0.40),
-                border,
-                ..button::Style::default()
-            },
         }
     }
 }
@@ -2773,7 +2279,9 @@ fn lyric_line_button_style(
 mod tests {
     use super::*;
     use ytmusic_audio::VideoScreen;
-    use ytmusic_core::{BrowseTarget, Link, LyricLine, Page, PlaybackState, Thumbnail};
+    use ytmusic_core::{
+        BrowseTarget, Link, LyricLine, Page, PlaybackState, Section, SectionLayout, Thumbnail,
+    };
 
     fn sample_track() -> Track {
         Track {

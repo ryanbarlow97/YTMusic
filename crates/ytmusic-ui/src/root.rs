@@ -572,16 +572,15 @@ pub fn frameless_resize_handles<'a>(
 }
 
 fn active_route_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
-    let is_online = !matches!(
-        state.route,
-        Route::Listening | Route::Downloads { .. } | Route::Settings { .. }
-    );
-    if is_online
-        && state.current_page.is_none()
-        && !state.config.downloads.offline_mode
-        && let Some(reason) = state.page_error.as_deref()
-    {
-        return problem::problem(state, reason);
+    let shows_a_page = match &state.route {
+        Route::Listening | Route::Downloads { .. } | Route::Settings { .. } => false,
+        // They ask to sign in
+        Route::Library { .. } | Route::History => state.account.signed_in,
+        Route::Search { query, .. } => !query.trim().is_empty(),
+        _ => true,
+    };
+    if shows_a_page && state.current_page.is_none() && !state.page_loading {
+        return problem::problem(state);
     }
     match &state.route {
         Route::Home

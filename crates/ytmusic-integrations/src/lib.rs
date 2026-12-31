@@ -15,7 +15,7 @@ pub mod updates;
 
 pub use autostart::{is_autostart_enabled, set_autostart};
 pub use clipboard::copy_picture;
-pub use companion::{AuthorizedApp, CompanionConfig, CompanionHandle, CompanionServer};
+pub use companion::{AuthorizedApp, CompanionConfig, CompanionHandle};
 pub use discord::DiscordPresence;
 pub use hotkeys::{HotkeyBridge, format_shortcut, parse_shortcut};
 pub use lastfm::{

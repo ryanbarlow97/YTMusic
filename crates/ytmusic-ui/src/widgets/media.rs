@@ -96,50 +96,41 @@ pub fn fit_title<'a, M: 'a>(
         .into()
 }
 
-/// Renders a horizontally scrollable strip of borderless filter pill chips
-/// without horizontal overflow.
+/// The choices that a page offers.
 pub fn chips_bar<'a, M: Clone + 'a>(
     chips: &'a [Chip],
     palette: Palette,
-    on_select: impl Fn(usize, &Chip) -> M + 'a,
+    on_select: impl Fn(&Chip) -> M + 'a,
 ) -> Element<'a, M> {
-    if chips.is_empty() {
-        return space().into();
-    }
+    let chips = chips
+        .iter()
+        .map(|chip| (chip.text.as_str(), chip.selected, on_select(chip)));
+    chips_row(chips, Length::Fill, palette)
+}
 
-    let mut strip: Row<'a, M> = Row::with_capacity(chips.len())
-        .spacing(8.0)
-        .align_y(Alignment::Center)
-        .padding(Padding::ZERO);
-
-    for (idx, chip) in chips.iter().enumerate() {
-        let label = container(
-            text(chip.text.as_str())
-                .size(14.0)
-                .font(theme::FONT_SEMIBOLD)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        )
-        .height(Length::Fill)
-        .align_y(alignment::Vertical::Center);
-
-        let pill = button(label)
-            .height(Length::Fixed(34.0))
-            .padding([0.0_f32, 15.0_f32])
-            .on_press(on_select(idx, chip))
-            .style(chip_button_style(palette, chip.selected));
-
-        strip = strip.push(pill);
-    }
-
-    smooth(
-        scrollable(strip)
-            .direction(scrollable::Direction::Horizontal(
-                scrollable::Scrollbar::hidden(),
-            ))
-            .width(Length::Fill)
-            .style(hidden_scrollable_style),
-    )
+/// Things to choose from in one line, each with whether it is chosen, as in Electron's `Chips.vue`.
+pub fn chips_row<'a, M: Clone + 'a>(
+    chips: impl IntoIterator<Item = (&'a str, bool, M)>,
+    width: Length,
+    palette: Palette,
+) -> Element<'a, M> {
+    let chips = chips.into_iter().map(|(label, is_chosen, choose)| {
+        let label = text(label)
+            .font(theme::FONT_SEMIBOLD)
+            .wrapping(text::Wrapping::None);
+        button(container(label).center_y(Length::Fill))
+            .height(36.0)
+            .padding([0.0, 15.0])
+            .on_press(choose)
+            .style(chip_button_style(palette, is_chosen))
+            .into()
+    });
+    let hidden = scrollable::Direction::Horizontal(scrollable::Scrollbar::hidden());
+    let chips = scrollable(Row::with_children(chips).spacing(8.0))
+        .direction(hidden)
+        .width(width)
+        .style(hidden_scrollable_style);
+    smooth(chips)
 }
 
 /// Renders a wrapping grid of borderless rounded card loading placeholders.
@@ -392,7 +383,7 @@ fn chip_button_style(
         let border = Border {
             color: Color::TRANSPARENT,
             width: 0.0,
-            radius: border::radius(17.0),
+            radius: border::radius(18.0),
         };
 
         if selected {
@@ -521,7 +512,7 @@ mod tests {
     #[derive(Debug, Clone)]
     #[allow(dead_code)]
     enum TestMsg {
-        SelectChip(usize),
+        SelectChip,
         DismissToast(u64),
         ToastAction(u64),
         Retry,
@@ -610,9 +601,9 @@ mod tests {
             let _title: Element<'_, TestMsg> =
                 fit_title("A Longer Album Title For Sizing", 32.0, 18.0, palette.ink);
             let _chips_empty: Element<'_, TestMsg> =
-                chips_bar(&[], palette, |idx, _| TestMsg::SelectChip(idx));
+                chips_bar(&[], palette, |_| TestMsg::SelectChip);
             let _chips_filled: Element<'_, TestMsg> =
-                chips_bar(&chips, palette, |idx, _| TestMsg::SelectChip(idx));
+                chips_bar(&chips, palette, |_| TestMsg::SelectChip);
             let _sk_cards_0: Element<'_, TestMsg> = skeleton_cards(0, palette);
             let _sk_cards: Element<'_, TestMsg> = skeleton_cards(6, palette);
             let _sk_rows_0: Element<'_, TestMsg> = skeleton_rows(0, palette);
@@ -648,7 +639,7 @@ mod tests {
             let active_sel = selected_chip(&iced_theme, button::Status::Active);
             let hovered_sel = selected_chip(&iced_theme, button::Status::Hovered);
             assert_eq!(active_sel.border.width, 0.0);
-            assert_eq!(active_sel.border.radius.top_left, 17.0);
+            assert_eq!(active_sel.border.radius.top_left, 18.0);
             assert_eq!(active_sel.background, Some(Background::Color(palette.ink)));
             assert_eq!(active_sel.text_color, palette.well);
             assert_eq!(hovered_sel.background, Some(Background::Color(palette.ink)));

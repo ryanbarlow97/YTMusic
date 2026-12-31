@@ -127,7 +127,7 @@ impl YtMusicApp {
                 })
                 .unwrap_or_else(|| Track {
                     id: video_id,
-                    title: "Loading track…".to_owned(),
+                    title: UNNAMED.to_owned(),
                     author: String::new(),
                     artists: Vec::new(),
                     album: None,
@@ -636,10 +636,10 @@ impl YtMusicApp {
             None
         };
         let Some(next) = next else {
-            self.push_error_toast(format!("\"{title}\" cannot be played. {reason}"));
+            self.push_error_toast(format!("{title} cannot be played. {reason}"));
             return self.push_integration_snapshot();
         };
-        self.push_error_toast(format!("Skipped \"{title}\". {reason}"));
+        self.push_error_toast(format!("Skipped {title}. {reason}"));
         self.play_queued(next)
     }
 }

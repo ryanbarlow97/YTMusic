@@ -1,3 +1,4 @@
+use crate::companion::AuthorizedApp;
 use ytmusic_core::{LikeStatus, RepeatMode};
 
 /// Events produced by OS integrations (MPRIS/SMTC/MediaRemote, tray, hotkeys, companion API)
@@ -23,20 +24,33 @@ pub enum IntegrationEvent {
     ToggleDislike,
     PlayQueueIndex(usize),
     PlayVideo {
-        video_id: String,
+        video_id: Option<String>,
         playlist_id: Option<String>,
+    },
+    /// Puts a song or a whole playlist into the queue, before what is at `index` now.
+    QueueAdd {
+        video_id: Option<String>,
+        playlist_id: Option<String>,
+        index: usize,
+    },
+    QueueRemove(usize),
+    QueueMove {
+        from: usize,
+        to: usize,
     },
     ShowMainWindow,
     /// Shows the window, or hides it if it is there.
     ToggleMainWindow,
-    ToggleMiniplayer,
     QuitApp,
     CompanionAuthRequested {
-        app_id: String,
         app_name: String,
-        app_version: String,
         code: String,
     },
+    /// The app with this code has its answer, or doesn't wait for one any more.
+    CompanionAuthOver {
+        code: String,
+    },
+    CompanionsChanged(Vec<AuthorizedApp>),
 }
 
 /// Companion server pairing prompt decision.

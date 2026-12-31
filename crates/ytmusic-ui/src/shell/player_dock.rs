@@ -443,7 +443,12 @@ fn build_track_metadata<'a>(
     let mut title_row = Row::new().spacing(5.0).align_y(Vertical::Center).clip(true);
 
     if is_local {
-        title_row = title_row.push(icons::ARROW_CIRCLE_DOWN.fill().at(14.0, palette.accent));
+        title_row = title_row.push(tip_at(
+            icons::ARROW_CIRCLE_DOWN.fill().at(14.0, palette.accent),
+            "Playing from local download",
+            tooltip::Position::Top,
+            palette,
+        ));
     }
 
     title_row = title_row.push(

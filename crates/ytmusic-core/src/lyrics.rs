@@ -1336,29 +1336,15 @@ mod tests {
                     browse: None,
                 })
                 .collect(),
-            album: None,
-            details: Vec::new(),
-            thumbs: Vec::new(),
             duration: Some("3:20".to_string()),
-            plays: None,
-            explicit: false,
-            unavailable: false,
             video_id: Some(video_id.to_string()),
-            playlist_id: None,
-            set_video_id: None,
             play: Some(WatchEndpoint {
                 video_id: Some(video_id.to_string()),
                 playlist_id: None,
                 params: None,
                 index: None,
             }),
-            shuffle: None,
-            radio: None,
-            browse: None,
-            like_status: None,
-            in_library: None,
-            library_tokens: None,
-            colour: None,
+            ..Item::default()
         }
     }
 

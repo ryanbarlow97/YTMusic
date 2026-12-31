@@ -2,6 +2,7 @@ pub mod artist;
 pub mod collection;
 pub mod downloads;
 pub mod home_browse;
+mod jump_back;
 pub mod library;
 pub mod listening;
 pub mod problem;

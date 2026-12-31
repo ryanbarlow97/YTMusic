@@ -5,6 +5,7 @@
 //! columns, zero-jitter hover transitions, and consistent keyboard/pointer
 //! affordances.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::rc::Rc;
 
@@ -12,7 +13,7 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{Column, Row, Space, Stack, button, container, rule, text};
 use iced::{Background, Border, Color, Element, Length, Padding, Theme};
 use ytmusic_core::{
-    BrowseTarget, DownloadJobStatus, Item, LikeStatus, best_thumbnail, fold_search,
+    BrowseTarget, DownloadJobStatus, Item, LikeStatus, Trend, best_thumbnail, fold_search,
     parse_duration_str,
 };
 
@@ -24,7 +25,7 @@ use crate::widgets::ahead::Hints;
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::drag::{Drags, draggable, song_id};
 use crate::widgets::hover_row::{Frame, hover_row};
-use crate::widgets::links::links;
+use crate::widgets::links::{links, said_below};
 use crate::widgets::long_list::long_list;
 use crate::widgets::media::cover;
 use crate::widgets::playing_bars::playing_bars;
@@ -529,6 +530,65 @@ pub fn track_row<'a, M: Clone + Hints + Drags + 'a>(
     palette: Palette,
     actions: TrackRowActions<'a, M>,
 ) -> Element<'a, M> {
+    as_row(item, opts, palette, actions, move |does, is_lit| {
+        build_row_content(item, opts, images, palette, does, is_lit)
+    })
+}
+
+/// A song with only its cover, its title and who plays it, as `small` in `TrackRow.vue`.
+pub fn small_row<'a, M: Clone + Hints + Drags + 'a>(
+    item: &'a Item,
+    now: TrackRowState,
+    images: &'a ImageCache,
+    palette: Palette,
+    actions: TrackRowActions<'a, M>,
+) -> Element<'a, M> {
+    let opts = TrackRowOptions {
+        index: 0,
+        columns: TrackTableConfig::default(),
+        now,
+    };
+    as_row(item, opts, palette, actions, move |does, is_lit| {
+        let sleeve = build_cover_slot(item, images, palette);
+        let sleeve = if (is_lit || now.is_current) && !item.unavailable {
+            let sign: Element<'a, M> = if is_lit {
+                icons::play_or_pause(now.is_playing, 18.0, Color::WHITE)
+            } else {
+                playing_bars(now.is_playing, Color::WHITE, 14.0)
+            };
+            let over = container(sign).center(COVER_SIZE).style(|_: &Theme| {
+                container::background(Color::BLACK.scale_alpha(0.55))
+                    .border(iced::border::rounded(COVER_RADIUS))
+            });
+            let sleeve = Stack::new().push(sleeve).push(over);
+            tip(sleeve, play_label(item, now), palette)
+        } else {
+            sleeve
+        };
+        let like = (is_lit || now.is_liked)
+            .then(|| build_like_cell(item, opts, palette, does.like.clone(), is_lit));
+        let menu = is_lit.then(|| build_menu_cell(palette, &does.menu, true));
+        let words = build_title_and_artists(item, opts, palette, &*does.artist);
+        let end = Row::new().push(like).push(menu).spacing(END_COL_GAP);
+        let row = Row::new()
+            .push(Row::new().push(sleeve).push(words).spacing(12.0))
+            .push(end)
+            .spacing(8.0);
+        row.align_y(Vertical::Center)
+            .padding(Padding::ZERO.left(6.0).right(4.0))
+            .height(TRACK_ROW_HEIGHT)
+            .into()
+    })
+}
+
+/// Lights up under the pointer, plays on a click, has a menu and can be dragged.
+fn as_row<'a, M: Clone + Hints + Drags + 'a>(
+    item: &'a Item,
+    opts: TrackRowOptions,
+    palette: Palette,
+    actions: TrackRowActions<'a, M>,
+    content: impl Fn(&RowDoes<'a, M>, bool) -> Element<'a, M> + 'a,
+) -> Element<'a, M> {
     let TrackRowActions {
         play,
         like,
@@ -539,6 +599,12 @@ pub fn track_row<'a, M: Clone + Hints + Drags + 'a>(
     let unavailable = item.unavailable;
     let on_play: Option<Box<dyn Fn() -> M + 'a>> = if unavailable { None } else { Some(play) };
     let on_menu = Rc::clone(&menu);
+    let does = RowDoes {
+        like,
+        artist,
+        album,
+        menu,
+    };
     let row = hover_row(
         Frame {
             height: TRACK_ROW_HEIGHT,
@@ -549,21 +615,25 @@ pub fn track_row<'a, M: Clone + Hints + Drags + 'a>(
             on_play,
             on_menu: Some(Box::new(move || on_menu())),
         },
-        move |hovered| {
-            build_row_content(
-                item,
-                opts,
-                images,
-                palette,
-                like.clone(),
-                &*artist,
-                &*album,
-                &menu,
-                hovered || opts.now.is_selected,
-            )
-        },
+        move |hovered| content(&does, hovered || opts.now.is_selected),
     );
     draggable(row, item)
+}
+
+/// What the parts of a row do.
+struct RowDoes<'a, M> {
+    like: Option<M>,
+    artist: Rc<dyn Fn(&BrowseTarget) -> M + 'a>,
+    album: Rc<dyn Fn(&BrowseTarget) -> M + 'a>,
+    menu: Rc<dyn Fn() -> M + 'a>,
+}
+
+fn play_label(item: &Item, now: TrackRowState) -> String {
+    if now.is_playing {
+        "Pause".to_owned()
+    } else {
+        format!("Play {}", item.title)
+    }
 }
 
 /// Renders the sortable column header bar matching the exact column geometry of [`track_row`].
@@ -892,16 +962,16 @@ fn sort_header_button<'a, M: Clone + Hints + 'a>(
 
     if is_active && caret_leading {
         let chevron = match active_dir {
-            SortDir::Asc => icons::CARET_UP.bold().size(12.0),
-            SortDir::Desc => icons::CARET_DOWN.bold().size(12.0),
+            SortDir::Asc => icons::CARET_UP.fill().size(12.0),
+            SortDir::Desc => icons::CARET_DOWN.fill().size(12.0),
         };
         content = content.push(chevron).push(label_el);
     } else {
         content = content.push(label_el);
         if is_active {
             let chevron = match active_dir {
-                SortDir::Asc => icons::CARET_UP.bold().size(12.0),
-                SortDir::Desc => icons::CARET_DOWN.bold().size(12.0),
+                SortDir::Asc => icons::CARET_UP.fill().size(12.0),
+                SortDir::Desc => icons::CARET_DOWN.fill().size(12.0),
             };
             content = content.push(chevron);
         }
@@ -919,16 +989,12 @@ fn sort_header_button<'a, M: Clone + Hints + 'a>(
     .into()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_row_content<'a, M: Clone + Hints + 'a>(
     item: &'a Item,
     opts: TrackRowOptions,
     images: &'a ImageCache,
     palette: Palette,
-    on_toggle_like: Option<M>,
-    on_artist: &dyn Fn(&BrowseTarget) -> M,
-    on_album: &dyn Fn(&BrowseTarget) -> M,
-    on_menu: &Rc<dyn Fn() -> M + 'a>,
+    does: &RowDoes<'a, M>,
     show_hover: bool,
 ) -> Element<'a, M> {
     let mut row = Row::new()
@@ -948,25 +1014,19 @@ fn build_row_content<'a, M: Clone + Hints + 'a>(
     } else if opts.now.is_current {
         playing_bars(opts.now.is_playing, palette.accent, 14.0)
     } else {
-        let num_color = if item.unavailable {
-            palette.ink3.scale_alpha(0.45)
-        } else {
-            palette.ink3
-        };
-        text(opts.index.to_string())
-            .size(15.0)
-            .color(num_color)
-            .wrapping(text::Wrapping::None)
-            .into()
+        place_of(item, opts.index, palette)
     };
 
-    row = row.push(
-        container(leading)
-            .width(Length::Fixed(COL_INDEX_W))
-            .height(Length::Fixed(COL_INDEX_W))
-            .align_x(Horizontal::Center)
-            .align_y(Vertical::Center),
-    );
+    let leading = container(leading)
+        .width(Length::Fixed(COL_INDEX_W))
+        .height(Length::Fixed(COL_INDEX_W))
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center);
+    row = row.push(if show_hover && !item.unavailable {
+        tip(leading, play_label(item, opts.now), palette)
+    } else {
+        leading.into()
+    });
 
     // 2. Title column (cover, title and artists)
     let mut title_col = Row::new()
@@ -980,12 +1040,12 @@ fn build_row_content<'a, M: Clone + Hints + 'a>(
         title_col = title_col.push(build_cover_slot(item, images, palette));
     }
 
-    title_col = title_col.push(build_title_and_artists(item, opts, palette, on_artist));
+    title_col = title_col.push(build_title_and_artists(item, opts, palette, &*does.artist));
     row = row.push(title_col);
 
     // 3. Optional clickable Album column
     if opts.columns.show_album {
-        row = row.push(build_album_cell(item, palette, on_album));
+        row = row.push(build_album_cell(item, palette, &*does.album));
     }
 
     // 4. Optional Plays column
@@ -1012,7 +1072,7 @@ fn build_row_content<'a, M: Clone + Hints + 'a>(
     } else {
         palette.ink2
     };
-    let dur_text = text(item.duration.as_deref().unwrap_or(""))
+    let dur_text = text(length_of(item))
         .size(14.0)
         .color(dur_color)
         .wrapping(text::Wrapping::None);
@@ -1031,15 +1091,60 @@ fn build_row_content<'a, M: Clone + Hints + 'a>(
             item,
             opts,
             palette,
-            on_toggle_like,
+            does.like.clone(),
             show_hover,
         ))
         .push(opts.columns.show_time.then_some(duration_cell))
-        .push(build_menu_cell(palette, on_menu, show_hover));
+        .push(build_menu_cell(palette, &does.menu, show_hover));
 
     row = row.push(end_cluster);
 
     row.into()
+}
+
+/// Its place in the list or the chart, and which way it goes there.
+fn place_of<'a, M: 'a>(item: &'a Item, index: usize, palette: Palette) -> Element<'a, M> {
+    let color = if item.unavailable {
+        palette.ink3.scale_alpha(0.45)
+    } else {
+        palette.ink3
+    };
+    let number = match item.number.as_deref() {
+        Some(number) => text(number),
+        None => text(index.to_string()),
+    };
+    let number = number
+        .size(15.0)
+        .color(color)
+        .wrapping(text::Wrapping::None);
+    let trend = item.trend.map(|trend| match trend {
+        Trend::Up => icons::CARET_UP,
+        Trend::Down => icons::CARET_DOWN,
+    });
+    let trend = trend.map(|icon| icon.fill().at(10.0, color));
+    let place = Row::new().push(number).push(trend).spacing(2.0);
+    place.align_y(Vertical::Center).into()
+}
+
+/// Episodes say how long they are in words, which are too long for the column.
+fn length_of(item: &Item) -> Cow<'_, str> {
+    let length = item.duration.as_deref().unwrap_or_default();
+    if length.contains(':') || !length.contains(' ') {
+        return Cow::Borrowed(length);
+    }
+    let mut short = String::new();
+    for word in length.split_whitespace() {
+        // "hr", "hrs", "mins" and so on go to the number before them
+        if short.ends_with(|last: char| last.is_ascii_digit()) {
+            short.extend(word.chars().take(1));
+        } else {
+            if !short.is_empty() {
+                short.push(' ');
+            }
+            short.push_str(word);
+        }
+    }
+    Cow::Owned(short)
 }
 
 fn build_cover_slot<'a, M: 'a>(
@@ -1115,7 +1220,7 @@ fn build_title_and_artists<'a, M: Clone + Hints + 'a>(
             "Could not be downloaded. The menu can try it again.",
         )),
     };
-    let shows_artists = !item.artists.is_empty() && !opts.now.hides_artists;
+    let shows_artists = !opts.now.hides_artists && said_below(item).next().is_some();
     let mut stack_col = Column::new()
         .width(Length::Fill)
         .clip(true)
@@ -1123,9 +1228,13 @@ fn build_title_and_artists<'a, M: Clone + Hints + 'a>(
 
     // Line 2: marks and links to the artists
     if shows_artists || item.explicit || kept.is_some() {
-        let explicit = item
-            .explicit
-            .then(|| explicit_badge(palette, item.unavailable));
+        let explicit = item.explicit.then(|| {
+            tip(
+                explicit_badge(palette, item.unavailable),
+                "Explicit",
+                palette,
+            )
+        });
         let mut sub_line = Row::new()
             .spacing(5.0)
             .align_y(Vertical::Center)
@@ -1141,7 +1250,7 @@ fn build_title_and_artists<'a, M: Clone + Hints + 'a>(
             palette.ink2
         };
 
-        let artists = item.artists.iter().filter(|_| shows_artists);
+        let artists = said_below(item).filter(|_| shows_artists);
         sub_line =
             sub_line.push(links(artist_base_color, palette.ink).names(artists, |to| on_artist(to)));
 
@@ -1238,13 +1347,13 @@ fn build_like_cell<'a, M: Clone + Hints + 'a>(
                 .align_x(Horizontal::Center)
                 .align_y(Vertical::Center);
 
-            button(glyph)
+            let unlike = button(glyph)
                 .width(Length::Fixed(ACTION_BTN_SIZE))
                 .height(Length::Fixed(ACTION_BTN_SIZE))
                 .padding(Padding::ZERO)
                 .style(row_icon_button_style(palette, true))
-                .on_press(msg)
-                .into()
+                .on_press(msg);
+            tip(unlike, "Remove like", palette)
         } else {
             let color = if item.unavailable {
                 palette.accent.scale_alpha(0.45)
@@ -1268,13 +1377,13 @@ fn build_like_cell<'a, M: Clone + Hints + 'a>(
             .align_x(Horizontal::Center)
             .align_y(Vertical::Center);
 
-        button(glyph)
+        let like = button(glyph)
             .width(Length::Fixed(ACTION_BTN_SIZE))
             .height(Length::Fixed(ACTION_BTN_SIZE))
             .padding(Padding::ZERO)
             .style(row_icon_button_style(palette, false))
-            .on_press(msg)
-            .into()
+            .on_press(msg);
+        tip(like, "Like", palette)
     } else {
         Space::new()
             .width(Length::Fixed(ACTION_BTN_SIZE))
@@ -1303,13 +1412,13 @@ fn build_menu_cell<'a, M: Clone + Hints + 'a>(
             .align_y(Vertical::Center);
 
         let on_menu = Rc::clone(on_menu);
-        button(glyph)
+        let more = button(glyph)
             .width(Length::Fixed(ACTION_BTN_SIZE))
             .height(Length::Fixed(ACTION_BTN_SIZE))
             .padding(Padding::ZERO)
             .style(row_icon_button_style(palette, false))
-            .on_press_with(move || on_menu())
-            .into()
+            .on_press_with(move || on_menu());
+        tip(more, "More", palette)
     } else {
         Space::new()
             .width(Length::Fixed(ACTION_BTN_SIZE))
@@ -1490,24 +1599,20 @@ mod tests {
                 text: name.to_string(),
                 browse: None,
             }),
-            details: Vec::new(),
-            thumbs: Vec::new(),
             duration: duration.map(ToString::to_string),
-            plays: None,
-            explicit: false,
-            unavailable: false,
             video_id: Some(key.to_string()),
-            playlist_id: None,
-            set_video_id: None,
-            play: None,
-            shuffle: None,
-            radio: None,
-            browse: None,
-            like_status: None,
-            in_library: None,
-            library_tokens: None,
-            colour: None,
+            ..Item::default()
         }
+    }
+
+    #[test]
+    fn a_length_in_words_is_shortened() {
+        let short = |length| length_of(&make_track("a", "A", &[], None, Some(length))).into_owned();
+        assert_eq!(short("3:51"), "3:51");
+        assert_eq!(short("1 hr 16 mins"), "1h 16m");
+        assert_eq!(short("2 hrs 1 min"), "2h 1m");
+        assert_eq!(short("45 min"), "45m");
+        assert_eq!(short("12 min left"), "12m left");
     }
 
     fn sample_tracks() -> Vec<Item> {

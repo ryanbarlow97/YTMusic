@@ -1,7 +1,7 @@
 use crate::services;
 use ::image::RgbaImage;
 use iced::widget::image;
-use iced::{Size, keyboard, theme, window};
+use iced::{Point, Size, keyboard, theme, window};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -33,6 +33,7 @@ pub enum AppMessage {
     // Window & system lifecycle
     WindowOpened(window::Id),
     WindowResized(window::Id, Size),
+    WindowMoved(window::Id, Point),
     WindowMaximizedChecked(bool),
     WindowCloseRequested(window::Id),
     WindowClosed(window::Id),
@@ -88,6 +89,7 @@ pub enum AppMessage {
     /// The page of an album or a playlist that is not open.
     ListToDownload {
         target: ytmusic_core::BrowseTarget,
+        title: String,
         result: Result<Page, String>,
     },
     /// All songs of a list, to be played next or last.
@@ -180,6 +182,15 @@ pub enum AppMessage {
     },
     /// The id and the name of a new playlist.
     PlaylistCreated(Result<(String, String), String>),
+    PlaylistDeleted {
+        playlist_id: String,
+        result: Result<String, String>,
+    },
+    QueuedByCompanion {
+        index: usize,
+        items: Vec<ytmusic_core::QueueItem>,
+    },
+    AcceptedLongEnough(u64),
     MutationFinished {
         result: Result<String, String>,
         refresh_page: bool,

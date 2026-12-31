@@ -670,23 +670,12 @@ pub(crate) mod tests {
             title: "Title".to_owned(),
             artists: vec![link("One", "UC1"), link("Two", "UC2")],
             album: is_song.then(|| link("Album", "MPREb_2")),
-            details: Vec::new(),
-            thumbs: Vec::new(),
-            duration: None,
-            plays: None,
-            explicit: false,
-            unavailable: false,
             video_id: is_song.then(|| "song".to_owned()),
             playlist_id: (!is_song).then(|| "PL1".to_owned()),
-            set_video_id: None,
             play: (!is_song).then(|| radio_of("song").unwrap()),
             shuffle: (!is_song).then(|| radio_of("song").unwrap()),
-            radio: None,
             browse: (!is_song).then(|| link("", browse_id).browse.unwrap()),
-            like_status: None,
-            in_library: None,
-            library_tokens: None,
-            colour: None,
+            ..Item::default()
         }
     }
 
