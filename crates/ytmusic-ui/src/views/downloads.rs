@@ -28,7 +28,7 @@ use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
-use crate::views::home_browse::page_title;
+use crate::views::home_browse::{main_pane_width, page_title};
 use crate::widgets::cards::card_grid;
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::{icon_button, play_disc_button};
@@ -1896,17 +1896,8 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 fn effective_content_width(state: &UiState) -> f32 {
-    let sidebar_w = if state.config.appearance.sidebar_slim || state.viewport_w < 960.0 {
-        68.0
-    } else {
-        state.config.appearance.sidebar_width.clamp(210.0, 320.0)
-    };
-    let panel_w = if state.config.appearance.panel_open && state.viewport_w >= 880.0 {
-        state.config.appearance.panel_width.clamp(290.0, 440.0)
-    } else {
-        0.0
-    };
-    (state.viewport_w - sidebar_w - panel_w - 104.0).clamp(320.0, 1180.0)
+    const PADDING: f32 = 64.0;
+    (main_pane_width(state) - PADDING).clamp(320.0, 1180.0)
 }
 
 fn collection_grid_columns(content_w: f32) -> usize {

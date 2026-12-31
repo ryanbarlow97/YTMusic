@@ -22,12 +22,13 @@ use iced::{
 };
 use ytmusic_audio::VideoFrame;
 use ytmusic_core::{
-    BrowseTarget, Item, ItemKind, LikeStatus, Lyrics, PanelTab, QueueItem, Section, SectionLayout,
-    Track, VideoType, WatchEndpoint, best_thumbnail, clock,
+    AppearanceSettings, BrowseTarget, Item, ItemKind, LikeStatus, Lyrics, PanelTab, QueueItem,
+    Section, SectionLayout, Track, VideoType, WatchEndpoint, best_thumbnail, clock,
 };
 
 use crate::icons;
 use crate::image_cache::ImageCache;
+use crate::shell::sidebar::{self, LEAST_PAGE_WIDTH};
 use crate::state::{PreviewLine, UiMessage, UiState};
 use crate::theme::{self, FONT_BOLD, FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::widgets::ahead::{Hints, ahead};
@@ -50,9 +51,9 @@ use crate::widgets::smooth_scroll::smooth;
 const LYRIC_LINE_HEIGHT: f32 = 1.18;
 pub const LYRICS_SCROLLABLE_ID: &str = "ytmusic-side-lyrics-scroll";
 
-const PANEL_MIN_WIDTH: f32 = 290.0;
-const PANEL_MAX_WIDTH: f32 = 440.0;
-const PANEL_DEFAULT_WIDTH: f32 = 344.0;
+pub(crate) const PANEL_MIN_WIDTH: f32 = 332.0;
+const PANEL_MAX_WIDTH: f32 = 520.0;
+const PANEL_DEFAULT_WIDTH: f32 = 348.0;
 const PANEL_HEADER_HEIGHT: f32 = 56.0;
 /// `calc(var(--dock) + 34px)` = `80px + 34px` so scrolled bottom rows never collide with PlayerDock.
 const DOCK_SCROLL_CLEARANCE: f32 = 114.0;
@@ -77,7 +78,7 @@ const CARD_RADIUS: f32 = 14.0;
 /// with pure typographic tabs and a borderless close control.
 pub fn side_panel<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     let palette = state.shell_palette;
-    let panel_width = clamp_panel_width(state.config.appearance.panel_width);
+    let panel_width = current_width(state);
 
     let header = panel_header(state.config.appearance.panel_tab, panel_width, palette);
 
@@ -2062,7 +2063,24 @@ fn related_item_primary_action(item: &Item, section_items: &Arc<[Item]>) -> Opti
 // Shared Pure Helpers & Borderless Widget Styles
 // ---------------------------------------------------------------------------
 
-pub(crate) fn clamp_panel_width(raw: f32) -> f32 {
+/// How wide the panel is at the moment. It is the first to give way when the page gets too narrow.
+pub(crate) fn current_width(state: &UiState) -> f32 {
+    const GAPS: f32 = 40.0;
+    let wanted = clamp_panel_width(state.config.appearance.panel_width);
+    let room = state.viewport_w - sidebar::current_width(state) - LEAST_PAGE_WIDTH - GAPS;
+    if room.is_finite() {
+        wanted.min(room.max(PANEL_MIN_WIDTH))
+    } else {
+        wanted
+    }
+}
+
+/// Makes the panel as wide as it is dragged.
+pub fn resize(look: &mut AppearanceSettings, wanted: f32) {
+    look.panel_width = clamp_panel_width(wanted);
+}
+
+fn clamp_panel_width(raw: f32) -> f32 {
     if raw.is_finite() {
         raw.clamp(PANEL_MIN_WIDTH, PANEL_MAX_WIDTH)
     } else {
@@ -2959,10 +2977,26 @@ mod tests {
 
     #[test]
     fn pure_helpers_format_offset_codec_and_width_cleanly() {
-        assert_eq!(clamp_panel_width(120.0), 290.0);
+        assert_eq!(clamp_panel_width(120.0), 332.0);
         assert_eq!(clamp_panel_width(344.0), 344.0);
-        assert_eq!(clamp_panel_width(600.0), 440.0);
-        assert_eq!(clamp_panel_width(f32::NAN), 344.0);
+        assert_eq!(clamp_panel_width(600.0), 520.0);
+        assert_eq!(clamp_panel_width(f32::NAN), 348.0);
+
+        let mut state = UiState {
+            viewport_w: 1920.0,
+            ..UiState::default()
+        };
+        resize(&mut state.config.appearance, 500.0);
+        sidebar::resize(&mut state.config.appearance, 400.0);
+        assert_eq!(current_width(&state), 500.0);
+        state.viewport_w = 1200.0;
+        assert_eq!(current_width(&state), 440.0);
+        state.viewport_w = 1100.0;
+        assert_eq!(current_width(&state), 340.0);
+        assert_eq!(sidebar::current_width(&state), 400.0);
+        state.viewport_w = 1080.0;
+        assert_eq!(current_width(&state), PANEL_MIN_WIDTH);
+        assert_eq!(sidebar::current_width(&state), 388.0);
 
         assert_eq!(format_sync_offset(0.0), "0.00s");
         assert_eq!(format_sync_offset(-0.001), "0.00s");

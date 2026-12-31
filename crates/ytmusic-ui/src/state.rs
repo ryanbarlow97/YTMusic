@@ -516,6 +516,10 @@ pub enum UiMessage {
     /// The pointer is on this sleeve, which lights the page from now on.
     LightPage(String),
     ToggleSidebarSlim,
+    /// The width that the pointer asks for while it drags a pane.
+    ResizeSidebar(f32),
+    ResizePanel(f32),
+    PanesResized,
     SidebarSetTab(SidebarLibraryTab),
     SidebarToggleFilter,
     SidebarFilterChanged(String),

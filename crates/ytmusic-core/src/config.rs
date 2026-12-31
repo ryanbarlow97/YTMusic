@@ -86,7 +86,7 @@ pub fn load_config(paths: &AppPaths) -> AppConfig {
 /// The first versions saved their default widths, which nobody chose.
 fn replace_old_widths(config: &mut AppConfig) {
     let look = &mut config.appearance;
-    if (look.sidebar_width, look.panel_width) == (248.0, 344.0) {
+    if !look.widths_chosen && (look.sidebar_width, look.panel_width) == (248.0, 344.0) {
         let now = AppearanceSettings::default();
         look.sidebar_width = now.sidebar_width;
         look.panel_width = now.panel_width;
@@ -157,5 +157,13 @@ mod tests {
         assert_eq!(widths(248.0, 344.0), (280.0, 348.0));
         assert_eq!(widths(248.0, 400.0), (248.0, 400.0));
         assert_eq!(widths(300.0, 344.0), (300.0, 344.0));
+
+        let mut chosen = AppConfig::default();
+        chosen.appearance.sidebar_width = 248.0;
+        chosen.appearance.panel_width = 344.0;
+        chosen.appearance.widths_chosen = true;
+        let before = chosen.clone();
+        replace_old_widths(&mut chosen);
+        assert_eq!(chosen, before);
     }
 }

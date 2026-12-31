@@ -16,6 +16,7 @@ pub mod mood_tile;
 pub mod overlays;
 pub mod page_light;
 pub mod page_scroll;
+pub mod pane_edges;
 pub mod picture_loader;
 pub mod playing_bars;
 pub mod pointer_moves;

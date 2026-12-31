@@ -21,13 +21,14 @@ use iced::{
     gradient,
 };
 use ytmusic_core::{
-    BrowseTarget, CollectionDownloadState, DownloadJobStatus, Item, ItemKind, LibraryTab, Link,
-    PinnedItem, Route, SidebarLibraryTab, Thumbnail, best_thumbnail, collection_progress,
-    fold_search, normalize_playlist_id,
+    AppearanceSettings, BrowseTarget, CollectionDownloadState, DownloadJobStatus, Item, ItemKind,
+    LibraryTab, Link, PinnedItem, Route, SidebarLibraryTab, Thumbnail, best_thumbnail,
+    collection_progress, fold_search, normalize_playlist_id,
 };
 
 use crate::icons::{self, Icon};
 use crate::image_cache::ImageCache;
+use crate::shell::side_panel;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD, Palette};
 use crate::widgets::ahead::{Hints, ahead};
@@ -43,6 +44,8 @@ const SIDEBAR_MIN_WIDTH: f32 = 248.0;
 const SIDEBAR_MAX_WIDTH: f32 = 420.0;
 const SIDEBAR_DEFAULT_WIDTH: f32 = 280.0;
 const SIDEBAR_AUTO_SLIM_BREAKPOINT: f32 = 1080.0;
+/// What the panes on both sides leave for the page.
+pub(crate) const LEAST_PAGE_WIDTH: f32 = 320.0;
 const SIDEBAR_SHORT_VIEWPORT_HEIGHT: f32 = 640.0;
 
 const NAV_ITEM_HEIGHT: f32 = 42.0;
@@ -1908,7 +1911,7 @@ fn item_from_pin(pin: &PinnedItem) -> Item {
 // ---------------------------------------------------------------------------
 
 fn is_slim_mode(state: &UiState) -> bool {
-    state.config.appearance.sidebar_slim || state.viewport_w < SIDEBAR_AUTO_SLIM_BREAKPOINT
+    state.config.appearance.sidebar_slim || !can_be_wide(state)
 }
 
 fn is_short_viewport(state: &UiState) -> bool {
@@ -1927,22 +1930,44 @@ fn collapse_visibility(state: &UiState) -> CollapseVisibility {
     }
 }
 
+/// Whether there is room for more than the slim sidebar.
+pub(crate) fn can_be_wide(state: &UiState) -> bool {
+    state.viewport_w.is_nan() || state.viewport_w >= SIDEBAR_AUTO_SLIM_BREAKPOINT
+}
+
+/// Makes the sidebar as wide as it is dragged. Pushed together far enough it only keeps the covers.
+pub fn resize(look: &mut AppearanceSettings, wanted: f32) {
+    const SLIM_BELOW: f32 = 150.0;
+    look.sidebar_slim = wanted < SLIM_BELOW;
+    if !look.sidebar_slim {
+        look.sidebar_width = wanted.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+    }
+}
+
 /// How wide the sidebar is at the moment.
 pub(crate) fn current_width(state: &UiState) -> f32 {
     resolved_width(state, is_slim_mode(state))
 }
 
 fn resolved_width(state: &UiState, slim: bool) -> f32 {
+    const GAPS: f32 = 30.0;
+    const PANEL: f32 = side_panel::PANEL_MIN_WIDTH + 10.0;
+
+    let look = &state.config.appearance;
     if slim {
-        SIDEBAR_SLIM_WIDTH
-    } else {
-        let raw = state.config.appearance.sidebar_width;
-        if raw.is_finite() {
-            raw.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
-        } else {
-            SIDEBAR_DEFAULT_WIDTH
-        }
+        return SIDEBAR_SLIM_WIDTH;
     }
+    if !look.sidebar_width.is_finite() {
+        return SIDEBAR_DEFAULT_WIDTH;
+    }
+    let panel = if look.panel_open { PANEL } else { 0.0 };
+    let room = state.viewport_w - panel - GAPS - LEAST_PAGE_WIDTH;
+    let most = if room.is_finite() {
+        room.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+    } else {
+        SIDEBAR_MAX_WIDTH
+    };
+    look.sidebar_width.clamp(SIDEBAR_MIN_WIDTH, most)
 }
 
 fn is_library_route(route: &Route) -> bool {

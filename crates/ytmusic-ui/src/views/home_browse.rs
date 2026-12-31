@@ -2527,7 +2527,7 @@ pub(crate) fn main_pane_width(state: &UiState) -> f32 {
     };
     let sidebar = sidebar::current_width(state) + PANE_GAP;
     let panel = if state.config.appearance.panel_open && viewport >= 880.0 {
-        side_panel::clamp_panel_width(state.config.appearance.panel_width) + PANE_GAP
+        side_panel::current_width(state) + PANE_GAP
     } else {
         0.0
     };

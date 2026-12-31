@@ -28,6 +28,7 @@ use ytmusic_integrations::{IntegrationEvent, IntegrationManager, PairingDecision
 use ytmusic_ui::overlays::lyric_card::{MAX_LYRIC_CARD_LINES, render_lyric_card_png};
 use ytmusic_ui::overlays::sound_panel::SOUND_PRESET_NAME_INPUT_ID;
 use ytmusic_ui::shell::top_bar::SEARCH_INPUT_ID;
+use ytmusic_ui::shell::{side_panel, sidebar};
 use ytmusic_ui::views::collection::COLLECTION_FILTER_INPUT_ID;
 use ytmusic_ui::widgets::controls::format_keybind;
 use ytmusic_ui::widgets::media::Toast;
@@ -898,6 +899,22 @@ impl YtMusicApp {
 
             UiMessage::ToggleSidebarSlim => {
                 self.ui.config.appearance.sidebar_slim = !self.ui.config.appearance.sidebar_slim;
+                self.persist_config();
+                Task::none()
+            }
+
+            UiMessage::ResizeSidebar(wanted) => {
+                sidebar::resize(&mut self.ui.config.appearance, wanted);
+                Task::none()
+            }
+
+            UiMessage::ResizePanel(wanted) => {
+                side_panel::resize(&mut self.ui.config.appearance, wanted);
+                Task::none()
+            }
+
+            UiMessage::PanesResized => {
+                self.ui.config.appearance.widths_chosen = true;
                 self.persist_config();
                 Task::none()
             }

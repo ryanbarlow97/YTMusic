@@ -15,6 +15,7 @@ use crate::widgets::overlays::{
 };
 use crate::widgets::page_light::page_light;
 use crate::widgets::page_scroll::page_scroll;
+use crate::widgets::pane_edges::{Edges, pane_edges};
 use crate::widgets::smooth_scroll::smooth;
 use iced::alignment::Vertical;
 use iced::widget::{column, container, image, mouse_area, opaque, row, scrollable, space, stack};
@@ -215,6 +216,20 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
                 .clip(true);
             middle = middle.push(right_pane);
         }
+
+        let look = &state.config.appearance;
+        let wide = sidebar::can_be_wide(state);
+        let middle = pane_edges(
+            middle,
+            Edges {
+                sidebar: wide.then(|| sidebar::current_width(state)),
+                panel: (wide && look.panel_open).then(|| side_panel::current_width(state)),
+                on_sidebar: UiMessage::ResizeSidebar,
+                on_panel: UiMessage::ResizePanel,
+                on_done: UiMessage::PanesResized,
+                line: p.ink.scale_alpha(0.40),
+            },
+        );
 
         let shell = column![top_bar::top_bar(state), middle]
             .spacing(0.0)

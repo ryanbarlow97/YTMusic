@@ -530,6 +530,9 @@ pub struct AppearanceSettings {
     pub sidebar_width: f32,
     pub sidebar_slim: bool,
     pub panel_width: f32,
+    /// Someone dragged the panes to these widths.
+    #[serde(default)]
+    pub widths_chosen: bool,
     pub panel_open: bool,
     pub panel_tab: PanelTab,
 }
@@ -543,6 +546,7 @@ impl Default for AppearanceSettings {
             sidebar_width: 280.0,
             sidebar_slim: false,
             panel_width: 348.0,
+            widths_chosen: false,
             panel_open: true,
             panel_tab: PanelTab::Playing,
         }
