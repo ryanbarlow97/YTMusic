@@ -1,7 +1,5 @@
 //! Titles as large as their space allows, as in Electron's `FitTitle.vue`.
 
-use std::borrow::Cow;
-
 use iced::advanced::graphics::text::Paragraph;
 use iced::advanced::text::{self, Paragraph as _};
 use iced::alignment::Vertical;
@@ -27,30 +25,6 @@ pub fn text_width(content: &str, size: f32, font: Font) -> f32 {
         wrapping: text::Wrapping::None,
     })
     .min_width()
-}
-
-/// As much of `content` as fits, with an ellipsis if that is not all.
-pub fn shortened(content: &str, size: f32, font: Font, width: f32) -> Cow<'_, str> {
-    shorten(content, width, |part| {
-        // Most are far too short to need measuring
-        let most = part.chars().count() as f32 * size;
-        if most <= width {
-            most
-        } else {
-            text_width(part, size, font)
-        }
-    })
-}
-
-fn shorten(content: &str, width: f32, width_of: impl Fn(&str) -> f32) -> Cow<'_, str> {
-    if width_of(content) <= width {
-        return content.into();
-    }
-    let ends: Vec<usize> = content.char_indices().map(|(at, _)| at).collect();
-    let part = |count: usize| format!("{}…", content[..ends[count]].trim_end());
-    let fits = |count: &usize| width_of(&part(*count)) <= width;
-    let counts: Vec<usize> = (0..ends.len()).collect();
-    part(counts.partition_point(fits).saturating_sub(1)).into()
 }
 
 /// Splits into `count` lines so that the longest one is as short as possible.
@@ -107,6 +81,24 @@ fn fit(
     }
 }
 
+/// How tall [`fit_title`] is.
+pub fn fitted_height(title: &str, width: f32, height: f32, largest: f32, most_lines: usize) -> f32 {
+    let (size, lines) = fit_text(title, width, height, largest, most_lines);
+    size * LEADING * lines.len() as f32
+}
+
+fn fit_text(
+    title: &str,
+    width: f32,
+    height: f32,
+    largest: f32,
+    most_lines: usize,
+) -> (f32, Vec<String>) {
+    fit(title, width, height, largest, most_lines, |line| {
+        text_width(line, 100.0, FONT_EXTRABOLD) / 100.0
+    })
+}
+
 pub fn fit_title<'a, Message: 'a>(
     title: &str,
     width: f32,
@@ -115,9 +107,7 @@ pub fn fit_title<'a, Message: 'a>(
     most_lines: usize,
     colour: Color,
 ) -> Element<'a, Message> {
-    let (size, lines) = fit(title, width, height, largest, most_lines, |line| {
-        text_width(line, 100.0, FONT_EXTRABOLD) / 100.0
-    });
+    let (size, lines) = fit_text(title, width, height, largest, most_lines);
     Column::with_children(lines.into_iter().map(|line| {
         iced::widget::text(line)
             .size(size)
@@ -158,15 +148,6 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert!(lines.iter().all(|line| letters(line) * size <= 700.0));
         assert!(size * LEADING * 2.0 <= 240.0);
-    }
-
-    #[test]
-    fn long_names_end_in_an_ellipsis() {
-        let width_of = |part: &str| part.chars().count() as f32;
-        assert_eq!(shorten("Speak Now", 9.0, width_of), "Speak Now");
-        assert_eq!(shorten("Speak Now Então", 11.0, width_of), "Speak Now…");
-        assert_eq!(shorten("Então é", 5.0, width_of), "Entã…");
-        assert_eq!(shorten("Então", 0.0, width_of), "…");
     }
 
     #[test]

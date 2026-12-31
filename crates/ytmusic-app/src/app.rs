@@ -897,6 +897,12 @@ impl YtMusicApp {
             }
 
             UiMessage::LoadMorePage => self.load_more_current_page(),
+            UiMessage::NearTheEnd => {
+                if self.ui.config.downloads.offline_mode || self.ui.page_loading {
+                    return Task::none();
+                }
+                self.load_more_current_page()
+            }
 
             UiMessage::ToggleSidebarSlim => {
                 self.ui.config.appearance.sidebar_slim = !self.ui.config.appearance.sidebar_slim;
@@ -926,10 +932,6 @@ impl YtMusicApp {
             UiMessage::SidebarFilterChanged(value) => {
                 self.ui.sidebar_library.filter = value;
                 Task::none()
-            }
-
-            UiMessage::ShelfScroll { id, delta } => {
-                operation::scroll_by(widget::Id::from(id), AbsoluteOffset { x: delta, y: 0.0 })
             }
 
             UiMessage::ToggleSidePanel => {
@@ -2864,21 +2866,6 @@ impl YtMusicApp {
 
         if !matches!(route, Route::Browse { .. }) {
             self.ui.page_seed = Seed::DEFAULT;
-            if !matches!(
-                route,
-                Route::Home
-                    | Route::Explore
-                    | Route::NewReleases
-                    | Route::Charts
-                    | Route::Moods
-                    | Route::History
-                    | Route::Listening
-                    | Route::Downloads {
-                        collection_id: Some(_)
-                    }
-            ) {
-                self.set_page_ambient_url(None);
-            }
             self.rebuild_palette();
         }
 
@@ -3243,7 +3230,7 @@ impl YtMusicApp {
         let http = self.services.http.clone();
         let page_gen = self.page_gen;
         tasks.push(Task::perform(
-            services::fetch_image_bytes(http, url.clone()),
+            services::fetch_picture(http, url.clone()),
             move |bytes| AppMessage::ImageFetched {
                 url,
                 bytes,

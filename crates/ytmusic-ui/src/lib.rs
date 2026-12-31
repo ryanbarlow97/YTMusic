@@ -1,3 +1,4 @@
+pub mod glow;
 pub mod icons;
 pub mod image_cache;
 pub mod overlays;

@@ -37,9 +37,9 @@ use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::widgets::cards::card_grid;
+use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::{icon_button, play_disc_button};
 use crate::widgets::media::{cover, empty_state, playing_bars};
-use crate::widgets::one_line::one_line;
 use crate::widgets::track_table::sort_track_indices;
 
 const PAGE_PADDING: Padding = Padding {
@@ -1460,7 +1460,7 @@ fn build_downloaded_track_row_content<'a>(
     let artwork = cover(cover_key, 44.0, 7.0, false, &state.images, p);
 
     let title_el = container(
-        one_line(track.title.as_str())
+        clip_text(track.title.as_str())
             .size(15.0)
             .font(FONT_SEMIBOLD)
             .color(if is_current { p.accent } else { p.ink }),
@@ -1472,7 +1472,7 @@ fn build_downloaded_track_row_content<'a>(
     // Matches `elec_03_downloads.png`: tiny 12px accent download mark right before artist name.
     let sub_line = row![
         icons::circle_arrow_down(12.0, p.accent),
-        container(one_line(artist_label.to_owned()).size(13.0).color(p.ink2),)
+        container(clip_text(artist_label.to_owned()).size(13.0).color(p.ink2),)
             .width(Length::Fill)
             .align_y(Vertical::Center)
             .clip(true),
@@ -2603,7 +2603,7 @@ mod tests {
         assert!(header_uses_single_row(&desktop));
 
         let laptop = UiState {
-            viewport_w: 1280.0,
+            viewport_w: 1320.0,
             ..UiState::default()
         };
         assert!(header_uses_single_row(&laptop));

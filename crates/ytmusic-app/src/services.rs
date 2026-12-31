@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, PoisonError};
 use std::time::Duration;
-use tokio::sync::{Mutex, Semaphore, mpsc, watch};
+use tokio::sync::{Mutex, OnceCell, Semaphore, mpsc, watch};
 use ytmusic_audio::{AudioEngine, AudioEvent, AudioSource};
 use ytmusic_auth::{AuthCookies, DetectedBrowser};
 use ytmusic_core::{
@@ -15,6 +15,7 @@ use ytmusic_core::{
     place_lines, resolve_stream_multi_tier, resolve_video_alignment, song_search_query,
 };
 use ytmusic_integrations::{IntegrationEvent, IntegrationHandle};
+use ytmusic_ui::glow::Made;
 
 /// Process-wide channel registry enabling `iced::Subscription::run_with` (which requires
 /// `Hash + 'static` keys + function pointers) to stream events from live background engines.
@@ -676,7 +677,40 @@ const PICTURE_RETRIES: [Duration; 3] = [
 ];
 static PICTURES_AT_ONCE: Semaphore = Semaphore::const_new(12);
 
-pub async fn fetch_image_bytes(http: reqwest::Client, url: String) -> Result<Vec<u8>, NoPicture> {
+/// The sleeves that something was made from last, as most of them are used twice.
+static SLEEVES: std::sync::Mutex<VecDeque<(String, Sleeve)>> =
+    std::sync::Mutex::new(VecDeque::new());
+type Sleeve = Arc<OnceCell<Vec<u8>>>;
+const SLEEVES_KEPT: usize = 16;
+
+/// A picture, or one that is made from a sleeve.
+pub async fn fetch_picture(http: reqwest::Client, url: String) -> Result<Vec<u8>, NoPicture> {
+    let Some((made, sleeve)) = Made::split(&url) else {
+        return fetch_image_bytes(http, url).await;
+    };
+    let cell = {
+        let mut sleeves = SLEEVES.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, cell)) = sleeves.iter().find(|(known, _)| known == sleeve) {
+            cell.clone()
+        } else {
+            let cell = Arc::new(OnceCell::new());
+            sleeves.push_back((sleeve.to_owned(), cell.clone()));
+            if sleeves.len() > SLEEVES_KEPT {
+                sleeves.pop_front();
+            }
+            cell
+        }
+    };
+    cell.get_or_try_init(|| fetch_image_bytes(http, sleeve.to_owned()))
+        .await?;
+    tokio::task::spawn_blocking(move || made.paint(cell.get()?))
+        .await
+        .ok()
+        .flatten()
+        .ok_or(NoPicture::Gone)
+}
+
+async fn fetch_image_bytes(http: reqwest::Client, url: String) -> Result<Vec<u8>, NoPicture> {
     // Support local file paths directly (offline downloaded cover art!)
     let path = Path::new(&url);
     if path.is_absolute() && path.is_file() {

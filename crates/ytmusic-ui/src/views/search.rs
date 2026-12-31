@@ -13,16 +13,19 @@
 use std::collections::HashSet;
 
 use iced::alignment::{self, Vertical};
-use iced::widget::{Column, Row, button, container, mouse_area, row, scrollable, space, text};
+use iced::widget::{
+    Column, Row, button, container, image, mouse_area, row, scrollable, space, stack, text,
+};
 use iced::{
-    Alignment, Background, Border, Color, Element, Gradient, Length, Padding, Radians, Shadow,
-    Theme, Vector, gradient,
+    Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Radians,
+    Shadow, Theme, Vector, gradient,
 };
 use ytmusic_core::{
     BrowseTarget, Chip, Item, ItemKind, LikeStatus, Page, Route, Section, SectionLayout,
     best_thumbnail,
 };
 
+use crate::glow::Made;
 use crate::icons;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{
@@ -31,15 +34,17 @@ use crate::theme::{
 use crate::views::home_browse::{
     ROW_REACH, inner_pane_width, is_item_current, is_wide_video_item_refs, item_video_id,
     main_pane_width, open_message_for_item, page_pad_x, play_action_for_item, reach_out,
-    render_cards_grid_refs, render_cards_shelf_refs, shelf_header,
+    render_cards_grid_refs, render_cards_shelf, shelf_header,
 };
-use crate::widgets::media::{cover, empty_state, fit_title, skeleton_cards, skeleton_rows};
-use crate::widgets::track_table::{TrackRowState, TrackTableConfig, track_row};
+use crate::widgets::fit_title::{fit_title, fitted_height};
+use crate::widgets::media::{cover, empty_state, skeleton_cards, skeleton_rows};
+use crate::widgets::track_table::{TRACK_ROW_HEIGHT, TrackRowState, TrackTableConfig, track_row};
 
 const PAGE_PAD_TOP: f32 = 24.0;
 const PAGE_PAD_BOTTOM: f32 = 132.0;
 const MAX_HISTORY_CHIP_CHARS: usize = 42;
 const MAX_BEST_SONGS: usize = 6;
+const BEST_HEADING_HEIGHT: f32 = 36.0;
 
 /// Renders the Search page for the active `query`.
 ///
@@ -467,7 +472,18 @@ fn render_everything_results<'a>(
     if groups.lead.is_some() || !groups.songs.is_empty() {
         let best_section: Element<'a, UiMessage> = match (groups.lead, groups.songs.is_empty()) {
             (Some(lead), false) => {
-                let lead_card = build_lead_spotlight_card(state, lead, p);
+                let shown = groups.songs.len().min(MAX_BEST_SONGS) as f32;
+                let songs_height = if beside {
+                    BEST_HEADING_HEIGHT + 6.0 + shown * TRACK_ROW_HEIGHT
+                } else {
+                    0.0
+                };
+                let lead_width = if beside {
+                    (width - 28.0) * 2.0 / 5.0
+                } else {
+                    width
+                };
+                let lead_card = build_lead_spotlight_card(state, lead, lead_width, songs_height, p);
                 let songs_width = if beside {
                     (width - 28.0) * 3.0 / 5.0
                 } else {
@@ -492,10 +508,16 @@ fn render_everything_results<'a>(
                         .into()
                 }
             }
-            (Some(lead), true) => container(build_lead_spotlight_card(state, lead, p))
-                .width(Length::Fill)
-                .max_width(520.0)
-                .into(),
+            (Some(lead), true) => container(build_lead_spotlight_card(
+                state,
+                lead,
+                width.min(520.0),
+                0.0,
+                p,
+            ))
+            .width(Length::Fill)
+            .max_width(520.0)
+            .into(),
             (None, false) => build_best_songs_block(state, &groups.songs, song_chip, width, p),
             (None, true) => space().height(Length::Fixed(0.0)).into(),
         };
@@ -522,21 +544,16 @@ fn render_everything_results<'a>(
                 .more_chip
                 .map(|chip| UiMessage::SelectChip(chip.browse.clone()));
             let wide = is_wide_video_item_refs(&shelf.items);
-            let carousel = render_cards_shelf_refs(state, &shelf.items, wide, p);
-
-            let block = Column::new()
-                .spacing(12.0)
-                .width(Length::Fill)
-                .push(shelf_header(
-                    shelf.title,
-                    None,
-                    Some("Show all"),
-                    on_more,
-                    p,
-                ))
-                .push(carousel);
-
-            shelf_blocks.push(block.into());
+            let heading = shelf_header(shelf.title, None, Some("Show all"), on_more, p);
+            let of = (shelf.title, shelf.items.first().map(|item| &item.key));
+            shelf_blocks.push(render_cards_shelf(
+                state,
+                of,
+                Some(heading),
+                &shelf.items,
+                wide,
+                p,
+            ));
         }
 
         blocks = blocks.push(
@@ -556,6 +573,9 @@ fn render_everything_results<'a>(
 fn build_lead_spotlight_card<'a>(
     state: &'a UiState,
     lead: &'a Item,
+    width: f32,
+    // As tall as the songs beside it, at least
+    beside: f32,
     p: Palette,
 ) -> Element<'a, UiMessage> {
     let dark = Palette::forced_dark(p.seed);
@@ -589,14 +609,15 @@ fn build_lead_spotlight_card<'a>(
         ..container::Style::default()
     });
 
-    let title_el = container(fit_title(&lead.title, 40.0, 24.0, Color::WHITE))
-        .width(Length::Fill)
-        .padding(Padding {
-            top: 28.0,
-            right: 0.0,
-            bottom: 0.0,
-            left: 0.0,
-        });
+    let room = width - 48.0;
+    let title = fit_title(&lead.title, room, 112.0, 72.0, 2, Color::WHITE);
+    let title_height = fitted_height(&lead.title, room, 112.0, 72.0, 2);
+    let title_el = container(title).width(Length::Fill).padding(Padding {
+        top: 28.0,
+        right: 0.0,
+        bottom: 0.0,
+        left: 0.0,
+    });
 
     // Subtitle: `<Kind>` + optional `by <Artist links>`
     let kind_str = search_kind_label(lead.kind);
@@ -757,16 +778,34 @@ fn build_lead_spotlight_card<'a>(
         .spacing(0.0)
         .width(Length::Fill)
         .push(art)
+        .push(space().height(Length::Fill))
         .push(title_el)
         .push(subtitle_box)
         .push(actions_box);
+    // The padding, the picture, the kind of result and the buttons, with what is between them
+    let others = 48.0 + 150.0 + 28.0 + (8.0 + 21.0) + (18.0 + 38.0);
+    let height = Length::Fixed((others + title_height).max(beside));
 
     let open_msg = open_message_for_item(lead, &context, None, is_current);
 
-    let card_btn = button(inner)
+    let mut layers = stack![container(inner).padding(24.0).height(height)]
         .width(Length::Fill)
-        .padding(24.0)
-        .clip(true)
+        .height(height);
+    let light = best_thumbnail(&lead.thumbs, 300)
+        .and_then(|sleeve| state.images.get(&Made::LeadLight.of(sleeve)));
+    if let Some(light) = light {
+        layers = layers.push_under(
+            image(light.clone())
+                .content_fit(ContentFit::Fill)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .border_radius(18.0),
+        );
+    }
+    let card_btn = button(layers)
+        .width(Length::Fill)
+        .height(height)
+        .padding(0.0)
         .style(lead_spotlight_card_style(dark))
         .on_press(open_msg);
 
@@ -890,7 +929,9 @@ fn build_best_songs_block<'a>(
     p: Palette,
 ) -> Element<'a, UiMessage> {
     let on_more = song_chip.map(|chip| UiMessage::SelectChip(chip.browse.clone()));
-    let heading = shelf_header("Songs", None, Some("Show all"), on_more, p);
+    let heading = container(shelf_header("Songs", None, Some("Show all"), on_more, p))
+        .height(Length::Fixed(BEST_HEADING_HEIGHT))
+        .align_y(Vertical::Center);
     let shown = &songs[..songs.len().min(MAX_BEST_SONGS)];
     let table = render_search_track_table(state, shown, width);
 

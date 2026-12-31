@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::hash::Hash;
 
 use chrono::{Local, Timelike};
 use iced::alignment::{Horizontal, Vertical};
@@ -25,12 +26,12 @@ use crate::shell::{side_panel, sidebar};
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette, oklch_to_color};
 use crate::widgets::cards::{
-    CardActions, card, card_grid, card_shelf, card_shelf_with_id, feature_card, shelf_nav_arrows,
-    vertical_feature_card, wide_card,
+    CardActions, card, card_grid, feature_card, vertical_feature_card, wide_card,
 };
+use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::play_disc_button;
 use crate::widgets::media::{chips_bar, empty_state, skeleton_cards, skeleton_rows};
-use crate::widgets::one_line::one_line;
+use crate::widgets::shelf::{Rail, shelf};
 use crate::widgets::track_table::{
     TrackRowCallbacks, TrackRowState, TrackTableConfig, track_table,
 };
@@ -44,7 +45,6 @@ const DEFAULT_VIEWPORT_WIDTH: f32 = 1380.0;
 const PANE_GAP: f32 = 10.0;
 
 const SECTION_GAP: f32 = 46.0;
-const SHELF_SCROLL_STEP: f32 = 420.0;
 const JUMP_BACK_HEIGHT: f32 = 72.0;
 const JUMP_BACK_RADIUS: f32 = 12.0;
 const JUMP_BACK_PLAY_DIAMETER: f32 = 42.0;
@@ -55,14 +55,10 @@ const HOME_TILE_RADIUS: f32 = 12.0;
 const HOME_TILE_PLAY_DIAMETER: f32 = 38.0;
 const HOME_TILE_ROWS: usize = 3;
 
-/// What a shelf keeps free at both ends together.
-const SHELF_PAD: f32 = 8.0;
 /// How far a row of cards reaches out in Electron, where it starts with their covers.
 pub(crate) const ROW_REACH: f32 = 10.0;
 const CARD_BLEED: f32 = 24.0;
 const FEATURE_GAP: f32 = 18.0;
-const CARD_SPACING: f32 = 2.0;
-const WIDE_CARD_SPACING: f32 = 4.0;
 const GRID_SPACING: f32 = 12.0;
 const TILE_SPACING: f32 = 12.0;
 
@@ -1320,25 +1316,13 @@ pub(crate) fn shelf_header<'a>(
     on_more: Option<UiMessage>,
     p: Palette,
 ) -> Element<'a, UiMessage> {
-    shelf_header_with_nav(title, strap, more_label, on_more, None, None, p)
-}
-
-fn shelf_header_with_nav<'a>(
-    title: impl Into<String>,
-    strap: Option<String>,
-    more_label: Option<&'a str>,
-    on_more: Option<UiMessage>,
-    on_scroll_prev: Option<UiMessage>,
-    on_scroll_next: Option<UiMessage>,
-    p: Palette,
-) -> Element<'a, UiMessage> {
     let title_str: String = title.into();
     let mut heading_col = Column::new().spacing(3.0).width(Length::Fill);
 
     if !title_str.is_empty() {
         let title_text = text(title_str)
             .size(25.0)
-            .font(theme::FONT_BOLD)
+            .font(theme::FONT_EXTRABOLD)
             .line_height(1.15_f32)
             .color(p.ink)
             .shaping(text::Shaping::Auto);
@@ -1358,7 +1342,7 @@ fn shelf_header_with_nav<'a>(
         heading_col = heading_col.push(
             text(sub)
                 .size(14.0)
-                .line_height(1.3_f32)
+                .line_height(1.4)
                 .color(p.ink2)
                 .shaping(text::Shaping::Auto),
         );
@@ -1395,18 +1379,10 @@ fn shelf_header_with_nav<'a>(
         header_row = header_row.push(more_btn);
     }
 
-    if on_scroll_prev.is_some() || on_scroll_next.is_some() {
-        header_row = header_row.push(shelf_nav_arrows(on_scroll_prev, on_scroll_next, p));
-    }
-
     container(header_row)
         .width(Length::Fill)
         .align_y(Vertical::Bottom)
         .into()
-}
-
-fn shelf_scroll_id(section: &Section) -> String {
-    format!("ytmusic-shelf-{}", section.key)
 }
 
 fn shelf_title_link_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
@@ -1468,60 +1444,20 @@ fn wrap_with_section_header<'a>(
     body: Element<'a, UiMessage>,
     p: Palette,
 ) -> Element<'a, UiMessage> {
-    wrap_with_section_header_nav(section, body, None, p)
+    match section_heading(section, p) {
+        Some(heading) => column![heading, body].spacing(12.0).into(),
+        None => body,
+    }
 }
 
-fn wrap_with_section_header_nav<'a>(
-    section: &'a Section,
-    body: Element<'a, UiMessage>,
-    scroll_id: Option<String>,
-    p: Palette,
-) -> Element<'a, UiMessage> {
+fn section_heading<'a>(section: &'a Section, p: Palette) -> Option<Element<'a, UiMessage>> {
     let (title, strap) = calm_section_title_and_strap(section);
     let on_more = section
         .more
         .as_ref()
         .map(|target| UiMessage::OpenBrowse(target.clone()));
-
-    let (on_prev, on_next) = match scroll_id {
-        Some(id) => (
-            Some(UiMessage::ShelfScroll {
-                id: id.clone(),
-                delta: -SHELF_SCROLL_STEP,
-            }),
-            Some(UiMessage::ShelfScroll {
-                id,
-                delta: SHELF_SCROLL_STEP,
-            }),
-        ),
-        None => (None, None),
-    };
-
-    if title.is_none()
-        && strap.is_none()
-        && on_more.is_none()
-        && on_prev.is_none()
-        && on_next.is_none()
-    {
-        return body;
-    }
-
-    let header = shelf_header_with_nav(
-        title.unwrap_or_default(),
-        strap,
-        None,
-        on_more,
-        on_prev,
-        on_next,
-        p,
-    );
-
-    Column::new()
-        .spacing(12.0)
-        .width(Length::Fill)
-        .push(header)
-        .push(body)
-        .into()
+    (title.is_some() || strap.is_some() || on_more.is_some())
+        .then(|| shelf_header(title.unwrap_or_default(), strap, None, on_more, p))
 }
 
 /// History view day-grouped sections (`BrowseView.vue` `.day`).
@@ -1602,7 +1538,7 @@ fn render_home_tiles_shelf<'a>(
     let fallback_pl = page_header_playlist_id(state.current_page.as_ref());
 
     let num_cols = section.items.len().div_ceil(HOME_TILE_ROWS);
-    let (body, scroll_id): (Element<'a, UiMessage>, Option<String>) = if num_cols <= visible_cols {
+    if num_cols <= visible_cols {
         // Fits cleanly without horizontal overflow — fill exact width with zero scrollbar.
         let mut row_cells: Vec<Element<'a, UiMessage>> = Vec::with_capacity(visible_cols);
         for chunk in section.items.chunks(HOME_TILE_ROWS) {
@@ -1633,13 +1569,10 @@ fn render_home_tiles_shelf<'a>(
         while row_cells.len() < visible_cols && row_cells.len() > 1 {
             row_cells.push(space().width(Length::Fill).into());
         }
-        (
-            Row::with_children(row_cells)
-                .spacing(TILE_SPACING)
-                .width(Length::Fill)
-                .into(),
-            None,
-        )
+        let tiles = Row::with_children(row_cells)
+            .spacing(TILE_SPACING)
+            .width(Length::Fill);
+        wrap_with_section_header(section, tiles.into(), p)
     } else {
         let mut columns: Vec<Element<'a, UiMessage>> = Vec::with_capacity(num_cols);
         for chunk in section.items.chunks(HOME_TILE_ROWS) {
@@ -1668,14 +1601,19 @@ fn render_home_tiles_shelf<'a>(
 
             columns.push(col.into());
         }
-        let id = shelf_scroll_id(section);
-        (
-            card_shelf_with_id(id.clone(), columns, TILE_SPACING),
-            Some(id),
-        )
-    };
+        section_shelf(section, columns, TILE_SPACING, Rail::PLAIN, p)
+    }
+}
 
-    wrap_with_section_header_nav(section, body, scroll_id, p)
+fn section_shelf<'a>(
+    section: &'a Section,
+    cards: Vec<Element<'a, UiMessage>>,
+    gap: f32,
+    rail: Rail,
+    p: Palette,
+) -> Element<'a, UiMessage> {
+    let heading = section_heading(section, p);
+    shelf(&section.key, heading, cards, gap, rail, p)
 }
 
 fn home_tiles_visible_columns(state: &UiState) -> usize {
@@ -1729,7 +1667,7 @@ fn build_home_tile<'a>(
     };
 
     let title_row = container(
-        one_line(item.title.as_str())
+        clip_text(item.title.as_str())
             .size(15.0)
             .font(theme::FONT_SEMIBOLD)
             .line_height(1.22_f32)
@@ -1747,7 +1685,7 @@ fn build_home_tile<'a>(
         p.ink2
     };
     let subtitle_row = container(
-        one_line(subtitle_str)
+        clip_text(subtitle_str)
             .size(13.0)
             .line_height(1.22_f32)
             .color(subtitle_color),
@@ -1894,9 +1832,7 @@ fn render_lead_feature_shelf<'a>(
         })
         .collect();
 
-    let scroll_id = shelf_scroll_id(section);
-    let shelf = card_shelf_with_id(scroll_id.clone(), cards, FEATURE_GAP);
-    wrap_with_section_header_nav(section, shelf, Some(scroll_id), p)
+    section_shelf(section, cards, FEATURE_GAP, Rail::FEATURES, p)
 }
 
 fn feature_shelf_fit(state: &UiState) -> usize {
@@ -1915,8 +1851,8 @@ fn feature_shelf_fit(state: &UiState) -> usize {
 }
 
 fn feature_card_width(state: &UiState) -> f32 {
-    let space = inner_pane_width(state) - SHELF_PAD;
-    fitting_width(space, feature_shelf_fit(state) as f32, FEATURE_GAP)
+    let fit = feature_shelf_fit(state) as f32;
+    fitting_width(inner_pane_width(state), fit, FEATURE_GAP)
 }
 
 fn render_tracks_section<'a>(
@@ -2025,10 +1961,9 @@ fn render_cards_shelf_section<'a>(
     p: Palette,
 ) -> Element<'a, UiMessage> {
     let wide = is_wide_video_items(&section.items);
-    let scroll_id = shelf_scroll_id(section);
     let refs: Vec<&'a Item> = section.items.iter().collect();
-    let shelf = render_cards_shelf_refs_with_id(state, &refs, wide, Some(scroll_id.clone()), p);
-    wrap_with_section_header_nav(section, shelf, Some(scroll_id), p)
+    let heading = section_heading(section, p);
+    render_cards_shelf(state, &section.key, heading, &refs, wide, p)
 }
 
 pub(crate) fn render_cards_shelf_items<'a>(
@@ -2038,23 +1973,16 @@ pub(crate) fn render_cards_shelf_items<'a>(
     p: Palette,
 ) -> Element<'a, UiMessage> {
     let refs: Vec<&'a Item> = items.iter().collect();
-    render_cards_shelf_refs(state, &refs, wide, p)
+    let of = items.first().map(|item| &item.key);
+    render_cards_shelf(state, of, None, &refs, wide, p)
 }
 
-pub(crate) fn render_cards_shelf_refs<'a>(
+pub(crate) fn render_cards_shelf<'a>(
     state: &'a UiState,
+    of: impl Hash,
+    heading: Option<Element<'a, UiMessage>>,
     items: &[&'a Item],
     wide: bool,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    render_cards_shelf_refs_with_id(state, items, wide, None, p)
-}
-
-fn render_cards_shelf_refs_with_id<'a>(
-    state: &'a UiState,
-    items: &[&'a Item],
-    wide: bool,
-    scroll_id: Option<String>,
     p: Palette,
 ) -> Element<'a, UiMessage> {
     let width = shelf_card_width(state, wide);
@@ -2072,15 +2000,7 @@ fn render_cards_shelf_refs_with_id<'a>(
         })
         .collect();
 
-    let spacing = if wide {
-        WIDE_CARD_SPACING
-    } else {
-        CARD_SPACING
-    };
-    match scroll_id {
-        Some(id) => card_shelf_with_id(id, cards, spacing),
-        None => card_shelf(cards, spacing),
-    }
+    shelf(of, heading, cards, 0.0, Rail::CARDS, p)
 }
 
 fn render_cards_grid_section<'a>(
@@ -2149,9 +2069,7 @@ fn render_moods_section<'a>(
             columns.push(col.into());
         }
 
-        let scroll_id = shelf_scroll_id(section);
-        let shelf = card_shelf_with_id(scroll_id.clone(), columns, TILE_SPACING);
-        return wrap_with_section_header_nav(section, shelf, Some(scroll_id), p);
+        return section_shelf(section, columns, TILE_SPACING, Rail::PLAIN, p);
     }
 
     let cols = mood_columns(state);
@@ -2835,12 +2753,12 @@ fn shelf_card_width(state: &UiState, wide: bool) -> f32 {
             .count();
         steps[step]
     };
-    let (fit, spacing) = if wide {
-        (fit([1.5, 2.0, 3.0, 4.0, 5.0, 6.0]), WIDE_CARD_SPACING)
+    let fit = if wide {
+        fit([1.5, 2.0, 3.0, 4.0, 5.0, 6.0])
     } else {
-        (fit([3.0, 4.0, 5.0, 6.0, 7.0, 9.0]), CARD_SPACING)
+        fit([3.0, 4.0, 5.0, 6.0, 7.0, 9.0])
     };
-    fitting_width(inner_pane_width(state) - SHELF_PAD, fit, spacing)
+    fitting_width(Rail::CARDS.room(inner_pane_width(state)), fit, 0.0)
 }
 
 /// How wide each of `fit` cards in a row is.
@@ -3182,14 +3100,15 @@ mod tests {
     fn responsive_column_counts_respect_clamps() {
         let mut state = UiState::default();
 
-        // Default 1380 - 248 - 344 - 40 = 748
-        assert_eq!(main_pane_width(&state), 748.0);
+        // Default 1380 - 280 - 348 - 40 = 712
+        assert_eq!(main_pane_width(&state), 712.0);
         assert_eq!(grid_columns(&state), 3);
         assert_eq!(quick_picks_columns(&state), 2);
         assert_eq!(mood_columns(&state), 3);
         assert_eq!(jump_back_columns(&state), 2);
 
-        // Panel closed: 1380 - 248 - 30 = 1102
+        // Panel closed: 1412 - 280 - 30 = 1102
+        state.viewport_w = 1412.0;
         state.config.appearance.panel_open = false;
         assert_eq!(main_pane_width(&state), 1102.0);
         assert_eq!(grid_columns(&state), 5);
@@ -3373,34 +3292,29 @@ mod tests {
             state.config.appearance.panel_open = panel_open;
 
             // The cards that Electron shows at this width take up the whole shelf
-            let space = inner_pane_width(&state) - SHELF_PAD;
-            for (width, spacing, least) in [
-                (shelf_card_width(&state, false), CARD_SPACING, 130.0),
-                (shelf_card_width(&state, true), WIDE_CARD_SPACING, 200.0),
-                (feature_card_width(&state), FEATURE_GAP, 190.0),
+            let inner = inner_pane_width(&state);
+            let room = Rail::CARDS.room(inner);
+            for (space, width, spacing, least, whole) in [
+                (room, shelf_card_width(&state, false), 0.0, 130.0, true),
+                // One and a half of them where it is narrow, so it shows that there are more
+                (
+                    room,
+                    shelf_card_width(&state, true),
+                    0.0,
+                    200.0,
+                    room > 560.0,
+                ),
+                (inner, feature_card_width(&state), FEATURE_GAP, 170.0, true),
             ] {
                 let fit = ((space + spacing) / (width + spacing)).floor();
                 let left = space - fit * width - (fit - 1.0) * spacing;
                 assert!(width >= least, "{width} at {viewport_w}");
-                if spacing == WIDE_CARD_SPACING && main_pane_width(&state) < 600.0 {
-                    // One and a half of them, so it shows that there are more
-                    continue;
-                }
-                assert!((0.0..fit).contains(&left), "{left} left at {viewport_w}");
+                assert!(
+                    !whole || (0.0..fit).contains(&left),
+                    "{left} left at {viewport_w}"
+                );
             }
         }
-
-        let sec = Section {
-            key: "hits_by_decade".to_owned(),
-            title: Some("Hits by decade".to_owned()),
-            strapline: None,
-            text: None,
-            layout: SectionLayout::Cards,
-            items: Vec::new(),
-            more: None,
-            continuation: None,
-        };
-        assert_eq!(shelf_scroll_id(&sec), "ytmusic-shelf-hits_by_decade");
     }
 
     #[test]

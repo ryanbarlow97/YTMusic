@@ -36,9 +36,9 @@ use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette};
+use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::{self, SeekBarProps, dock_play_button, icon_button, seek_bar};
 use crate::widgets::media::cover;
-use crate::widgets::one_line::one_line;
 
 /// Fixed height of the floating detached player dock pill in logical pixels.
 pub const PLAYER_DOCK_HEIGHT: f32 = 80.0;
@@ -409,7 +409,7 @@ fn build_left_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<'
                 .push(empty_sleeve)
                 .push(
                     container(
-                        one_line("Pick something to play")
+                        clip_text("Pick something to play")
                             .size(13.0)
                             .line_height(1.25)
                             .color(palette.ink2),
@@ -444,7 +444,7 @@ fn build_track_metadata<'a>(
     }
 
     title_row = title_row.push(
-        one_line(track.title.trim())
+        clip_text(track.title.trim())
             .size(15.0)
             .font(theme::FONT_BOLD)
             .line_height(1.25),
@@ -522,13 +522,13 @@ fn artist_link_element<'a>(
     palette: Palette,
 ) -> Element<'a, UiMessage> {
     if let Some(browse) = target {
-        button(one_line(label).size(13.0).line_height(1.25))
+        button(clip_text(label).size(13.0).line_height(1.25))
             .padding(Padding::ZERO)
             .style(inline_link_button_style(palette))
             .on_press(UiMessage::OpenBrowse(browse))
             .into()
     } else {
-        one_line(label)
+        clip_text(label)
             .size(13.0)
             .line_height(1.25)
             .color(palette.ink2)

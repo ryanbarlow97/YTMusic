@@ -28,9 +28,9 @@ use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::widgets::cards::{self, CardActions};
+use crate::widgets::clip_text::clip_text;
 use crate::widgets::lyrics_follow::{Follow, lyrics_follow};
 use crate::widgets::media::{cover, cover_rect, empty_state, playing_bars, skeleton_rows};
-use crate::widgets::one_line::one_line;
 
 /// Stable scrollable widget ID for the side-panel Lyrics viewport so smooth
 /// active-line auto-scroll can target it reliably.
@@ -791,7 +791,7 @@ fn up_next_preview_section<'a>(
 
         let info_col = column![
             container(
-                one_line(item.track.title.as_str())
+                clip_text(item.track.title.as_str())
                     .size(13.5)
                     .font(FONT_SEMIBOLD)
                     .line_height(1.2)
@@ -800,7 +800,7 @@ fn up_next_preview_section<'a>(
             .width(Length::Fill)
             .clip(true),
             container(
-                one_line(artist)
+                clip_text(artist)
                     .size(12.5)
                     .line_height(1.2)
                     .color(palette.ink2),
@@ -982,7 +982,7 @@ fn queue_section_header<'a>(
     let meta = format_queue_meta(track_count, total_secs);
 
     let mut label_col = Column::new().spacing(2.0).width(Length::Fill).push(
-        one_line(title)
+        clip_text(title)
             .size(15.0)
             .font(FONT_BOLD)
             .color(palette.ink),
@@ -1998,7 +1998,7 @@ fn related_tracks_list<'a>(
         };
 
         let title_text = container(
-            one_line(item.title.as_str())
+            clip_text(item.title.as_str())
                 .size(13.5)
                 .font(FONT_SEMIBOLD)
                 .line_height(1.2)
@@ -2009,7 +2009,7 @@ fn related_tracks_list<'a>(
 
         let subtitle = related_item_subtitle(item);
         let sub_text = container(
-            one_line(subtitle)
+            clip_text(subtitle)
                 .size(12.5)
                 .line_height(1.2)
                 .color(palette.ink2),

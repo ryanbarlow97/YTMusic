@@ -481,9 +481,9 @@ impl Default for AppearanceSettings {
             scheme: AppearanceScheme::Dark,
             colour_from_artwork: true,
             tray_icon_style: TrayIconStyle::Auto,
-            sidebar_width: 248.0,
+            sidebar_width: 280.0,
             sidebar_slim: false,
-            panel_width: 344.0,
+            panel_width: 348.0,
             panel_open: true,
             panel_tab: PanelTab::Playing,
         }

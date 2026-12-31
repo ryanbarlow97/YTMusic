@@ -24,8 +24,8 @@ use ytmusic_core::{BrowseTarget, Item, best_thumbnail, fold_search, parse_durati
 use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::theme::{FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
+use crate::widgets::clip_text::clip_text;
 use crate::widgets::media::{cover, playing_bars};
-use crate::widgets::one_line::one_line;
 
 // ---------------------------------------------------------------------------
 // Shared Column Geometry (Header <-> Row Alignment Contract)
@@ -904,7 +904,7 @@ fn build_row_content<'a, M: Clone + 'a>(
         } else {
             palette.ink2
         };
-        let plays_text = one_line(item.plays.as_deref().unwrap_or("")).color(plays_color);
+        let plays_text = clip_text(item.plays.as_deref().unwrap_or("")).color(plays_color);
         row = row.push(
             container(plays_text)
                 .width(Length::Fixed(opts.columns.plays_width))
@@ -1008,7 +1008,7 @@ fn build_title_and_artists<'a, M: Clone + 'a>(
         .width(Length::Fill)
         .clip(true);
 
-    let title_text = one_line(&item.title)
+    let title_text = clip_text(&item.title)
         .size(15.0)
         .font(FONT_SEMIBOLD)
         .color(title_color);
@@ -1063,19 +1063,19 @@ fn build_title_and_artists<'a, M: Clone + 'a>(
         let mut artists_row = Row::new().spacing(0.0).align_y(Vertical::Center);
         for (idx, artist) in item.artists.iter().enumerate() {
             if idx > 0 {
-                artists_row = artists_row.push(one_line(", ").color(artist_base_color));
+                artists_row = artists_row.push(clip_text(", ").color(artist_base_color));
             }
 
             if !item.unavailable
                 && let Some(target) = artist.browse.as_ref()
             {
-                let link_btn = button(one_line(&artist.text))
+                let link_btn = button(clip_text(&artist.text))
                     .padding(Padding::ZERO)
                     .style(inline_link_button_style(palette))
                     .on_press(on_artist(target));
                 artists_row = artists_row.push(link_btn);
             } else {
-                artists_row = artists_row.push(one_line(&artist.text).color(artist_base_color));
+                artists_row = artists_row.push(clip_text(&artist.text).color(artist_base_color));
             }
         }
 
@@ -1185,7 +1185,7 @@ fn build_album_cell<'a, M: Clone + 'a>(
             if !item.unavailable
                 && let Some(target) = album.browse.as_ref()
             {
-                button(one_line(&album.text))
+                button(clip_text(&album.text))
                     .padding(Padding::ZERO)
                     .style(inline_link_button_style(palette))
                     .on_press(on_album(target))
@@ -1196,7 +1196,7 @@ fn build_album_cell<'a, M: Clone + 'a>(
                 } else {
                     palette.ink2
                 };
-                one_line(&album.text).color(color).into()
+                clip_text(&album.text).color(color).into()
             }
         }
         _ => Space::new()

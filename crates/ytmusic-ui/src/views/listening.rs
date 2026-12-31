@@ -22,10 +22,10 @@ use crate::theme::{
 use crate::views::home_browse::{ROW_REACH, main_pane_width, page_pad_x};
 use crate::widgets::canvas::bar_chart;
 use crate::widgets::cards::card_grid;
+use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::solid_play_glyph;
 use crate::widgets::fit_title::text_width;
 use crate::widgets::media::{cover, skeleton_rows};
-use crate::widgets::one_line::one_line;
 
 const STATS_RANGES: [(StatsRange, &str); 3] = [
     (StatsRange::Week, "7 days"),
@@ -119,7 +119,7 @@ fn line<'a>(content: impl Into<Cow<'a, str>>, size: f32, color: Color) -> Elemen
     } else {
         FONT_REGULAR
     };
-    one_line(content).size(size).font(font).color(color).into()
+    clip_text(content).size(size).font(font).color(color).into()
 }
 
 // ---------------------------------------------------------------------------

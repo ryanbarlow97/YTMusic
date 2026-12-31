@@ -31,8 +31,8 @@ use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD, Palette};
+use crate::widgets::clip_text::clip_text;
 use crate::widgets::media::cover;
-use crate::widgets::one_line::one_line;
 
 /// Fixed width in logical pixels of the collapsed/slim navigation rail.
 pub const SIDEBAR_SLIM_WIDTH: f32 = 76.0;
@@ -888,7 +888,7 @@ fn sidebar_entry_row_expanded<'a>(
     let artwork = sidebar_artwork(data.liked, data.thumb, data.kind, &state.images, palette);
 
     let title_el = container(
-        one_line(data.title.trim())
+        clip_text(data.title.trim())
             .size(15.0)
             .font(FONT_MEDIUM)
             .line_height(1.2)
@@ -916,7 +916,7 @@ fn sidebar_entry_row_expanded<'a>(
 
     sub_row = sub_row.push(
         container(
-            one_line(data.subtitle)
+            clip_text(data.subtitle)
                 .size(13.0)
                 .font(FONT_REGULAR)
                 .line_height(1.2)

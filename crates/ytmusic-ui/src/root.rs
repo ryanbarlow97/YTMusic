@@ -228,11 +228,16 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             .style(move |_| theme::pane_style(p, SIDE_PANE_OPACITY))
             .clip(true);
 
-        let center_pane = container(page_scroll(main_scrollable, DOCK_COVERS, p))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(move |_| theme::pane_style(p, CENTER_PANE_OPACITY))
-            .clip(true);
+        let center_pane = container(page_scroll(
+            main_scrollable,
+            DOCK_COVERS,
+            UiMessage::NearTheEnd,
+            p,
+        ))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_| theme::pane_style(p, CENTER_PANE_OPACITY))
+        .clip(true);
         let center_pane = stack![
             center_pane,
             corner_mask(CornerMask {

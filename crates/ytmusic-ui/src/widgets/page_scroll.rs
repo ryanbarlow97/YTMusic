@@ -21,18 +21,22 @@ const GAP: f32 = 8.0;
 const EDGE: f32 = 4.0;
 const WIDTH: f32 = 6.0;
 const SHORTEST: f32 = 40.0;
+/// From here on, what comes next is loaded.
+const NEAR_THE_END: f32 = 1400.0;
 const FADE: Duration = Duration::from_millis(200);
 
 /// Wraps a [`scrollable`](iced::widget::scrollable) whose own scrollbar is hidden. `covered` is how much
 /// of its lower end lies under the player.
-pub fn page_scroll<'a, Message: 'a>(
+pub fn page_scroll<'a, Message: Clone + 'a>(
     content: impl Into<Element<'a, Message>>,
     covered: f32,
+    on_end: Message,
     palette: Palette,
 ) -> Element<'a, Message> {
     Element::new(PageScroll {
         content: content.into(),
         covered,
+        on_end,
         rest: palette.ink.scale_alpha(0.34),
         lit: palette.ink.scale_alpha(0.60),
     })
@@ -41,6 +45,8 @@ pub fn page_scroll<'a, Message: 'a>(
 struct PageScroll<'a, Message> {
     content: Element<'a, Message>,
     covered: f32,
+    /// For when there is not much left below.
+    on_end: Message,
     rest: Color,
     lit: Color,
 }
@@ -144,7 +150,7 @@ pub(super) fn scrolled<Message>(
     reading.page
 }
 
-impl<Message> Widget<Message, Theme, Renderer> for PageScroll<'_, Message> {
+impl<Message: Clone> Widget<Message, Theme, Renderer> for PageScroll<'_, Message> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<State>()
     }
@@ -271,6 +277,9 @@ impl<Message> Widget<Message, Theme, Renderer> for PageScroll<'_, Message> {
         let over_thumb = page
             .and_then(|page| page.thumb(covered))
             .is_some_and(|(thumb, _)| cursor.is_over(target(thumb)));
+        if page != state.page && page.is_some_and(|page| page.offset > page.reach - NEAR_THE_END) {
+            shell.publish(self.on_end.clone());
+        }
         if page != state.page || over_thumb != state.over_thumb {
             state.page = page;
             state.over_thumb = over_thumb;

@@ -6,32 +6,33 @@ use std::borrow::Cow;
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Id, Row, Stack, button, column, container, hover, image, mouse_area, row, scrollable,
+    Column, Row, Stack, button, column, container, hover, image, mouse_area, row, scrollable,
     space, stack, text,
 };
 use iced::{
     Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Radians, Shadow,
     Theme, Vector, border, gradient,
 };
-use lucide_icons::iced as lc;
 use ytmusic_core::{
     CollectionDownloadProgress, CollectionDownloadState, Item, ItemKind, best_thumbnail,
 };
 
+use crate::glow::Made;
 use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::theme::{
     FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette, oklch_to_color,
 };
+use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::{play_disc_button, solid_pause_glyph, solid_play_glyph};
 use crate::widgets::media::fit_title;
-use crate::widgets::one_line::one_line;
 
 /// Maximum total width (`248px`) for 16:9 wide music-video cards so ~3 wide
 /// cards fit cleanly across a desktop shelf instead of oversized billboards.
 const MAX_WIDE_CARD_WIDTH: f32 = 248.0;
 
 /// Always-dark hero base surface (`#1b1718`) for editorial feature cards.
+const FEATURE_DETAIL_LEADING: f32 = 1.32;
 const FEATURE_BASE: Color = Color::from_rgba(27.0 / 255.0, 23.0 / 255.0, 24.0 / 255.0, 1.0);
 
 /// Deep bottom-right readability anchor (`#120f10`) for feature card washes.
@@ -133,14 +134,13 @@ pub fn card<'a, M: Clone + 'a>(
     };
 
     let title_row = container(
-        one_line(item.title.as_str())
+        clip_text(item.title.as_str())
             .size(15.0)
             .font(FONT_SEMIBOLD)
             .line_height(1.3)
             .color(title_color),
     )
     .width(Length::Fixed(art_size))
-    .height(Length::Fixed(21.0))
     .align_x(text_align)
     .align_y(Vertical::Center)
     .clip(true);
@@ -151,26 +151,19 @@ pub fn card<'a, M: Clone + 'a>(
     } else {
         palette.ink2
     };
-    let subtitle_text = one_line(subtitle_raw)
+    let subtitle = clip_text(subtitle_raw)
         .size(13.0)
         .line_height(1.38)
+        .lines(2)
         .color(sub_color);
-
-    let subtitle_content: Element<'a, M> = if item.explicit {
-        row![explicit_badge(palette), subtitle_text]
-            .spacing(5.0)
-            .align_y(Vertical::Center)
-            .into()
+    let subtitle = if is_artist {
+        subtitle.centred()
     } else {
-        subtitle_text.into()
+        subtitle
     };
-
-    let subtitle_row = container(subtitle_content)
+    let subtitle_row = container(subtitle)
         .width(Length::Fixed(art_size))
-        .height(Length::Fixed(19.0))
-        .align_x(text_align)
-        .align_y(Vertical::Center)
-        .clip(true);
+        .align_x(text_align);
 
     let card_body = column![
         artwork_box,
@@ -354,7 +347,7 @@ pub fn wide_card<'a, M: Clone + 'a>(
     };
 
     let title_row = container(
-        one_line(item.title.as_str())
+        clip_text(item.title.as_str())
             .size(15.0)
             .font(FONT_SEMIBOLD)
             .line_height(1.3)
@@ -372,26 +365,14 @@ pub fn wide_card<'a, M: Clone + 'a>(
     } else {
         palette.ink2
     };
-    let subtitle_text = one_line(subtitle_raw)
+    let subtitle = clip_text(subtitle_raw)
         .size(13.0)
         .line_height(1.38)
+        .lines(2)
         .color(sub_color);
-
-    let subtitle_content: Element<'a, M> = if item.explicit {
-        row![explicit_badge(palette), subtitle_text]
-            .spacing(5.0)
-            .align_y(Vertical::Center)
-            .into()
-    } else {
-        subtitle_text.into()
-    };
-
-    let subtitle_row = container(subtitle_content)
+    let subtitle_row = container(subtitle)
         .width(Length::Fixed(art_w))
-        .height(Length::Fixed(19.0))
-        .align_x(Horizontal::Left)
-        .align_y(Vertical::Center)
-        .clip(true);
+        .align_x(Horizontal::Left);
 
     let card_body = column![
         artwork_box,
@@ -546,7 +527,7 @@ pub fn quick_tile<'a, M: Clone + 'a>(
     };
 
     let title_row = container(
-        one_line(item.title.as_str())
+        clip_text(item.title.as_str())
             .size(15.0)
             .font(FONT_SEMIBOLD)
             .line_height(1.35)
@@ -563,7 +544,7 @@ pub fn quick_tile<'a, M: Clone + 'a>(
     } else {
         palette.ink2
     };
-    let subtitle_text = one_line(subtitle_raw)
+    let subtitle_text = clip_text(subtitle_raw)
         .size(13.0)
         .line_height(1.35)
         .color(subtitle_color);
@@ -739,7 +720,7 @@ pub fn feature_card<'a, M: Clone + 'a>(
     };
 
     let title_row = container(
-        one_line(item.title.as_str())
+        clip_text(item.title.as_str())
             .size(20.0)
             .font(FONT_EXTRABOLD)
             .line_height(1.2)
@@ -752,7 +733,7 @@ pub fn feature_card<'a, M: Clone + 'a>(
 
     let subtitle = item_feature_subtitle(item);
     let subtitle_row = container(
-        one_line(subtitle)
+        clip_text(subtitle)
             .size(13.5)
             .font(FONT_MEDIUM)
             .line_height(1.32)
@@ -810,54 +791,38 @@ pub fn vertical_feature_card<'a, M: Clone + 'a>(
     actions: CardActions<M>,
 ) -> Element<'a, M> {
     let dark = Palette::forced_dark(dark_palette.seed);
-    let card_w = if width.is_finite() {
-        width.clamp(200.0, 270.0)
-    } else {
-        240.0
+    let card_w = width;
+    let sleeve = best_thumbnail(&item.thumbs, 400).filter(|url| !url.is_empty());
+    let made = |made: Made| {
+        let handle = images.get(&made.of(sleeve?))?;
+        Some(
+            image(handle.clone())
+                .content_fit(ContentFit::Fill)
+                .width(Length::Fill),
+        )
     };
-    let thumb_url = best_thumbnail(&item.thumbs, (card_w.ceil() as u32).max(400));
-
-    let art_top_radius = border::Radius {
-        top_left: 18.0,
-        top_right: 18.0,
-        bottom_right: 0.0,
-        bottom_left: 0.0,
-    };
-
-    let artwork = feature_cover(
-        thumb_url,
-        card_w,
-        card_w,
-        art_top_radius,
-        item.kind == ItemKind::Artist,
-        images,
-    );
-
-    // Smooth dark bottom scrim melting the square artwork seamlessly into `#1b1718`.
-    let fade_scrim = container(
-        space()
-            .width(Length::Fixed(card_w))
-            .height(Length::Fixed(card_w)),
-    )
-    .width(Length::Fixed(card_w))
-    .height(Length::Fixed(card_w))
-    .style(|_theme| {
-        let grad = gradient::Linear::new(Radians(std::f32::consts::PI))
-            .add_stop(0.0, Color::TRANSPARENT)
-            .add_stop(0.54, Color::TRANSPARENT)
-            .add_stop(0.76, FEATURE_BASE.scale_alpha(0.44))
-            .add_stop(0.90, FEATURE_BASE.scale_alpha(0.86))
-            .add_stop(1.0, FEATURE_BASE);
-        container::Style {
-            background: Some(Background::Gradient(Gradient::Linear(grad))),
-            border: Border::default(),
-            ..container::Style::default()
-        }
+    let light = made(Made::FeatureLight).map(|light| {
+        light
+            .height(Length::Fill)
+            .border_radius(image_shader_radius(18.0.into()))
     });
-
-    let art_stack = stack![artwork, fade_scrim]
-        .width(Length::Fixed(card_w))
-        .height(Length::Fixed(card_w));
+    let art: Element<'a, M> = made(Made::FeatureArt).map_or_else(
+        || {
+            feature_cover(
+                None,
+                card_w,
+                card_w,
+                border::top(18.0),
+                item.kind == ItemKind::Artist,
+                images,
+            )
+        },
+        |art| {
+            art.height(Length::Fixed(card_w))
+                .border_radius(image_shader_radius(border::top(18.0)))
+                .into()
+        },
+    );
 
     let has_play = actions.on_play.is_some();
     let title_color = if item.unavailable {
@@ -868,59 +833,43 @@ pub fn vertical_feature_card<'a, M: Clone + 'a>(
         Color::WHITE
     };
 
-    let title_row = container(
-        one_line(item.title.as_str())
+    let detail = clip_text(item_vertical_feature_detail(item))
+        .size(13.0)
+        .line_height(FEATURE_DETAIL_LEADING)
+        .lines(2)
+        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.78));
+    let words = column![
+        clip_text(item.title.as_str())
             .size(18.0)
             .font(FONT_EXTRABOLD)
             .line_height(1.2)
             .color(title_color),
-    )
-    .width(Length::Fill)
-    .height(Length::Fixed(23.0))
-    .align_y(Vertical::Center)
-    .clip(true);
+        container(detail)
+            .height(Length::Fixed(2.0 * 13.0 * FEATURE_DETAIL_LEADING))
+            .padding(Padding::ZERO.right(if has_play { 54.0 } else { 0.0 })),
+    ]
+    .spacing(4.0);
+    let card_body = column![
+        space().height(Length::Fixed(card_w)),
+        container(words)
+            .width(Length::Fill)
+            .padding(Padding::new(18.0).top(10.0)),
+    ];
 
-    let detail_str = item_vertical_feature_detail(item);
-    let detail_row = container(
-        text(detail_str)
-            .size(13.0)
-            .line_height(1.32)
-            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72))
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::WordOrGlyph),
-    )
-    .width(Length::Fill)
-    .height(Length::Fixed(35.0))
-    .padding(Padding {
-        top: 0.0,
-        right: if has_play { 54.0 } else { 0.0 },
-        bottom: 0.0,
-        left: 0.0,
-    })
-    .clip(true);
-
-    let words = container(
-        column![title_row, detail_row]
-            .spacing(4.0)
-            .width(Length::Fill),
-    )
-    .width(Length::Fixed(card_w))
-    .padding(Padding {
-        top: 10.0,
-        right: 18.0,
-        bottom: 18.0,
-        left: 18.0,
-    });
-
-    let card_body = column![art_stack, words]
-        .spacing(0.0)
-        .width(Length::Fixed(card_w));
-
-    let card_btn = button(card_body)
+    let mut layers = stack![card_body, art].width(Length::Fixed(card_w));
+    if let Some(light) = light {
+        layers = layers.push_under(light);
+    }
+    let card_btn = button(layers)
         .width(Length::Fixed(card_w))
         .padding(Padding::ZERO)
-        .clip(true)
-        .style(vertical_feature_card_style(dark))
+        .style(|_theme, _status| button::Style {
+            background: Some(Background::Color(FEATURE_BASE)),
+            text_color: Color::WHITE,
+            border: border::rounded(18.0),
+            shadow: sleeve_shadow(true),
+            ..button::Style::default()
+        })
         .on_press(actions.on_open);
 
     let interactive: Element<'a, M> = if let Some(play_msg) = actions.on_play {
@@ -929,20 +878,17 @@ pub fn vertical_feature_card<'a, M: Clone + 'a>(
             42.0,
             (!item.unavailable).then_some(play_msg),
         );
-        let play_overlay = container(play_disc)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Horizontal::Right)
-            .align_y(Vertical::Bottom)
-            .padding(14.0);
-
-        if is_current {
-            stack![card_btn, play_overlay]
-                .width(Length::Fixed(card_w))
-                .into()
-        } else {
-            hover(card_btn, play_overlay)
-        }
+        stack![
+            card_btn,
+            container(play_disc)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Horizontal::Right)
+                .align_y(Vertical::Bottom)
+                .padding(14.0)
+        ]
+        .width(Length::Fixed(card_w))
+        .into()
     } else {
         card_btn.into()
     };
@@ -991,178 +937,10 @@ pub fn mood_tile<'a, M: Clone + 'a>(
         .into()
 }
 
-/// Editorial section heading matching `Shelf.vue` + `Sections.vue`: `25px`
-/// ExtraBold `palette.ink` title (`line-height: 1.15`), calmed sentence-case
-/// strapline (prepended into the title for `"MORE FROM"` / `"SIMILAR TO"` lead
-/// straps, otherwise placed underneath at `14px` `palette.ink2`), and an
-/// optional right-aligned borderless `.button.quiet` `"Show all"` button.
-pub fn section_header<'a, M: Clone + 'a>(
-    strapline: Option<&'a str>,
-    title: &'a str,
-    more_label: Option<&'a str>,
-    on_more: Option<M>,
-    palette: Palette,
-) -> Element<'a, M> {
-    shelf_header_with_nav(strapline, title, more_label, on_more, None, None, palette)
-}
-
-/// Editorial shelf heading matching `Shelf.vue` + `Sections.vue` with optional
-/// right-aligned `"Show all"` button and crisp `32×32` circular `<` `>` scroll
-/// arrow buttons (`ink @ 0.09` fill, `ink2 -> ink` chevrons, `6px` gap).
-pub fn shelf_header_with_nav<'a, M: Clone + 'a>(
-    strapline: Option<&'a str>,
-    title: &'a str,
-    more_label: Option<&'a str>,
-    on_more: Option<M>,
-    on_scroll_prev: Option<M>,
-    on_scroll_next: Option<M>,
-    palette: Palette,
-) -> Element<'a, M> {
-    let clean_title = title.trim();
-    let clean_strap = strapline.map(str::trim).filter(|s| !s.is_empty());
-
-    let (display_title, display_strap): (Cow<'a, str>, Option<Cow<'a, str>>) = match clean_strap {
-        Some(strap) if !clean_title.is_empty() && is_lead_strapline(strap) => (
-            Cow::Owned(format!("{} {clean_title}", calm_strapline(strap))),
-            None,
-        ),
-        Some(strap) if clean_title.is_empty() => (calm_strapline(strap), None),
-        Some(strap) => (Cow::Borrowed(clean_title), Some(calm_strapline(strap))),
-        None => (Cow::Borrowed(clean_title), None),
-    };
-
-    let mut heading_col = Column::new().spacing(3.0).width(Length::Fill);
-
-    if !display_title.is_empty() {
-        let title_el: Element<'a, M> = if let Some(msg) = on_more.clone() {
-            button(
-                text(display_title)
-                    .size(25.0)
-                    .font(FONT_EXTRABOLD)
-                    .line_height(1.15)
-                    .shaping(text::Shaping::Auto),
-            )
-            .padding(Padding::ZERO)
-            .style(section_title_button_style(palette))
-            .on_press(msg)
-            .into()
-        } else {
-            text(display_title)
-                .size(25.0)
-                .font(FONT_EXTRABOLD)
-                .line_height(1.15)
-                .color(palette.ink)
-                .shaping(text::Shaping::Auto)
-                .into()
-        };
-        heading_col = heading_col.push(title_el);
-    }
-
-    if let Some(strap) = display_strap.filter(|s| !s.is_empty()) {
-        heading_col = heading_col.push(
-            text(strap)
-                .size(14.0)
-                .line_height(1.35)
-                .color(palette.ink2)
-                .shaping(text::Shaping::Auto),
-        );
-    }
-
-    let mut header_row = Row::new()
-        .spacing(8.0)
-        .width(Length::Fill)
-        .align_y(Vertical::Bottom)
-        .push(heading_col);
-
-    if let Some(msg) = on_more {
-        let label = more_label
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Show all");
-
-        let more_btn = button(
-            container(
-                text(label)
-                    .size(14.0)
-                    .font(FONT_SEMIBOLD)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            )
-            .center_y(Length::Fill),
-        )
-        .height(Length::Fixed(38.0))
-        .padding(Padding::from([0.0_f32, 18.0_f32]))
-        .style(section_more_button_style(palette))
-        .on_press(msg);
-
-        header_row = header_row.push(more_btn);
-    }
-
-    if on_scroll_prev.is_some() || on_scroll_next.is_some() {
-        header_row = header_row.push(shelf_nav_arrows(on_scroll_prev, on_scroll_next, palette));
-    }
-
-    header_row.into()
-}
-
-/// Pair of crisp borderless `32×32` circular `<` `>` horizontal shelf scroll
-/// buttons matching `Shelf.vue` (`ink @ 0.09` rest fill, `ink @ 0.15` hover,
-/// `ink2 -> ink` chevron, `6px` gap).
-pub fn shelf_nav_arrows<'a, M: Clone + 'a>(
-    on_prev: Option<M>,
-    on_next: Option<M>,
-    palette: Palette,
-) -> Element<'a, M> {
-    let prev_btn = button(
-        container(lc::icon_chevron_left().size(16.0))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
-    )
-    .width(Length::Fixed(32.0))
-    .height(Length::Fixed(32.0))
-    .padding(Padding::ZERO)
-    .style(shelf_arrow_button_style(palette))
-    .on_press_maybe(on_prev);
-
-    let next_btn = button(
-        container(lc::icon_chevron_right().size(16.0))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
-    )
-    .width(Length::Fixed(32.0))
-    .height(Length::Fixed(32.0))
-    .padding(Padding::ZERO)
-    .style(shelf_arrow_button_style(palette))
-    .on_press_maybe(on_next);
-
-    row![prev_btn, next_btn]
-        .spacing(6.0)
-        .align_y(Vertical::Center)
-        .into()
-}
-
 /// Horizontally scrollable card shelf with a completely hidden scrollbar
 /// (`scrollbar-width: none` parity with `Shelf.vue`) and generous bottom
 /// clearance so `--shadow-sleeve` never clips.
 pub fn card_shelf<'a, M: 'a>(cards: Vec<Element<'a, M>>, spacing: f32) -> Element<'a, M> {
-    card_shelf_inner(cards, spacing, None)
-}
-
-/// Horizontally scrollable card shelf with a deterministic [`Id`] so shelf
-/// header `<` / `>` buttons can scroll the rail programmatically.
-pub fn card_shelf_with_id<'a, M: 'a>(
-    id: impl Into<Id>,
-    cards: Vec<Element<'a, M>>,
-    spacing: f32,
-) -> Element<'a, M> {
-    card_shelf_inner(cards, spacing, Some(id.into()))
-}
-
-fn card_shelf_inner<'a, M: 'a>(
-    cards: Vec<Element<'a, M>>,
-    spacing: f32,
-    id: Option<Id>,
-) -> Element<'a, M> {
     if cards.is_empty() {
         return space().height(Length::Fixed(0.0)).into();
     }
@@ -1183,7 +961,7 @@ fn card_shelf_inner<'a, M: 'a>(
             left: 4.0,
         });
 
-    let mut scroller = scrollable(strip)
+    scrollable(strip)
         .direction(scrollable::Direction::Horizontal(
             scrollable::Scrollbar::new()
                 .width(0.0)
@@ -1191,13 +969,8 @@ fn card_shelf_inner<'a, M: 'a>(
                 .scroller_width(0.0),
         ))
         .width(Length::Fill)
-        .style(shelf_scrollable_style);
-
-    if let Some(widget_id) = id {
-        scroller = scroller.id(widget_id);
-    }
-
-    scroller.into()
+        .style(shelf_scrollable_style)
+        .into()
 }
 
 /// Responsive multi-column grid that pads partial final rows with invisible
@@ -2224,76 +1997,6 @@ fn collection_tinted_pill_style(
     }
 }
 
-fn section_title_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme, status| {
-        let border = Border::default();
-
-        match status {
-            button::Status::Active => button::Style {
-                background: None,
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: None,
-                text_color: p.ink.scale_alpha(0.84),
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: None,
-                text_color: p.ink.scale_alpha(0.72),
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: None,
-                text_color: p.ink3,
-                border,
-                ..button::Style::default()
-            },
-        }
-    }
-}
-
-fn section_more_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 19.0.into(),
-        };
-
-        match status {
-            button::Status::Active => button::Style {
-                background: None,
-                text_color: p.ink2,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.09))),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.15))),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: None,
-                text_color: p.ink3.scale_alpha(0.45),
-                border,
-                ..button::Style::default()
-            },
-        }
-    }
-}
-
 fn card_surface_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let border = Border {
@@ -2444,115 +2147,6 @@ fn feature_card_style(dark: Palette) -> impl Fn(&Theme, button::Status) -> butto
     }
 }
 
-fn vertical_feature_card_style(dark: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let tint_chroma = if dark.seed.vivid {
-        dark.seed.chroma.clamp(0.04, 0.08)
-    } else {
-        (dark.seed.chroma * 0.75).clamp(0.018, 0.036)
-    };
-    let hue = dark.seed.hue;
-    let angle = Radians(std::f32::consts::PI);
-
-    // Keep `0.0..=0.78` anchored to exact `FEATURE_BASE` so the square cover's
-    // bottom fade scrim melts seamlessly into the card base with zero seam.
-    let active_grad = gradient::Linear::new(angle)
-        .add_stop(0.0, FEATURE_BASE)
-        .add_stop(0.78, FEATURE_BASE)
-        .add_stop(1.0, FEATURE_DEEP);
-
-    let hover_grad = gradient::Linear::new(angle)
-        .add_stop(0.0, FEATURE_BASE)
-        .add_stop(0.78, FEATURE_BASE)
-        .add_stop(1.0, oklch_to_color(0.185, tint_chroma, hue, 1.0));
-
-    let press_grad = gradient::Linear::new(angle)
-        .add_stop(0.0, FEATURE_BASE)
-        .add_stop(0.78, FEATURE_BASE)
-        .add_stop(1.0, FEATURE_DEEP);
-
-    let shadow = sleeve_shadow(true);
-
-    move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 18.0.into(),
-        };
-
-        match status {
-            button::Status::Active => button::Style {
-                background: Some(Background::Gradient(Gradient::Linear(active_grad))),
-                text_color: Color::WHITE,
-                border,
-                shadow,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Gradient(Gradient::Linear(hover_grad))),
-                text_color: Color::WHITE,
-                border,
-                shadow,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Gradient(Gradient::Linear(press_grad))),
-                text_color: Color::WHITE,
-                border,
-                shadow: Shadow {
-                    offset: Vector::new(0.0, 5.0),
-                    blur_radius: 16.0,
-                    ..shadow
-                },
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: Some(Background::Color(FEATURE_BASE)),
-                text_color: Color::from_rgba(1.0, 1.0, 1.0, 0.45),
-                border,
-                shadow: Shadow::default(),
-                ..button::Style::default()
-            },
-        }
-    }
-}
-
-fn shelf_arrow_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 999.0.into(),
-        };
-
-        match status {
-            button::Status::Active => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.09))),
-                text_color: p.ink2,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.15))),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.21))),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.05))),
-                text_color: p.ink3.scale_alpha(0.38),
-                border,
-                ..button::Style::default()
-            },
-        }
-    }
-}
-
 fn mood_tile_style(
     _p: Palette,
     accent_index: usize,
@@ -2615,7 +2209,10 @@ fn mood_tile_style(
     }
 }
 
-fn shelf_scrollable_style(theme: &Theme, _status: scrollable::Status) -> scrollable::Style {
+pub(super) fn shelf_scrollable_style(
+    theme: &Theme,
+    _status: scrollable::Status,
+) -> scrollable::Style {
     let p = theme.palette();
 
     let hidden_rail = || scrollable::Rail {
@@ -2674,43 +2271,6 @@ fn mood_accent_color(accent_index: usize, dark: bool) -> Color {
     }
 }
 
-fn is_lead_strapline(strap: &str) -> bool {
-    let Some(last_word) = strap
-        .split(|c: char| !c.is_alphanumeric())
-        .rfind(|w| !w.is_empty())
-    else {
-        return false;
-    };
-    last_word.eq_ignore_ascii_case("from")
-        || last_word.eq_ignore_ascii_case("to")
-        || last_word.eq_ignore_ascii_case("with")
-}
-
-fn calm_strapline(input: &str) -> Cow<'_, str> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return Cow::Borrowed("");
-    }
-    let has_letter = trimmed.chars().any(char::is_alphabetic);
-    if has_letter && trimmed == trimmed.to_uppercase() {
-        let mut chars = trimmed.chars();
-        let mut out = String::with_capacity(trimmed.len());
-        if let Some(first) = chars.next() {
-            for ch in first.to_uppercase() {
-                out.push(ch);
-            }
-            for ch in chars {
-                for lo in ch.to_lowercase() {
-                    out.push(lo);
-                }
-            }
-        }
-        Cow::Owned(out)
-    } else {
-        Cow::Borrowed(trimmed)
-    }
-}
-
 fn item_kind_label(kind: ItemKind) -> &'static str {
     match kind {
         ItemKind::Song => "Song",
@@ -2744,7 +2304,7 @@ fn item_subtitle(item: &Item) -> String {
         .map(|link| link.text.trim())
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
-        .join(" · ");
+        .join(", ");
 
     if !details.is_empty() {
         return details;
@@ -2891,7 +2451,6 @@ mod tests {
         Download,
         Pin,
         Menu,
-        More,
     }
 
     fn sample_item(kind: ItemKind, title: &str) -> Item {
@@ -2988,24 +2547,9 @@ mod tests {
                 assert_eq!(feat_fn(&theme, status).border.width, 0.0);
             }
 
-            let vfeat_fn = vertical_feature_card_style(Palette::forced_dark(seed));
-            for status in statuses {
-                assert_eq!(vfeat_fn(&theme, status).border.width, 0.0);
-            }
-
-            let arrow_fn = shelf_arrow_button_style(p);
-            for status in statuses {
-                assert_eq!(arrow_fn(&theme, status).border.width, 0.0);
-            }
-
             let mood_fn = mood_tile_style(p, 0);
             for status in statuses {
                 assert_eq!(mood_fn(&theme, status).border.width, 0.0);
-            }
-
-            let title_btn_fn = section_title_button_style(p);
-            for status in statuses {
-                assert_eq!(title_btn_fn(&theme, status).border.width, 0.0);
             }
 
             let pill_fn = collection_pill_style(p);
@@ -3017,29 +2561,7 @@ mod tests {
             for status in statuses {
                 assert_eq!(tinted_fn(&theme, status).border.width, 0.0);
             }
-
-            let more_fn = section_more_button_style(p);
-            for status in statuses {
-                assert_eq!(more_fn(&theme, status).border.width, 0.0);
-            }
         }
-    }
-
-    #[test]
-    fn strapline_helpers_match_electron_sections_rules() {
-        assert!(is_lead_strapline("MORE FROM"));
-        assert!(is_lead_strapline("Similar to"));
-        assert!(is_lead_strapline("LISTEN WITH"));
-        assert!(!is_lead_strapline("START RADIO FROM A SONG"));
-        assert!(!is_lead_strapline("FOR YOU"));
-
-        assert_eq!(calm_strapline("MORE FROM"), "More from");
-        assert_eq!(
-            calm_strapline("START RADIO FROM A SONG"),
-            "Start radio from a song"
-        );
-        assert_eq!(calm_strapline("Already Mixed Case"), "Already Mixed Case");
-        assert_eq!(calm_strapline("2025"), "2025");
     }
 
     #[test]
@@ -3142,8 +2664,7 @@ mod tests {
                     on_menu: Some(Msg::Menu),
                 },
             );
-            let _id_shelf =
-                card_shelf_with_id("ytmusic-shelf-test".to_string(), vec![wc, vf], 14.0);
+            let _shelf = card_shelf(vec![wc, vf], 14.0);
 
             let qt_idle = quick_tile(&album, false, false, &images, p, Msg::Play, Msg::Menu);
             let qt_curr = quick_tile(&album, true, true, &images, p, Msg::Play, Msg::Menu);
@@ -3171,23 +2692,6 @@ mod tests {
                 Msg::Open,
                 Some(Msg::Play),
                 Msg::Menu,
-            );
-
-            let _hdr = section_header(
-                Some("FOR YOU"),
-                "Listen Again",
-                Some("More all"),
-                Some(Msg::More),
-                p,
-            );
-            let _hdr_nav = shelf_header_with_nav(
-                Some("The biggest tracks from your favourite eras"),
-                "Hits by decade",
-                Some("Show all"),
-                Some(Msg::More),
-                Some(Msg::Open),
-                Some(Msg::Play),
-                p,
             );
 
             for dl_state in [

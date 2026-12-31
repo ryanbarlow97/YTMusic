@@ -1,11 +1,12 @@
 pub mod canvas;
 pub mod cards;
+pub mod clip_text;
 pub mod controls;
 pub mod fit_title;
 pub mod lyrics_follow;
 pub mod media;
-pub mod one_line;
 pub mod overlays;
 pub mod page_scroll;
 pub mod picture_loader;
+pub mod shelf;
 pub mod track_table;

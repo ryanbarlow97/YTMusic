@@ -42,11 +42,11 @@ use crate::state::{UiMessage, UiState};
 use crate::theme::{
     FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette, Seed, oklch_to_color,
 };
+use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::{
     SeekBarProps, seek_bar, solid_pause_glyph, solid_play_glyph, solid_skip_next_glyph,
     solid_skip_prev_glyph,
 };
-use crate::widgets::one_line::one_line;
 
 const STRIP_MAX_HEIGHT: f32 = 140.0;
 const COMPACT_MAX_WIDTH: f32 = 270.0;
@@ -850,7 +850,7 @@ fn strip_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
     let play_size = if narrow { 36.0 } else { 40.0 };
     let skip_icon_size = if narrow { 16.0 } else { 18.0 };
 
-    let title_el = one_line(ctx.track.title.clone())
+    let title_el = clip_text(ctx.track.title.clone())
         .size(15.0)
         .font(FONT_BOLD)
         .line_height(1.18_f32)
@@ -872,7 +872,7 @@ fn strip_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
         }
 
         artist_row = artist_row.push(
-            one_line(ctx.artist.clone())
+            clip_text(ctx.artist.clone())
                 .size(13.0)
                 .font(FONT_MEDIUM)
                 .line_height(1.18_f32)
@@ -1007,7 +1007,7 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
         .into();
 
     let title_el = container(
-        one_line(ctx.track.title.clone())
+        clip_text(ctx.track.title.clone())
             .size(16.5)
             .font(FONT_EXTRABOLD)
             .line_height(1.18_f32)
@@ -1023,7 +1023,7 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
 
     if !ctx.artist.is_empty() && ctx.height >= 176.0 {
         let artist_el = container(
-            one_line(ctx.artist.clone())
+            clip_text(ctx.artist.clone())
                 .size(13.0)
                 .font(FONT_MEDIUM)
                 .line_height(1.18_f32)
@@ -1172,7 +1172,7 @@ fn standard_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
     );
 
     let title_el = container(
-        one_line(ctx.track.title.clone())
+        clip_text(ctx.track.title.clone())
             .size(17.5)
             .font(FONT_EXTRABOLD)
             .line_height(1.18_f32)
@@ -1190,7 +1190,7 @@ fn standard_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
 
     if !ctx.artist.is_empty() {
         let artist_el = container(
-            one_line(ctx.artist.clone())
+            clip_text(ctx.artist.clone())
                 .size(13.5)
                 .font(FONT_MEDIUM)
                 .line_height(1.2_f32)
@@ -1318,7 +1318,7 @@ fn wide_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
     if !ctx.artist.is_empty() {
         words_col = words_col.push(
             container(
-                one_line(ctx.artist.clone())
+                clip_text(ctx.artist.clone())
                     .size(14.5)
                     .font(FONT_MEDIUM)
                     .line_height(1.2_f32)

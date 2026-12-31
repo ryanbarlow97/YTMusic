@@ -405,15 +405,13 @@ pub enum UiMessage {
     GoForward,
     RefreshPage,
     LoadMorePage,
+    /// There is not much left below on the page.
+    NearTheEnd,
     LoadPictures(Vec<String>),
     ToggleSidebarSlim,
     SidebarSetTab(SidebarLibraryTab),
     SidebarToggleFilter,
     SidebarFilterChanged(String),
-    ShelfScroll {
-        id: String,
-        delta: f32,
-    },
     ToggleSidePanel,
     SelectPanelTab(PanelTab),
     OpenStage(bool),

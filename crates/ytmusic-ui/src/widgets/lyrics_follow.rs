@@ -78,16 +78,25 @@ struct State {
     glide: Option<Glide>,
 }
 
+/// Moves something that scrolls to where it belongs.
 #[derive(Debug, Clone, Copy)]
-struct Glide {
+pub(super) struct Glide {
     place: f32,
     speed: f32,
     last: Instant,
 }
 
 impl Glide {
+    pub(super) const fn new(place: f32, now: Instant) -> Self {
+        Self {
+            place,
+            speed: 0.0,
+            last: now,
+        }
+    }
+
     /// Moves on to `now` and says where the list is then. The speed carries over when the target changes.
-    fn step(&mut self, target: f32, now: Instant) -> f32 {
+    pub(super) fn step(&mut self, target: f32, now: Instant) -> f32 {
         let passed = now
             .saturating_duration_since(self.last)
             .as_secs_f32()
@@ -101,7 +110,7 @@ impl Glide {
         self.place
     }
 
-    fn is_there(&self, target: f32) -> bool {
+    pub(super) fn is_there(&self, target: f32) -> bool {
         (self.place - target).abs() < 0.5
     }
 }
@@ -165,11 +174,7 @@ impl<Message> LyricsFollow<'_, Message> {
             if state.glide.is_none() && (page.offset - target).abs() < 0.5 {
                 return;
             }
-            let glide = state.glide.get_or_insert(Glide {
-                place: page.offset,
-                speed: 0.0,
-                last: now,
-            });
+            let glide = state.glide.get_or_insert(Glide::new(page.offset, now));
             let place = glide.step(target, now);
             if glide.is_there(target) {
                 state.glide = None;
@@ -354,11 +359,7 @@ mod tests {
     #[test]
     fn glide_arrives_without_overshooting() {
         let start = Instant::now();
-        let mut glide = Glide {
-            place: 0.0,
-            speed: 0.0,
-            last: start,
-        };
+        let mut glide = Glide::new(0.0, start);
         let mut before = 0.0;
         for frame in 1..=120 {
             let now = start + Duration::from_micros(16_667 * frame);
@@ -373,11 +374,7 @@ mod tests {
     fn glide_keeps_its_speed_when_the_next_line_comes_early() {
         let start = Instant::now();
         let at = |frame: u64| start + Duration::from_micros(16_667 * frame);
-        let mut glide = Glide {
-            place: 0.0,
-            speed: 0.0,
-            last: start,
-        };
+        let mut glide = Glide::new(0.0, start);
         let mut places = vec![0.0];
         for frame in 1..=20 {
             let to = if frame <= 10 { 100.0 } else { 160.0 };
