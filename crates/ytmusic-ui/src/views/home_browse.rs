@@ -5,6 +5,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::hash::Hash;
+use std::sync::Arc;
 
 use chrono::{Local, Timelike};
 use iced::alignment::{Horizontal, Vertical};
@@ -789,7 +790,7 @@ fn build_jump_back_tile<'a>(
     let play_msg = if is_current {
         Some(UiMessage::TogglePlayPause)
     } else {
-        play_action_for_item(&entry.item, &[], None, false)
+        play_action_for_item(&entry.item, &Arc::default(), None, false)
     };
     let menu_msg = menu_message(&entry.item);
 
@@ -1933,7 +1934,6 @@ pub(crate) fn render_track_table<'a>(
                 download_progress,
                 is_liked: effective_like == LikeStatus::Like,
                 is_selected: false,
-                phase: state.anim_time,
             }
         },
         callbacks,
@@ -2066,7 +2066,7 @@ fn render_moods_section<'a>(
                 .width(Length::Fixed(210.0));
             for (row_idx, item) in pair.iter().enumerate() {
                 let color_idx = section_idx.saturating_mul(7) + col_idx * 2 + row_idx;
-                let on_open = open_message_for_item(item, &[], fallback_pl, false);
+                let on_open = open_message_for_item(item, &Arc::default(), fallback_pl, false);
                 col = col.push(build_gradient_mood_tile(item, color_idx, on_open));
             }
             columns.push(col.into());
@@ -2081,7 +2081,7 @@ fn render_moods_section<'a>(
         .iter()
         .enumerate()
         .map(|(item_idx, item)| {
-            let on_open = open_message_for_item(item, &[], fallback_pl, false);
+            let on_open = open_message_for_item(item, &Arc::default(), fallback_pl, false);
             build_gradient_mood_tile(item, section_idx.saturating_mul(7) + item_idx, on_open)
         })
         .collect();
@@ -2377,7 +2377,7 @@ fn build_item_card<'a>(
     state: &'a UiState,
     item: &'a Item,
     width: f32,
-    context_items: &[Item],
+    context_items: &Arc<[Item]>,
     fallback_playlist_id: Option<&str>,
     p: Palette,
 ) -> Element<'a, UiMessage> {
@@ -2414,7 +2414,7 @@ fn build_wide_video_card<'a>(
     state: &'a UiState,
     item: &'a Item,
     width: f32,
-    context_items: &[Item],
+    context_items: &Arc<[Item]>,
     fallback_playlist_id: Option<&str>,
     p: Palette,
 ) -> Element<'a, UiMessage> {
@@ -2539,7 +2539,7 @@ fn is_item_downloaded(state: &UiState, item: &Item) -> bool {
     false
 }
 
-fn playable_context(items: &[Item]) -> Vec<Item> {
+fn playable_context(items: &[Item]) -> Arc<[Item]> {
     items
         .iter()
         .filter(|item| {
@@ -2549,7 +2549,7 @@ fn playable_context(items: &[Item]) -> Vec<Item> {
         .collect()
 }
 
-fn playable_context_refs(items: &[&Item]) -> Vec<Item> {
+fn playable_context_refs(items: &[&Item]) -> Arc<[Item]> {
     items
         .iter()
         .filter(|item| {
@@ -2561,7 +2561,7 @@ fn playable_context_refs(items: &[&Item]) -> Vec<Item> {
 
 fn play_message_for_track(
     item: &Item,
-    context_items: Vec<Item>,
+    context_items: Arc<[Item]>,
     fallback_playlist_id: Option<&str>,
 ) -> UiMessage {
     if item.unavailable {
@@ -2588,7 +2588,7 @@ fn play_message_for_track(
 
 pub(crate) fn play_action_for_item(
     item: &Item,
-    context_items: &[Item],
+    context_items: &Arc<[Item]>,
     fallback_playlist_id: Option<&str>,
     is_current: bool,
 ) -> Option<UiMessage> {
@@ -2601,7 +2601,7 @@ pub(crate) fn play_action_for_item(
     if item.kind.is_playable_track() || item.video_id.is_some() {
         return Some(play_message_for_track(
             item,
-            context_items.to_vec(),
+            Arc::clone(context_items),
             fallback_playlist_id,
         ));
     }
@@ -2637,7 +2637,7 @@ pub(crate) fn play_action_for_item(
 
 pub(crate) fn open_message_for_item(
     item: &Item,
-    context_items: &[Item],
+    context_items: &Arc<[Item]>,
     fallback_playlist_id: Option<&str>,
     is_current: bool,
 ) -> UiMessage {
@@ -2651,7 +2651,7 @@ pub(crate) fn open_message_for_item(
         return UiMessage::TogglePlayPause;
     }
     if item.kind.is_playable_track() || item.video_id.is_some() {
-        return play_message_for_track(item, context_items.to_vec(), fallback_playlist_id);
+        return play_message_for_track(item, Arc::clone(context_items), fallback_playlist_id);
     }
     if let Some(ep) = item.play.as_ref() {
         return UiMessage::PlayWatchEndpoint(ep.clone());
@@ -3149,7 +3149,7 @@ mod tests {
         };
 
         assert!(matches!(
-            play_action_for_item(&vl_playlist, &[], None, false),
+            play_action_for_item(&vl_playlist, &Arc::default(), None, false),
             Some(UiMessage::PlayWatchEndpoint(ep)) if ep.playlist_id.as_deref() == Some("PL_synth")
         ));
     }

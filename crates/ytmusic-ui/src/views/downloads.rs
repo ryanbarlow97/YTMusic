@@ -12,20 +12,12 @@
 use std::path::Path;
 use std::time::Duration;
 
-use iced::advanced::layout::{self, Layout};
-use iced::advanced::overlay;
-use iced::advanced::renderer::{self, Quad, Renderer as _};
-use iced::advanced::widget::{Operation, Tree, Widget, tree};
-use iced::advanced::{Clipboard, Shell};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     Column, Row, Space, Stack, button, column, container, hover, row, rule, scrollable, space,
     stack, text, text_input, tooltip,
 };
-use iced::{
-    Alignment, Background, Border, Color, Element, Event, Length, Padding, Rectangle, Shadow, Size,
-    Theme, Vector, mouse, touch, window,
-};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Theme, Vector};
 use ytmusic_core::{
     DownloadJob, DownloadJobStatus, DownloadedCollection, DownloadedTrack, Item, ItemKind,
     LikeStatus, Route, SettingsTab, Thumbnail, WatchEndpoint, clock, duration_text,
@@ -39,7 +31,10 @@ use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, 
 use crate::widgets::cards::card_grid;
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::{icon_button, play_disc_button};
-use crate::widgets::media::{cover, empty_state, playing_bars};
+use crate::widgets::hover_row::{Frame, hover_row};
+use crate::widgets::long_list::long_list;
+use crate::widgets::media::{cover, empty_state};
+use crate::widgets::playing_bars::playing_bars;
 use crate::widgets::track_table::sort_track_indices;
 
 const PAGE_PADDING: Padding = Padding {
@@ -1281,26 +1276,29 @@ fn downloaded_tracks_section<'a>(
         .height(Length::Fixed(240.0))
         .into()
     } else {
-        let mut rows = Column::with_capacity(visible_indices.len())
-            .spacing(0.0)
-            .width(Length::Fill);
-
-        for (display_idx, orig_idx) in visible_indices.into_iter().enumerate() {
-            let track = scoped_tracks[orig_idx];
-            let item = items[orig_idx].clone();
-            rows = rows.push(downloaded_track_row(
-                display_idx + 1,
-                track,
-                item,
-                active_collection_id,
-                show_album,
-                show_size,
-                state,
-                p,
-            ));
-        }
-
-        rows.into()
+        let shown: Vec<_> = visible_indices
+            .into_iter()
+            .map(|index| (scoped_tracks[index], items[index].clone()))
+            .collect();
+        long_list(
+            shown.len(),
+            DOWNLOAD_ROW_HEIGHT,
+            0.0,
+            &state.images,
+            move |place| {
+                let (track, item) = &shown[place];
+                downloaded_track_row(
+                    place + 1,
+                    track,
+                    item.clone(),
+                    active_collection_id,
+                    show_album,
+                    show_size,
+                    state,
+                    p,
+                )
+            },
+        )
     };
 
     if active_collection_id.is_some() {
@@ -1364,56 +1362,49 @@ fn downloaded_track_row<'a>(
     let duration_label = downloaded_track_duration_label(track);
     let album_label = track.album.as_ref().map(|a| a.text.as_str()).unwrap_or("");
 
-    let play_msg = if is_current {
-        UiMessage::TogglePlayPause
-    } else {
-        UiMessage::PlayDownloadedTrack {
-            video_id: track.video_id.clone(),
-            collection_id: collection_id.map(str::to_owned),
-        }
+    let menu_item = item.clone();
+    let frame = Frame {
+        height: DOWNLOAD_ROW_HEIGHT,
+        radius: DOWNLOAD_ROW_RADIUS,
+        surface: Box::new(move |hovered, pressed| match (hovered, pressed) {
+            (_, true) => Some(p.ink.scale_alpha(0.15)),
+            (true, false) => Some(p.ink.scale_alpha(0.09)),
+            (false, false) => None,
+        }),
+        on_play: Some(Box::new(move || {
+            if is_current {
+                UiMessage::TogglePlayPause
+            } else {
+                UiMessage::PlayDownloadedTrack {
+                    video_id: track.video_id.clone(),
+                    collection_id: collection_id.map(str::to_owned),
+                }
+            }
+        })),
+        on_menu: Box::new(move || UiMessage::OpenItemContextMenu {
+            item: menu_item.clone(),
+            anchor_x: 0.0,
+            anchor_y: 0.0,
+        }),
     };
-
-    let rest = build_downloaded_track_row_content(
-        row_num,
-        track,
-        cover_key.as_deref(),
-        &artist_label,
-        album_label,
-        &size_label,
-        &duration_label,
-        is_current,
-        is_playing,
-        show_album,
-        show_size,
-        false,
-        &item,
-        state,
-        p,
-    );
-    let hovered = build_downloaded_track_row_content(
-        row_num,
-        track,
-        cover_key.as_deref(),
-        &artist_label,
-        album_label,
-        &size_label,
-        &duration_label,
-        is_current,
-        is_playing,
-        show_album,
-        show_size,
-        true,
-        &item,
-        state,
-        p,
-    );
-
-    Element::new(DownloadedTrackRow {
-        rest,
-        hovered,
-        palette: p,
-        on_play: play_msg,
-        menu_item: item,
+    hover_row(frame, move |hovered| {
+        build_downloaded_track_row_content(
+            row_num,
+            track,
+            cover_key.as_deref(),
+            &artist_label,
+            album_label,
+            &size_label,
+            &duration_label,
+            is_current,
+            is_playing,
+            show_album,
+            show_size,
+            hovered,
+            &item,
+            state,
+            p,
+        )
     })
 }
 
@@ -1442,7 +1433,7 @@ fn build_downloaded_track_row_content<'a>(
             icons::play_optical(16.0, p.ink)
         }
     } else if is_current {
-        playing_bars(state.anim_time, is_playing, p.accent, 14.0)
+        playing_bars(is_playing, p.accent, 14.0)
     } else {
         text(row_num.to_string())
             .size(14.0)
@@ -1701,375 +1692,6 @@ fn downloads_empty_state<'a>(p: Palette) -> Element<'a, UiMessage> {
         left: 0.0,
     })
     .into()
-}
-
-// ---------------------------------------------------------------------------
-// Zero-Jitter Interactive Downloaded Track Row Frame
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Default, Clone, Copy)]
-struct DownloadedTrackRowState {
-    is_hovered: bool,
-    is_pressed: bool,
-}
-
-/// Interactive borderless row matching `DownloadsView.vue` (58px height, zero-jitter
-/// hover play/pause swap, hover `...` reveal, left-click play, and right-click menu).
-struct DownloadedTrackRow<'a> {
-    rest: Element<'a, UiMessage>,
-    hovered: Element<'a, UiMessage>,
-    palette: Palette,
-    on_play: UiMessage,
-    menu_item: Item,
-}
-
-impl<'a> Widget<UiMessage, Theme, iced::Renderer> for DownloadedTrackRow<'a> {
-    fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<DownloadedTrackRowState>()
-    }
-
-    fn state(&self) -> tree::State {
-        tree::State::new(DownloadedTrackRowState::default())
-    }
-
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.rest), Tree::new(&self.hovered)]
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(&[&self.rest, &self.hovered]);
-    }
-
-    fn size(&self) -> Size<Length> {
-        Size::new(Length::Fill, Length::Fixed(DOWNLOAD_ROW_HEIGHT))
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &iced::Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        let row_limits = limits
-            .width(Length::Fill)
-            .height(Length::Fixed(DOWNLOAD_ROW_HEIGHT));
-        let rest_node =
-            self.rest
-                .as_widget_mut()
-                .layout(&mut tree.children[0], renderer, &row_limits);
-        let hovered_node =
-            self.hovered
-                .as_widget_mut()
-                .layout(&mut tree.children[1], renderer, &row_limits);
-        let size = row_limits.resolve(
-            Length::Fill,
-            Length::Fixed(DOWNLOAD_ROW_HEIGHT),
-            rest_node.size(),
-        );
-        layout::Node::with_children(size, vec![rest_node, hovered_node])
-    }
-
-    fn operate(
-        &mut self,
-        tree: &mut Tree,
-        layout: Layout<'_>,
-        renderer: &iced::Renderer,
-        operation: &mut dyn Operation,
-    ) {
-        operation.container(None, layout.bounds());
-        operation.traverse(&mut |operation| {
-            let mut children = layout.children().zip(&mut tree.children);
-            if let Some((rest_layout, rest_tree)) = children.next() {
-                self.rest
-                    .as_widget_mut()
-                    .operate(rest_tree, rest_layout, renderer, operation);
-            }
-            if let Some((hovered_layout, hovered_tree)) = children.next() {
-                self.hovered.as_widget_mut().operate(
-                    hovered_tree,
-                    hovered_layout,
-                    renderer,
-                    operation,
-                );
-            }
-        });
-    }
-
-    fn update(
-        &mut self,
-        tree: &mut Tree,
-        event: &Event,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        renderer: &iced::Renderer,
-        clipboard: &mut dyn Clipboard,
-        shell: &mut Shell<'_, UiMessage>,
-        viewport: &Rectangle,
-    ) {
-        let bounds = layout.bounds();
-        let is_hovered = cursor.is_over(bounds);
-
-        let (was_hovered, was_pressed) = {
-            let state = tree.state.downcast_mut::<DownloadedTrackRowState>();
-            let prev_hovered = state.is_hovered;
-            let prev_pressed = state.is_pressed;
-            if prev_hovered != is_hovered {
-                state.is_hovered = is_hovered;
-                shell.request_redraw();
-            }
-            (prev_hovered, prev_pressed)
-        };
-
-        let mut children = layout.children().zip(&mut tree.children);
-        let (rest_layout, rest_tree) = children.next().expect("rest row child layout");
-        let (hovered_layout, hovered_tree) = children.next().expect("hovered row child layout");
-
-        if matches!(event, Event::Window(window::Event::RedrawRequested(_))) {
-            self.rest.as_widget_mut().update(
-                rest_tree,
-                event,
-                rest_layout,
-                cursor,
-                renderer,
-                clipboard,
-                shell,
-                viewport,
-            );
-            self.hovered.as_widget_mut().update(
-                hovered_tree,
-                event,
-                hovered_layout,
-                cursor,
-                renderer,
-                clipboard,
-                shell,
-                viewport,
-            );
-            return;
-        }
-
-        let is_release = matches!(
-            event,
-            Event::Mouse(mouse::Event::ButtonReleased(_))
-                | Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. })
-        );
-        let is_cursor_change = matches!(
-            event,
-            Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft)
-        );
-
-        if is_hovered || (was_hovered && (is_cursor_change || is_release)) || is_release {
-            let prev_redraw = shell.redraw_request();
-            self.hovered.as_widget_mut().update(
-                hovered_tree,
-                event,
-                hovered_layout,
-                cursor,
-                renderer,
-                clipboard,
-                shell,
-                viewport,
-            );
-            if !is_hovered && !was_hovered {
-                Shell::replace_redraw_request(shell, prev_redraw);
-            }
-        } else if !is_hovered && is_cursor_change {
-            self.rest.as_widget_mut().update(
-                rest_tree,
-                event,
-                rest_layout,
-                cursor,
-                renderer,
-                clipboard,
-                shell,
-                viewport,
-            );
-        }
-
-        if shell.is_event_captured() {
-            if was_pressed {
-                let state = tree.state.downcast_mut::<DownloadedTrackRowState>();
-                state.is_pressed = false;
-                shell.request_redraw();
-            }
-            return;
-        }
-
-        match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
-            | Event::Touch(touch::Event::FingerPressed { .. }) => {
-                if is_hovered {
-                    let state = tree.state.downcast_mut::<DownloadedTrackRowState>();
-                    state.is_pressed = true;
-                    shell.capture_event();
-                    shell.request_redraw();
-                }
-            }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-            | Event::Touch(touch::Event::FingerLifted { .. }) => {
-                let state = tree.state.downcast_mut::<DownloadedTrackRowState>();
-                if state.is_pressed {
-                    state.is_pressed = false;
-                    shell.request_redraw();
-                    if is_hovered {
-                        shell.publish(self.on_play.clone());
-                    }
-                    shell.capture_event();
-                }
-            }
-            Event::Touch(touch::Event::FingerLost { .. }) => {
-                let state = tree.state.downcast_mut::<DownloadedTrackRowState>();
-                if state.is_pressed {
-                    state.is_pressed = false;
-                    shell.request_redraw();
-                }
-            }
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) if is_hovered => {
-                shell.publish(UiMessage::OpenItemContextMenu {
-                    item: self.menu_item.clone(),
-                    anchor_x: 0.0,
-                    anchor_y: 0.0,
-                });
-                shell.capture_event();
-            }
-            _ => {}
-        }
-    }
-
-    fn mouse_interaction(
-        &self,
-        tree: &Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-        renderer: &iced::Renderer,
-    ) -> mouse::Interaction {
-        let bounds = layout.bounds();
-        let is_hovered = cursor.is_over(bounds);
-
-        let mut children = layout.children().zip(&tree.children);
-        let (rest_layout, rest_tree) = children.next().expect("rest row child layout");
-        let (hovered_layout, hovered_tree) = children.next().expect("hovered row child layout");
-
-        let child_interaction = if is_hovered {
-            self.hovered.as_widget().mouse_interaction(
-                hovered_tree,
-                hovered_layout,
-                cursor,
-                viewport,
-                renderer,
-            )
-        } else {
-            self.rest.as_widget().mouse_interaction(
-                rest_tree,
-                rest_layout,
-                cursor,
-                viewport,
-                renderer,
-            )
-        };
-
-        if child_interaction != mouse::Interaction::None {
-            child_interaction
-        } else if is_hovered {
-            mouse::Interaction::Pointer
-        } else {
-            mouse::Interaction::None
-        }
-    }
-
-    fn draw(
-        &self,
-        tree: &Tree,
-        renderer: &mut iced::Renderer,
-        theme: &Theme,
-        style: &renderer::Style,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
-        let bounds = layout.bounds();
-        let state = tree.state.downcast_ref::<DownloadedTrackRowState>();
-        let is_hovered = cursor.is_over(bounds);
-        let is_pressed = state.is_pressed;
-
-        let bg = if is_pressed {
-            Some(self.palette.ink.scale_alpha(0.15))
-        } else if is_hovered {
-            Some(self.palette.ink.scale_alpha(0.09))
-        } else {
-            None
-        };
-
-        if let Some(color) = bg {
-            renderer.fill_quad(
-                Quad {
-                    bounds,
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: DOWNLOAD_ROW_RADIUS.into(),
-                    },
-                    shadow: Shadow::default(),
-                    ..Quad::default()
-                },
-                Background::Color(color),
-            );
-        }
-
-        let mut children = layout.children().zip(&tree.children);
-        let (rest_layout, rest_tree) = children.next().expect("rest row child layout");
-        let (hovered_layout, hovered_tree) = children.next().expect("hovered row child layout");
-
-        if is_hovered {
-            self.hovered.as_widget().draw(
-                hovered_tree,
-                renderer,
-                theme,
-                style,
-                hovered_layout,
-                cursor,
-                viewport,
-            );
-        } else {
-            self.rest.as_widget().draw(
-                rest_tree,
-                renderer,
-                theme,
-                style,
-                rest_layout,
-                cursor,
-                viewport,
-            );
-        }
-    }
-
-    fn overlay<'b>(
-        &'b mut self,
-        tree: &'b mut Tree,
-        layout: Layout<'b>,
-        renderer: &iced::Renderer,
-        viewport: &Rectangle,
-        translation: Vector,
-    ) -> Option<overlay::Element<'b, UiMessage, Theme, iced::Renderer>> {
-        let mut children = layout.children().zip(&mut tree.children);
-        let (rest_layout, rest_tree) = children.next()?;
-        let (hovered_layout, hovered_tree) = children.next()?;
-
-        if let Some(overlay) = self.hovered.as_widget_mut().overlay(
-            hovered_tree,
-            hovered_layout,
-            renderer,
-            viewport,
-            translation,
-        ) {
-            return Some(overlay);
-        }
-
-        self.rest
-            .as_widget_mut()
-            .overlay(rest_tree, rest_layout, renderer, viewport, translation)
-    }
 }
 
 // ---------------------------------------------------------------------------

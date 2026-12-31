@@ -34,6 +34,7 @@ use crate::theme::{FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD, Palette};
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::media::cover;
+use crate::widgets::smooth_scroll::smooth;
 
 /// Fixed width in logical pixels of the collapsed/slim navigation rail.
 pub const SIDEBAR_SLIM_WIDTH: f32 = 76.0;
@@ -155,12 +156,13 @@ pub fn sidebar<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             left: 0.0,
         });
 
-        scrollable(combined)
-            .direction(sidebar_scrollable_direction(slim))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(sidebar_scrollable_style(palette))
-            .into()
+        smooth(
+            scrollable(combined)
+                .direction(sidebar_scrollable_direction(slim))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(sidebar_scrollable_style(palette)),
+        )
     } else {
         column![
             primary_nav(state, slim, palette),
@@ -424,11 +426,13 @@ fn signed_in_section_expanded<'a>(
     if embed_in_outer_scroll {
         root.push(list_body).into()
     } else {
-        let scroller = scrollable(list_body)
-            .direction(sidebar_scrollable_direction(false))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(sidebar_scrollable_style(palette));
+        let scroller = smooth(
+            scrollable(list_body)
+                .direction(sidebar_scrollable_direction(false))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(sidebar_scrollable_style(palette)),
+        );
 
         root.height(Length::Fill).push(scroller).into()
     }
@@ -498,11 +502,13 @@ fn signed_in_section_slim<'a>(
     if embed_in_outer_scroll {
         col.push(list).into()
     } else {
-        let scroller = scrollable(list)
-            .direction(sidebar_scrollable_direction(true))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(sidebar_scrollable_style(palette));
+        let scroller = smooth(
+            scrollable(list)
+                .direction(sidebar_scrollable_direction(true))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(sidebar_scrollable_style(palette)),
+        );
 
         col.push(scroller).into()
     }
@@ -658,12 +664,13 @@ fn guest_section_expanded<'a>(
         if embed_in_outer_scroll {
             return invite;
         }
-        return scrollable(invite)
-            .direction(sidebar_scrollable_direction(false))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(sidebar_scrollable_style(palette))
-            .into();
+        return smooth(
+            scrollable(invite)
+                .direction(sidebar_scrollable_direction(false))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(sidebar_scrollable_style(palette)),
+        );
     }
 
     let header = container(
@@ -721,11 +728,13 @@ fn guest_section_expanded<'a>(
             .width(Length::Fill)
             .into()
     } else {
-        let scroller = scrollable(list)
-            .direction(sidebar_scrollable_direction(false))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(sidebar_scrollable_style(palette));
+        let scroller = smooth(
+            scrollable(list)
+                .direction(sidebar_scrollable_direction(false))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(sidebar_scrollable_style(palette)),
+        );
 
         column![section_hairline(palette), header, scroller]
             .width(Length::Fill)
@@ -778,11 +787,13 @@ fn guest_section_slim<'a>(
     if embed_in_outer_scroll {
         col.push(list).into()
     } else {
-        let scroller = scrollable(list)
-            .direction(sidebar_scrollable_direction(true))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(sidebar_scrollable_style(palette));
+        let scroller = smooth(
+            scrollable(list)
+                .direction(sidebar_scrollable_direction(true))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(sidebar_scrollable_style(palette)),
+        );
 
         col.push(scroller).into()
     }

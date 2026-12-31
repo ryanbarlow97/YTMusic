@@ -8,6 +8,9 @@
 //! zero border), unified sortable `TrackTable`, continuation pagination,
 //! related shelves (`52px` top margin), and generous `132px` bottom clearance.
 
+use std::rc::Rc;
+use std::sync::Arc;
+
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     Column, Row, Space, button, column, container, row, scrollable, space, text, text_input,
@@ -34,8 +37,9 @@ use crate::widgets::controls::{icon_button, play_disc_button};
 use crate::widgets::media::{chips_bar, cover, empty_state, fit_title};
 use crate::widgets::sleeve::{Blank, large_sleeve};
 use crate::widgets::track_table::{
-    TrackRowCallbacks, TrackRowState, TrackTableConfig, skeleton_table, sort_track_indices,
-    track_number, track_row, track_table, track_table_header,
+    TrackRowActions, TrackRowCallbacks, TrackRowState, TrackTableConfig, skeleton_table,
+    sort_track_indices, track_number, track_row, track_rows, track_table, track_table_header,
+    want_covers,
 };
 
 /// Stable widget ID for focusing the collection's local track filter input.
@@ -157,7 +161,7 @@ fn loaded_collection_view<'a>(
     let header_is_playing = state.is_playing() && is_current_collection;
 
     // Precompute filtered/sorted track indices.
-    let context_items: Vec<Item> = all_track_refs.iter().map(|item| (*item).clone()).collect();
+    let context_items: Arc<[Item]> = all_track_refs.iter().map(|item| (*item).clone()).collect();
     let indices = if all_track_refs.is_empty() {
         Vec::new()
     } else if track_sections.len() == 1 {
@@ -843,14 +847,12 @@ fn build_multi_section_track_table<'a>(
     state: &'a UiState,
     track_refs: &[&'a Item],
     indices: &[usize],
-    context_items: &[Item],
+    context_items: &Arc<[Item]>,
     playlist_id: Option<&str>,
     config: TrackTableConfig,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
-    let mut rows = Column::with_capacity(indices.len() + 2)
-        .width(Length::Fill)
-        .spacing(0.0);
+    let mut rows = Column::new().width(Length::Fill);
 
     rows = rows.push(track_table_header(
         config,
@@ -859,34 +861,42 @@ fn build_multi_section_track_table<'a>(
     ));
     rows = rows.push(Space::new().height(Length::Fixed(4.0)));
 
-    for (place, &orig_idx) in indices.iter().enumerate() {
-        let Some(&item) = track_refs.get(orig_idx) else {
-            continue;
-        };
+    let shown: Vec<(usize, &'a Item)> = indices
+        .iter()
+        .filter_map(|&index| Some((index, *track_refs.get(index)?)))
+        .collect();
+    want_covers(shown.iter().map(|(_, item)| *item), config, &state.images);
+    let context_items = Arc::clone(context_items);
+    let playlist_id = playlist_id.map(str::to_owned);
+    rows = rows.push(track_rows(shown.len(), &state.images, move |place| {
+        let (orig_idx, item) = shown[place];
 
         let row_state = build_row_state(state, item);
         let opts = row_state.into_options(track_number(place, orig_idx, config), config);
 
-        let play_msg = track_play_message(state, item, context_items, playlist_id);
-        let like_msg = track_like_message(state, item);
-        let menu_msg = UiMessage::OpenItemContextMenu {
-            item: item.clone(),
-            anchor_x: 0.0,
-            anchor_y: 0.0,
-        };
-
-        rows = rows.push(track_row(
+        let context_items = Arc::clone(&context_items);
+        let playlist_id = playlist_id.clone();
+        let open = Rc::new(|target: &BrowseTarget| UiMessage::OpenBrowse(target.clone()));
+        track_row(
             item,
             opts,
             &state.images,
             palette,
-            play_msg,
-            like_msg,
-            |target: &BrowseTarget| UiMessage::OpenBrowse(target.clone()),
-            |target: &BrowseTarget| UiMessage::OpenBrowse(target.clone()),
-            menu_msg,
-        ));
-    }
+            TrackRowActions {
+                play: Box::new(move || {
+                    track_play_message(state, item, &context_items, playlist_id.as_deref())
+                }),
+                like: track_like_message(state, item),
+                artist: open.clone(),
+                album: open,
+                menu: Rc::new(|| UiMessage::OpenItemContextMenu {
+                    item: item.clone(),
+                    anchor_x: 0.0,
+                    anchor_y: 0.0,
+                }),
+            },
+        )
+    }));
 
     rows.into()
 }
@@ -1457,14 +1467,13 @@ fn build_row_state(state: &UiState, item: &Item) -> TrackRowState {
         download_progress,
         is_liked,
         is_selected: false,
-        phase: state.anim_time * 3.2,
     }
 }
 
 fn track_play_message(
     state: &UiState,
     item: &Item,
-    context_items: &[Item],
+    context_items: &Arc<[Item]>,
     playlist_id: Option<&str>,
 ) -> UiMessage {
     let is_current = item_video_id(item).is_some_and(|id| state.is_track_current(id));
@@ -1479,7 +1488,7 @@ fn track_play_message(
 
     UiMessage::PlayItem {
         item: item.clone(),
-        context_items: context_items.to_vec(),
+        context_items: Arc::clone(context_items),
         playlist_id: playlist_id.map(str::to_owned),
     }
 }
@@ -1779,7 +1788,7 @@ mod tests {
 
         let t1 = sample_track("vid1", "Aurora Drift", "Aurelia", "4:00");
         let t2 = sample_track("vid2", "Glass Harbor", "Aurelia", "3:30");
-        let ctx = vec![t1.clone(), t2.clone()];
+        let ctx: Arc<[Item]> = [t1.clone(), t2.clone()].into();
 
         assert!(matches!(
             track_play_message(&state, &t1, &ctx, Some("OLAK5uy_album1")),

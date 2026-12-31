@@ -6,18 +6,11 @@
 //! affordances.
 
 use std::cmp::Ordering;
+use std::rc::Rc;
 
-use iced::advanced::layout::{self, Layout};
-use iced::advanced::overlay;
-use iced::advanced::renderer::{self, Quad, Renderer as _};
-use iced::advanced::widget::{Operation, Tree, Widget, tree};
-use iced::advanced::{Clipboard, Shell};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{Column, Row, Space, Stack, button, container, rule, text};
-use iced::{
-    Background, Border, Color, Element, Event, Length, Padding, Rectangle, Shadow, Size, Theme,
-    Vector, mouse, touch, window,
-};
+use iced::{Background, Border, Color, Element, Length, Padding, Theme};
 use lucide_icons::iced as lc;
 use ytmusic_core::{BrowseTarget, Item, best_thumbnail, fold_search, parse_duration_str};
 
@@ -26,7 +19,10 @@ use crate::image_cache::ImageCache;
 use crate::theme::{FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::clip_text::clip_text;
-use crate::widgets::media::{cover, playing_bars};
+use crate::widgets::hover_row::{Frame, hover_row};
+use crate::widgets::long_list::long_list;
+use crate::widgets::media::cover;
+use crate::widgets::playing_bars::playing_bars;
 
 // ---------------------------------------------------------------------------
 // Shared Column Geometry (Header <-> Row Alignment Contract)
@@ -319,8 +315,6 @@ pub struct TrackRowOptions {
     pub download_progress: Option<u8>,
     pub is_liked: bool,
     pub is_selected: bool,
-    /// Animation phase in radians/turns forwarded to `playing_bars`.
-    pub phase: f32,
 }
 
 impl Default for TrackRowOptions {
@@ -335,7 +329,6 @@ impl Default for TrackRowOptions {
             download_progress: None,
             is_liked: false,
             is_selected: false,
-            phase: 0.0,
         }
     }
 }
@@ -350,7 +343,6 @@ pub struct TrackRowState {
     pub download_progress: Option<u8>,
     pub is_liked: bool,
     pub is_selected: bool,
-    pub phase: f32,
 }
 
 impl TrackRowState {
@@ -367,7 +359,6 @@ impl TrackRowState {
             download_progress: self.download_progress,
             is_liked: self.is_liked,
             is_selected: self.is_selected,
-            phase: self.phase,
         }
     }
 }
@@ -452,8 +443,8 @@ pub type TrackLikeCallback<'a, M> = Box<dyn Fn(usize, &Item) -> Option<M> + 'a>;
 pub struct TrackRowCallbacks<'a, M> {
     pub on_play: TrackItemCallback<'a, M>,
     pub on_toggle_like: TrackLikeCallback<'a, M>,
-    pub on_artist: Box<dyn Fn(&BrowseTarget) -> M + 'a>,
-    pub on_album: Box<dyn Fn(&BrowseTarget) -> M + 'a>,
+    pub on_artist: Rc<dyn Fn(&BrowseTarget) -> M + 'a>,
+    pub on_album: Rc<dyn Fn(&BrowseTarget) -> M + 'a>,
     pub on_menu: TrackItemCallback<'a, M>,
     pub on_sort: Box<dyn Fn(TrackSort) -> M + 'a>,
 }
@@ -471,12 +462,22 @@ impl<'a, M> TrackRowCallbacks<'a, M> {
         Self {
             on_play: Box::new(on_play),
             on_toggle_like: Box::new(on_toggle_like),
-            on_artist: Box::new(on_artist),
-            on_album: Box::new(on_album),
+            on_artist: Rc::new(on_artist),
+            on_album: Rc::new(on_album),
             on_menu: Box::new(on_menu),
             on_sort: Box::new(on_sort),
         }
     }
+}
+
+/// What can be done with one row. The messages for a click are only made when there is one, as they carry
+/// the whole song.
+pub struct TrackRowActions<'a, M> {
+    pub play: Box<dyn Fn() -> M + 'a>,
+    pub like: Option<M>,
+    pub artist: Rc<dyn Fn(&BrowseTarget) -> M + 'a>,
+    pub album: Rc<dyn Fn(&BrowseTarget) -> M + 'a>,
+    pub menu: Rc<dyn Fn() -> M + 'a>,
 }
 
 // ---------------------------------------------------------------------------
@@ -487,28 +488,46 @@ impl<'a, M> TrackRowCallbacks<'a, M> {
 /// zero-jitter hover play/pause swap, download indicators, inline artist/album
 /// navigation, like toggle, clean duration, and context menu trigger (button +
 /// right-click).
-#[allow(clippy::too_many_arguments)]
 pub fn track_row<'a, M: Clone + Hints + 'a>(
     item: &'a Item,
     opts: TrackRowOptions,
     images: &'a ImageCache,
     palette: Palette,
-    on_play: M,
-    on_toggle_like: Option<M>,
-    on_artist: impl Fn(&BrowseTarget) -> M + 'a,
-    on_album: impl Fn(&BrowseTarget) -> M + 'a,
-    on_menu: M,
+    actions: TrackRowActions<'a, M>,
 ) -> Element<'a, M> {
-    build_track_row(
-        item,
-        opts,
-        images,
-        palette,
-        on_play,
-        on_toggle_like,
-        &on_artist,
-        &on_album,
-        on_menu,
+    let TrackRowActions {
+        play,
+        like,
+        artist,
+        album,
+        menu,
+    } = actions;
+    let unavailable = item.unavailable;
+    let on_play: Option<Box<dyn Fn() -> M + 'a>> = if unavailable { None } else { Some(play) };
+    let on_menu = Rc::clone(&menu);
+    hover_row(
+        Frame {
+            height: TRACK_ROW_HEIGHT,
+            radius: ROW_RADIUS,
+            surface: Box::new(move |hovered, pressed| {
+                row_surface_color(palette, opts.is_selected, unavailable, hovered, pressed)
+            }),
+            on_play,
+            on_menu: Box::new(move || on_menu()),
+        },
+        move |hovered| {
+            build_row_content(
+                item,
+                opts,
+                images,
+                palette,
+                like.clone(),
+                &*artist,
+                &*album,
+                &menu,
+                hovered || opts.is_selected,
+            )
+        },
     )
 }
 
@@ -581,50 +600,66 @@ pub fn track_table<'a, M: Clone + Hints + 'a>(
     row_state: impl Fn(usize, &Item) -> TrackRowState + 'a,
     callbacks: TrackRowCallbacks<'a, M>,
 ) -> Element<'a, M> {
-    let owned_indices: Vec<usize>;
-    let visible: &[usize] = match indices {
-        Some(slice) => slice,
-        None => {
-            owned_indices = sort_track_indices(items, config.sort, config.dir, "");
-            &owned_indices
-        }
+    let mut visible = match indices {
+        Some(slice) => slice.to_vec(),
+        None => sort_track_indices(items, config.sort, config.dir, ""),
     };
+    visible.retain(|&index| index < items.len());
 
-    let mut rows = Column::with_capacity(visible.len() + 2)
-        .width(Length::Fill)
-        .spacing(0.0);
-
+    let mut rows = Column::new().width(Length::Fill);
     if config.sortable {
         rows = rows.push(build_table_header(config, palette, &*callbacks.on_sort));
         rows = rows.push(Space::new().height(Length::Fixed(4.0)));
     }
-
-    for (place, &orig_idx) in visible.iter().enumerate() {
-        let Some(item) = items.get(orig_idx) else {
-            continue;
-        };
-
-        let state = row_state(orig_idx, item);
-        let opts = state.into_options(track_number(place, orig_idx, config), config);
-
-        let play_msg = (callbacks.on_play)(orig_idx, item);
-        let like_msg = (callbacks.on_toggle_like)(orig_idx, item);
-        let menu_msg = (callbacks.on_menu)(orig_idx, item);
-
-        rows = rows.push(build_track_row(
+    want_covers(visible.iter().map(|&index| &items[index]), config, images);
+    let callbacks = Rc::new(callbacks);
+    rows = rows.push(track_rows(visible.len(), images, move |place| {
+        let index = visible[place];
+        let item = &items[index];
+        let opts = row_state(index, item).into_options(track_number(place, index, config), config);
+        let (played, menu) = (Rc::clone(&callbacks), Rc::clone(&callbacks));
+        track_row(
             item,
             opts,
             images,
             palette,
-            play_msg,
-            like_msg,
-            &*callbacks.on_artist,
-            &*callbacks.on_album,
-            menu_msg,
-        ));
-    }
+            TrackRowActions {
+                play: Box::new(move || (played.on_play)(index, item)),
+                like: (callbacks.on_toggle_like)(index, item),
+                artist: Rc::clone(&callbacks.on_artist),
+                album: Rc::clone(&callbacks.on_album),
+                menu: Rc::new(move || (menu.on_menu)(index, item)),
+            },
+        )
+    }));
 
     rows.into()
+}
+
+/// The rows of a table, each made by [`track_row`].
+pub fn track_rows<'a, M: 'a>(
+    count: usize,
+    images: &'a ImageCache,
+    row: impl Fn(usize) -> Element<'a, M> + 'a,
+) -> Element<'a, M> {
+    long_list(count, TRACK_ROW_HEIGHT, 0.0, images, row)
+}
+
+/// Asks for the covers of all rows, so that they are there before anyone scrolls to them.
+pub fn want_covers<'a>(
+    items: impl IntoIterator<Item = &'a Item>,
+    config: TrackTableConfig,
+    images: &ImageCache,
+) {
+    if config.show_cover {
+        for url in items.into_iter().filter_map(cover_url) {
+            images.get(url);
+        }
+    }
+}
+
+fn cover_url(item: &Item) -> Option<&str> {
+    best_thumbnail(&item.thumbs, 120)
 }
 
 /// The tracks of an album keep their numbers when they are sorted.
@@ -829,53 +864,6 @@ fn sort_header_button<'a, M: Clone + Hints + 'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_track_row<'a, M: Clone + Hints + 'a>(
-    item: &'a Item,
-    opts: TrackRowOptions,
-    images: &'a ImageCache,
-    palette: Palette,
-    on_play: M,
-    on_toggle_like: Option<M>,
-    on_artist: &dyn Fn(&BrowseTarget) -> M,
-    on_album: &dyn Fn(&BrowseTarget) -> M,
-    on_menu: M,
-) -> Element<'a, M> {
-    let rest = build_row_content(
-        item,
-        opts,
-        images,
-        palette,
-        on_toggle_like.clone(),
-        on_artist,
-        on_album,
-        on_menu.clone(),
-        opts.is_selected,
-    );
-    let hovered = build_row_content(
-        item,
-        opts,
-        images,
-        palette,
-        on_toggle_like,
-        on_artist,
-        on_album,
-        on_menu.clone(),
-        true,
-    );
-
-    Element::new(TrackRowFrame {
-        rest,
-        hovered,
-        height: TRACK_ROW_HEIGHT,
-        palette,
-        is_selected: opts.is_selected,
-        unavailable: item.unavailable,
-        on_play: (!item.unavailable).then_some(on_play),
-        on_menu: Some(on_menu),
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
 fn build_row_content<'a, M: Clone + Hints + 'a>(
     item: &'a Item,
     opts: TrackRowOptions,
@@ -884,7 +872,7 @@ fn build_row_content<'a, M: Clone + Hints + 'a>(
     on_toggle_like: Option<M>,
     on_artist: &dyn Fn(&BrowseTarget) -> M,
     on_album: &dyn Fn(&BrowseTarget) -> M,
-    on_menu: M,
+    on_menu: &Rc<dyn Fn() -> M + 'a>,
     show_hover: bool,
 ) -> Element<'a, M> {
     let mut row = Row::new()
@@ -902,7 +890,7 @@ fn build_row_content<'a, M: Clone + Hints + 'a>(
             icons::play_optical(16.0, palette.ink)
         }
     } else if opts.is_current {
-        playing_bars(opts.phase, opts.is_playing, palette.accent, 14.0)
+        playing_bars(opts.is_playing, palette.accent, 14.0)
     } else {
         let num_color = if item.unavailable {
             palette.ink3.scale_alpha(0.45)
@@ -1003,9 +991,14 @@ fn build_cover_slot<'a, M: 'a>(
     images: &'a ImageCache,
     palette: Palette,
 ) -> Element<'a, M> {
-    let thumb_url = best_thumbnail(&item.thumbs, 120);
-    let base_cover: Element<'a, M> =
-        cover(thumb_url, COVER_SIZE, COVER_RADIUS, false, images, palette);
+    let base_cover: Element<'a, M> = cover(
+        cover_url(item),
+        COVER_SIZE,
+        COVER_RADIUS,
+        false,
+        images,
+        palette,
+    );
 
     if item.unavailable {
         let veil = container(Space::new().width(Length::Fill).height(Length::Fill))
@@ -1336,7 +1329,7 @@ fn build_like_cell<'a, M: Clone + Hints + 'a>(
 
 fn build_menu_cell<'a, M: Clone + Hints + 'a>(
     palette: Palette,
-    on_menu: M,
+    on_menu: &Rc<dyn Fn() -> M + 'a>,
     show_hover: bool,
 ) -> Element<'a, M> {
     let inner: Element<'a, M> = if show_hover {
@@ -1346,12 +1339,13 @@ fn build_menu_cell<'a, M: Clone + Hints + 'a>(
             .align_x(Horizontal::Center)
             .align_y(Vertical::Center);
 
+        let on_menu = Rc::clone(on_menu);
         button(glyph)
             .width(Length::Fixed(ACTION_BTN_SIZE))
             .height(Length::Fixed(ACTION_BTN_SIZE))
             .padding(Padding::ZERO)
             .style(row_icon_button_style(palette, false))
-            .on_press(on_menu)
+            .on_press_with(move || on_menu())
             .into()
     } else {
         Space::new()
@@ -1366,379 +1360,6 @@ fn build_menu_cell<'a, M: Clone + Hints + 'a>(
         .align_x(Horizontal::Center)
         .align_y(Vertical::Center)
         .into()
-}
-
-// ---------------------------------------------------------------------------
-// Custom Zero-Jitter Interactive Row Frame
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Default, Clone, Copy)]
-struct TrackRowFrameState {
-    is_hovered: bool,
-    is_pressed: bool,
-}
-
-/// Interactive row surface that detects full-row hover without external state,
-/// cleanly swaps resting vs. hovered visual layers with zero overlap or layout
-/// shift, forwards clicks on nested links/buttons without triggering row play,
-/// plays on row click (unless unavailable), and triggers context menu on
-/// right-click.
-struct TrackRowFrame<'a, M> {
-    rest: Element<'a, M>,
-    hovered: Element<'a, M>,
-    height: f32,
-    palette: Palette,
-    is_selected: bool,
-    unavailable: bool,
-    on_play: Option<M>,
-    on_menu: Option<M>,
-}
-
-impl<'a, M> Widget<M, Theme, iced::Renderer> for TrackRowFrame<'a, M>
-where
-    M: Clone + Hints + 'a,
-{
-    fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<TrackRowFrameState>()
-    }
-
-    fn state(&self) -> tree::State {
-        tree::State::new(TrackRowFrameState::default())
-    }
-
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.rest), Tree::new(&self.hovered)]
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(&[&self.rest, &self.hovered]);
-    }
-
-    fn size(&self) -> Size<Length> {
-        Size::new(Length::Fill, Length::Fixed(self.height))
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &iced::Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        let row_limits = limits
-            .width(Length::Fill)
-            .height(Length::Fixed(self.height));
-        let rest_node =
-            self.rest
-                .as_widget_mut()
-                .layout(&mut tree.children[0], renderer, &row_limits);
-        let hovered_node =
-            self.hovered
-                .as_widget_mut()
-                .layout(&mut tree.children[1], renderer, &row_limits);
-        let size = row_limits.resolve(Length::Fill, Length::Fixed(self.height), rest_node.size());
-        layout::Node::with_children(size, vec![rest_node, hovered_node])
-    }
-
-    fn operate(
-        &mut self,
-        tree: &mut Tree,
-        layout: Layout<'_>,
-        renderer: &iced::Renderer,
-        operation: &mut dyn Operation,
-    ) {
-        operation.container(None, layout.bounds());
-        operation.traverse(&mut |operation| {
-            let mut children = layout.children().zip(&mut tree.children);
-            if let Some((rest_layout, rest_tree)) = children.next() {
-                self.rest
-                    .as_widget_mut()
-                    .operate(rest_tree, rest_layout, renderer, operation);
-            }
-            if let Some((hovered_layout, hovered_tree)) = children.next() {
-                self.hovered.as_widget_mut().operate(
-                    hovered_tree,
-                    hovered_layout,
-                    renderer,
-                    operation,
-                );
-            }
-        });
-    }
-
-    fn update(
-        &mut self,
-        tree: &mut Tree,
-        event: &Event,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        renderer: &iced::Renderer,
-        clipboard: &mut dyn Clipboard,
-        shell: &mut Shell<'_, M>,
-        viewport: &Rectangle,
-    ) {
-        let bounds = layout.bounds();
-        let is_hovered = cursor.is_over(bounds);
-
-        let (was_hovered, was_pressed) = {
-            let state = tree.state.downcast_mut::<TrackRowFrameState>();
-            let prev_hovered = state.is_hovered;
-            let prev_pressed = state.is_pressed;
-            if prev_hovered != is_hovered {
-                state.is_hovered = is_hovered;
-                shell.request_redraw();
-            }
-            (prev_hovered, prev_pressed)
-        };
-
-        let mut children = layout.children().zip(&mut tree.children);
-        let (rest_layout, rest_tree) = children.next().expect("rest row child layout");
-        let (hovered_layout, hovered_tree) = children.next().expect("hovered row child layout");
-
-        if matches!(event, Event::Window(window::Event::RedrawRequested(_))) {
-            self.rest.as_widget_mut().update(
-                rest_tree,
-                event,
-                rest_layout,
-                cursor,
-                renderer,
-                clipboard,
-                shell,
-                viewport,
-            );
-            self.hovered.as_widget_mut().update(
-                hovered_tree,
-                event,
-                hovered_layout,
-                cursor,
-                renderer,
-                clipboard,
-                shell,
-                viewport,
-            );
-            return;
-        }
-
-        let is_release = matches!(
-            event,
-            Event::Mouse(mouse::Event::ButtonReleased(_))
-                | Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. })
-        );
-        let is_cursor_change = matches!(
-            event,
-            Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft)
-        );
-
-        if is_hovered || (was_hovered && (is_cursor_change || is_release)) || is_release {
-            let prev_redraw = shell.redraw_request();
-            self.hovered.as_widget_mut().update(
-                hovered_tree,
-                event,
-                hovered_layout,
-                cursor,
-                renderer,
-                clipboard,
-                shell,
-                viewport,
-            );
-            if !is_hovered && !was_hovered {
-                Shell::replace_redraw_request(shell, prev_redraw);
-            }
-        } else if !is_hovered && is_cursor_change {
-            self.rest.as_widget_mut().update(
-                rest_tree,
-                event,
-                rest_layout,
-                cursor,
-                renderer,
-                clipboard,
-                shell,
-                viewport,
-            );
-        }
-
-        if shell.is_event_captured() {
-            if was_pressed {
-                let state = tree.state.downcast_mut::<TrackRowFrameState>();
-                state.is_pressed = false;
-                shell.request_redraw();
-            }
-            return;
-        }
-
-        match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
-            | Event::Touch(touch::Event::FingerPressed { .. }) => {
-                if !self.unavailable && self.on_play.is_some() && is_hovered {
-                    let state = tree.state.downcast_mut::<TrackRowFrameState>();
-                    state.is_pressed = true;
-                    shell.capture_event();
-                    shell.request_redraw();
-                }
-            }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-            | Event::Touch(touch::Event::FingerLifted { .. }) => {
-                let state = tree.state.downcast_mut::<TrackRowFrameState>();
-                if state.is_pressed {
-                    state.is_pressed = false;
-                    shell.request_redraw();
-                    if is_hovered
-                        && !self.unavailable
-                        && let Some(msg) = self.on_play.as_ref()
-                    {
-                        shell.publish(msg.clone());
-                    }
-                    shell.capture_event();
-                }
-            }
-            Event::Touch(touch::Event::FingerLost { .. }) => {
-                let state = tree.state.downcast_mut::<TrackRowFrameState>();
-                if state.is_pressed {
-                    state.is_pressed = false;
-                    shell.request_redraw();
-                }
-            }
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
-                if is_hovered && let Some(msg) = self.on_menu.as_ref() {
-                    shell.publish(msg.clone());
-                    shell.capture_event();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn mouse_interaction(
-        &self,
-        tree: &Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-        renderer: &iced::Renderer,
-    ) -> mouse::Interaction {
-        let bounds = layout.bounds();
-        let is_hovered = cursor.is_over(bounds);
-
-        let mut children = layout.children().zip(&tree.children);
-        let (rest_layout, rest_tree) = children.next().expect("rest row child layout");
-        let (hovered_layout, hovered_tree) = children.next().expect("hovered row child layout");
-
-        let child_interaction = if is_hovered {
-            self.hovered.as_widget().mouse_interaction(
-                hovered_tree,
-                hovered_layout,
-                cursor,
-                viewport,
-                renderer,
-            )
-        } else {
-            self.rest.as_widget().mouse_interaction(
-                rest_tree,
-                rest_layout,
-                cursor,
-                viewport,
-                renderer,
-            )
-        };
-
-        if child_interaction != mouse::Interaction::None {
-            child_interaction
-        } else if is_hovered && !self.unavailable && self.on_play.is_some() {
-            mouse::Interaction::Pointer
-        } else {
-            mouse::Interaction::None
-        }
-    }
-
-    fn draw(
-        &self,
-        tree: &Tree,
-        renderer: &mut iced::Renderer,
-        theme: &Theme,
-        style: &renderer::Style,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
-        let bounds = layout.bounds();
-        let state = tree.state.downcast_ref::<TrackRowFrameState>();
-        let is_hovered = cursor.is_over(bounds);
-        let is_pressed = state.is_pressed && !self.unavailable && self.on_play.is_some();
-
-        if let Some(bg) = row_surface_color(
-            self.palette,
-            self.is_selected,
-            self.unavailable,
-            is_hovered,
-            is_pressed,
-        ) {
-            renderer.fill_quad(
-                Quad {
-                    bounds,
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: ROW_RADIUS.into(),
-                    },
-                    shadow: Shadow::default(),
-                    ..Quad::default()
-                },
-                Background::Color(bg),
-            );
-        }
-
-        let mut children = layout.children().zip(&tree.children);
-        let (rest_layout, rest_tree) = children.next().expect("rest row child layout");
-        let (hovered_layout, hovered_tree) = children.next().expect("hovered row child layout");
-
-        if is_hovered {
-            self.hovered.as_widget().draw(
-                hovered_tree,
-                renderer,
-                theme,
-                style,
-                hovered_layout,
-                cursor,
-                viewport,
-            );
-        } else {
-            self.rest.as_widget().draw(
-                rest_tree,
-                renderer,
-                theme,
-                style,
-                rest_layout,
-                cursor,
-                viewport,
-            );
-        }
-    }
-
-    fn overlay<'b>(
-        &'b mut self,
-        tree: &'b mut Tree,
-        layout: Layout<'b>,
-        renderer: &iced::Renderer,
-        viewport: &Rectangle,
-        translation: Vector,
-    ) -> Option<overlay::Element<'b, M, Theme, iced::Renderer>> {
-        let mut children = layout.children().zip(&mut tree.children);
-        let (rest_layout, rest_tree) = children.next()?;
-        let (hovered_layout, hovered_tree) = children.next()?;
-
-        if let Some(overlay) = self.hovered.as_widget_mut().overlay(
-            hovered_tree,
-            hovered_layout,
-            renderer,
-            viewport,
-            translation,
-        ) {
-            return Some(overlay);
-        }
-
-        self.rest
-            .as_widget_mut()
-            .overlay(rest_tree, rest_layout, renderer, viewport, translation)
-    }
 }
 
 // ---------------------------------------------------------------------------

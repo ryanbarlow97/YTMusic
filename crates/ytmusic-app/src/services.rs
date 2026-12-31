@@ -28,6 +28,37 @@ pub struct LiveStreams {
 
 static LIVE_STREAMS: OnceLock<Arc<LiveStreams>> = OnceLock::new();
 
+/// The stretch of a track in which its position changes nothing on screen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Quiet {
+    pub generation: u64,
+    pub from: f64,
+    pub until: f64,
+}
+
+static QUIET: std::sync::Mutex<Option<Quiet>> = std::sync::Mutex::new(None);
+
+/// The player reports its position 15 times a second, and every message builds the window anew.
+pub fn keep_quiet(quiet: Quiet) {
+    *QUIET.lock().unwrap_or_else(PoisonError::into_inner) = Some(quiet);
+}
+
+/// Whether the app has to hear of `event`.
+pub fn matters(event: &AudioEvent) -> bool {
+    let quiet = *QUIET.lock().unwrap_or_else(PoisonError::into_inner);
+    match (event, quiet) {
+        (
+            AudioEvent::Progress {
+                generation,
+                position_secs,
+                ..
+            },
+            Some(quiet),
+        ) => *generation != quiet.generation || !(quiet.from..quiet.until).contains(position_secs),
+        _ => true,
+    }
+}
+
 pub fn live_streams() -> Option<Arc<LiveStreams>> {
     LIVE_STREAMS.get().cloned()
 }
@@ -765,6 +796,35 @@ async fn request_picture(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, N
     match image::guess_format(&bytes) {
         Ok(_) => Ok(bytes.to_vec()),
         Err(_) => Err(NoPicture::NotNow),
+    }
+}
+
+#[cfg(test)]
+mod quiet_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_position_that_changes_something_is_passed_on() {
+        let at = |generation, position_secs| AudioEvent::Progress {
+            generation,
+            position_secs,
+            duration_secs: 200.0,
+            is_live: false,
+        };
+        keep_quiet(Quiet {
+            generation: 7,
+            from: 10.0,
+            until: 10.25,
+        });
+        assert!(!matters(&at(7, 10.07)));
+        assert!(matters(&at(7, 10.25)));
+        // Someone went back, or it is another song
+        assert!(matters(&at(7, 3.0)));
+        assert!(matters(&at(8, 10.07)));
+        assert!(matters(&AudioEvent::TrackEnded {
+            generation: 7,
+            video_id: "a".into(),
+        }));
     }
 }
 

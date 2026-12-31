@@ -124,6 +124,8 @@ pub struct ImageCache {
     looks: Cell<u64>,
     /// Where the looks of the last frame began and ended.
     frame: Cell<(u64, u64)>,
+    /// Whether what was looked at since then belongs to it as well.
+    grown: Cell<bool>,
     /// When to try again, or never for one that is gone.
     failed: HashMap<String, Option<Instant>>,
     in_flight: HashSet<String>,
@@ -204,12 +206,19 @@ impl ImageCache {
         self.looks.get()
     }
 
+    /// Notes that some more of the page has been built, while the rest of it is still on screen.
+    pub fn more_of_the_page(&self) {
+        self.grown.set(true);
+    }
+
     /// What the views asked for in vain and can be loaded now, the first first, and when there will be
     /// more of it. To be called once for each frame.
     pub fn wanted(&self, now: Instant) -> (Vec<String>, Option<Instant>) {
-        let (_, end) = self.frame.get();
+        let (start, end) = self.frame.get();
+        let grown = self.grown.take();
         if self.looks.get() != end {
-            self.frame.set((end, self.looks.get()));
+            self.frame
+                .set((if grown { start } else { end }, self.looks.get()));
         }
 
         let mut later: Option<Instant> = None;

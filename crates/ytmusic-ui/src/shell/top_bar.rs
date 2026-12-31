@@ -28,6 +28,7 @@ use crate::theme::{
 use crate::widgets::ahead::ahead;
 use crate::widgets::controls::icon_button;
 use crate::widgets::media::cover;
+use crate::widgets::smooth_scroll::smooth;
 
 /// Stable widget ID for focusing the top-bar search input via keyboard shortcuts.
 pub const SEARCH_INPUT_ID: &str = "ytmusic-top-search-input";
@@ -780,13 +781,13 @@ fn dropdown_scroll_list<'a>(
 ) -> Element<'a, UiMessage> {
     let list = column(rows).spacing(0.0).padding(8.0).width(Length::Fill);
 
-    container(
+    container(smooth(
         scrollable(list)
             .width(Length::Fill)
             .height(Length::Shrink)
             .direction(thin_scrollbar())
             .style(dropdown_scrollable_style(palette)),
-    )
+    ))
     .max_height(dropdown_max_height(viewport_h))
     .width(Length::Fill)
     .into()

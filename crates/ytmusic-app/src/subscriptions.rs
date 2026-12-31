@@ -96,8 +96,10 @@ fn audio_event_stream(_: &StreamKey) -> Pin<Box<dyn Stream<Item = AppMessage> + 
             };
             loop {
                 match rx.recv().await {
-                    Ok(ev) => return Some((AppMessage::Audio(ev), Some(rx))),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Ok(ev) if services::matters(&ev) => {
+                        return Some((AppMessage::Audio(ev), Some(rx)));
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                         std::future::pending::<()>().await;
                     }

@@ -903,7 +903,7 @@ fn first_track_message_in_sections<'a>(
             let item = first.clone();
             return Some(UiMessage::PlayItem {
                 item,
-                context_items: playable,
+                context_items: playable.into(),
                 playlist_id,
             });
         }

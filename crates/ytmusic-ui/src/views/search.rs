@@ -11,6 +11,8 @@
 //! - Generous `132px` bottom clearance above `PlayerDock`.
 
 use std::collections::HashSet;
+use std::rc::Rc;
+use std::sync::Arc;
 
 use iced::alignment::{self, Vertical};
 use iced::widget::{
@@ -39,7 +41,11 @@ use crate::views::home_browse::{
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::fit_title::{fit_title, fitted_height};
 use crate::widgets::media::{cover, empty_state, skeleton_cards, skeleton_rows};
-use crate::widgets::track_table::{TRACK_ROW_HEIGHT, TrackRowState, TrackTableConfig, track_row};
+use crate::widgets::smooth_scroll::smooth;
+use crate::widgets::track_table::{
+    TRACK_ROW_HEIGHT, TrackRowActions, TrackRowState, TrackTableConfig, track_row, track_rows,
+    want_covers,
+};
 
 const PAGE_PAD_TOP: f32 = 24.0;
 const PAGE_PAD_BOTTOM: f32 = 132.0;
@@ -333,16 +339,17 @@ fn build_search_chips_bar<'a>(
         strip = strip.push(pill);
     }
 
-    scrollable(strip)
-        .direction(scrollable::Direction::Horizontal(
-            scrollable::Scrollbar::new()
-                .width(4.0)
-                .scroller_width(4.0)
-                .margin(0.0),
-        ))
-        .width(Length::Fill)
-        .style(theme::subtle_scrollable_style(p))
-        .into()
+    smooth(
+        scrollable(strip)
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::new()
+                    .width(4.0)
+                    .scroller_width(4.0)
+                    .margin(0.0),
+            ))
+            .width(Length::Fill)
+            .style(theme::subtle_scrollable_style(p)),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -688,7 +695,7 @@ fn build_lead_spotlight_card<'a>(
         });
 
     // Actions row: white primary Play/Shuffle pill + translucent dark-glass More pill
-    let context = vec![lead.clone()];
+    let context: Arc<[Item]> = [lead.clone()].into();
     let play_action = play_action_for_item(lead, &context, None, is_current);
     let menu_msg = UiMessage::OpenItemContextMenu {
         item: lead.clone(),
@@ -994,17 +1001,16 @@ fn render_search_track_table<'a>(
     let palette = state.palette;
     let config = TrackTableConfig::fitting(items.iter().copied(), width + ROW_REACH * 2.0);
 
-    let context_items: Vec<Item> = items
+    let context_items: Arc<[Item]> = items
         .iter()
         .filter(|i| !i.unavailable && (i.kind.is_playable_track() || i.video_id.is_some()))
         .map(|i| (*i).clone())
         .collect();
 
-    let mut rows = Column::with_capacity(items.len() + 2)
-        .width(Length::Fill)
-        .spacing(0.0);
-
-    for (place, &item) in items.iter().enumerate() {
+    want_covers(items.iter().copied(), config, &state.images);
+    let items = items.to_vec();
+    let rows = track_rows(items.len(), &state.images, move |place| {
+        let item = items[place];
         let vid = item_video_id(item);
         let is_current = vid.is_some_and(|id| state.is_track_current(id));
         let is_downloaded = vid.is_some_and(|id| state.is_track_downloaded(id));
@@ -1022,53 +1028,47 @@ fn render_search_track_table<'a>(
             download_progress,
             is_liked: effective_like == LikeStatus::Like,
             is_selected: false,
-            phase: state.anim_time,
         };
         let opts = row_state.into_options(place + 1, config);
 
-        let play_msg = if is_current {
-            UiMessage::TogglePlayPause
-        } else if item.unavailable {
-            UiMessage::Noop
-        } else {
-            UiMessage::PlayItem {
-                item: item.clone(),
-                context_items: context_items.clone(),
-                playlist_id: item.playlist_id.clone(),
-            }
-        };
-
-        let like_msg = if item.unavailable {
-            None
-        } else {
-            vid.map(|id| {
-                let next = if effective_like == LikeStatus::Like {
-                    LikeStatus::Indifferent
-                } else {
-                    LikeStatus::Like
-                };
-                UiMessage::ToggleLikeVideo(id.to_owned(), next)
-            })
-        };
-
-        let menu_msg = UiMessage::OpenItemContextMenu {
-            item: item.clone(),
-            anchor_x: 0.0,
-            anchor_y: 0.0,
-        };
-
-        rows = rows.push(track_row(
+        let like = vid.filter(|_| !item.unavailable).map(|id| {
+            let next = if effective_like == LikeStatus::Like {
+                LikeStatus::Indifferent
+            } else {
+                LikeStatus::Like
+            };
+            UiMessage::ToggleLikeVideo(id.to_owned(), next)
+        });
+        let context_items = Arc::clone(&context_items);
+        let open = Rc::new(|target: &BrowseTarget| UiMessage::OpenBrowse(target.clone()));
+        track_row(
             item,
             opts,
             &state.images,
             palette,
-            play_msg,
-            like_msg,
-            |target: &BrowseTarget| UiMessage::OpenBrowse(target.clone()),
-            |target: &BrowseTarget| UiMessage::OpenBrowse(target.clone()),
-            menu_msg,
-        ));
-    }
+            TrackRowActions {
+                play: Box::new(move || {
+                    if is_current {
+                        UiMessage::TogglePlayPause
+                    } else {
+                        UiMessage::PlayItem {
+                            item: item.clone(),
+                            context_items: Arc::clone(&context_items),
+                            playlist_id: item.playlist_id.clone(),
+                        }
+                    }
+                }),
+                like,
+                artist: open.clone(),
+                album: open,
+                menu: Rc::new(|| UiMessage::OpenItemContextMenu {
+                    item: item.clone(),
+                    anchor_x: 0.0,
+                    anchor_y: 0.0,
+                }),
+            },
+        )
+    });
 
     reach_out(rows)
 }

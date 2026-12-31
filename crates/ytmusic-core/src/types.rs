@@ -153,6 +153,45 @@ pub struct Page {
     pub continuation: Option<String>,
 }
 
+impl Page {
+    /// What to ask for to get more of the page, and the section it belongs to if it is not the page itself.
+    pub fn more(&self) -> Option<(Option<usize>, String)> {
+        let of_section = self
+            .sections
+            .iter()
+            .enumerate()
+            .find_map(|(place, section)| Some((Some(place), section.continuation.clone()?)));
+        of_section.or_else(|| Some((None, self.continuation.clone()?)))
+    }
+
+    /// Adds what came for [`Self::more`], and notes how it goes on. An empty answer is the end.
+    pub fn add(&mut self, section: Option<usize>, more: Page) {
+        let Some(place) = section else {
+            self.continuation = more.continuation.filter(|_| !more.sections.is_empty());
+            for mut new in more.sections {
+                if new.continuation == self.continuation {
+                    new.continuation = None;
+                }
+                match self.sections.last_mut() {
+                    Some(last) if new.title.is_none() && last.layout == new.layout => {
+                        last.items.extend(new.items);
+                        last.continuation = new.continuation;
+                    }
+                    _ => self.sections.push(new),
+                }
+            }
+            return;
+        };
+        if let Some(section) = self.sections.get_mut(place) {
+            let before = section.items.len();
+            section
+                .items
+                .extend(more.sections.into_iter().flat_map(|new| new.items));
+            section.continuation = more.continuation.filter(|_| section.items.len() > before);
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaylistOption {
     pub id: String,

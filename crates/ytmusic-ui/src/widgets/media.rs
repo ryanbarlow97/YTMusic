@@ -1,11 +1,11 @@
 //! Core media, typography, loading placeholder, and feedback widgets for `ytmusic-ui`.
 
 use iced::widget::{
-    Column, Row, button, canvas, container, opaque, rich_text, scrollable, space, span, text,
+    Column, Row, button, container, opaque, rich_text, scrollable, space, span, text,
 };
 use iced::{
-    Alignment, Background, Border, Color, Element, Length, Padding, Point, Rectangle, Renderer,
-    Shadow, Size, Theme, Vector, alignment, border, mouse,
+    Alignment, Background, Border, Color, Element, Length, Padding, Renderer, Shadow, Size, Theme,
+    Vector, alignment, border,
 };
 use ytmusic_core::Chip;
 
@@ -13,6 +13,7 @@ use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::theme::{self, Palette};
 use crate::widgets::sleeve::{Blank, sleeve};
+use crate::widgets::smooth_scroll::smooth;
 
 /// Floating notification pill displayed by [`toast_stack`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,38 +159,14 @@ pub fn chips_bar<'a, M: Clone + 'a>(
         strip = strip.push(pill);
     }
 
-    scrollable(strip)
-        .direction(scrollable::Direction::Horizontal(
-            scrollable::Scrollbar::hidden(),
-        ))
-        .width(Length::Fill)
-        .style(hidden_scrollable_style)
-        .into()
-}
-
-/// Draws a crisp 3-bar animated audio equalizer indicator via `iced::widget::canvas`.
-///
-/// Matches `PlayingBars.vue` 13×14 proportions (3 equal bars with 2px gaps), oscillating
-/// between `0.25` and `1.0` at staggered periods when `playing` is `true`, and resting at
-/// `[0.45, 0.85, 0.60]` when paused.
-pub fn playing_bars<'a, M: 'a>(
-    phase: f32,
-    playing: bool,
-    color: Color,
-    size: f32,
-) -> Element<'a, M> {
-    let h = sanitize_dim(size, 14.0);
-    let w = (h * (13.0 / 14.0)).round().max(3.0);
-    let safe_phase = if phase.is_finite() { phase } else { 0.0 };
-
-    canvas(PlayingBarsProgram {
-        phase: safe_phase,
-        playing,
-        color,
-    })
-    .width(Length::Fixed(w))
-    .height(Length::Fixed(h))
-    .into()
+    smooth(
+        scrollable(strip)
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::hidden(),
+            ))
+            .width(Length::Fill)
+            .style(hidden_scrollable_style),
+    )
 }
 
 /// Renders a wrapping grid of borderless rounded card loading placeholders.
@@ -730,65 +707,6 @@ fn skeleton_box<'a, M: 'a>(width: Length, height: f32, radius: f32, fill: Color)
         .into()
 }
 
-fn playing_bar_ratios(phase: f32, playing: bool) -> [f32; 3] {
-    if !playing {
-        // Exact PlayingBars.vue `.still` resting heights
-        return [0.45, 0.85, 0.60];
-    }
-
-    let p = if phase.is_finite() { phase } else { 0.0 };
-    // Matches PlayingBars.vue relative periods (0.90s, 0.62s, 1.10s) and staggered phases
-    // oscillating across scaleY(0.25)..=scaleY(1.0).
-    let b0 = 0.5 - 0.5 * (p * (1.0 / 0.90) + 0.70).cos();
-    let b1 = 0.5 - 0.5 * (p * (1.0 / 0.62) + 2.53).cos();
-    let b2 = 0.5 - 0.5 * (p * (1.0 / 1.10) + 2.28).cos();
-
-    [0.25 + 0.75 * b0, 0.25 + 0.75 * b1, 0.25 + 0.75 * b2]
-}
-
-#[derive(Debug, Clone, Copy)]
-struct PlayingBarsProgram {
-    phase: f32,
-    playing: bool,
-    color: Color,
-}
-
-impl<M> canvas::Program<M> for PlayingBarsProgram {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &Self::State,
-        renderer: &Renderer,
-        _theme: &Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let w = bounds.width;
-        let h = bounds.height;
-        if w <= 0.0 || h <= 0.0 {
-            return vec![frame.into_geometry()];
-        }
-
-        let ratios = playing_bar_ratios(self.phase, self.playing);
-        let gap = (h * (2.0 / 14.0)).max(1.0);
-        let bar_w = ((w - gap * 2.0) / 3.0).max(1.0);
-        let total_w = bar_w * 3.0 + gap * 2.0;
-        let start_x = ((w - total_w) * 0.5).max(0.0);
-
-        for (i, &ratio) in ratios.iter().enumerate() {
-            let bar_h = (h * ratio).max(1.0);
-            let x = start_x + (i as f32) * (bar_w + gap);
-            let y = h - bar_h;
-            let bar_path = canvas::Path::rectangle(Point::new(x, y), Size::new(bar_w, bar_h));
-            frame.fill(&bar_path, self.color);
-        }
-
-        vec![frame.into_geometry()]
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -833,28 +751,6 @@ mod tests {
         // Defensive handling of inverted bounds and NaN.
         assert_eq!(fit_title_size("Short", 18.0, 32.0), 32.0);
         assert!(fit_title_size("Short", f32::NAN, f32::NAN).is_finite());
-    }
-
-    #[test]
-    fn playing_bar_ratios_paused_and_animated_bounds() {
-        let paused_a = playing_bar_ratios(0.0, false);
-        let paused_b = playing_bar_ratios(5.5, false);
-        assert_eq!(paused_a, paused_b);
-        assert_eq!(paused_a, [0.45, 0.85, 0.60]);
-
-        let r0 = playing_bar_ratios(0.0, true);
-        let r1 = playing_bar_ratios(1.5, true);
-        assert_ne!(r0, r1);
-        for step in 0..40 {
-            let phase = step as f32 * 0.25;
-            for &r in &playing_bar_ratios(phase, true) {
-                assert!((0.25..=1.0).contains(&r), "ratio out of range: {r}");
-            }
-        }
-
-        for &r in &playing_bar_ratios(f32::NAN, true) {
-            assert!(r.is_finite() && (0.25..=1.0).contains(&r));
-        }
     }
 
     #[test]
@@ -917,8 +813,6 @@ mod tests {
                 chips_bar(&[], palette, |idx, _| TestMsg::SelectChip(idx));
             let _chips_filled: Element<'_, TestMsg> =
                 chips_bar(&chips, palette, |idx, _| TestMsg::SelectChip(idx));
-            let _bars_on: Element<'_, TestMsg> = playing_bars(1.2, true, palette.accent, 16.0);
-            let _bars_off: Element<'_, TestMsg> = playing_bars(1.2, false, palette.ink2, 16.0);
             let _sk_cards_0: Element<'_, TestMsg> = skeleton_cards(0, palette);
             let _sk_cards: Element<'_, TestMsg> = skeleton_cards(6, palette);
             let _sk_rows_0: Element<'_, TestMsg> = skeleton_rows(0, palette);

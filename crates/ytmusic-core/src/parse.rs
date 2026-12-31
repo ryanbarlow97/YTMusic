@@ -3903,6 +3903,48 @@ mod tests {
     }
 
     #[test]
+    fn more_of_a_playlist_goes_to_its_songs_and_ends() {
+        let part = |ids: &[&str], next: Option<&str>| {
+            let songs: Vec<Value> = ids
+                .iter()
+                .map(|id| {
+                    serde_json::json!({ "musicResponsiveListItemRenderer": {
+                        "playlistItemData": { "videoId": id },
+                        "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": {
+                            "text": { "runs": [{ "text": id }] }
+                        } }]
+                    } })
+                })
+                .collect();
+            let next = next.map(
+                |token| serde_json::json!([{ "nextContinuationData": { "continuation": token } }]),
+            );
+            parse_continuation(&serde_json::json!({ "continuationContents": {
+                "musicPlaylistShelfContinuation": { "contents": songs, "continuations": next }
+            } }))
+        };
+        // The songs, with more to come, and something else below them, as playlists have it
+        let mut page = part(&["a", "b"], Some("more songs"));
+        page.sections.push(Section {
+            title: Some("Related".to_owned()),
+            layout: SectionLayout::Cards,
+            continuation: None,
+            ..page.sections[0].clone()
+        });
+        page.continuation = Some("more sections".to_owned());
+
+        assert_eq!(page.more(), Some((Some(0), "more songs".to_owned())));
+        page.add(Some(0), part(&["c"], None));
+        assert_eq!(page.sections[0].items.len(), 3);
+        assert_eq!(page.sections[1].items.len(), 2);
+
+        assert_eq!(page.more(), Some((None, "more sections".to_owned())));
+        page.add(None, part(&[], Some("and again")));
+        assert_eq!(page.more(), None);
+        assert_eq!(page.sections.len(), 2);
+    }
+
+    #[test]
     fn parse_continuation_playlist_options_podcast_and_moods() {
         // Playlist shelf continuation + appendContinuationItemsAction
         let cont_raw: Value = serde_json::from_str(

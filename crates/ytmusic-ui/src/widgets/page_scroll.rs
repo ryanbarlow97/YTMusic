@@ -26,6 +26,8 @@ const WIDTH: f32 = 6.0;
 const SHORTEST: f32 = 40.0;
 /// From here on, what comes next is loaded.
 const NEAR_THE_END: f32 = 1400.0;
+/// Asked for again after this long, in case it did not come.
+const PATIENCE: Duration = Duration::from_secs(1);
 const FADE: Duration = Duration::from_millis(200);
 
 /// How far each page of the history was scrolled.
@@ -91,6 +93,8 @@ struct State {
     shows: Option<u64>,
     /// Where it was left, until it is tall enough to be there again.
     back_to: Option<f32>,
+    /// How far the page went when more was asked for, and when that was.
+    asked: Option<(f32, Instant)>,
     /// Where on the thumb it is held.
     held: Option<f32>,
     over_thumb: bool,
@@ -224,6 +228,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for PageScroll<'_, Message
         if state.shows != Some(self.places.page) {
             state.shows = Some(self.places.page);
             state.back_to = Some(self.places.left_at());
+            state.asked = None;
         }
         if let Some(place) = state.back_to {
             let page = scrolled(
@@ -343,7 +348,14 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for PageScroll<'_, Message
         let over_thumb = page
             .and_then(|page| page.thumb(covered))
             .is_some_and(|(thumb, _)| cursor.is_over(target(thumb)));
-        if page != state.page && page.is_some_and(|page| page.offset > page.reach - NEAR_THE_END) {
+        if page != state.page
+            && let Some(page) = page
+            && page.offset > page.reach - NEAR_THE_END
+            && state
+                .asked
+                .is_none_or(|(reach, at)| reach != page.reach || at.elapsed() > PATIENCE)
+        {
+            state.asked = Some((page.reach, Instant::now()));
             shell.publish(self.on_end.clone());
         }
         if let Some(page) = page

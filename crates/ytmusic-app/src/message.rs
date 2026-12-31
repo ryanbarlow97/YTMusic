@@ -44,6 +44,7 @@ pub enum AppMessage {
     },
     MoreLoaded {
         generation: u64,
+        section: Option<usize>,
         result: Result<Page, String>,
     },
     RelatedLoaded {

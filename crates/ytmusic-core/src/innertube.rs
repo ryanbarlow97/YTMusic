@@ -594,11 +594,15 @@ impl InnertubeClient {
         let url = self.endpoint_url(client, endpoint);
         let mut payload = attach_context(body, client);
         let client_version = client.client_version();
-        let visitor = if client == ClientKind::VisionOs {
-            self.cached_visitor_data()
-        } else {
-            None
-        };
+        // Without it, YouTube answers every request for more of a playlist with its beginning. An
+        // account's cookies say who it is.
+        let signed_out = anonymous || self.cookie_header().is_none();
+        let visitor =
+            if client == ClientKind::VisionOs || (client == ClientKind::WebRemix && signed_out) {
+                self.cached_visitor_data()
+            } else {
+                None
+            };
         if let Some(ref vd) = visitor
             && let Some(c) = payload
                 .pointer_mut("/context/client")

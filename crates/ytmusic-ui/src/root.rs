@@ -14,6 +14,7 @@ use crate::widgets::overlays::{
     modal_dialog_overlay, shortcut_sheet_overlay,
 };
 use crate::widgets::page_scroll::page_scroll;
+use crate::widgets::smooth_scroll::smooth;
 use iced::alignment::Vertical;
 use iced::widget::{column, container, image, mouse_area, opaque, row, scrollable, space, stack};
 use iced::{Background, ContentFit, Element, Length, Padding, mouse, window};
@@ -33,6 +34,28 @@ const CENTER_PANE_OPACITY: f32 = 0.84_f32;
 /// The player floats 20 px above the window's edge, and the panes end 10 px above it.
 const DOCK_COVERS: f32 = player_dock::PLAYER_DOCK_HEIGHT + 10.0;
 
+/// The blurred cover behind everything, once it is there.
+fn room_light(state: &UiState) -> Option<image::Handle> {
+    if !state.config.appearance.colour_from_artwork {
+        return None;
+    }
+    let url = state.current_ambient_url.as_deref().or_else(|| {
+        state.player.track.as_ref().and_then(|t| {
+            t.local_cover_path
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .or_else(|| best_thumbnail(&t.thumbnails, 600))
+                .or_else(|| best_thumbnail(&t.thumbnails, 320))
+        })
+    })?;
+    state.images.ambient_room(url, state.shell_palette.dark)
+}
+
+/// Whether the drifting glow that stands in for the cover is on screen.
+pub fn glow_moves(state: &UiState) -> bool {
+    state.config.appearance.colour_from_artwork && room_light(state).is_none()
+}
+
 /// Renders the complete Main Window UI tree (adaptive backdrop, shell chrome,
 /// active route view, optional Stage fullscreen showcase, and floating overlays).
 pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
@@ -50,20 +73,7 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     } else {
         // Layer 0: Real blurred-artwork room ambient backdrop (Electron App.vue `.room`),
         // falling back to GlowShader before artwork finishes decoding.
-        let room_ambient_handle = if state.config.appearance.colour_from_artwork {
-            let ambient_url = state.current_ambient_url.as_deref().or_else(|| {
-                state.player.track.as_ref().and_then(|t| {
-                    t.local_cover_path
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| best_thumbnail(&t.thumbnails, 600))
-                        .or_else(|| best_thumbnail(&t.thumbnails, 320))
-                })
-            });
-            ambient_url.and_then(|url| state.images.ambient_room(url, p.dark))
-        } else {
-            None
-        };
+        let room_ambient_handle = room_light(state);
 
         let glow = GlowShader {
             well: color_to_f32(p.well),
@@ -207,14 +217,16 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             route_body
         };
 
-        let main_scrollable = scrollable(scrollable_body)
-            .id(MAIN_SCROLLABLE_ID)
-            .direction(scrollable::Direction::Vertical(
-                scrollable::Scrollbar::hidden(),
-            ))
-            .style(hidden_scrollable_style(p))
-            .width(Length::Fill)
-            .height(Length::Fill);
+        let main_scrollable = smooth(
+            scrollable(scrollable_body)
+                .id(MAIN_SCROLLABLE_ID)
+                .direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::hidden(),
+                ))
+                .style(hidden_scrollable_style(p))
+                .width(Length::Fill)
+                .height(Length::Fill),
+        );
 
         let left_pane = container(sidebar::sidebar(state))
             .height(Length::Fill)

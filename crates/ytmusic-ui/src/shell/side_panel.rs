@@ -5,6 +5,9 @@
 //! main shell, using pure typographic tabs, borderless controls, generous
 //! floating-dock scroll clearance, and color-only synced lyric transitions.
 
+use std::ops::Range;
+use std::sync::Arc;
+
 use iced::advanced::widget::Operation;
 use iced::advanced::widget::tree::{self, Tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, overlay, renderer};
@@ -30,8 +33,11 @@ use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, 
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::cards::{self, CardActions};
 use crate::widgets::clip_text::clip_text;
+use crate::widgets::long_list::long_list;
 use crate::widgets::lyrics_follow::{Follow, lyrics_follow};
-use crate::widgets::media::{cover, cover_rect, empty_state, playing_bars, skeleton_rows};
+use crate::widgets::media::{cover, cover_rect, empty_state, skeleton_rows};
+use crate::widgets::playing_bars::playing_bars;
+use crate::widgets::smooth_scroll::smooth;
 
 /// Stable scrollable widget ID for the side-panel Lyrics viewport so smooth
 /// active-line auto-scroll can target it reliably.
@@ -50,6 +56,7 @@ const SIDE_LYRICS_FADE_END: f32 = 0.88;
 const LARGE_LYRICS_TOP_FADE_END: f32 = 0.22;
 const UNSURE_LYRICS_HINT: &str = "The video is not timed like the song these lyrics are from. Click the line you hear and the rest will follow.";
 const QUEUE_ROW_HEIGHT: f32 = 60.0;
+const QUEUE_ROW_GAP: f32 = 2.0;
 const QUEUE_CURRENT_ROW_HEIGHT: f32 = 64.0;
 const RELATED_CARD_WIDTH: f32 = 136.0;
 const UP_NEXT_PREVIEW_LIMIT: usize = 3;
@@ -219,17 +226,19 @@ pub fn lyrics_lines_view<'a>(
     // Zero-width hidden scrollbar + `clip(true)` wrapper so `SideLyricsFadeLine`
     // always receives the exact visible lyrics viewport rectangle even on short
     // lyrics, producing a seam-free per-line bottom fade over the glass pane.
-    let list = scrollable(scroll_body)
-        .id(scroll_id)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .direction(hidden_vertical_scrollbar())
-        .style(hidden_scrollable_style(palette));
+    let list = smooth(
+        scrollable(scroll_body)
+            .id(scroll_id)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .direction(hidden_vertical_scrollbar())
+            .style(hidden_scrollable_style(palette)),
+    );
     let viewport = container(if has_synced {
         let place = if large { 0.40 } else { 0.34 };
         lyrics_follow(list, Follow::new(&state.lyrics, active_idx, place))
     } else {
-        list.into()
+        list
     })
     .width(Length::Fill)
     .height(Length::Fill)
@@ -480,12 +489,13 @@ fn playing_tab<'a>(
         body = body.push(up_next_preview_section(&upcoming, &state.images, palette));
     }
 
-    scrollable(body)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .direction(vertical_auto_hide_scrollbar())
-        .style(auto_hide_scrollable_style(palette))
-        .into()
+    smooth(
+        scrollable(body)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .direction(vertical_auto_hide_scrollbar())
+            .style(auto_hide_scrollable_style(palette)),
+    )
 }
 
 fn clickable_artists_row<'a>(track: &'a Track, palette: Palette) -> Option<Element<'a, UiMessage>> {
@@ -897,8 +907,8 @@ fn queue_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage>
     let (manual_upcoming_count, manual_upcoming_secs) =
         count_manual_upcoming_stats(queue, current_idx);
 
-    let mut list = Column::with_capacity(total + 2)
-        .spacing(2.0)
+    let mut list = Column::new()
+        .spacing(QUEUE_ROW_GAP)
         .width(Length::Fill)
         .padding(Padding {
             top: 0.0,
@@ -909,7 +919,6 @@ fn queue_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage>
 
     let mut shown_next_header = false;
     let mut shown_autoplay_header = false;
-    let phase = state.anim_time * 4.0;
     let is_playing = state.is_playing();
 
     if current_idx.is_none() {
@@ -928,13 +937,45 @@ fn queue_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage>
         ));
     }
 
+    for item in queue {
+        if let Some(url) = track_cover_url(&item.track, &state.images, 96) {
+            state.images.get(url);
+        }
+    }
+    let row = move |idx: usize| {
+        queue_row(
+            &queue[idx],
+            idx,
+            total,
+            current_idx == Some(idx),
+            current_idx.is_some_and(|current| idx < current),
+            is_playing,
+            &state.images,
+            palette,
+        )
+    };
+    // Rows of one height, between what is not
+    let rows = |places: Range<usize>| {
+        (!places.is_empty()).then(|| {
+            long_list(
+                places.len(),
+                QUEUE_ROW_HEIGHT,
+                QUEUE_ROW_GAP,
+                &state.images,
+                move |place| row(places.start + place),
+            )
+        })
+    };
+    let mut from = 0;
+
     for (idx, q_item) in queue.iter().enumerate() {
         let is_current = current_idx == Some(idx);
-        let is_past = current_idx.is_some_and(|cur| idx < cur);
         let is_first_upcoming = current_idx.is_some_and(|cur| idx == cur + 1);
 
         if is_first_upcoming && !q_item.is_automix && !shown_next_header {
             shown_next_header = true;
+            list = list.push(rows(from..idx));
+            from = idx;
             list = list.push(queue_section_header(
                 "Next in the queue",
                 manual_upcoming_count,
@@ -947,29 +988,27 @@ fn queue_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage>
 
         if q_item.is_automix && !shown_autoplay_header {
             shown_autoplay_header = true;
+            list = list.push(rows(from..idx));
+            from = idx;
             let show_clear_here = !shown_next_header && upcoming_count > 0;
             list = list.push(autoplay_section_header(palette, show_clear_here));
         }
 
-        list = list.push(queue_row(
-            q_item,
-            idx,
-            total,
-            is_current,
-            is_past,
-            is_playing,
-            phase,
-            &state.images,
-            palette,
-        ));
+        if is_current {
+            list = list.push(rows(from..idx));
+            list = list.push(row(idx));
+            from = idx + 1;
+        }
     }
+    list = list.push(rows(from..total));
 
-    scrollable(list)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .direction(vertical_auto_hide_scrollbar())
-        .style(auto_hide_scrollable_style(palette))
-        .into()
+    smooth(
+        scrollable(list)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .direction(vertical_auto_hide_scrollbar())
+            .style(auto_hide_scrollable_style(palette)),
+    )
 }
 
 fn queue_section_header<'a>(
@@ -1071,7 +1110,6 @@ fn queue_row<'a>(
     is_current: bool,
     is_past: bool,
     is_playing: bool,
-    phase: f32,
     images: &'a ImageCache,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
@@ -1137,7 +1175,7 @@ fn queue_row<'a>(
         .push(meta_col);
 
     if is_current {
-        content_row = content_row.push(playing_bars(phase, is_playing, palette.accent, 14.0));
+        content_row = content_row.push(playing_bars(is_playing, palette.accent, 14.0));
     } else if q_item.track.duration_seconds > 0 {
         content_row = content_row.push(
             text(clock(f64::from(q_item.track.duration_seconds)))
@@ -1801,12 +1839,13 @@ fn related_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessag
         sections_col = sections_col.push(related_section(state, section, palette));
     }
 
-    scrollable(sections_col)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .direction(vertical_auto_hide_scrollbar())
-        .style(auto_hide_scrollable_style(palette))
-        .into()
+    smooth(
+        scrollable(sections_col)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .direction(vertical_auto_hide_scrollbar())
+            .style(auto_hide_scrollable_style(palette)),
+    )
 }
 
 fn related_section<'a>(
@@ -1947,10 +1986,11 @@ fn related_section<'a>(
             if all_playable_without_browse {
                 col = col.push(related_tracks_list(state, section, palette));
             } else {
+                let songs: Arc<[Item]> = section.items.as_slice().into();
                 let card_els: Vec<Element<'a, UiMessage>> = section
                     .items
                     .iter()
-                    .map(|item| related_card(state, item, &section.items, palette))
+                    .map(|item| related_card(state, item, &songs, palette))
                     .collect();
 
                 col = col.push(cards::card_shelf(card_els, 10.0));
@@ -1970,8 +2010,8 @@ fn related_tracks_list<'a>(
         .spacing(2.0)
         .width(Length::Fill);
 
-    let phase = state.anim_time * 4.0;
     let is_playing = state.is_playing();
+    let songs: Arc<[Item]> = section.items.as_slice().into();
 
     for item in &section.items {
         let video_id = item
@@ -2031,7 +2071,7 @@ fn related_tracks_list<'a>(
             .push(meta_col);
 
         if is_current {
-            content_row = content_row.push(playing_bars(phase, is_playing, palette.accent, 14.0));
+            content_row = content_row.push(playing_bars(is_playing, palette.accent, 14.0));
         } else if let Some(dur) = item
             .duration
             .as_deref()
@@ -2060,7 +2100,7 @@ fn related_tracks_list<'a>(
             .style(borderless_row_button_style(palette, is_current))
             .on_press_maybe(
                 (!item.unavailable)
-                    .then(|| related_item_primary_action(item, &section.items))
+                    .then(|| related_item_primary_action(item, &songs))
                     .flatten(),
             );
 
@@ -2107,7 +2147,7 @@ fn related_tracks_list<'a>(
 fn related_card<'a>(
     state: &'a UiState,
     item: &'a Item,
-    section_items: &'a [Item],
+    section_items: &Arc<[Item]>,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
     let video_id = item
@@ -2129,7 +2169,7 @@ fn related_card<'a>(
     let on_play = if item.kind.is_playable_track() {
         Some(UiMessage::PlayItem {
             item: item.clone(),
-            context_items: section_items.to_vec(),
+            context_items: Arc::clone(section_items),
             playlist_id: item
                 .playlist_id
                 .clone()
@@ -2160,11 +2200,11 @@ fn related_card<'a>(
     )
 }
 
-fn related_item_primary_action(item: &Item, section_items: &[Item]) -> Option<UiMessage> {
+fn related_item_primary_action(item: &Item, section_items: &Arc<[Item]>) -> Option<UiMessage> {
     if item.kind.is_playable_track() {
         Some(UiMessage::PlayItem {
             item: item.clone(),
-            context_items: section_items.to_vec(),
+            context_items: Arc::clone(section_items),
             playlist_id: item
                 .playlist_id
                 .clone()

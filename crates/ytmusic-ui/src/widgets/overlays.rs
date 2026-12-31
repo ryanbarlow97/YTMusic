@@ -18,6 +18,7 @@ use crate::theme::{
     FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette, contrast_ratio, oklch_to_color,
     subtle_scrollable_style,
 };
+use crate::widgets::smooth_scroll::smooth;
 use iced::widget::{
     button, center, column, container, image, mouse_area, opaque, pin, row, rule, scrollable,
     space, stack, text, text_input,
@@ -255,13 +256,13 @@ pub fn context_menu_overlay<'a, M: Clone + 'a>(
     let entries_body: Element<'a, M> = if estimated_height > max_menu_height {
         let header_h = if clean_title.is_some() { 34.0 } else { 0.0 };
         let list_max = (max_menu_height - header_h - 14.0).max(80.0);
-        container(
+        container(smooth(
             scrollable(entries_list)
                 .width(Length::Fill)
                 .height(Length::Shrink)
                 .direction(thin_scrollbar())
                 .style(subtle_scrollable_style(palette)),
-        )
+        ))
         .max_height(list_max)
         .width(Length::Fill)
         .into()
@@ -798,13 +799,13 @@ fn add_to_playlist_modal<'a, M: Clone + 'a>(
         }
     }
 
-    let list_body: Element<'a, M> = container(
+    let list_body: Element<'a, M> = container(smooth(
         scrollable(column(rows).spacing(0.0).width(Length::Fill))
             .width(Length::Fill)
             .height(Length::Shrink)
             .direction(thin_scrollbar())
             .style(subtle_scrollable_style(palette)),
-    )
+    ))
     .max_height(ADD_TO_PLAYLIST_MAX_HEIGHT)
     .width(Length::Fill)
     .into();
@@ -1450,7 +1451,7 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
             items.push(interactive_row);
         }
 
-        container(
+        container(smooth(
             scrollable(
                 column(items)
                     .spacing(0.0)
@@ -1461,7 +1462,7 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
             .height(Length::Shrink)
             .direction(thin_scrollbar())
             .style(subtle_scrollable_style(palette)),
-        )
+        ))
         .max_height(COMMAND_PALETTE_MAX_HEIGHT)
         .width(Length::Fill)
         .into()
@@ -1756,13 +1757,13 @@ pub fn shortcut_sheet_overlay<'a, M: Clone + 'a>(palette: Palette, on_close: M) 
         })
         .width(Length::Fill);
 
-    let scrollable_grid = container(
+    let scrollable_grid = container(smooth(
         scrollable(grid)
             .width(Length::Fill)
             .height(Length::Shrink)
             .direction(thin_scrollbar())
             .style(subtle_scrollable_style(palette)),
-    )
+    ))
     .max_height(560.0)
     .width(Length::Fill);
 

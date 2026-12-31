@@ -39,13 +39,16 @@ use ytmusic_ui::widgets::picture_loader::picture_loader;
 use ytmusic_ui::widgets::track_table::{SortDir, TrackSort};
 use ytmusic_ui::{
     ContextMenuState, HotkeySlot, MAIN_SCROLLABLE_ID, Palette, Seed, UiMessage, UiState,
-    color_to_f32, filtered_palette_commands, main_window_view, miniplayer_view, seed_from_rgba,
+    color_to_f32, filtered_palette_commands, glow_moves, main_window_view, miniplayer_view,
+    seed_from_rgba,
 };
 
 const MAX_HISTORY_LEN: usize = 64;
 const GLOW_CROSSFADE_SECS: f32 = 1.4;
 /// From here on, what stands in for a page that is loading does not change any more.
 const SKELETON_SETTLED: f32 = 0.5;
+/// The seek bar is not longer than this many pixels, as a rule.
+const SEEK_BAR_STEPS: f64 = 800.0;
 const STAGE_IDLE_TIMEOUT: Duration = Duration::from_millis(3200);
 const TOAST_LIFETIME: Duration = Duration::from_millis(4500);
 const PLAY_RECORD_THRESHOLD_SECS: f64 = 20.0;
@@ -401,7 +404,9 @@ impl YtMusicApp {
             || self.shell_tint.is_sliding()
             || self.page_tint.is_sliding()
             || (self.ui.page_loading && self.ui.page_waited < SKELETON_SETTLED)
-            || (self.ui.is_playing() && self.verify_dir.is_none())
+            || (self.ui.is_playing()
+                && self.verify_dir.is_none()
+                && (self.mini_window.is_some() || glow_moves(&self.ui)))
     }
 
     pub fn view(&self, window_id: window::Id) -> Element<'_, AppMessage> {
@@ -500,9 +505,11 @@ impl YtMusicApp {
                 result,
             } => self.handle_page_loaded(generation, route, result),
 
-            AppMessage::MoreLoaded { generation, result } => {
-                self.handle_more_loaded(generation, result)
-            }
+            AppMessage::MoreLoaded {
+                generation,
+                section,
+                result,
+            } => self.handle_more_loaded(generation, section, result),
 
             AppMessage::RelatedLoaded { video_id, result } => {
                 if self
@@ -1066,7 +1073,7 @@ impl YtMusicApp {
                 self.ui.search.focused = false;
                 if item.kind.is_playable_track() && !item.unavailable {
                     return self.handle_ui(UiMessage::PlayItem {
-                        context_items: vec![item.clone()],
+                        context_items: [item.clone()].into(),
                         playlist_id: item.playlist_id.clone(),
                         item,
                     });
@@ -2832,15 +2839,7 @@ impl YtMusicApp {
         if self.ui.collection.loading_more {
             return Task::none();
         }
-        let token = self.ui.current_page.as_ref().and_then(|page| {
-            page.continuation.clone().or_else(|| {
-                page.sections
-                    .iter()
-                    .rev()
-                    .find_map(|s| s.continuation.clone())
-            })
-        });
-        let Some(token) = token else {
+        let Some((section, token)) = self.ui.current_page.as_ref().and_then(Page::more) else {
             return Task::none();
         };
         self.ui.collection.loading_more = true;
@@ -2849,13 +2848,18 @@ impl YtMusicApp {
         let route = self.ui.route.clone();
         Task::perform(
             services::fetch_continuation_page(client, route, token),
-            move |result| AppMessage::MoreLoaded { generation, result },
+            move |result| AppMessage::MoreLoaded {
+                generation,
+                section,
+                result,
+            },
         )
     }
 
     fn handle_more_loaded(
         &mut self,
         generation: u64,
+        section: Option<usize>,
         result: Result<Page, String>,
     ) -> Task<AppMessage> {
         if generation != self.page_gen {
@@ -2865,18 +2869,7 @@ impl YtMusicApp {
         match result {
             Ok(more) => {
                 if let Some(page) = self.ui.current_page.as_mut() {
-                    for sec in more.sections {
-                        if sec.title.is_none()
-                            && let Some(last) = page.sections.last_mut()
-                            && last.layout == sec.layout
-                        {
-                            last.items.extend(sec.items);
-                            last.continuation = sec.continuation;
-                        } else {
-                            page.sections.push(sec);
-                        }
-                    }
-                    page.continuation = more.continuation;
+                    page.add(section, more);
                 }
                 Task::none()
             }
@@ -3093,7 +3086,7 @@ impl YtMusicApp {
     fn play_catalog_item(
         &mut self,
         item: Item,
-        context_items: Vec<Item>,
+        context_items: Arc<[Item]>,
         playlist_id: Option<String>,
     ) -> Task<AppMessage> {
         let Some(mut clicked_track) = QueueManager::track_from_item(&item) else {
@@ -3854,6 +3847,11 @@ impl YtMusicApp {
                 }
 
                 self.light_lyric_at(self.ui.effective_position());
+                services::keep_quiet(services::Quiet {
+                    generation,
+                    from: position_secs,
+                    until: self.next_change_after(position_secs),
+                });
 
                 let mut tasks = Vec::new();
 
@@ -3988,6 +3986,20 @@ impl YtMusicApp {
         self.services.audio.send(AudioCommand::Seek(target));
         self.light_lyric_at(target);
         self.push_integration_snapshot()
+    }
+
+    /// Until when the position does not matter: the seek bar moves by less than a pixel, the time shows the
+    /// same second and no other line is sung.
+    fn next_change_after(&self, position_secs: f64) -> f64 {
+        let step = (self.ui.player.duration_secs / SEEK_BAR_STEPS).clamp(0.0, 0.25);
+        let line = self.ui.lyrics.next_line_at(position_secs);
+        let loop_end = self.ab_loop.bounds().map(|(_, end)| end);
+        [line, loop_end]
+            .into_iter()
+            .flatten()
+            .filter(|at| *at > position_secs)
+            .fold(position_secs + step, f64::min)
+            .min(position_secs.floor() + 1.0)
     }
 
     fn light_lyric_at(&mut self, position_secs: f64) {

@@ -27,6 +27,7 @@ use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::{play_disc_button, solid_pause_glyph, solid_play_glyph};
 use crate::widgets::media::fit_title;
 use crate::widgets::sleeve::{Blank, image_radius, sleeve};
+use crate::widgets::smooth_scroll::smooth;
 
 /// Maximum total width (`248px`) for 16:9 wide music-video cards so ~3 wide
 /// cards fit cleanly across a desktop shelf instead of oversized billboards.
@@ -956,16 +957,17 @@ pub fn card_shelf<'a, M: 'a>(cards: Vec<Element<'a, M>>, spacing: f32) -> Elemen
             left: 4.0,
         });
 
-    scrollable(strip)
-        .direction(scrollable::Direction::Horizontal(
-            scrollable::Scrollbar::new()
-                .width(0.0)
-                .margin(0.0)
-                .scroller_width(0.0),
-        ))
-        .width(Length::Fill)
-        .style(shelf_scrollable_style)
-        .into()
+    smooth(
+        scrollable(strip)
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::new()
+                    .width(0.0)
+                    .margin(0.0)
+                    .scroller_width(0.0),
+            ))
+            .width(Length::Fill)
+            .style(shelf_scrollable_style),
+    )
 }
 
 /// Responsive multi-column grid that pads partial final rows with invisible

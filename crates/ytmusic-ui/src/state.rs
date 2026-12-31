@@ -8,6 +8,7 @@ use crate::widgets::track_table::{SortDir, TrackSort};
 use iced::Point;
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::sync::Arc;
 use ytmusic_audio::{SpectrumFrame, VideoFrame};
 use ytmusic_core::{
     AccountInfo, AppConfig, AppearanceScheme, AudioQuality, BrowseTarget, DownloadQuality,
@@ -52,6 +53,13 @@ impl LyricsState {
     pub fn line_at(&self, position_secs: f64) -> Option<usize> {
         let lines = &self.lyrics.as_ref()?.lines;
         active_line_index(lines, position_secs + LYRICS_LEAD_SECS, self.offset_secs)
+    }
+
+    /// When the next line after the one at `position_secs` is lit.
+    pub fn next_line_at(&self, position_secs: f64) -> Option<f64> {
+        let lines = &self.lyrics.as_ref()?.lines;
+        let next = lines.get(self.line_at(position_secs).map_or(0, |line| line + 1))?;
+        Some(next.start_secs - LYRICS_LEAD_SECS - self.offset_secs)
     }
 
     pub fn recall(&mut self) {
@@ -500,7 +508,8 @@ pub enum UiMessage {
     CycleRepeat,
     PlayItem {
         item: Item,
-        context_items: Vec<Item>,
+        /// Shared, as every row of a list carries it.
+        context_items: Arc<[Item]>,
         playlist_id: Option<String>,
     },
     PlayWatchEndpoint(WatchEndpoint),
@@ -713,4 +722,36 @@ pub enum UiMessage {
 /// Convenience helper for converting `LibraryTab` into its `Route`.
 pub fn library_route(tab: LibraryTab) -> Route {
     Route::Library { tab }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ytmusic_core::LyricLine;
+
+    #[test]
+    fn next_line_is_lit_when_it_says() {
+        let line = |start_secs: f64| LyricLine {
+            start_secs,
+            end_secs: start_secs + 2.0,
+            text: "la".into(),
+        };
+        let lyrics = LyricsState {
+            lyrics: Some(Lyrics {
+                lines: vec![line(10.0), line(14.5)],
+                plain: None,
+                source: None,
+                borrowed: false,
+                unsure: false,
+            }),
+            offset_secs: 1.0,
+            ..LyricsState::default()
+        };
+        for (position, line) in [(0.0, 0), (9.0, 1)] {
+            let next = lyrics.next_line_at(position).unwrap();
+            assert_ne!(lyrics.line_at(next - 0.02), Some(line));
+            assert_eq!(lyrics.line_at(next), Some(line));
+        }
+        assert_eq!(lyrics.next_line_at(14.0), None);
+    }
 }

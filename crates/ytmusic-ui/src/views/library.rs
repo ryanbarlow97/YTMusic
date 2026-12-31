@@ -9,6 +9,8 @@
 //! card grid spacing, unified track tables for Songs, `"Load more"` pagination,
 //! and `132px` bottom clearance above `PlayerDock`.
 
+use std::sync::Arc;
+
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{Column, Row, button, column, container, row, scrollable, space, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Theme};
@@ -23,6 +25,7 @@ use crate::views::home_browse::render_sections;
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::cards::{CardActions, card};
 use crate::widgets::media::{chips_bar, empty_state, skeleton_cards, skeleton_rows};
+use crate::widgets::smooth_scroll::smooth;
 
 const PAGE_PADDING: Padding = Padding {
     top: 28.0,
@@ -241,16 +244,17 @@ fn library_tab_bar<'a>(active_tab: LibraryTab, p: Palette) -> Element<'a, UiMess
         left: 2.0,
     }));
 
-    scrollable(strip)
-        .direction(scrollable::Direction::Horizontal(
-            scrollable::Scrollbar::new()
-                .width(4.0)
-                .scroller_width(4.0)
-                .margin(0.0),
-        ))
-        .width(Length::Fill)
-        .style(theme::subtle_scrollable_style(p))
-        .into()
+    smooth(
+        scrollable(strip)
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::new()
+                    .width(4.0)
+                    .scroller_width(4.0)
+                    .margin(0.0),
+            ))
+            .width(Length::Fill)
+            .style(theme::subtle_scrollable_style(p)),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -315,7 +319,7 @@ fn render_library_content<'a>(
         .and_then(|h| h.playlist_id.as_deref())
         .filter(|id| !id.is_empty());
 
-    let context_items: Vec<Item> = items
+    let context_items: Arc<[Item]> = items
         .iter()
         .copied()
         .filter(|item| {
@@ -891,7 +895,7 @@ fn is_item_downloaded(state: &UiState, item: &Item) -> bool {
 
 fn play_message_for_track(
     item: &Item,
-    context_items: Vec<Item>,
+    context_items: Arc<[Item]>,
     fallback_playlist_id: Option<&str>,
 ) -> UiMessage {
     if item.unavailable {
@@ -918,7 +922,7 @@ fn play_message_for_track(
 
 fn play_action_for_item(
     item: &Item,
-    context_items: &[Item],
+    context_items: &Arc<[Item]>,
     fallback_playlist_id: Option<&str>,
     is_current: bool,
 ) -> Option<UiMessage> {
@@ -931,7 +935,7 @@ fn play_action_for_item(
     if item.kind.is_playable_track() || item.video_id.is_some() {
         return Some(play_message_for_track(
             item,
-            context_items.to_vec(),
+            Arc::clone(context_items),
             fallback_playlist_id,
         ));
     }
@@ -967,7 +971,7 @@ fn play_action_for_item(
 
 fn open_message_for_item(
     item: &Item,
-    context_items: &[Item],
+    context_items: &Arc<[Item]>,
     fallback_playlist_id: Option<&str>,
     is_current: bool,
 ) -> UiMessage {
@@ -981,7 +985,7 @@ fn open_message_for_item(
         return UiMessage::TogglePlayPause;
     }
     if item.kind.is_playable_track() || item.video_id.is_some() {
-        return play_message_for_track(item, context_items.to_vec(), fallback_playlist_id);
+        return play_message_for_track(item, Arc::clone(context_items), fallback_playlist_id);
     }
     if let Some(ep) = item.play.as_ref() {
         return UiMessage::PlayWatchEndpoint(ep.clone());

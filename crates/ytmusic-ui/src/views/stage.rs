@@ -56,7 +56,9 @@ use crate::widgets::controls::{
     solid_skip_prev_glyph,
 };
 use crate::widgets::lyrics_follow::{Follow, lyrics_follow};
-use crate::widgets::media::{cover, empty_state, playing_bars};
+use crate::widgets::media::{cover, empty_state};
+use crate::widgets::playing_bars::playing_bars;
+use crate::widgets::smooth_scroll::smooth;
 
 /// Stable scrollable widget ID for Stage synced lyrics auto-scrolling.
 pub const STAGE_LYRICS_SCROLL_ID: &str = "ytmusic-stage-lyrics-scroll";
@@ -1201,18 +1203,20 @@ fn stage_lyrics_view<'a>(state: &'a UiState, dark: Palette) -> Element<'a, UiMes
 
     // Zero-width hidden scrollbar + `clip(true)` wrapper so `ViewportFadeLine`
     // always receives the exact lyrics viewport rectangle even on short lyrics.
-    let list = scrollable(scroll_body)
-        .id(STAGE_LYRICS_SCROLL_ID)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::hidden(),
-        ))
-        .style(hidden_scrollable_style());
+    let list = smooth(
+        scrollable(scroll_body)
+            .id(STAGE_LYRICS_SCROLL_ID)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::hidden(),
+            ))
+            .style(hidden_scrollable_style()),
+    );
     let viewport = container(if has_synced {
         lyrics_follow(list, Follow::new(&state.lyrics, active_idx, 0.40))
     } else {
-        list.into()
+        list
     })
     .width(Length::Fill)
     .height(Length::Fill)
@@ -2061,7 +2065,6 @@ fn queue_drawer<'a>(
                 curr_idx,
                 true,
                 state.is_playing(),
-                state.anim_time,
                 &state.images,
                 dark,
             ));
@@ -2086,7 +2089,6 @@ fn queue_drawer<'a>(
                     abs_idx,
                     false,
                     false,
-                    state.anim_time,
                     &state.images,
                     dark,
                 ));
@@ -2108,22 +2110,23 @@ fn queue_drawer<'a>(
             );
         }
 
-        scrollable(container(list).padding(Padding {
-            top: 2.0,
-            right: 10.0,
-            bottom: 14.0,
-            left: 10.0,
-        }))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new()
-                .width(5.0)
-                .scroller_width(5.0)
-                .margin(2.0),
-        ))
-        .style(theme::subtle_scrollable_style(dark))
-        .into()
+        smooth(
+            scrollable(container(list).padding(Padding {
+                top: 2.0,
+                right: 10.0,
+                bottom: 14.0,
+                left: 10.0,
+            }))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new()
+                    .width(5.0)
+                    .scroller_width(5.0)
+                    .margin(2.0),
+            ))
+            .style(theme::subtle_scrollable_style(dark)),
+        )
     };
 
     let drawer_w = (metrics.viewport_w - 40.0).clamp(240.0, QUEUE_DRAWER_WIDTH);
@@ -2196,7 +2199,6 @@ fn queue_drawer_row<'a>(
     index: usize,
     is_current: bool,
     is_playing: bool,
-    anim_time: f32,
     images: &'a ImageCache,
     dark: Palette,
 ) -> Element<'a, UiMessage> {
@@ -2229,7 +2231,7 @@ fn queue_drawer_row<'a>(
     .width(Length::Fill);
 
     let trailing: Element<'a, UiMessage> = if is_current {
-        playing_bars(anim_time * 3.2, is_playing, dark.accent, 14.0)
+        playing_bars(is_playing, dark.accent, 14.0)
     } else if track.duration_seconds > 0 {
         text(clock(f64::from(track.duration_seconds)))
             .size(12.0)

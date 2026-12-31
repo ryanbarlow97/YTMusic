@@ -19,6 +19,7 @@ use iced::{
 use lucide_icons::iced as lc;
 
 use super::lyrics_follow::Glide;
+use super::smooth_scroll::smooth;
 use crate::theme::Palette;
 
 const ARROW: f32 = 36.0;
@@ -89,18 +90,20 @@ pub fn shelf<'a, Message: 'a>(
             bottom: rail.below,
             left: rail.side,
         });
-    let row = scrollable(strip)
-        .direction(scrollable::Direction::Horizontal(
-            scrollable::Scrollbar::hidden(),
-        ))
-        .width(Length::Fill)
-        .style(super::cards::shelf_scrollable_style);
+    let row = smooth(
+        scrollable(strip)
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::hidden(),
+            ))
+            .width(Length::Fill)
+            .style(super::cards::shelf_scrollable_style),
+    );
     Element::new(Shelf {
         of: hasher.finish(),
         has_heading: heading.is_some(),
         parts: [
             heading.unwrap_or_else(|| Space::new().into()),
-            row.into(),
+            row,
             lc::icon_chevron_left().size(18.0).into(),
             lc::icon_chevron_right().size(18.0).into(),
         ],

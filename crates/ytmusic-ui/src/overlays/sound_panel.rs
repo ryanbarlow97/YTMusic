@@ -28,6 +28,7 @@ use crate::state::{UiMessage, UiState};
 use crate::theme::Palette;
 use crate::widgets::canvas::{EqCurve, EqCurveProps};
 use crate::widgets::controls::{icon_button, styled_slider, toggle_switch};
+use crate::widgets::smooth_scroll::smooth;
 use iced::alignment;
 use iced::font;
 use iced::mouse;
@@ -158,11 +159,13 @@ pub fn sound_panel_overlay<'a>(state: &'a UiState) -> Option<Element<'a, UiMessa
             section_top_pad,
         ));
 
-    let body = scrollable(sections)
-        .width(Length::Fill)
-        .height(Length::Shrink)
-        .direction(thin_scrollbar())
-        .style(invisible_at_rest_scrollable_style(p));
+    let body = smooth(
+        scrollable(sections)
+            .width(Length::Fill)
+            .height(Length::Shrink)
+            .direction(thin_scrollbar())
+            .style(invisible_at_rest_scrollable_style(p)),
+    );
 
     let card = container(column![header, body].spacing(0.0).width(Length::Fill))
         .width(Length::Fixed(panel_width))
