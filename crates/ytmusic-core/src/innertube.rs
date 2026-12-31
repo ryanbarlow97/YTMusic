@@ -870,6 +870,20 @@ impl InnertubeClient {
         Ok(())
     }
 
+    /// Puts an album or a playlist into the library, or takes it out. Requires sign-in.
+    pub async fn save_collection(&self, playlist_id: &str, save: bool) -> CoreResult<()> {
+        self.ensure_online()?;
+        self.require_signed_in("update your library")?;
+        self.post_raw(
+            ClientKind::WebRemix,
+            if save { "like/like" } else { "like/removelike" },
+            json!({ "target": { "playlistId": normalize_playlist_id(playlist_id) } }),
+            false,
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Subscribes to or unsubscribes from an artist/channel. Requires sign-in.
     pub async fn subscribe(&self, channel_id: &str, subscribe: bool) -> CoreResult<()> {
         self.ensure_online()?;

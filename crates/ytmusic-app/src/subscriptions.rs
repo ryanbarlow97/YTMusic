@@ -1,5 +1,5 @@
 use crate::message::AppMessage;
-use crate::services;
+use crate::{instance, services};
 use futures_util::Stream;
 use iced::event::{self, Event, Status};
 use iced::{Subscription, keyboard, mouse, system, time, window};
@@ -26,6 +26,7 @@ pub fn build_subscriptions(
         Subscription::run_with(StreamKey(1), audio_event_stream),
         Subscription::run_with(StreamKey(2), downloads_snapshot_stream),
         Subscription::run_with(StreamKey(3), integration_event_stream),
+        Subscription::run_with(StreamKey(4), call_stream),
     ];
 
     if animate_frames {
@@ -140,6 +141,17 @@ fn downloads_snapshot_stream(_: &StreamKey) -> Pin<Box<dyn Stream<Item = AppMess
             let snap = rx.borrow().clone();
             Some((AppMessage::DownloadsSnapshot(snap), Some(rx)))
         },
+    ))
+}
+
+/// Later starts of the app.
+fn call_stream(_: &StreamKey) -> Pin<Box<dyn Stream<Item = AppMessage> + Send>> {
+    let Some(calls) = instance::calls() else {
+        return Box::pin(futures_util::stream::pending());
+    };
+    Box::pin(futures_util::stream::unfold(
+        calls,
+        |mut calls| async move { Some((AppMessage::StartedAgain(calls.recv().await?), calls)) },
     ))
 }
 

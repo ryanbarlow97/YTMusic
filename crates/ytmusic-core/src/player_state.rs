@@ -185,10 +185,6 @@ impl Settler {
     }
 }
 
-// ---------------------------------------------------------------------------
-// fast_endpoint — Zero-Roundtrip Album/Playlist Playback Start
-// ---------------------------------------------------------------------------
-
 fn playable_video_id(item: &Item) -> Option<&str> {
     if item.unavailable || !item.kind.is_playable_track() {
         return None;
@@ -202,45 +198,6 @@ fn playable_video_id(item: &Item) -> Option<&str> {
                 .and_then(|ep| ep.video_id.as_deref())
                 .filter(|id| !id.is_empty())
         })
-}
-
-/// Enriches a [`WatchEndpoint`] with the first available playable track from `known_tracks` when
-/// `target.video_id` is absent, enabling immediate playback without an extra metadata roundtrip.
-pub fn fast_endpoint(target: &WatchEndpoint, known_tracks: &[Item]) -> WatchEndpoint {
-    if target.video_id.as_deref().is_some_and(|id| !id.is_empty()) {
-        return target.clone();
-    }
-
-    let chosen = target
-        .index
-        .and_then(|idx| {
-            known_tracks
-                .get(idx)
-                .and_then(|item| playable_video_id(item).map(|id| (idx, item, id)))
-        })
-        .or_else(|| {
-            known_tracks
-                .iter()
-                .enumerate()
-                .find_map(|(idx, item)| playable_video_id(item).map(|id| (idx, item, id)))
-        });
-
-    let Some((idx, item, video_id)) = chosen else {
-        return target.clone();
-    };
-
-    let mut enriched = target.clone();
-    enriched.video_id = Some(video_id.to_string());
-    if enriched.playlist_id.is_none() {
-        enriched.playlist_id = item
-            .playlist_id
-            .clone()
-            .or_else(|| item.play.as_ref().and_then(|ep| ep.playlist_id.clone()));
-    }
-    if enriched.index.is_none() {
-        enriched.index = Some(idx);
-    }
-    enriched
 }
 
 // ---------------------------------------------------------------------------
@@ -615,23 +572,43 @@ impl QueueManager {
         Some(removed)
     }
 
-    /// Retains only the currently playing track (if any) and drops all other items.
-    pub fn clear_upcoming(&mut self) {
-        if let Some(cur) = self.current_index.filter(|&idx| idx < self.items.len()) {
-            let current = self.items.swap_remove(cur);
-            self.items.clear();
-            self.items.push(current);
-            self.current_index = Some(0);
-            if self.unshuffled.is_some() {
-                self.unshuffled = Some(self.items.clone());
+    /// Adds what comes to a list that is played already. With shuffle on, songs are mixed among those that are
+    /// still to come. Suggested ones go to the end as they are.
+    pub fn extend(&mut self, items: Vec<QueueItem>, seed: u64) {
+        let mut state = seed;
+        for item in items {
+            let end = if item.is_automix {
+                self.items.len()
+            } else {
+                self.own_end()
+            };
+            if let Some(orig) = self.unshuffled.as_mut() {
+                let own = |entry: &QueueItem| !entry.is_automix;
+                let place = if item.is_automix {
+                    orig.len()
+                } else {
+                    orig.iter().rposition(own).map_or(0, |last| last + 1)
+                };
+                orig.insert(place, item.clone());
             }
-        } else {
-            self.items.clear();
-            self.current_index = None;
-            if self.unshuffled.is_some() {
-                self.unshuffled = Some(Vec::new());
-            }
+            let first = self.current_index.map_or(0, |current| current + 1);
+            let place = if self.shuffle && !item.is_automix && end > first {
+                first + (splitmix64_next(&mut state) % (end - first + 1) as u64) as usize
+            } else {
+                end
+            };
+            self.items.insert(place, item);
         }
+    }
+
+    /// Takes out the songs that are still to come and were not suggested. Returns how many there were.
+    pub fn clear_upcoming(&mut self) -> usize {
+        let next = self.current_index.map_or(0, |current| current + 1);
+        let end = self.own_end();
+        for index in (next..end).rev() {
+            self.remove_item(index);
+        }
+        end - next
     }
 
     /// Converts a catalog [`Item`] into a playable [`Track`] when it represents an available track.
@@ -1398,7 +1375,8 @@ pub fn parse_ytm_url(input: &str) -> Option<Endpoint> {
         return None;
     }
 
-    let parsed = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+    let schemes = ["http://", "https://", "ytmusic://", "ytmd://"];
+    let parsed = if schemes.iter().any(|scheme| trimmed.starts_with(scheme)) {
         Url::parse(trimmed).ok()?
     } else {
         let lower = trimmed.to_ascii_lowercase();
@@ -1417,6 +1395,17 @@ pub fn parse_ytm_url(input: &str) -> Option<Endpoint> {
         Url::parse(&format!("https://{trimmed}")).ok()?
     };
 
+    // `ytmd://play/<song>/<list>`, as Electron takes it
+    if matches!(parsed.scheme(), "ytmusic" | "ytmd") {
+        let mut ids = parsed.path().split('/').filter(|id| is_valid_id_token(id));
+        let video_id = ids.next().filter(|_| parsed.host_str() == Some("play"))?;
+        return Some(Endpoint::Watch(WatchEndpoint {
+            video_id: Some(video_id.to_owned()),
+            playlist_id: ids.next().map(str::to_owned),
+            params: None,
+            index: None,
+        }));
+    }
     if !matches!(parsed.scheme(), "http" | "https") {
         return None;
     }
@@ -1624,6 +1613,32 @@ mod tests {
         assert_eq!(ids(&q), ("b c a ~d".into(), Some(0)));
         assert!(q.move_before(3, 3) && !q.items[3].is_automix);
 
+        // The rest of a list comes before what is suggested, mixed in with shuffle on
+        let mut q = queue(&["a", "b", "~d"], Some(0));
+        let mut suggested = new("e");
+        suggested.is_automix = true;
+        q.extend(vec![new("x"), suggested, new("y")], 1);
+        assert_eq!(ids(&q), ("a b x y ~d e".into(), Some(0)));
+        let first: Vec<String> = (0..30).map(|n| format!("f{n}")).collect();
+        let mut q = queue(
+            &first.iter().map(String::as_str).collect::<Vec<_>>(),
+            Some(0),
+        );
+        q.toggle_shuffle(5);
+        let more: Vec<String> = (0..30).map(|n| format!("s{n}")).collect();
+        q.extend(more.iter().map(|id| new(id)).collect(), 9);
+        assert_eq!((q.len(), q.items[0].track.id.as_str()), (60, "f0"));
+        let early = q.items[1..30].iter();
+        assert!(early.filter(|item| item.track.id.starts_with('s')).count() > 5);
+        q.toggle_shuffle(5);
+        assert_eq!(ids(&q).0, [first, more].concat().join(" "));
+
+        // What was played and what is suggested stays
+        let mut q = queue(&["a", "b", "c", "d", "~e"], Some(1));
+        assert_eq!(q.clear_upcoming(), 2);
+        assert_eq!(ids(&q), ("a b ~e".into(), Some(1)));
+        assert_eq!(q.clear_upcoming(), 0);
+
         // Without shuffle it follows the same song
         let mut q = queue(&["a", "b", "c", "d"], Some(0));
         q.toggle_shuffle(7);
@@ -1724,37 +1739,6 @@ mod tests {
         assert!(!settler.accepts(Some("v_old"), Some("PL_other"), t0 + Duration::from_secs(2)));
         assert!(settler.accepts(Some("v_old"), Some("PL_other"), t0 + Duration::from_secs(8)));
         assert!(!settler.is_pending(t0 + Duration::from_secs(8)));
-    }
-
-    #[test]
-    fn fast_endpoint_fills_first_available_playable_track() {
-        let target = WatchEndpoint {
-            video_id: None,
-            playlist_id: Some("OLAK5uy_album".into()),
-            params: Some("wAEB".into()),
-            index: None,
-        };
-        let items = vec![
-            make_catalog_item("album_card", ItemKind::Album, false),
-            make_catalog_item("vid_unavail", ItemKind::Song, true),
-            make_catalog_item("vid_first_ok", ItemKind::Song, false),
-            make_catalog_item("vid_second_ok", ItemKind::Song, false),
-        ];
-
-        let fast = fast_endpoint(&target, &items);
-        assert_eq!(fast.video_id.as_deref(), Some("vid_first_ok"));
-        assert_eq!(fast.playlist_id.as_deref(), Some("OLAK5uy_album"));
-        assert_eq!(fast.params.as_deref(), Some("wAEB"));
-        assert_eq!(fast.index, Some(2));
-
-        // Existing video_id must never be overwritten.
-        let already_set = WatchEndpoint {
-            video_id: Some("explicit_vid".into()),
-            playlist_id: Some("OLAK5uy_album".into()),
-            params: None,
-            index: None,
-        };
-        assert_eq!(fast_endpoint(&already_set, &items), already_set);
     }
 
     #[test]
@@ -1883,7 +1867,6 @@ mod tests {
         assert_eq!(q.current_index, Some(0));
         assert_eq!(q.current().unwrap().track.id, "t1");
 
-        // clear_upcoming keeps only current track.
         q.clear_upcoming();
         assert_eq!(q.items.len(), 1);
         assert_eq!(q.current_index, Some(0));
@@ -2151,5 +2134,14 @@ mod tests {
             None
         );
         assert_eq!(parse_ytm_url("not a url"), None);
+
+        let played = |link: &str| match parse_ytm_url(link) {
+            Some(Endpoint::Watch(ep)) => (ep.video_id, ep.playlist_id),
+            other => panic!("{other:?}"),
+        };
+        let id = |id: &str| Some(id.to_owned());
+        assert_eq!(played("ytmusic://play/abc"), (id("abc"), None));
+        assert_eq!(played("ytmd://play/abc/PL1"), (id("abc"), id("PL1")));
+        assert_eq!(parse_ytm_url("ytmusic://quit/abc"), None);
     }
 }

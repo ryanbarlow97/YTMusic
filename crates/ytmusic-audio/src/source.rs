@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -124,11 +124,57 @@ struct ProgressiveBuf {
     total_len: Option<u64>,
     eof: bool,
     error: Option<String>,
+    given_up: bool,
+}
+
+impl ProgressiveBuf {
+    fn fail(&mut self, reason: String) {
+        self.error = Some(reason);
+        self.eof = true;
+    }
+}
+
+/// Keeps an eye on a song that is still loading.
+#[derive(Clone)]
+pub struct StreamWatch {
+    shared: Arc<(Mutex<ProgressiveBuf>, Condvar)>,
+    pos: Arc<AtomicU64>,
+}
+
+impl StreamWatch {
+    /// As much as is read in one go.
+    const AHEAD: u64 = 64 * 1024;
+
+    fn buf(&self) -> std::sync::MutexGuard<'_, ProgressiveBuf> {
+        self.shared.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether the next piece can be read without waiting for it.
+    pub fn is_ready(&self) -> bool {
+        let buf = self.buf();
+        buf.eof || buf.data.len() as u64 >= self.pos.load(Ordering::Acquire) + Self::AHEAD
+    }
+
+    /// Ends a wait for data, because nobody wants the song any more.
+    pub fn give_up(&self) {
+        let mut buf = self.buf();
+        buf.given_up = true;
+        if !buf.eof {
+            buf.fail("not wanted any more".into());
+        }
+        self.shared.1.notify_all();
+    }
+
+    pub fn is_given_up(&self) -> bool {
+        self.buf().given_up
+    }
 }
 
 struct ProgressiveStream {
     shared: Arc<(Mutex<ProgressiveBuf>, Condvar)>,
     cancelled: Arc<AtomicBool>,
+    /// Where it was read last.
+    pos: Arc<AtomicU64>,
 }
 
 impl Drop for ProgressiveStream {
@@ -152,6 +198,7 @@ impl ProgressiveStream {
         }
         let target_pos = usize::try_from(pos)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "read offset overflow"))?;
+        self.pos.store(pos, Ordering::Release);
 
         let (lock, cvar) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -163,6 +210,7 @@ impl ProgressiveStream {
             let avail = guard.data.len() - target_pos;
             let n = avail.min(dst.len());
             dst[..n].copy_from_slice(&guard.data[target_pos..target_pos + n]);
+            self.pos.store(pos + n as u64, Ordering::Release);
             return Ok(n);
         }
 
@@ -223,6 +271,16 @@ pub struct HttpRangeMediaSource {
 }
 
 impl HttpRangeMediaSource {
+    fn watch(&self) -> Option<StreamWatch> {
+        match &self.mode {
+            SourceMode::Progressive(stream) => Some(StreamWatch {
+                shared: Arc::clone(&stream.shared),
+                pos: Arc::clone(&stream.pos),
+            }),
+            SourceMode::Chunked { .. } => None,
+        }
+    }
+
     /// Opens a remote HTTP/HTTPS audio stream. Tracks up to 24 MiB stream continuously over a
     /// single HTTP GET into RAM so seeking is instant and playback never stutters or hits
     /// repeated-Range 403 throttles; larger streams use background-prefetched 4 MiB Range chunks.
@@ -262,6 +320,7 @@ impl HttpRangeMediaSource {
 
         let client_clone = client.clone();
         let url_clone = url.clone();
+        let retry_headers = header_map.clone();
         let mut headers_clone = header_map.clone();
         // Send an explicit Range covering the entire track (`bytes=0-{len-1}` or `bytes=0-`).
         // YouTube's GVS CDN throttles un-ranged requests to ~30 KB/s (or 403s on VISIONOS/IOS),
@@ -368,55 +427,35 @@ impl HttpRangeMediaSource {
                     total_len: final_total,
                     eof: reached_eof,
                     error: None,
+                    given_up: false,
                 }),
                 Condvar::new(),
             ));
             let cancelled = Arc::new(AtomicBool::new(false));
 
             if !reached_eof {
-                let bg_shared = Arc::clone(&shared);
-                let bg_cancel = Arc::clone(&cancelled);
-                tokio::spawn(async move {
-                    while !bg_cancel.load(Ordering::Acquire) {
-                        match tokio::time::timeout(Duration::from_secs(30), byte_stream.next())
-                            .await
-                        {
-                            Ok(Some(Ok(chunk))) => {
-                                let (lock, cvar) = &*bg_shared;
-                                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                                guard.data.extend_from_slice(&chunk);
-                                cvar.notify_all();
-                            }
-                            Ok(Some(Err(err))) => {
-                                let (lock, cvar) = &*bg_shared;
-                                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                                guard.error = Some(err.to_string());
-                                guard.eof = true;
-                                cvar.notify_all();
-                                return;
-                            }
-                            Ok(None) => {
-                                let (lock, cvar) = &*bg_shared;
-                                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                                guard.total_len = Some(guard.data.len() as u64);
-                                guard.eof = true;
-                                cvar.notify_all();
-                                return;
-                            }
-                            Err(_) => {
-                                let (lock, cvar) = &*bg_shared;
-                                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                                guard.error = Some("timed out streaming audio data".into());
-                                guard.eof = true;
-                                cvar.notify_all();
-                                return;
-                            }
-                        }
-                    }
-                });
+                tokio::spawn(load_rest(
+                    byte_stream,
+                    Arc::clone(&shared),
+                    Arc::clone(&cancelled),
+                    move |from| {
+                        let range = match total_len {
+                            Some(len) => format!("bytes={from}-{}", len.saturating_sub(1)),
+                            None => format!("bytes={from}-"),
+                        };
+                        client_clone
+                            .get(&url_clone)
+                            .headers(retry_headers.clone())
+                            .header(RANGE, range)
+                    },
+                ));
             }
 
-            Ok(OpenOutcome::Ready(ProgressiveStream { shared, cancelled }))
+            Ok(OpenOutcome::Ready(ProgressiveStream {
+                shared,
+                cancelled,
+                pos: Arc::new(AtomicU64::new(0)),
+            }))
         })?;
 
         match outcome {
@@ -520,6 +559,96 @@ impl HttpRangeMediaSource {
             },
         })
     }
+}
+
+/// Loads the rest of a song. When the connection breaks it goes on from there, for as long as that may help.
+async fn load_rest<S, B>(
+    mut stream: S,
+    shared: Arc<(Mutex<ProgressiveBuf>, Condvar)>,
+    cancelled: Arc<AtomicBool>,
+    ask_from: impl Fn(u64) -> reqwest::RequestBuilder,
+) where
+    S: futures_util::Stream<Item = reqwest::Result<B>> + Unpin,
+    B: AsRef<[u8]>,
+{
+    const WAITS: [u64; 7] = [0, 1, 2, 5, 10, 20, 30];
+    let (lock, cvar) = &*shared;
+    let buf = || lock.lock().unwrap_or_else(|e| e.into_inner());
+
+    let mut trouble = loop {
+        match tokio::time::timeout(Duration::from_secs(30), stream.next()).await {
+            _ if cancelled.load(Ordering::Acquire) => return,
+            Ok(Some(Ok(chunk))) => {
+                buf().data.extend_from_slice(chunk.as_ref());
+                cvar.notify_all();
+            }
+            Ok(Some(Err(err))) => break err.to_string(),
+            Err(_) => break "timed out streaming audio data".to_owned(),
+            Ok(None) => {
+                let mut buf = buf();
+                let len = buf.data.len() as u64;
+                if buf.total_len.is_some_and(|total| len < total) {
+                    break "the connection was closed too early".to_owned();
+                }
+                buf.total_len = Some(len);
+                buf.eof = true;
+                cvar.notify_all();
+                return;
+            }
+        }
+    };
+
+    let mut tries = 0;
+    while let Some(wait) = WAITS.get(tries) {
+        tries += 1;
+        tokio::time::sleep(Duration::from_secs(*wait)).await;
+        if cancelled.load(Ordering::Acquire) || buf().eof {
+            return;
+        }
+        let from = buf().data.len() as u64;
+        let answer = tokio::time::timeout(Duration::from_secs(12), ask_from(from).send()).await;
+        let mut resp = match answer {
+            Ok(Ok(resp)) if resp.status() == StatusCode::PARTIAL_CONTENT => resp,
+            // The address does not work any more
+            Ok(Ok(resp)) => {
+                trouble = format!("http status {}", resp.status());
+                break;
+            }
+            Ok(Err(err)) => {
+                trouble = err.to_string();
+                continue;
+            }
+            Err(_) => continue,
+        };
+        loop {
+            match tokio::time::timeout(Duration::from_secs(30), resp.chunk()).await {
+                _ if cancelled.load(Ordering::Acquire) => return,
+                Ok(Ok(Some(chunk))) => {
+                    tries = 0;
+                    buf().data.extend_from_slice(&chunk);
+                    cvar.notify_all();
+                }
+                Ok(Ok(None)) => {
+                    let mut buf = buf();
+                    let len = buf.data.len() as u64;
+                    if buf.total_len.is_none_or(|total| len >= total) {
+                        buf.total_len = Some(len);
+                        buf.eof = true;
+                        cvar.notify_all();
+                        return;
+                    }
+                    break;
+                }
+                Ok(Err(err)) => {
+                    trouble = err.to_string();
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    buf().fail(trouble);
+    cvar.notify_all();
 }
 
 fn build_header_map(headers: &[(String, String)]) -> HeaderMap {
@@ -1306,6 +1435,8 @@ pub struct OpenedTrack {
     pub duration_secs: f64,
     pub is_live: bool,
     pub codec_name: String,
+    /// Of a song that is loaded while it plays.
+    pub watch: Option<StreamWatch>,
 }
 
 /// Opens a local file or remote HTTP Range stream, probes its container format, and initializes
@@ -1313,6 +1444,7 @@ pub struct OpenedTrack {
 pub fn open_audio_source(source: &AudioSource) -> Result<OpenedTrack, AudioError> {
     let mut hint = Hint::new();
     let mut is_live = false;
+    let mut watch = None;
 
     let mss = match source {
         AudioSource::LocalFile { path, .. } => {
@@ -1340,6 +1472,7 @@ pub fn open_audio_source(source: &AudioSource) -> Result<OpenedTrack, AudioError
                 }
                 let http_source =
                     HttpRangeMediaSource::open(url.clone(), headers, *content_length)?;
+                watch = http_source.watch();
                 MediaSourceStream::new(Box::new(http_source), Default::default())
             }
         }
@@ -1415,6 +1548,7 @@ pub fn open_audio_source(source: &AudioSource) -> Result<OpenedTrack, AudioError
         duration_secs,
         is_live,
         codec_name,
+        watch,
     })
 }
 
@@ -1509,6 +1643,82 @@ mod tests {
         });
 
         (format!("http://{addr}/audio.bin"), request_count)
+    }
+
+    /// Sends `parts` of the song, one for each request, and answers any other with 403. The last one stays open.
+    fn spawn_broken_server(song: Vec<u8>, parts: Vec<std::ops::Range<usize>>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        std::thread::spawn(move || {
+            let mut parts = parts.into_iter().peekable();
+            let mut open = Vec::new();
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut asked = [0u8; 2048];
+                let n = stream.read(&mut asked).unwrap_or(0);
+                let asked = String::from_utf8_lossy(&asked[..n]).to_ascii_lowercase();
+                let total = song.len();
+                let Some(part) = parts
+                    .next()
+                    .filter(|part| asked.contains(&format!("bytes={}-", part.start)))
+                else {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"
+                    );
+                    continue;
+                };
+                let (from, end) = (part.start, total - 1);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{end}/{total}\r\nContent-Length: {}\r\n\r\n",
+                    total - from
+                );
+                let _ = stream.write_all(&song[part]);
+                if parts.peek().is_none() {
+                    open.push(stream);
+                }
+            }
+        });
+        format!("http://{addr}/song")
+    }
+
+    fn song() -> Vec<u8> {
+        (0..400_000_u32).map(|n| (n % 251) as u8).collect()
+    }
+
+    #[test]
+    fn a_broken_connection_goes_on_where_it_was() {
+        let song = song();
+        let parts = vec![0..150_000, 150_000..300_000, 300_000..400_000];
+        let url = spawn_broken_server(song.clone(), parts);
+        let mut source = HttpRangeMediaSource::open(url, &[], None).unwrap();
+        let mut heard = Vec::new();
+        source.read_to_end(&mut heard).unwrap();
+        assert!(heard == song);
+    }
+
+    #[test]
+    fn an_address_that_ran_out_is_an_error() {
+        let url = spawn_broken_server(song(), vec![0..150_000, 0..0]);
+        let mut source = HttpRangeMediaSource::open(url, &[], None).unwrap();
+        let mut heard = Vec::new();
+        let error = source.read_to_end(&mut heard).unwrap_err();
+        assert!(error.to_string().contains("403"), "{error}");
+        assert_eq!(heard.len(), 150_000);
+    }
+
+    #[test]
+    fn a_wait_for_data_can_be_ended() {
+        let song = song();
+        let url = spawn_broken_server(song, std::iter::once(0..100_000).collect());
+        let mut source = HttpRangeMediaSource::open(url, &[], None).unwrap();
+        let watch = source.watch().unwrap();
+        let reader = std::thread::spawn(move || source.read_to_end(&mut Vec::new()));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!watch.is_ready() && !reader.is_finished());
+        watch.give_up();
+        assert!(reader.join().unwrap().is_err());
+        assert!(watch.is_ready() && watch.is_given_up());
     }
 
     #[test]

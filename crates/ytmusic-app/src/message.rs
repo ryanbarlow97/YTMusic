@@ -79,6 +79,17 @@ pub enum AppMessage {
         generation: u64,
         parsed: ParsedQueue,
     },
+    /// More songs for the queue that has this number, and how to get those after them.
+    QueueGrew {
+        queue: u64,
+        items: Vec<ytmusic_core::QueueItem>,
+        token: Option<String>,
+    },
+    /// Whether there is a connection, after a song could not be played.
+    YouTubeAnswered {
+        generation: u64,
+        is_there: bool,
+    },
     StreamResolved {
         generation: u64,
         video_id: String,
@@ -117,6 +128,26 @@ pub enum AppMessage {
     AddedToPlaylist {
         addition: PlaylistAddition,
         added: Result<bool, String>,
+    },
+    /// The app was started again, perhaps with a link.
+    StartedAgain(Option<String>),
+    /// The name or the songs of a playlist were changed.
+    PlaylistEdited {
+        playlist_id: String,
+        result: Result<String, String>,
+    },
+    /// An album or a playlist was put in the library, or taken out.
+    CollectionSaved {
+        playlist_id: String,
+        saved: bool,
+        is_album: bool,
+        result: Result<(), String>,
+    },
+    AlbumsChanged,
+    /// Where the lyrics of a song and what is related to it are.
+    TabsLoaded {
+        generation: u64,
+        parsed: ParsedQueue,
     },
     /// One of them, or which there are.
     PlaylistsChanged(Option<String>),

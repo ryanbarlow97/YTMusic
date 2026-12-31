@@ -30,8 +30,8 @@ pub use parse::{
 };
 pub use player_state::{
     AbLoop, PrevAction, QueueManager, Settler, SleepMode, SleepTick, SleepTimer, clock,
-    duration_text, fast_endpoint, fold_search, is_podcast_play, is_podcast_track,
-    normalize_playlist_id, parse_duration_str, parse_ytm_url, sized_thumb, track_from_item,
+    duration_text, fold_search, is_podcast_play, is_podcast_track, normalize_playlist_id,
+    parse_duration_str, parse_ytm_url, sized_thumb, track_from_item,
 };
 pub use storage::{MAX_CACHED_PAGES, Storage, builtin_eq_presets};
 pub use streams::{

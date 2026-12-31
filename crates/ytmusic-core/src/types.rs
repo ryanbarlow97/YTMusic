@@ -186,6 +186,16 @@ impl Page {
             .filter(|(section, _)| section.is_some() && *section == self.list())
     }
 
+    /// Takes a song out of the list.
+    pub fn take_out(&mut self, video_id: &str, set_video_id: &str) {
+        if let Some(place) = self.list() {
+            self.sections[place].items.retain(|item| {
+                item.video_id.as_deref() != Some(video_id)
+                    || item.set_video_id.as_deref() != Some(set_video_id)
+            });
+        }
+    }
+
     /// Takes the header and the songs of a playlist from `fresh`, and leaves what follows them alone. Without all
     /// of its songs only the header is new.
     pub fn renew(&mut self, mut fresh: Self) {

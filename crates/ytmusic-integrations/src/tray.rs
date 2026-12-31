@@ -175,7 +175,7 @@ struct MenuActionIds {
 fn install_menu_event_router(tx: UnboundedSender<IntegrationEvent>, ids: MenuActionIds) {
     MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
         let mapped = if event.id == ids.show_hide {
-            Some(IntegrationEvent::ShowMainWindow)
+            Some(IntegrationEvent::ToggleMainWindow)
         } else if event.id == ids.miniplayer {
             Some(IntegrationEvent::ToggleMiniplayer)
         } else if event.id == ids.play_pause {

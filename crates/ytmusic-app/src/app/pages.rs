@@ -51,6 +51,13 @@ impl Pages {
         Some((&kept.page, kept.since.elapsed() >= FRESH))
     }
 
+    pub(super) fn find(&self, is_it: impl Fn(&Page) -> bool) -> Option<&Page> {
+        self.kept
+            .values()
+            .map(|kept| &kept.page)
+            .find(|page| is_it(page))
+    }
+
     /// What is known of a playlist is not true any more.
     pub(super) fn playlist_changed(&mut self, playlist_id: &str) {
         let id = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
@@ -568,7 +575,7 @@ impl YtMusicApp {
             },
             _ => None,
         };
-        if let Some(tab) = tab {
+        if let Some(tab) = tab.filter(|_| page.more().is_none()) {
             self.apply_sidebar_library_page(tab, &page, &mut tasks);
         }
         if let Route::Browse { target } = route

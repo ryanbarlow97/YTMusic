@@ -1,6 +1,6 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -13,7 +13,7 @@ use tokio::sync::broadcast;
 use ytmusic_core::PlaybackState;
 
 use crate::dsp::{AudioDsp, StereoHermiteResampler};
-use crate::source::{AudioError, OpenedTrack, open_audio_source};
+use crate::source::{AudioError, OpenedTrack, StreamWatch, open_audio_source};
 use crate::types::{AudioCommand, AudioEvent, AudioSource, LoopBounds, VideoSource};
 use crate::video::{PlaybackClock, VideoDecoder, VideoScreen};
 
@@ -30,6 +30,9 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(66);
 
 /// Spectrum FFT emission cadence while playing & active (~30 Hz).
 const SPECTRUM_INTERVAL: Duration = Duration::from_millis(33);
+
+/// How often to look for a sound card while there is none.
+const OUTPUT_RETRY: Duration = Duration::from_secs(2);
 
 /// Broadcast channel capacity for engine events.
 const EVENT_CHANNEL_CAPACITY: usize = 256;
@@ -303,9 +306,17 @@ struct ActiveTrack {
     decode_errors: u32,
     loop_wrap_tail_frames: usize,
     loop_wrap_b_secs: f64,
+    /// It ended because of an error.
+    failed: bool,
+    /// It waits for more to be loaded.
+    starved: bool,
 }
 
 impl ActiveTrack {
+    fn can_go_on(&self) -> bool {
+        self.eof || self.opened.watch.as_ref().is_none_or(StreamWatch::is_ready)
+    }
+
     fn pending_samples(&self) -> usize {
         self.pending_out.len().saturating_sub(self.pending_offset)
     }
@@ -390,10 +401,14 @@ pub struct AudioEngine {
     cmd_tx: Sender<EngineMsg>,
     event_tx: broadcast::Sender<AudioEvent>,
     latest_load_gen: Arc<AtomicU64>,
+    reading: Reading,
     clock: Arc<PlaybackClock>,
     screen: VideoScreen,
     worker: Option<JoinHandle<()>>,
 }
+
+/// The song that is being read.
+type Reading = Arc<Mutex<Option<StreamWatch>>>;
 
 impl AudioEngine {
     /// Starts the background audio worker thread and returns a handle to send commands and
@@ -417,6 +432,8 @@ impl AudioEngine {
         let worker_tx = cmd_tx.clone();
         let worker_events = event_tx.clone();
         let worker_gen = Arc::clone(&latest_load_gen);
+        let reading = Reading::default();
+        let worker_reading = Arc::clone(&reading);
         let worker_clock = Arc::clone(&clock);
         let worker_screen = screen.clone();
 
@@ -428,6 +445,7 @@ impl AudioEngine {
                     cmd_rx,
                     worker_events,
                     worker_gen,
+                    worker_reading,
                     worker_clock,
                     worker_screen,
                     force_software_clock,
@@ -440,6 +458,7 @@ impl AudioEngine {
             cmd_tx,
             event_tx,
             latest_load_gen,
+            reading,
             clock,
             screen,
             worker: Some(worker),
@@ -450,6 +469,16 @@ impl AudioEngine {
     pub fn send(&self, cmd: AudioCommand) {
         if let AudioCommand::Load { generation, .. } = &cmd {
             self.latest_load_gen.store(*generation, Ordering::Release);
+        }
+        // The engine may be waiting for more of a song that is not wanted any more
+        if matches!(cmd, AudioCommand::Load { .. } | AudioCommand::Stop)
+            && let Some(watch) = self
+                .reading
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+        {
+            watch.give_up();
         }
         let _ = self.cmd_tx.send(EngineMsg::Command(cmd));
     }
@@ -491,9 +520,12 @@ struct EngineWorker {
     rx: Receiver<EngineMsg>,
     events: broadcast::Sender<AudioEvent>,
     latest_load_gen: Arc<AtomicU64>,
+    reading: Reading,
     clock: Arc<PlaybackClock>,
     screen: VideoScreen,
     force_software_clock: bool,
+    /// When the sound card was last looked for in vain.
+    no_output_since: Option<Instant>,
 
     ring: Arc<AudioRingBuffer>,
     device_error: Arc<AtomicBool>,
@@ -524,11 +556,13 @@ struct EngineWorker {
 }
 
 impl EngineWorker {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         self_tx: Sender<EngineMsg>,
         rx: Receiver<EngineMsg>,
         events: broadcast::Sender<AudioEvent>,
         latest_load_gen: Arc<AtomicU64>,
+        reading: Reading,
         clock: Arc<PlaybackClock>,
         screen: VideoScreen,
         force_software_clock: bool,
@@ -539,9 +573,11 @@ impl EngineWorker {
             rx,
             events,
             latest_load_gen,
+            reading,
             clock,
             screen,
             force_software_clock,
+            no_output_since: None,
             ring: Arc::new(AudioRingBuffer::new()),
             device_error: Arc::new(AtomicBool::new(false)),
             output: OutputBackend::Uninitialized,
@@ -636,9 +672,13 @@ impl EngineWorker {
         if self.device_error.swap(false, Ordering::AcqRel) {
             self.output = OutputBackend::Uninitialized;
         }
-        if self.output.is_initialized() {
+        let look_again = self
+            .no_output_since
+            .is_some_and(|since| since.elapsed() >= OUTPUT_RETRY);
+        if self.output.is_initialized() && !look_again {
             return;
         }
+        self.no_output_since = (!self.force_software_clock).then(Instant::now);
 
         if !self.force_software_clock
             && let Some((stream, sample_rate)) =
@@ -648,7 +688,11 @@ impl EngineWorker {
                 _stream: stream,
                 sample_rate,
             };
+            self.no_output_since = None;
             self.dsp.set_sample_rate(sample_rate);
+            return;
+        }
+        if self.output.is_software() {
             return;
         }
 
@@ -811,6 +855,9 @@ impl EngineWorker {
                         // Rewind if playing after reaching EOF.
                         self.seek_active_track(0.0, true);
                     }
+                    if let Some(track) = self.track.as_mut() {
+                        track.starved = false;
+                    }
                     self.set_state(generation, PlaybackState::Playing);
                     self.last_progress_emit = Instant::now();
                     self.last_spectrum_emit = Instant::now();
@@ -949,7 +996,13 @@ impl EngineWorker {
             decode_errors: 0,
             loop_wrap_tail_frames: 0,
             loop_wrap_b_secs: 0.0,
+            failed: false,
+            starved: false,
         });
+        *self.reading.lock().unwrap_or_else(|e| e.into_inner()) = self
+            .track
+            .as_ref()
+            .and_then(|track| track.opened.watch.clone());
 
         let initial_pos = if !is_live && start_secs > 0.01 {
             self.seek_active_track_inner(start_secs, true)
@@ -1123,7 +1176,7 @@ impl EngineWorker {
 
     fn tick_playing(&mut self) {
         // Recover lazily if the hardware audio device reported an error/disconnect.
-        if self.device_error.load(Ordering::Acquire) {
+        if self.device_error.load(Ordering::Acquire) || self.no_output_since.is_some() {
             self.ensure_output_opened();
             self.ring.set_playing(true);
         }
@@ -1171,6 +1224,17 @@ impl EngineWorker {
             .map(|t| t.eof && t.pending_samples() == 0 && self.ring.len() == 0)
             .unwrap_or(false);
 
+        if track_finished
+            && let Some(track) = self.track.as_ref()
+            && track.failed
+        {
+            // What to do now is up to the app
+            let generation = track.generation;
+            self.video_decoder = None;
+            self.set_state(generation, PlaybackState::Loading);
+            return;
+        }
+
         if track_finished {
             // If an A-B loop is active and B was at/beyond EOF, loop seamlessly back to A.
             if let Some(bounds) = self.loop_bounds {
@@ -1212,6 +1276,8 @@ impl EngineWorker {
             return;
         }
 
+        self.tell_if_starved();
+
         // Update atomic clock & emit periodic Progress (~15 Hz) and Spectrum (~30 Hz) ONLY while Playing.
         let now = Instant::now();
         if let Some(track) = self.track.as_ref() {
@@ -1241,6 +1307,50 @@ impl EngineWorker {
             self.last_spectrum_emit = now;
             let frame = self.dsp.compute_spectrum();
             self.emit(AudioEvent::Spectrum(frame));
+        }
+    }
+
+    /// Tells when the sound stops because the rest is not there yet, and when it goes on.
+    fn tell_if_starved(&mut self) {
+        let is_empty = self.ring.len() == 0;
+        let Some(track) = self.track.as_mut() else {
+            return;
+        };
+        let starved = if track.starved {
+            !track.can_go_on()
+        } else {
+            is_empty && track.pending_samples() == 0 && !track.can_go_on()
+        };
+        if starved == track.starved {
+            return;
+        }
+        track.starved = starved;
+        let generation = track.generation;
+        self.clock.set_playing(!starved);
+        self.emit(AudioEvent::StateChanged {
+            generation,
+            state: if starved {
+                PlaybackState::Buffering
+            } else {
+                PlaybackState::Playing
+            },
+        });
+    }
+
+    /// Ends the song because it cannot be read any further.
+    fn fail_track(&mut self, message: String) {
+        let Some(track) = self.track.as_mut() else {
+            return;
+        };
+        track.eof = true;
+        track.failed = true;
+        let generation = track.generation;
+        let watch = track.opened.watch.as_ref();
+        if !watch.is_some_and(StreamWatch::is_given_up) {
+            self.emit(AudioEvent::Error {
+                generation,
+                message,
+            });
         }
     }
 
@@ -1276,8 +1386,11 @@ impl EngineWorker {
                 continue;
             }
 
-            let eof = self.track.as_ref().map(|t| t.eof).unwrap_or(true);
-            if eof {
+            let can_go_on = self
+                .track
+                .as_ref()
+                .is_some_and(|track| !track.eof && track.can_go_on());
+            if !can_go_on {
                 break;
             }
 
@@ -1318,12 +1431,7 @@ impl EngineWorker {
                         break None;
                     }
                     Err(err) => {
-                        let generation = track.generation;
-                        track.eof = true;
-                        self.emit(AudioEvent::Error {
-                            generation,
-                            message: format!("demux error: {err}"),
-                        });
+                        self.fail_track(format!("demux error: {err}"));
                         break None;
                     }
                 }
@@ -1354,12 +1462,7 @@ impl EngineWorker {
                     track.decode_errors += 1;
                     tracing::debug!("skipping corrupt audio packet ({msg})");
                     if track.decode_errors > 32 {
-                        let generation = track.generation;
-                        track.eof = true;
-                        self.emit(AudioEvent::Error {
-                            generation,
-                            message: format!("repeated decode error: {msg}"),
-                        });
+                        self.fail_track(format!("repeated decode error: {msg}"));
                         return false;
                     }
                     return true;
@@ -1369,12 +1472,7 @@ impl EngineWorker {
                     return true;
                 }
                 Err(err) => {
-                    let generation = track.generation;
-                    track.eof = true;
-                    self.emit(AudioEvent::Error {
-                        generation,
-                        message: format!("decode error: {err}"),
-                    });
+                    self.fail_track(format!("decode error: {err}"));
                     return false;
                 }
             }

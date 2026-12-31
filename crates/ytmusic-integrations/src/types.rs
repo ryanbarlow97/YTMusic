@@ -27,6 +27,8 @@ pub enum IntegrationEvent {
         playlist_id: Option<String>,
     },
     ShowMainWindow,
+    /// Shows the window, or hides it if it is there.
+    ToggleMainWindow,
     ToggleMiniplayer,
     QuitApp,
     CompanionAuthRequested {

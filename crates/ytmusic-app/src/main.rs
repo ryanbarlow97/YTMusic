@@ -1,4 +1,5 @@
 mod app;
+mod instance;
 mod message;
 mod screen;
 mod services;
@@ -27,7 +28,7 @@ const FONTS: [&[u8]; 12] = [
 fn init_logging() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         EnvFilter::new(
-            "ytmusic_app=info,ytmusic_core=info,ytmusic_audio=info,ytmusic_auth=info,ytmusic_integrations=info,warn",
+            "ytmusic=info,ytmusic_core=info,ytmusic_audio=info,ytmusic_auth=info,ytmusic_integrations=info,warn",
         )
     });
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
@@ -94,6 +95,14 @@ fn main() -> iced::Result {
         CliOutcome::Run(opts) => opts,
         CliOutcome::ExitZero => return Ok(()),
     };
+
+    // Pictures for checks come from a window of their own
+    if opts.verify_screenshots.is_none()
+        && let Ok(paths) = ytmusic_core::AppPaths::resolve()
+        && instance::is_taken_over(&paths.data_dir, opts.initial_url.as_deref())
+    {
+        return Ok(());
+    }
 
     if screen::has_gamma_22() {
         iced_wgpu::screen::use_gamma_22();

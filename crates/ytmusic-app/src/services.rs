@@ -7,8 +7,8 @@ use ytmusic_audio::{AudioEngine, AudioEvent, AudioSource};
 use ytmusic_auth::{AuthCookies, DetectedBrowser};
 use ytmusic_core::{
     AccountInfo, AppConfig, AppPaths, AudioQuality, CoreError, DownloadManager, DownloadQuality,
-    DownloadSnapshot, InnertubeClient, Lyrics, Page, ParsedQueue, PlaylistOption, ResolvedStream,
-    Route, SearchSuggestion, Segment, SponsorBlockResult, Storage, StreamCache,
+    DownloadSnapshot, InnertubeClient, LibraryTab, Lyrics, Page, ParsedQueue, PlaylistOption,
+    ResolvedStream, Route, SearchSuggestion, Segment, SponsorBlockResult, Storage, StreamCache,
     StreamResolveOptions, Track, VideoType, fetch_sponsorblock_skips, find_ytdlp,
     match_song_candidate_with_duration, parse_account_info, parse_browse_page, parse_continuation,
     parse_playlist_options, parse_queue, parse_search_page, parse_suggestions, parse_timed_lyrics,
@@ -126,13 +126,19 @@ impl Services {
                 })
             });
 
+        // A download may take as long as it likes while something still arrives
+        let loader = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|e| format!("failed to initialize HTTP client: {e}"))?;
         let persistence: Arc<dyn ytmusic_core::DownloadPersistence> = Arc::new(storage.clone());
         let downloads = DownloadManager::with_client_and_bin_dir(
             dl_dir,
             config.downloads.quality,
             resolver_fn,
             Some(persistence),
-            http.clone(),
+            loader,
             Some(paths.bin_dir()),
         );
 
@@ -311,6 +317,31 @@ pub async fn fetch_continuation_page(
     Ok(parse_continuation(&raw))
 }
 
+/// All of a tab of the library, which comes in parts.
+pub async fn fetch_library(
+    client: InnertubeClient,
+    storage: Storage,
+    tab: LibraryTab,
+    anew: bool,
+) -> Result<Page, String> {
+    const MOST_PARTS: usize = 30;
+    let route = Route::Library { tab };
+    let mut page = fetch_page_for_route(client.clone(), storage, route.clone(), anew).await?;
+    for _ in 0..MOST_PARTS {
+        let Some((section, token)) = page.more() else {
+            break;
+        };
+        match fetch_continuation_page(client.clone(), route.clone(), token).await {
+            Ok(more) => page.add(section, more),
+            Err(error) => {
+                tracing::warn!("Only a part of the library could be loaded: {error}");
+                break;
+            }
+        }
+    }
+    Ok(page)
+}
+
 /// Loads the rest of an album or a playlist. When that fails on the way, what there is so far comes with the
 /// error.
 pub async fn fetch_whole_list(client: InnertubeClient, mut page: Page) -> (Page, Option<String>) {
@@ -439,6 +470,45 @@ pub async fn fetch_queue_for_watch(
         playlist_id: Some(pid),
         ..ParsedQueue::default()
     })
+}
+
+/// What comes after a list that is handed out in parts, or a radio of its last song when there is no more of it.
+pub async fn fetch_more_songs(
+    client: InnertubeClient,
+    token: Option<String>,
+    seed: String,
+) -> (Vec<ytmusic_core::QueueItem>, Option<String>) {
+    let radio = format!("RDAMVM{seed}");
+    let answer = match token.as_deref() {
+        Some(token) => client.next(None, None, None, Some(token)).await,
+        None => client.next(Some(&seed), Some(&radio), None, None).await,
+    };
+    match answer {
+        Ok(raw) => {
+            let parsed = parse_queue(&raw);
+            (parsed.items, parsed.continuation)
+        }
+        Err(error) => {
+            tracing::warn!("No more songs for the queue: {error}");
+            (Vec::new(), None)
+        }
+    }
+}
+
+/// Waits up to ten minutes if there is no connection. Returns whether there is one.
+pub async fn wait_for_youtube(client: &InnertubeClient) -> bool {
+    for attempt in 0..150 {
+        let pause = if attempt == 0 { 0 } else { 4 };
+        tokio::time::sleep(Duration::from_secs(pause)).await;
+        let ask = client
+            .http_client()
+            .get("https://music.youtube.com/generate_204")
+            .timeout(Duration::from_secs(8));
+        if ask.send().await.is_ok() {
+            return true;
+        }
+    }
+    false
 }
 
 pub async fn fetch_playlist_options_for_video(

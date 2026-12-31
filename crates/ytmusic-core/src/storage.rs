@@ -163,9 +163,10 @@ impl Storage {
     // -----------------------------------------------------------------------
 
     /// Records a completed or partial play if it reached at least `MIN_RECORDED_PLAY_SECONDS` (20s).
-    pub fn record_play(&self, record: &PlayRecord) -> CoreResult<()> {
+    /// Returns its row, which is 0 for a play that does not count.
+    pub fn record_play(&self, record: &PlayRecord) -> CoreResult<i64> {
         if record.seconds < MIN_RECORDED_PLAY_SECONDS {
-            return Ok(());
+            return Ok(0);
         }
 
         let artists_json = serde_json::to_string(&record.artists)?;
@@ -194,6 +195,15 @@ impl Storage {
                 record.playlist_id,
                 record.channel_id,
             ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// A play goes on, and has been heard for so many seconds.
+    pub fn lengthen_play(&self, row: i64, seconds: u32) -> CoreResult<()> {
+        self.lock()?.execute(
+            "UPDATE plays SET seconds = ?2 WHERE rowid = ?1",
+            params![row, i64::from(seconds)],
         )?;
         Ok(())
     }

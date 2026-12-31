@@ -53,6 +53,7 @@ use ytmusic_core::clock;
 
 use crate::icons;
 use crate::theme::{FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD, Palette};
+use crate::widgets::waiting::while_waiting;
 
 /// Fixed outer height for [`styled_slider`] matching `Slider.vue` (`20px`) so
 /// track and thumb hover/drag growth never shifts surrounding layouts.
@@ -1686,6 +1687,7 @@ fn play_disc_style(palette: Palette) -> impl Fn(&Theme, button::Status) -> butto
 /// alignment — designed for transport docks, stage controls, and miniplayer.
 pub fn dock_play_button<'a, M: Clone + 'a>(
     playing: bool,
+    waiting: bool,
     diameter: f32,
     palette: Palette,
     on_press: Option<M>,
@@ -1703,6 +1705,7 @@ pub fn dock_play_button<'a, M: Clone + 'a>(
     };
 
     let glyph = icons::play_or_pause(playing, icon_size, icon_color);
+    let glyph = while_waiting(glyph, waiting, icon_size, icon_color);
 
     button(container(glyph).center(Length::Fill))
         .width(Length::Fixed(diameter))
@@ -2598,8 +2601,8 @@ mod tests {
             );
             let _pb1: Element<'_, Msg> = play_disc_button(false, 40.0, p, Some(Msg::Press));
             let _pb2: Element<'_, Msg> = play_disc_button(true, 40.0, p, None);
-            let _dpb1: Element<'_, Msg> = dock_play_button(false, 40.0, p, Some(Msg::Press));
-            let _dpb2: Element<'_, Msg> = dock_play_button(true, 40.0, p, None);
+            let _dpb1: Element<'_, Msg> = dock_play_button(false, false, 40.0, p, Some(Msg::Press));
+            let _dpb2: Element<'_, Msg> = dock_play_button(true, true, 40.0, p, None);
             let _kb1: Element<'_, Msg> = keybind_chip(
                 "Play / Pause",
                 Some("Ctrl+Alt+P"),

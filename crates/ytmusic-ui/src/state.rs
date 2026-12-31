@@ -479,8 +479,16 @@ impl UiState {
         self.player.track.as_ref().is_some_and(|t| t.id == video_id)
     }
 
+    /// Whether it plays, or will as soon as the sound is there.
     pub fn is_playing(&self) -> bool {
-        self.player.state == ytmusic_core::PlaybackState::Playing
+        use ytmusic_core::PlaybackState::{Buffering, Loading, Playing};
+        matches!(self.player.state, Playing | Buffering | Loading)
+    }
+
+    /// The song is wanted, but its sound is not there yet.
+    pub fn is_waiting(&self) -> bool {
+        use ytmusic_core::PlaybackState::{Buffering, Loading};
+        matches!(self.player.state, Buffering | Loading)
     }
 
     pub fn is_track_downloaded(&self, video_id: &str) -> bool {

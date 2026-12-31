@@ -579,6 +579,7 @@ fn build_center_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element
 
     let play_btn = container(dock_play_button(
         state.is_playing(),
+        state.is_waiting(),
         PLAY_DISC_DIAMETER,
         palette,
         has_track.then_some(UiMessage::TogglePlayPause),

@@ -591,6 +591,7 @@ fn bottom_bar<'a>(
         ),
         container(dock_play_button(
             state.is_playing(),
+            state.is_waiting(),
             64.0,
             chrome,
             Some(UiMessage::TogglePlayPause),
