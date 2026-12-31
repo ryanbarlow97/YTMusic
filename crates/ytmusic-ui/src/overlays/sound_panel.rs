@@ -28,6 +28,7 @@ use crate::state::{UiMessage, UiState};
 use crate::theme::{FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::widgets::canvas::{EqCurve, EqCurveProps};
 use crate::widgets::controls::{icon_button, styled_slider, toggle_switch};
+use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::smooth_scroll::smooth;
 use iced::alignment;
 use iced::mouse;
@@ -44,7 +45,7 @@ pub const SOUND_PANEL_WIDTH: f32 = 560.0;
 /// Stable widget ID for focusing the custom EQ preset name input.
 pub const SOUND_PRESET_NAME_INPUT_ID: &str = "ytmusic-sound-preset-name-input";
 
-const PANEL_RADIUS: f32 = 20.0;
+const PANEL_RADIUS: f32 = 22.0;
 const PANEL_MIN_MAX_HEIGHT: f32 = 320.0;
 const TOP_CLEARANCE: f32 = 62.0; // Clears the 56px TopBar with 6px breathing room.
 const BOTTOM_CLEARANCE: f32 = 112.0; // Anchors cleanly above the 80px PlayerDock (`80 + 32`).
@@ -150,8 +151,11 @@ pub fn sound_panel_overlay<'a>(state: &'a UiState) -> Option<Element<'a, UiMessa
     let card = container(column![header, body].spacing(0.0).width(Length::Fill))
         .width(Length::Fixed(panel_width))
         .max_height(max_h)
-        .clip(true)
-        .style(move |_| panel_card_style(p));
+        .clip(true);
+    let glass = Frost::new(p, PANEL_RADIUS)
+        .tint(p.raise, 0.9)
+        .blur(28.0, 1.6);
+    let card = frosted(glass, card);
 
     let anchored = container(opaque(card))
         .width(Length::Fill)
@@ -1160,42 +1164,6 @@ fn invisible_at_rest_scrollable_style(
     }
 }
 
-fn panel_card_style(p: Palette) -> container::Style {
-    // Fully opaque velvet `raise` prevents crisp ghost text from underlying panes
-    // bleeding through when no CSS backdrop-blur pass is present.
-    let velvet_bg = Color { a: 1.0, ..p.raise };
-    let whisper_rim = if p.dark {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.10)
-    } else {
-        Color::from_rgba(0.0, 0.0, 0.0, 0.08)
-    };
-    let shadow = if p.dark {
-        Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.52),
-            offset: Vector::new(0.0, 18.0),
-            blur_radius: 50.0,
-        }
-    } else {
-        Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.20),
-            offset: Vector::new(0.0, 16.0),
-            blur_radius: 44.0,
-        }
-    };
-
-    container::Style {
-        text_color: Some(p.ink),
-        background: Some(Background::Color(velvet_bg)),
-        border: Border {
-            color: whisper_rim,
-            width: 1.0,
-            radius: PANEL_RADIUS.into(),
-        },
-        shadow,
-        ..container::Style::default()
-    }
-}
-
 fn chip_pill_style(p: Palette, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let border = Border {
@@ -1547,15 +1515,9 @@ mod tests {
     }
 
     #[test]
-    fn panel_surface_is_opaque_and_scrollbar_is_hidden_at_rest() {
+    fn scrollbar_is_hidden_at_rest() {
         for dark in [true, false] {
             let p = Palette::build(Seed::DEFAULT, dark);
-            let card = panel_card_style(p);
-            assert_eq!(
-                card.background,
-                Some(Background::Color(Color { a: 1.0, ..p.raise }))
-            );
-
             let theme = p.iced_theme();
             let sb = invisible_at_rest_scrollable_style(p)(
                 &theme,

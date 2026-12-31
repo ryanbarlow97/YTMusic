@@ -13,7 +13,8 @@ use iced::advanced::widget::tree::{self, Tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, overlay, renderer};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, button, column, container, hover, image, opaque, row, scrollable, space, text,
+    Column, Row, button, column, container, hover, image, mouse_area, opaque, row, scrollable,
+    space, text,
 };
 use iced::{
     Background, Border, Color, ContentFit, Element, Event, Length, Padding, Rectangle, Renderer,
@@ -21,19 +22,23 @@ use iced::{
 };
 use ytmusic_audio::VideoFrame;
 use ytmusic_core::{
-    BrowseTarget, Item, ItemKind, LikeStatus, Lyrics, PanelTab, QueueItem, Route, Section,
-    SectionLayout, Track, VideoType, WatchEndpoint, best_thumbnail, clock,
+    BrowseTarget, Item, ItemKind, LikeStatus, Lyrics, PanelTab, QueueItem, Section, SectionLayout,
+    Track, VideoType, WatchEndpoint, best_thumbnail, clock,
 };
 
 use crate::icons;
 use crate::image_cache::ImageCache;
-use crate::state::{UiMessage, UiState};
+use crate::state::{PreviewLine, UiMessage, UiState};
 use crate::theme::{self, FONT_BOLD, FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::widgets::ahead::{Hints, ahead};
+use crate::widgets::balance::balanced_width;
 use crate::widgets::cards::{self, CardActions};
 use crate::widgets::clip_text::clip_text;
+use crate::widgets::fade::strips;
+use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::long_list::long_list;
 use crate::widgets::lyrics_follow::{Follow, lyrics_follow};
+use crate::widgets::lyrics_preview::lyrics_preview;
 use crate::widgets::media::{cover, cover_rect, empty_state, skeleton_rows};
 use crate::widgets::mood_tile::mood_tile;
 use crate::widgets::playing_bars::playing_bars;
@@ -41,6 +46,7 @@ use crate::widgets::smooth_scroll::smooth;
 
 /// Stable scrollable widget ID for the side-panel Lyrics viewport so smooth
 /// active-line auto-scroll can target it reliably.
+const LYRIC_LINE_HEIGHT: f32 = 1.18;
 pub const LYRICS_SCROLLABLE_ID: &str = "ytmusic-side-lyrics-scroll";
 
 const PANEL_MIN_WIDTH: f32 = 290.0;
@@ -49,17 +55,18 @@ const PANEL_DEFAULT_WIDTH: f32 = 344.0;
 const PANEL_HEADER_HEIGHT: f32 = 56.0;
 /// `calc(var(--dock) + 34px)` = `80px + 34px` so scrolled bottom rows never collide with PlayerDock.
 const DOCK_SCROLL_CLEARANCE: f32 = 114.0;
+/// `calc(var(--dock) + 28px)` in `NowPlaying.vue`.
+const PLAYING_CLEARANCE: f32 = 108.0;
 /// `calc(var(--dock) + 24px)` = `80px + 24px` matching `LyricsView.vue`'s floating `.bar`.
 const DOCK_TOOLBAR_CLEARANCE: f32 = 104.0;
-const SIDE_LYRICS_FADE_START: f32 = 0.68;
-const SIDE_LYRICS_FADE_END: f32 = 0.88;
-const LARGE_LYRICS_TOP_FADE_END: f32 = 0.22;
 const UNSURE_LYRICS_HINT: &str = "The video is not timed like the song these lyrics are from. Click the line you hear and the rest will follow.";
 const QUEUE_ROW_HEIGHT: f32 = 60.0;
 const QUEUE_ROW_GAP: f32 = 2.0;
 const QUEUE_CURRENT_ROW_HEIGHT: f32 = 64.0;
 const RELATED_CARD_WIDTH: f32 = 136.0;
 const UP_NEXT_PREVIEW_LIMIT: usize = 3;
+const CARD_PADDING: f32 = 16.0;
+const CARD_RADIUS: f32 = 14.0;
 
 // ---------------------------------------------------------------------------
 // Public Entry Points
@@ -415,17 +422,11 @@ fn playing_tab<'a>(
 
     // 2. Exact `NowPlaying.vue` `.titles` row (title + artist links on left, clean borderless
     //    action icons on right) paired with compact album, quality, and understated utility controls.
-    let title_size = if track.title.chars().count() > 28 {
-        19.0
-    } else {
-        22.0
-    };
-    let title_text = text(track.title.as_str())
-        .size(title_size)
+    let title_text = clip_text(track.title.as_str())
+        .size(23.0)
         .font(FONT_HEADING)
-        .line_height(1.16_f32)
-        .shaping(text::Shaping::Auto)
-        .wrapping(text::Wrapping::WordOrGlyph);
+        .line_height(1.16)
+        .lines(2);
 
     let title_el: Element<'a, UiMessage> =
         if let Some(target) = track.album.as_ref().and_then(|a| a.browse.as_ref()) {
@@ -438,10 +439,7 @@ fn playing_tab<'a>(
             title_text.color(palette.ink).into()
         };
 
-    let mut words_col = Column::new()
-        .width(Length::Fill)
-        .spacing(2.0)
-        .push(title_el);
+    let mut words_col = Column::new().width(Length::Fill).push(title_el);
 
     if let Some(artists_el) = clickable_artists_row(track, palette) {
         words_col = words_col.push(artists_el);
@@ -456,37 +454,30 @@ fn playing_tab<'a>(
         words_col,
         playing_title_actions(state, track, has_video_toggle, palette),
     ]
-    .spacing(6.0)
+    .spacing(2.0)
     .align_y(Vertical::Center)
     .width(Length::Fill);
 
-    let mut meta_block = Column::new()
-        .width(Length::Fill)
-        .spacing(4.0)
-        .push(titles_row);
-
-    if let Some(album_el) = clickable_album_row(track, palette) {
-        meta_block = meta_block.push(album_el);
-    }
-
-    meta_block = meta_block.push(playing_utility_row(state, track, palette));
-
     let mut body = Column::new()
         .width(Length::Fill)
-        .spacing(14.0)
+        .spacing(16.0)
         .padding(Padding {
             top: 0.0,
             right: PAD_X,
-            bottom: DOCK_SCROLL_CLEARANCE,
+            bottom: PLAYING_CLEARANCE,
             left: PAD_X,
         })
         .push(media_centered)
-        .push(meta_block);
+        .push(titles_row);
 
-    // 3. Soft borderless `Next up` preview card matching `NowPlaying.vue`'s `.card` section.
+    let lines = state.lyrics.preview(state.effective_position());
+    if !lines.is_empty() {
+        body = body.push(lyrics_card(lines, state.lyrics.loading, palette));
+    }
+
     let upcoming = upcoming_queue_items(state, UP_NEXT_PREVIEW_LIMIT);
     if !upcoming.is_empty() {
-        body = body.push(up_next_preview_section(&upcoming, &state.images, palette));
+        body = body.push(up_next_preview_section(&upcoming, state, palette));
     }
 
     smooth(
@@ -514,9 +505,9 @@ fn clickable_artists_row<'a>(track: &'a Track, palette: Palette) -> Option<Eleme
             if idx > 0 {
                 links = links.push(
                     text(", ")
-                        .size(14.5)
-                        .font(FONT_MEDIUM)
-                        .color(palette.ink3)
+                        .size(15.0)
+                        .color(palette.ink2)
+                        .line_height(1.4)
                         .shaping(text::Shaping::Auto),
                 );
             }
@@ -525,25 +516,25 @@ fn clickable_artists_row<'a>(track: &'a Track, palette: Palette) -> Option<Eleme
                 links = links.push(
                     button(
                         text(artist.text.as_str())
-                            .size(14.5)
-                            .font(FONT_MEDIUM)
+                            .size(15.0)
+                            .line_height(1.4)
                             .shaping(text::Shaping::Auto),
                     )
-                    .padding([1.0, 0.0])
+                    .padding(0.0)
                     .style(inline_link_button_style(palette, palette.ink2))
                     .on_press(UiMessage::OpenBrowse(target.clone())),
                 );
             } else {
                 links = links.push(
                     text(artist.text.as_str())
-                        .size(14.5)
-                        .font(FONT_MEDIUM)
+                        .size(15.0)
                         .color(palette.ink2)
+                        .line_height(1.4)
                         .shaping(text::Shaping::Auto),
                 );
             }
         }
-        return Some(links.wrap().vertical_spacing(2.0).into());
+        return Some(links.wrap().into());
     }
 
     let author = track.author.trim();
@@ -560,11 +551,11 @@ fn clickable_artists_row<'a>(track: &'a Track, palette: Palette) -> Option<Eleme
         Some(
             button(
                 text(author)
-                    .size(14.5)
-                    .font(FONT_MEDIUM)
+                    .size(15.0)
+                    .line_height(1.4)
                     .shaping(text::Shaping::Auto),
             )
-            .padding([1.0, 0.0])
+            .padding(0.0)
             .style(inline_link_button_style(palette, palette.ink2))
             .on_press(UiMessage::OpenBrowse(target))
             .into(),
@@ -572,49 +563,13 @@ fn clickable_artists_row<'a>(track: &'a Track, palette: Palette) -> Option<Eleme
     } else {
         Some(
             text(author)
-                .size(14.5)
-                .font(FONT_MEDIUM)
+                .size(15.0)
                 .color(palette.ink2)
+                .line_height(1.4)
                 .shaping(text::Shaping::Auto)
                 .into(),
         )
     }
-}
-
-fn clickable_album_row<'a>(track: &'a Track, palette: Palette) -> Option<Element<'a, UiMessage>> {
-    let album = track.album.as_ref()?;
-    let label = album.text.trim();
-    if label.is_empty() {
-        return None;
-    }
-
-    let album_el: Element<'a, UiMessage> = if let Some(target) = album.browse.as_ref() {
-        button(
-            text(label)
-                .size(13.0)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::WordOrGlyph),
-        )
-        .padding([1.0, 0.0])
-        .style(inline_link_button_style(palette, palette.ink2))
-        .on_press(UiMessage::OpenBrowse(target.clone()))
-        .into()
-    } else {
-        text(label)
-            .size(13.0)
-            .color(palette.ink2)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::WordOrGlyph)
-            .into()
-    };
-
-    Some(
-        row![icons::VINYL_RECORD.at(12.5, palette.ink3), album_el]
-            .spacing(5.0)
-            .align_y(Vertical::Center)
-            .width(Length::Fill)
-            .into(),
-    )
 }
 
 fn playing_title_actions<'a>(
@@ -647,103 +602,54 @@ fn playing_title_actions<'a>(
         Some(UiMessage::ToggleLikeCurrent),
     );
 
-    let add_playlist_btn = borderless_icon_button(
-        icons::LIST_PLUS.size(18.0).into(),
+    let menu_btn = borderless_icon_button(
+        icons::DOTS_THREE.bold().size(24.0).into(),
         36.0,
         false,
         palette,
-        Some(UiMessage::OpenAddToPlaylistModal {
-            video_id: track.id.clone(),
-            title: track.title.clone(),
-        }),
+        Some(song_menu(track)),
     );
 
-    actions.push(heart_btn).push(add_playlist_btn).into()
+    actions.push(heart_btn).push(menu_btn).into()
 }
 
-fn playing_utility_row<'a>(
-    state: &'a UiState,
-    track: &'a Track,
+/// Opens the menu of a song where the pointer is.
+fn song_menu(track: &Track) -> UiMessage {
+    UiMessage::OpenItemContextMenu {
+        item: item_from_track(track),
+        anchor_x: 0.0,
+        anchor_y: 0.0,
+    }
+}
+
+/// The lines being sung, on the colour of the sleeve.
+fn lyrics_card<'a>(
+    lines: Vec<PreviewLine>,
+    is_loading: bool,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
-    let mut utility = Row::new()
-        .spacing(4.0)
-        .align_y(Vertical::Center)
-        .width(Length::Fill);
+    let (ink, rest, over, share) = if palette.dark {
+        (Color::WHITE, 0.5, Color::WHITE, 0.12)
+    } else {
+        (palette.ink, 0.62, palette.ink, 0.10)
+    };
+    let ink = ink.scale_alpha(if is_loading { 0.42 } else { 1.0 });
+    let ground = palette.glow[0];
+    let hovered = theme::mix_oklab(ground, over, share);
 
-    if let Some(info_label) = stream_info_label(state, track) {
-        utility = utility.push(
-            text(info_label)
-                .size(12.0)
-                .font(FONT_MEDIUM)
-                .color(palette.ink3)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        );
-    }
-
-    utility = utility.push(space::horizontal());
-
-    if state.is_track_downloaded(&track.id) {
-        // Sleek, borderless, understated inline badge matching NowPlaying's calm restraint
-        // (transparent at rest, soft hover wash, zero pill outline or saturated green box).
-        let downloaded_btn = button(
-            row![
-                icons::CHECK_CIRCLE.fill().size(13.0),
-                text("Downloaded")
-                    .size(12.0)
-                    .font(FONT_MEDIUM)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(5.0)
-            .align_y(Vertical::Center)
-            .height(Length::Fill),
-        )
-        .height(Length::Fixed(26.0))
-        .padding([0.0, 6.0])
-        .style(understated_badge_button_style(palette, false))
-        .on_press(UiMessage::Navigate(Route::Downloads {
-            collection_id: None,
-        }));
-        utility = utility.push(downloaded_btn);
-    } else if let Some(progress) = state.track_download_progress(&track.id) {
-        let progress_btn = button(
-            row![
-                icons::DOWNLOAD_SIMPLE.size(13.0),
-                text(format!("{}%", progress.min(100)))
-                    .size(12.0)
-                    .font(FONT_MEDIUM)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(5.0)
-            .align_y(Vertical::Center)
-            .height(Length::Fill),
-        )
-        .height(Length::Fixed(26.0))
-        .padding([0.0, 6.0])
-        .style(understated_badge_button_style(palette, true))
-        .on_press(UiMessage::CancelDownloadTrack(track.id.clone()));
-        utility = utility.push(progress_btn);
-    } else if !track.is_live {
-        utility = utility.push(borderless_icon_button(
-            icons::ARROW_CIRCLE_DOWN.size(15.5).into(),
-            28.0,
-            false,
-            palette,
-            Some(UiMessage::DownloadTrack(item_from_track(track))),
-        ));
-    }
-
-    let stage_btn = borderless_icon_button(
-        icons::ARROWS_OUT_SIMPLE.size(14.0).into(),
-        28.0,
-        false,
-        palette,
-        Some(UiMessage::OpenStage(true)),
-    );
-
-    utility.push(stage_btn).into()
+    button(lyrics_preview(lines, ink, ink.scale_alpha(rest)))
+        .width(Length::Fill)
+        .padding(CARD_PADDING)
+        .style(move |_theme: &Theme, status| button::Style {
+            background: Some(Background::Color(match status {
+                button::Status::Hovered | button::Status::Pressed => hovered,
+                _ => ground,
+            })),
+            border: border::rounded(CARD_RADIUS),
+            ..button::Style::default()
+        })
+        .on_press(UiMessage::SelectPanelTab(PanelTab::Lyrics))
+        .into()
 }
 
 fn upcoming_queue_items(state: &UiState, limit: usize) -> Vec<(usize, &QueueItem)> {
@@ -761,10 +667,14 @@ fn upcoming_queue_items(state: &UiState, limit: usize) -> Vec<(usize, &QueueItem
 
 fn up_next_preview_section<'a>(
     upcoming: &[(usize, &'a QueueItem)],
-    images: &'a ImageCache,
+    state: &'a UiState,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
-    let header_row = row![
+    // The rows reach into the padding, so that only their hover shows it
+    const REACH: f32 = 8.0;
+    let images = &state.images;
+
+    let header = row![
         text("Next up")
             .size(15.0)
             .font(FONT_BOLD)
@@ -773,115 +683,62 @@ fn up_next_preview_section<'a>(
         space::horizontal(),
         button(
             text("Open queue")
-                .size(13.0)
                 .font(FONT_SEMIBOLD)
+                .size(14.0)
                 .wrapping(text::Wrapping::None),
         )
-        .padding([2.0, 0.0])
+        .padding(0.0)
         .style(inline_link_button_style(palette, palette.ink2))
         .on_press(UiMessage::SelectPanelTab(PanelTab::Queue)),
     ]
-    .spacing(8.0)
     .align_y(Vertical::Center)
-    .width(Length::Fill);
+    .height(21.0);
 
-    let mut rows = Column::with_capacity(upcoming.len())
-        .spacing(2.0)
+    let mut card = column![container(header).padding(Padding {
+        top: 0.0,
+        right: REACH,
+        bottom: 8.0,
+        left: REACH,
+    })];
+
+    for &(index, item) in upcoming {
+        let words = column![
+            clip_text(item.track.title.as_str())
+                .size(14.0)
+                .font(FONT_MEDIUM)
+                .line_height(1.4)
+                .color(palette.ink),
+            clip_text(display_track_artists(&item.track))
+                .size(13.0)
+                .line_height(1.4)
+                .color(palette.ink2),
+        ]
         .width(Length::Fill);
-
-    for &(abs_idx, item) in upcoming {
-        let thumb = cover(
+        let sleeve = cover(
             track_cover_url(&item.track, images, 96),
-            44.0,
+            48.0,
             8.0,
             false,
             images,
             palette,
         );
-        let artist = display_track_artists(&item.track);
-
-        let info_col = column![
-            container(
-                clip_text(item.track.title.as_str())
-                    .size(13.5)
-                    .font(FONT_SEMIBOLD)
-                    .line_height(1.2)
-                    .color(palette.ink),
-            )
+        let next = button(row![sleeve, words].spacing(12.0).align_y(Vertical::Center))
             .width(Length::Fill)
-            .clip(true),
-            container(
-                clip_text(artist)
-                    .size(12.5)
-                    .line_height(1.2)
-                    .color(palette.ink2),
-            )
-            .width(Length::Fill)
-            .clip(true),
-        ]
-        .spacing(2.0)
-        .width(Length::Fill);
-
-        let mut row_line = Row::new()
-            .spacing(12.0)
-            .align_y(Vertical::Center)
-            .width(Length::Fill)
-            .push(thumb)
-            .push(info_col);
-
-        if item.track.duration_seconds > 0 {
-            row_line = row_line.push(
-                text(clock(f64::from(item.track.duration_seconds)))
-                    .size(12.0)
-                    .font(FONT_MEDIUM)
-                    .color(palette.ink3)
-                    .wrapping(text::Wrapping::None),
-            );
-        }
-
-        let preview_btn = button(row_line)
-            .width(Length::Fill)
-            .padding([5.0, 6.0])
+            .padding([7.0, REACH])
             .style(borderless_row_button_style(palette, false))
-            .on_press(UiMessage::PlayQueueIndex(abs_idx));
-
-        rows = rows.push(preview_btn);
+            .on_press(UiMessage::PlayQueueIndex(index));
+        card = card.push(mouse_area(next).on_right_press(song_menu(&item.track)));
     }
 
-    let card_bg = palette
-        .ink
-        .scale_alpha(if palette.dark { 0.065 } else { 0.05 });
-
-    container(
-        column![
-            container(header_row).padding(Padding {
-                top: 0.0,
-                right: 6.0,
-                bottom: 6.0,
-                left: 6.0,
-            }),
-            rows,
-        ]
-        .spacing(0.0)
-        .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding(Padding {
-        top: 12.0,
-        right: 10.0,
-        bottom: 8.0,
-        left: 10.0,
-    })
-    .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(card_bg)),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 14.0.into(),
-        },
-        ..container::Style::default()
-    })
-    .into()
+    container(card)
+        .width(Length::Fill)
+        .padding([CARD_PADDING, CARD_PADDING - REACH])
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(palette.ink.scale_alpha(0.09))),
+            border: border::rounded(CARD_RADIUS),
+            ..container::Style::default()
+        })
+        .into()
 }
 
 // ---------------------------------------------------------------------------
@@ -1365,8 +1222,12 @@ fn lyrics_sync_toolbar<'a>(
         )
         .height(Length::Fixed(36.0))
         .padding([0.0, 4.0])
-        .align_y(Vertical::Center)
-        .style(move |_theme: &Theme| frosted_pill_container_style(palette));
+        .align_y(Vertical::Center);
+        let glass = Frost::new(palette, 18.0)
+            .tint(palette.raise, 0.9)
+            .blur(18.0, 1.0)
+            .flat();
+        let sync_pill = frosted(glass, sync_pill);
 
         bar_row = bar_row.push(sync_pill);
     }
@@ -1468,13 +1329,14 @@ fn synced_lyrics_list<'a>(
         let line_el = text(display_text)
             .size(font_size)
             .font(line_font)
-            .line_height(1.18_f32)
+            .line_height(LYRIC_LINE_HEIGHT)
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::WordOrGlyph)
             .width(Length::Fill);
 
-        let faded_line: Element<'a, UiMessage> =
-            SideLyricsFadeLine::new(line_el, large, None).into();
+        let faded_line: Element<'a, UiMessage> = SideLyricsFadeLine::new(line_el, large, None)
+            .balanced(display_text, font_size)
+            .into();
 
         let line_btn = button(faded_line)
             .width(Length::Fill)
@@ -2275,70 +2137,6 @@ fn item_cover_url<'a>(item: &'a Item, images: &ImageCache, min_size: u32) -> Opt
     best_thumbnail(&item.thumbs, min_size)
 }
 
-fn format_codec_label(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.contains("opus") {
-        "Opus".to_owned()
-    } else if lower.contains("mp4a") || lower.contains("aac") {
-        "AAC".to_owned()
-    } else if lower.contains("flac") {
-        "FLAC".to_owned()
-    } else if lower.contains("vorbis") {
-        "Vorbis".to_owned()
-    } else if lower.contains("mp3") {
-        "MP3".to_owned()
-    } else if lower.contains("pcm") || lower.contains("wav") {
-        "PCM".to_owned()
-    } else {
-        let mut chars = trimmed.chars();
-        match chars.next() {
-            Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
-            None => String::new(),
-        }
-    }
-}
-
-fn stream_info_label(state: &UiState, track: &Track) -> Option<String> {
-    let mut parts: Vec<String> = Vec::with_capacity(4);
-
-    if track.is_live {
-        parts.push("Live".to_owned());
-    } else if state.player.is_local {
-        parts.push("Downloaded".to_owned());
-    }
-
-    if let Some(codec) = state
-        .player
-        .stream_codec
-        .as_deref()
-        .map(format_codec_label)
-        .filter(|s| !s.is_empty())
-    {
-        parts.push(codec);
-    }
-
-    if let Some(kbps) = state.player.stream_bitrate_kbps.filter(|&b| b > 0) {
-        parts.push(format!("{kbps} kbps"));
-    }
-
-    if let Some(vq) = state
-        .player
-        .stream_video_quality
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        && (state.show_inline_video || parts.is_empty())
-    {
-        parts.push(vq.to_owned());
-    }
-
-    (!parts.is_empty()).then(|| parts.join(" · "))
-}
-
 fn display_track_artists(track: &Track) -> String {
     let joined = track
         .artists
@@ -2516,70 +2314,35 @@ fn is_wide_thumbnail(track: &Track) -> bool {
         .is_some_and(|t| t.height > 0 && f64::from(t.width) > f64::from(t.height) * 1.5)
 }
 
-/// Computes the per-line opacity mask inside the visible lyrics viewport clip
-/// rectangle, matching `LyricsView.vue`'s `mask-image: linear-gradient(#000 70%, transparent 88%)`:
-/// - Above `68%` of viewport height (`y_frac <= 0.68`): full opacity `1.0`.
-/// - Between `68%` and `88%` (`0.68..=0.88`): smoothstep fade from `1.0` to `0.0`.
-/// - Below `88%` (`y_frac > 0.88`): `0.0` (completely hidden so lines never
-///   collide with `PlayerDock` or get sliced in half at the bottom).
-///
-/// When `fade_top` is enabled (`large` mode), also fades lines softly across the
-/// top `22%` edge and hides lines clipped across the top boundary.
-fn side_lyrics_fade_alpha(bounds: Rectangle, viewport: Rectangle, fade_top: bool) -> f32 {
-    if !viewport.height.is_finite()
-        || viewport.height <= 40.0
-        || !bounds.height.is_finite()
-        || bounds.height <= 0.0
-    {
-        return 1.0;
-    }
-
-    let vp_top = viewport.y;
-    let vp_bottom = viewport.y + viewport.height;
-    let line_top = bounds.y;
-    let line_bottom = bounds.y + bounds.height;
-
-    if line_bottom <= vp_top || line_top >= vp_bottom {
-        return 0.0;
-    }
-
-    let y_frac = (line_bottom - vp_top) / viewport.height;
-    let bottom_alpha = if y_frac <= SIDE_LYRICS_FADE_START {
-        1.0
-    } else if y_frac >= SIDE_LYRICS_FADE_END {
-        0.0
+/// How strong the lyrics are at a place in their box, given as a share of its height. The
+/// `mask-image` of `LyricsView.vue`.
+fn lyrics_mask(share: f32, large: bool) -> f32 {
+    let up = if large { share / 0.22 } else { 1.0 };
+    let down = if large {
+        (1.0 - share) / 0.28
     } else {
-        1.0 - smoothstep(SIDE_LYRICS_FADE_START, SIDE_LYRICS_FADE_END, y_frac)
+        (0.88 - share) / 0.18
     };
-
-    if !fade_top {
-        return bottom_alpha;
-    }
-
-    if line_top < vp_top - 0.5 {
-        return 0.0;
-    }
-    let top_frac = (line_top - vp_top) / viewport.height;
-    let top_alpha = smoothstep(0.0, LARGE_LYRICS_TOP_FADE_END, top_frac);
-    bottom_alpha.min(top_alpha)
-}
-
-#[inline]
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    if edge1 <= edge0 {
-        return if x >= edge1 { 1.0 } else { 0.0 };
-    }
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    up.min(down).clamp(0.0, 1.0)
 }
 
 /// Lightweight custom wrapper around a lyric text element that multiplies its
-/// text color alpha by [`side_lyrics_fade_alpha`], creating a seamless bottom
+/// text color alpha by [`lyrics_mask`], creating a seamless bottom
 /// fade over any translucent glass pane without solid painted overlay seams.
 struct SideLyricsFadeLine<'a, M> {
     content: Element<'a, M>,
     fade_top: bool,
     override_color: Option<Color>,
+    /// A lyric line and its size, to break it into lines of about the same length.
+    balanced: Option<(&'a str, f32)>,
+}
+
+/// The width a lyric line was given and the one it was balanced to.
+#[derive(Default)]
+struct Balanced {
+    line: String,
+    given: f32,
+    width: f32,
 }
 
 impl<'a, M> SideLyricsFadeLine<'a, M> {
@@ -2592,18 +2355,23 @@ impl<'a, M> SideLyricsFadeLine<'a, M> {
             content: content.into(),
             fade_top,
             override_color,
+            balanced: None,
         }
+    }
+
+    const fn balanced(mut self, line: &'a str, size: f32) -> Self {
+        self.balanced = Some((line, size));
+        self
     }
 }
 
 impl<M> Widget<M, Theme, Renderer> for SideLyricsFadeLine<'_, M> {
     fn tag(&self) -> tree::Tag {
-        struct SideLyricsFadeLineTag;
-        tree::Tag::of::<SideLyricsFadeLineTag>()
+        tree::Tag::of::<Balanced>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::None
+        tree::State::new(Balanced::default())
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -2628,9 +2396,22 @@ impl<M> Widget<M, Theme, Renderer> for SideLyricsFadeLine<'_, M> {
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
+        let mut limits = *limits;
+        if let Some((line, size)) = self.balanced {
+            let state = tree.state.downcast_mut::<Balanced>();
+            let given = limits.max().width;
+            if state.given != given || state.line != line {
+                *state = Balanced {
+                    line: line.to_owned(),
+                    given,
+                    width: balanced_width(line, size, LYRIC_LINE_HEIGHT, FONT_HEADING, given),
+                };
+            }
+            limits = limits.max_width(state.width);
+        }
         self.content
             .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, limits)
+            .layout(&mut tree.children[0], renderer, &limits)
     }
 
     fn operate(
@@ -2695,23 +2476,22 @@ impl<M> Widget<M, Theme, Renderer> for SideLyricsFadeLine<'_, M> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        let fade_alpha = side_lyrics_fade_alpha(layout.bounds(), *viewport, self.fade_top);
-        if fade_alpha < 0.01 {
-            return;
+        let color = self.override_color.unwrap_or(style.text_color);
+        for (strip, strength) in strips(layout.bounds(), *viewport, |share| {
+            lyrics_mask(share, self.fade_top)
+        }) {
+            self.content.as_widget().draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                &renderer::Style {
+                    text_color: color.scale_alpha(strength),
+                },
+                layout,
+                cursor,
+                &strip,
+            );
         }
-        let base_color = self.override_color.unwrap_or(style.text_color);
-        let faded_style = renderer::Style {
-            text_color: base_color.scale_alpha(fade_alpha),
-        };
-        self.content.as_widget().draw(
-            &tree.children[0],
-            renderer,
-            theme,
-            &faded_style,
-            layout,
-            cursor,
-            viewport,
-        );
     }
 
     fn overlay<'b>(
@@ -2894,19 +2674,17 @@ fn auto_hide_scrollable_style(
 }
 
 /// Exact `--shadow-sleeve` elevation from `tokens.css`.
+/// `--shadow-float`.
 fn sleeve_shadow(palette: Palette) -> Shadow {
-    if palette.dark {
-        Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.38),
-            offset: Vector::new(0.0, 10.0),
-            blur_radius: 28.0,
-        }
+    let (strength, offset, blur_radius) = if palette.dark {
+        (0.5, 18.0, 50.0)
     } else {
-        Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.18),
-            offset: Vector::new(0.0, 8.0),
-            blur_radius: 22.0,
-        }
+        (0.2, 16.0, 44.0)
+    };
+    Shadow {
+        color: Color::BLACK.scale_alpha(strength),
+        offset: Vector::new(0.0, offset),
+        blur_radius,
     }
 }
 
@@ -2914,29 +2692,18 @@ fn sleeve_button_style(
     palette: Palette,
     radius: f32,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let base_shadow = sleeve_shadow(palette);
-    let hover_shadow = Shadow {
-        color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.48 } else { 0.22 }),
-        offset: Vector::new(0.0, if palette.dark { 14.0 } else { 10.0 }),
-        blur_radius: if palette.dark { 34.0 } else { 26.0 },
-    };
+    let shadow = sleeve_shadow(palette);
 
-    move |_theme, status| {
-        let shadow = match status {
-            button::Status::Hovered => hover_shadow,
-            _ => base_shadow,
-        };
-        button::Style {
-            background: None,
-            text_color: palette.ink,
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: border::radius(radius),
-            },
-            shadow,
-            ..button::Style::default()
-        }
+    move |_theme, _status| button::Style {
+        background: None,
+        text_color: palette.ink,
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: border::radius(radius),
+        },
+        shadow,
+        ..button::Style::default()
     }
 }
 
@@ -2952,49 +2719,6 @@ fn title_link_button_style(palette: Palette) -> impl Fn(&Theme, button::Status) 
             text_color,
             border: Border::default(),
             ..button::Style::default()
-        }
-    }
-}
-
-fn understated_badge_button_style(
-    palette: Palette,
-    accent: bool,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 8.0.into(),
-        };
-
-        let rest_fg = if accent { palette.accent } else { palette.ink2 };
-        let hover_fg = if accent { palette.accent } else { palette.ink };
-
-        match status {
-            button::Status::Active => button::Style {
-                background: None,
-                text_color: rest_fg,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Color(palette.ink.scale_alpha(0.09))),
-                text_color: hover_fg,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(palette.ink.scale_alpha(0.15))),
-                text_color: hover_fg,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: None,
-                text_color: palette.ink3.scale_alpha(0.40),
-                border,
-                ..button::Style::default()
-            },
         }
     }
 }
@@ -3177,23 +2901,6 @@ fn borderless_row_button_style(
             border,
             ..button::Style::default()
         }
-    }
-}
-
-fn frosted_pill_container_style(palette: Palette) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(palette.raise.scale_alpha(0.90))),
-        border: Border {
-            color: palette.border_strong,
-            width: 1.0,
-            radius: 18.0.into(),
-        },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.28 } else { 0.10 }),
-            offset: Vector::new(0.0, 6.0),
-            blur_radius: 18.0,
-        },
-        ..container::Style::default()
     }
 }
 
@@ -3408,10 +3115,6 @@ mod tests {
         assert_eq!(format_queue_meta(12, 3600), "12 tracks · 1 h");
         assert_eq!(format_queue_meta(15, 4500), "15 tracks · 1 h 15 min");
 
-        assert_eq!(format_codec_label("opus"), "Opus");
-        assert_eq!(format_codec_label("mp4a.40.2"), "AAC");
-        assert_eq!(format_codec_label("flac"), "FLAC");
-
         assert_eq!(
             format_lyrics_source(Some("Musixmatch")).as_deref(),
             Some("Source: Musixmatch")
@@ -3421,30 +3124,6 @@ mod tests {
             Some("Source: LyricFind")
         );
         assert!(format_lyrics_source(Some("   ")).is_none());
-    }
-
-    #[test]
-    fn stream_info_label_formats_remote_downloaded_and_video_states() {
-        let track = sample_track();
-        let mut state = UiState::default();
-        state.player.stream_codec = Some("opus".to_owned());
-        state.player.stream_bitrate_kbps = Some(160);
-        assert_eq!(
-            stream_info_label(&state, &track).as_deref(),
-            Some("Opus · 160 kbps")
-        );
-
-        state.player.is_local = true;
-        state.player.stream_bitrate_kbps = None;
-        assert_eq!(
-            stream_info_label(&state, &track).as_deref(),
-            Some("Downloaded · Opus")
-        );
-
-        state.player.is_local = false;
-        state.player.stream_codec = None;
-        state.player.stream_video_quality = Some("1080p".to_owned());
-        assert_eq!(stream_info_label(&state, &track).as_deref(), Some("1080p"));
     }
 
     #[test]
@@ -3690,84 +3369,17 @@ mod tests {
     }
 
     #[test]
-    fn side_lyrics_fade_alpha_matches_68_to_88_percent_bottom_mask() {
-        let vp = Rectangle {
-            x: 0.0,
-            y: 100.0,
-            width: 344.0,
-            height: 1000.0,
-        };
-
-        // Above 68% of viewport height stays full opacity 1.0.
-        let top_line = Rectangle {
-            x: 0.0,
-            y: 108.0,
-            width: 300.0,
-            height: 30.0,
-        };
-        assert_eq!(side_lyrics_fade_alpha(top_line, vp, false), 1.0);
-
-        let at_67_pct = Rectangle {
-            x: 0.0,
-            y: 740.0,
-            width: 300.0,
-            height: 30.0,
-        };
-        assert_eq!(side_lyrics_fade_alpha(at_67_pct, vp, false), 1.0);
-
-        let at_68_pct = Rectangle {
-            x: 0.0,
-            y: 750.0,
-            width: 300.0,
-            height: 30.0,
-        };
-        assert!((side_lyrics_fade_alpha(at_68_pct, vp, false) - 1.0).abs() < 1e-6);
-
-        // Midpoint of 68%..=88% (78%) smoothsteps cleanly to 0.5.
-        let at_78_pct = Rectangle {
-            x: 0.0,
-            y: 850.0,
-            width: 300.0,
-            height: 30.0,
-        };
-        let mid_alpha = side_lyrics_fade_alpha(at_78_pct, vp, false);
-        assert!((mid_alpha - 0.5).abs() < 1e-4);
-
-        // At and below 88% is completely hidden (0.0) so lines never collide with PlayerDock.
-        let at_88_pct = Rectangle {
-            x: 0.0,
-            y: 950.0,
-            width: 300.0,
-            height: 30.0,
-        };
-        assert!(side_lyrics_fade_alpha(at_88_pct, vp, false) <= 1e-6);
-
-        let at_92_pct = Rectangle {
-            x: 0.0,
-            y: 990.0,
-            width: 300.0,
-            height: 30.0,
-        };
-        assert_eq!(side_lyrics_fade_alpha(at_92_pct, vp, false), 0.0);
-
-        // Completely outside viewport bounds returns 0.0.
-        let above_vp = Rectangle {
-            x: 0.0,
-            y: 40.0,
-            width: 300.0,
-            height: 30.0,
-        };
-        assert_eq!(side_lyrics_fade_alpha(above_vp, vp, false), 0.0);
-
-        // Large mode (`fade_top = true`) also fades entering the top 22% and hides top-clipped lines.
-        let near_top_large = side_lyrics_fade_alpha(top_line, vp, true);
-        assert!(near_top_large > 0.0 && near_top_large < 1.0);
-        let clipped_top = Rectangle {
-            x: 0.0,
-            y: 90.0,
-            width: 300.0,
-            height: 30.0,
-        };
-        assert_eq!(side_lyrics_fade_alpha(clipped_top, vp, true), 0.0);
+    fn lyrics_fade_as_the_mask_says() {
+        for (share, small, large) in [
+            (0.0, 1.0, 0.0),
+            (0.11, 1.0, 0.5),
+            (0.5, 1.0, 1.0),
+            (0.79, 0.5, 0.75),
+            (0.9, 0.0, 0.357),
+            (1.0, 0.0, 0.0),
+        ] {
+            assert!((lyrics_mask(share, false) - small).abs() < 0.01, "{share}");
+            assert!((lyrics_mask(share, true) - large).abs() < 0.01, "{share}");
+        }
     }
 }

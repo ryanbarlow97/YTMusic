@@ -17,6 +17,7 @@ ytmusic-auth.workspace = true
 ytmusic-integrations.workspace = true
 ytmusic-ui.workspace = true
 iced.workspace = true
+iced_wgpu.workspace = true
 bytemuck.workspace = true
 tokio.workspace = true
 futures-util.workspace = true
@@ -30,3 +31,7 @@ image.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 url.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client.workspace = true
+wayland-protocols.workspace = true

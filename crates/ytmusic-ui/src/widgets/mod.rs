@@ -1,12 +1,16 @@
 pub mod ahead;
+pub mod balance;
 pub mod canvas;
 pub mod cards;
 pub mod clip_text;
 pub mod controls;
+pub mod fade;
 pub mod fit_title;
+pub mod frost;
 pub mod hover_row;
 pub mod long_list;
 pub mod lyrics_follow;
+pub mod lyrics_preview;
 pub mod media;
 pub mod mood_tile;
 pub mod overlays;

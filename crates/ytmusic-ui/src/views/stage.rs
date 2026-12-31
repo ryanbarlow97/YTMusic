@@ -22,8 +22,8 @@
 //!   with a full-width `SeekBar`, left `Like` + tabular timestamp (or red `LIVE`
 //!   badge), center `Shuffle / Prev / 52px white Play disc / Next / Repeat`, and
 //!   right `Sound` + `Volume` with a hover-only slider knob.
-//! - Optional frosted dark right-hand Queue drawer (`360px` width, rich `0.95`
-//!   `#141112` velvet glass, `18px` radius, `--rim` + `--shadow-float`).
+//! - Optional frosted dark right-hand Queue drawer (`360px` width, `0.82`
+//!   `#141112` glass, `20px` radius, `--rim` + `--shadow-float`).
 
 use std::time::{Duration, Instant};
 
@@ -54,6 +54,7 @@ use crate::theme::{
 };
 use crate::widgets::canvas::{RecordPlayerProps, record_player};
 use crate::widgets::controls::{SeekBarProps, dock_play_button, icon_button, seek_bar};
+use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::lyrics_follow::{Follow, lyrics_follow};
 use crate::widgets::media::{cover, empty_state};
 use crate::widgets::playing_bars::playing_bars;
@@ -222,7 +223,7 @@ pub fn stage_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
 
     let mut layers: Stack<'a, UiMessage> = stack![backdrop, foreground];
 
-    // Layer 2: Optional frosted dark right-hand Queue drawer (`360px`, `#141112 @ 0.95`).
+    // Layer 2: Optional frosted dark right-hand Queue drawer (`360px`, `#141112 @ 0.82`).
     if state.stage.show_queue_drawer {
         layers = layers.push(queue_drawer(state, dark, metrics));
     }
@@ -2002,7 +2003,7 @@ fn stage_volume_slider<'a>(
 }
 
 // ---------------------------------------------------------------------------
-// Layer 2: Frosted Dark Right-Hand Queue Drawer (360px, #141112 @ 0.95, 18px)
+// Layer 2: Frosted Dark Right-Hand Queue Drawer (360px, #141112 @ 0.82, 20px)
 // ---------------------------------------------------------------------------
 
 fn queue_drawer<'a>(
@@ -2154,27 +2155,11 @@ fn queue_drawer<'a>(
         .height(Length::Fill),
     )
     .width(Length::Fixed(drawer_w))
-    .height(Length::Fill)
-    .style(move |_theme: &Theme| container::Style {
-        text_color: Some(dark.ink),
-        background: Some(Background::Color(Color::from_rgba(
-            20.0 / 255.0,
-            17.0 / 255.0,
-            18.0 / 255.0,
-            0.95,
-        ))),
-        border: Border {
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.09),
-            width: 1.0,
-            radius: border::radius(18.0),
-        },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.54),
-            offset: Vector::new(0.0, 18.0),
-            blur_radius: 50.0,
-        },
-        ..container::Style::default()
-    });
+    .height(Length::Fill);
+    let glass = Frost::new(dark, 20.0)
+        .tint(Color::from_rgb8(0x14, 0x11, 0x12), 0.82)
+        .blur(36.0, 1.6);
+    let drawer_panel = frosted(glass, drawer_panel);
 
     container(opaque(
         mouse_area(drawer_panel).on_move(|_| UiMessage::StagePointerActivity),

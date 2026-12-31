@@ -1261,48 +1261,29 @@ fn download_expanded_badge<'a>(
 // Dividers, Scrollbars, Tooltips & Linear-Calibrated Styles
 // ---------------------------------------------------------------------------
 
-/// Neutral hover wash matching Electron's `--hover` (`9%` sRGB ink) after
-/// accounting for wgpu's linear-light alpha compositing on sRGB surfaces.
+/// Electron's `--hover`.
 fn hover_wash(palette: Palette) -> Color {
-    palette
-        .ink
-        .scale_alpha(if palette.dark { 0.045 } else { 0.06 })
+    palette.ink.scale_alpha(0.09)
 }
 
-/// Neutral active/press wash matching Electron's `--press` (`15%` sRGB ink)
-/// after accounting for wgpu's linear-light alpha compositing on sRGB surfaces.
+/// Electron's `--press`.
 fn press_wash(palette: Palette) -> Color {
-    palette
-        .ink
-        .scale_alpha(if palette.dark { 0.085 } else { 0.10 })
+    palette.ink.scale_alpha(0.15)
 }
 
-/// Slightly stronger pressed feedback on an already-active row.
-fn active_press_wash(palette: Palette) -> Color {
-    palette
-        .ink
-        .scale_alpha(if palette.dark { 0.115 } else { 0.14 })
-}
-
-/// Neutral badge wash matching `color-mix(in oklab, var(--ink) 10%, transparent)`.
+/// `color-mix(in oklab, var(--ink) 10%, transparent)`.
 fn badge_wash(palette: Palette) -> Color {
-    palette
-        .ink
-        .scale_alpha(if palette.dark { 0.08 } else { 0.12 })
+    palette.ink.scale_alpha(0.10)
 }
 
-/// Subtle 1px divider wash matching `color-mix(in oklab, var(--ink) 9%, transparent)`.
+/// `color-mix(in oklab, var(--ink) 9%, transparent)`.
 fn hairline_color(palette: Palette) -> Color {
-    palette
-        .ink
-        .scale_alpha(if palette.dark { 0.05 } else { 0.10 })
+    palette.ink.scale_alpha(0.09)
 }
 
-/// Subtle inline filter input fill matching Electron's `.filter .field`.
+/// Electron's `.field`.
 fn filter_field_wash(palette: Palette) -> Color {
-    palette
-        .ink
-        .scale_alpha(if palette.dark { 0.07 } else { 0.08 })
+    palette.ink.scale_alpha(0.09)
 }
 
 fn mix_color(a: Color, b: Color, t: f32) -> Color {
@@ -1353,15 +1334,9 @@ fn sidebar_scrollable_direction(slim: bool) -> scrollable::Direction {
 fn sidebar_scrollable_style(
     palette: Palette,
 ) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
-    let hover_container_thumb = palette
-        .ink
-        .scale_alpha(if palette.dark { 0.05 } else { 0.22 });
-    let hover_thumb = palette
-        .ink
-        .scale_alpha(if palette.dark { 0.12 } else { 0.38 });
-    let drag_thumb = palette
-        .ink
-        .scale_alpha(if palette.dark { 0.20 } else { 0.52 });
+    let hover_container_thumb = palette.ink.scale_alpha(0.20);
+    let hover_thumb = palette.ink.scale_alpha(0.38);
+    let drag_thumb = hover_thumb;
 
     let make_rail = |thumb_color: Color, disabled: bool| scrollable::Rail {
         background: None,
@@ -1622,7 +1597,7 @@ fn nav_pill_style(
                     ..button::Style::default()
                 },
                 button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(active_press_wash(palette))),
+                    background: Some(Background::Color(press_wash(palette))),
                     text_color: nav_icon_color(true, palette),
                     border,
                     ..button::Style::default()
@@ -1685,7 +1660,7 @@ fn sidebar_item_style(
                     ..button::Style::default()
                 },
                 button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(active_press_wash(palette))),
+                    background: Some(Background::Color(press_wash(palette))),
                     text_color: palette.ink,
                     border,
                     ..button::Style::default()
@@ -2543,17 +2518,6 @@ mod tests {
             );
             assert_eq!(hover_style.text_color, palette.ink);
         }
-
-        // Verify dark-mode linear-blending calibration matches Electron's visible soft active pill.
-        let dark = Palette::build(Seed::DEFAULT, true);
-        assert!(press_wash(dark).a <= 0.12);
-        assert!(press_wash(dark).a >= 0.08);
-        assert!(hover_wash(dark).a < press_wash(dark).a);
-        assert!(press_wash(dark).a < active_press_wash(dark).a);
-
-        let light = Palette::build(Seed::DEFAULT, false);
-        assert!(hover_wash(light).a < press_wash(light).a);
-        assert!(press_wash(light).a < active_press_wash(light).a);
     }
 
     #[test]

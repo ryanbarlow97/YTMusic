@@ -18,6 +18,7 @@ use crate::theme::{
     FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette, contrast_ratio, oklch_to_color,
     subtle_scrollable_style,
 };
+use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::smooth_scroll::smooth;
 use iced::widget::{
     button, center, column, container, image, mouse_area, opaque, pin, row, rule, scrollable,
@@ -41,6 +42,7 @@ pub const MODAL_SIGN_IN_COOKIE_INPUT_ID: &str = "ytmusic-modal-sign-in-cookie-in
 const MODAL_SCRIM: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.50);
 const COMMAND_PALETTE_SCRIM: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.48);
 const MENU_WIDTH: f32 = 244.0;
+const MENU_RADIUS: f32 = 14.0;
 const MENU_VIEWPORT_MARGIN: f32 = 8.0;
 const ADD_TO_PLAYLIST_MAX_HEIGHT: f32 = 340.0;
 const COMMAND_PALETTE_MAX_HEIGHT: f32 = 428.0;
@@ -275,8 +277,11 @@ pub fn context_menu_overlay<'a, M: Clone + 'a>(
 
     let menu_card = container(card_col)
         .width(Length::Fixed(effective_width))
-        .padding(6.0)
-        .style(move |_| context_menu_card_style(palette));
+        .padding(6.0);
+    let glass = Frost::new(palette, MENU_RADIUS)
+        .tint(palette.raise, 0.82)
+        .blur(40.0, 1.6);
+    let menu_card = frosted(glass, menu_card);
 
     let backdrop = transparent_backdrop(on_close);
     let positioned = pin(opaque(menu_card)).x(origin_x).y(origin_y);
@@ -1510,8 +1515,11 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
         .width(Length::Fill),
     )
     .width(Length::Fixed(620.0))
-    .clip(true)
-    .style(move |_| command_palette_card_style(palette));
+    .clip(true);
+    let glass = Frost::new(palette, 20.0)
+        .tint(palette.raise, 0.9)
+        .blur(36.0, 1.6);
+    let card = frosted(glass, card);
 
     let backdrop = dimmed_backdrop_color(COMMAND_PALETTE_SCRIM, on_close);
     let positioned = container(opaque(card))
@@ -2308,34 +2316,6 @@ fn mix_color(a: Color, b: Color, t: f32) -> Color {
         a.b + (b.b - a.b) * t,
         a.a + (b.a - a.a) * t,
     )
-}
-
-fn context_menu_card_style(p: Palette) -> container::Style {
-    container::Style {
-        text_color: Some(p.ink),
-        background: Some(Background::Color(p.raise.scale_alpha(0.97))),
-        border: Border {
-            color: p.border,
-            width: 1.0,
-            radius: 14.0.into(),
-        },
-        shadow: floating_shadow(p),
-        ..container::Style::default()
-    }
-}
-
-fn command_palette_card_style(p: Palette) -> container::Style {
-    container::Style {
-        text_color: Some(p.ink),
-        background: Some(Background::Color(p.raise.scale_alpha(0.97))),
-        border: Border {
-            color: p.border,
-            width: 1.0,
-            radius: 20.0.into(),
-        },
-        shadow: floating_shadow(p),
-        ..container::Style::default()
-    }
 }
 
 fn opaque_modal_card_style(p: Palette) -> container::Style {
@@ -3202,15 +3182,6 @@ mod tests {
             let p = Palette::build(Seed::DEFAULT, dark);
             let iced_theme = p.iced_theme();
 
-            let menu_card = context_menu_card_style(p);
-            assert_eq!(
-                menu_card.background,
-                Some(Background::Color(p.raise.scale_alpha(0.97)))
-            );
-            assert_eq!(menu_card.border.width, 1.0);
-            assert_eq!(menu_card.border.color, p.border);
-            assert_eq!(menu_card.border.radius.top_left, 14.0);
-
             let menu_row = menu_item_button_style(p, false);
             let hovered_row = menu_row(&iced_theme, button::Status::Hovered);
             assert_eq!(hovered_row.border.width, 0.0);
@@ -3219,13 +3190,6 @@ mod tests {
                 hovered_row.background,
                 Some(Background::Color(p.ink.scale_alpha(0.13)))
             );
-
-            let palette_card = command_palette_card_style(p);
-            assert_eq!(
-                palette_card.background,
-                Some(Background::Color(p.raise.scale_alpha(0.97)))
-            );
-            assert_eq!(palette_card.border.radius.top_left, 20.0);
 
             let modal_card = opaque_modal_card_style(p);
             assert_eq!(modal_card.background, Some(Background::Color(p.raise)));

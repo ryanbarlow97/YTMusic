@@ -1,5 +1,6 @@
 mod app;
 mod message;
+mod screen;
 mod services;
 mod subscriptions;
 
@@ -93,6 +94,10 @@ fn main() -> iced::Result {
         CliOutcome::Run(opts) => opts,
         CliOutcome::ExitZero => return Ok(()),
     };
+
+    if screen::has_gamma_22() {
+        iced_wgpu::screen::use_gamma_22();
+    }
 
     let app = iced::daemon(
         move || YtMusicApp::boot(opts.clone()),

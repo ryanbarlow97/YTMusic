@@ -8,6 +8,7 @@ members = [
     "crates/ytmusic-ui",
     "crates/ytmusic-app",
 ]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -79,6 +80,14 @@ tao = "0.38"
 
 # Native GPU UI (Iced 0.14 + wgpu WGSL shaders + canvas)
 iced = { version = "0.14.0", features = ["wgpu", "tiny-skia", "tokio", "canvas", "image", "svg", "advanced", "crisp", "linux-theme-detection", "x11", "wayland", "markdown", "fira-sans"] }
+
+iced_wgpu = { version = "0.14.0", default-features = false }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+
+# iced's own, except that a shader may read what is already drawn (see `window/compositor.rs`)
+[patch.crates-io]
+iced_wgpu = { path = "vendor/iced_wgpu" }
 
 [profile.release]
 lto = "thin"

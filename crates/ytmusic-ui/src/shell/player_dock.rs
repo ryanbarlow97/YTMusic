@@ -25,7 +25,7 @@ use iced::widget::{
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Event, Length, Padding, Pixels, Point,
-    Rectangle, Renderer, Shadow, Size, Theme, Vector, border, mouse, touch,
+    Rectangle, Renderer, Size, Theme, border, mouse, touch,
 };
 use ytmusic_core::{
     BrowseTarget, ItemKind, LikeStatus, PanelTab, RepeatMode, Track, best_thumbnail, clock,
@@ -37,7 +37,10 @@ use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette};
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::clip_text::clip_text;
-use crate::widgets::controls::{SeekBarProps, dock_play_button, icon_button, seek_bar};
+use crate::widgets::controls::{
+    SEEK_TRACK_INSET, SeekBarProps, dock_play_button, icon_button, seek_bar,
+};
+use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::media::cover;
 
 /// Fixed height of the floating detached player dock pill in logical pixels.
@@ -54,10 +57,12 @@ const COVER_RADIUS: f32 = 12.0;
 const DOCK_RADIUS: f32 = 20.0;
 const POPOVER_RADIUS: f32 = 16.0;
 const PLAY_DISC_DIAMETER: f32 = 38.0;
-const CLOCK_LABEL_WIDTH: f32 = 40.0;
+const CLOCK_LABEL_WIDTH: f32 = 36.0;
 const SEEK_BAR_HEIGHT: f32 = 20.0;
 const VOLUME_SLIDER_HEIGHT: f32 = 20.0;
 const VOLUME_TRACK_INSET: f32 = 6.5;
+/// What Electron leaves free before and after the volume track.
+const VOLUME_MARGIN: [f32; 2] = [4.0, 8.0];
 
 const CENTER_CLUSTER_MIN_WIDTH: f32 = 260.0;
 const CENTER_CLUSTER_MAX_WIDTH: f32 = 640.0;
@@ -127,8 +132,8 @@ impl DockMetrics {
 
         if inline_volume {
             // 6 icon buttons (Lyrics, Queue, Now Playing, Sound, Mute, Stage),
-            // 5×2px gaps, volume slider insets + 2px right breathing room.
-            let slider_chrome = VOLUME_TRACK_INSET * 2.0 + 2.0;
+            // 5×2px gaps and the volume slider's margins.
+            let slider_chrome = VOLUME_MARGIN[0] + VOLUME_MARGIN[1];
             let fixed_right_w = btn_size * 6.0 + 10.0 + slider_chrome + speed_extra;
             let min_right_w = fixed_right_w + VOLUME_SLIDER_MIN_WIDTH;
 
@@ -210,10 +215,9 @@ pub fn player_dock<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             bottom: 0.0,
             left: metrics.pad_left,
         })
-        .align_y(Vertical::Center)
-        .style(move |_theme: &Theme| dock_pill_style(palette));
+        .align_y(Vertical::Center);
 
-    opaque(pill)
+    opaque(frosted(Frost::new(palette, DOCK_RADIUS), pill))
 }
 
 /// Renders the floating velvet glass volume pill above the bottom-right dock
@@ -259,9 +263,8 @@ pub fn volume_popover<'a>(state: &'a UiState) -> Option<Element<'a, UiMessage>> 
         .push(slider_box)
         .push(pct_label);
 
-    let pill = container(pill_row)
-        .padding(Padding::from([12.0_f32, 16.0_f32]))
-        .style(move |_theme: &Theme| popover_pill_style(palette));
+    let pill = container(pill_row).padding(Padding::from([12.0_f32, 16.0_f32]));
+    let pill = frosted(Frost::new(palette, POPOVER_RADIUS), pill);
 
     let backdrop = mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
         .on_press(UiMessage::ToggleVolumePopover)
@@ -309,7 +312,7 @@ fn build_left_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<'
 
     let actions_w = btn_size
         + if metrics.show_add_playlist {
-            btn_size + 2.0
+            btn_size + inner_gap
         } else {
             0.0
         }
@@ -363,7 +366,7 @@ fn build_left_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<'
             );
 
             let mut actions = Row::new()
-                .spacing(2.0)
+                .spacing(inner_gap)
                 .align_y(Vertical::Center)
                 .push(heart_btn);
 
@@ -699,6 +702,7 @@ fn build_center_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element
     };
 
     let progress_gap = if metrics.ultra_compact { 6.0 } else { 10.0 };
+    let progress_gap = (progress_gap - SEEK_TRACK_INSET).max(0.0);
     let scrubber_row = Row::new()
         .spacing(progress_gap)
         .align_y(Vertical::Center)
@@ -830,19 +834,19 @@ fn build_right_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<
             Some(UiMessage::ToggleMute),
         );
 
-        let slider_outer_w = metrics.volume_slider_w + VOLUME_TRACK_INSET * 2.0 + 2.0;
+        // The knob needs room past the ends of the track
+        let after = VOLUME_MARGIN[1] - VOLUME_TRACK_INSET;
+        let slider_outer_w = metrics.volume_slider_w + VOLUME_TRACK_INSET * 2.0 + after;
         let slider_box = container(volume_slider(effective_vol, palette, true))
             .width(Length::Fixed(slider_outer_w))
             .padding(Padding {
-                top: 0.0,
-                right: 2.0,
-                bottom: 0.0,
-                left: 0.0,
+                right: after,
+                ..Padding::ZERO
             })
             .align_y(Vertical::Center);
 
         Row::new()
-            .spacing(0.0)
+            .spacing(VOLUME_MARGIN[0] - VOLUME_TRACK_INSET)
             .align_y(Vertical::Center)
             .push(mute_btn)
             .push(slider_box)
@@ -1310,53 +1314,6 @@ fn track_cover_key<'a>(track: &'a Track, is_local: bool, images: &ImageCache) ->
     best_thumbnail(&track.thumbnails, 160).or(local_key)
 }
 
-/// Opaque artwork-tinted velvet surface preventing sharp un-blurred scrolling
-/// text from bleeding through the dock while pairing a crisp 1px specular glass
-/// rim with a deep floating shadow matching `tokens.css` (`.glass`, `--rim`, `--shadow-float`).
-fn velvet_glass_bg(palette: Palette) -> Color {
-    if palette.dark {
-        let t = 0.25_f32;
-        Color::from_rgba(
-            palette.ground.r + (palette.raise.r - palette.ground.r) * t,
-            palette.ground.g + (palette.raise.g - palette.ground.g) * t,
-            palette.ground.b + (palette.raise.b - palette.ground.b) * t,
-            1.0,
-        )
-    } else {
-        Color::from_rgba(palette.ground.r, palette.ground.g, palette.ground.b, 1.0)
-    }
-}
-
-fn velvet_glass_style(palette: Palette, radius: f32) -> container::Style {
-    let bg = velvet_glass_bg(palette);
-    let rim = if palette.dark {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.07)
-    } else {
-        Color::from_rgba(0.0, 0.0, 0.0, 0.05)
-    };
-    let shadow = Shadow {
-        color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.55 } else { 0.20 }),
-        offset: Vector::new(0.0, 18.0),
-        blur_radius: 50.0,
-    };
-
-    container::Style {
-        text_color: Some(palette.ink),
-        background: Some(Background::Color(bg)),
-        border: Border {
-            color: rim,
-            width: 1.0,
-            radius: radius.into(),
-        },
-        shadow,
-        ..container::Style::default()
-    }
-}
-
-fn dock_pill_style(palette: Palette) -> container::Style {
-    velvet_glass_style(palette, DOCK_RADIUS)
-}
-
 fn cover_button_style(palette: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, _status| button::Style {
         background: None,
@@ -1475,10 +1432,6 @@ fn borderless_pill_style(palette: Palette) -> impl Fn(&Theme, button::Status) ->
     }
 }
 
-fn popover_pill_style(palette: Palette) -> container::Style {
-    velvet_glass_style(palette, POPOVER_RADIUS)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1534,63 +1487,6 @@ mod tests {
             local_cover_path: Some("/music/vid123.jpg".to_owned()),
             playlist_id: None,
         }
-    }
-
-    #[test]
-    fn dock_height_and_pill_style_match_contract() {
-        assert_eq!(PLAYER_DOCK_HEIGHT, 80.0);
-
-        let dark = Palette::build(Seed::DEFAULT, true);
-        let dark_style = dock_pill_style(dark);
-        assert_eq!(dark_style.border.width, 1.0);
-        assert_eq!(
-            dark_style.border.color,
-            Color::from_rgba(1.0, 1.0, 1.0, 0.07)
-        );
-        assert_eq!(dark_style.border.radius.top_left, DOCK_RADIUS);
-        assert_eq!(
-            dark_style.background,
-            Some(Background::Color(velvet_glass_bg(dark)))
-        );
-        assert_eq!(velvet_glass_bg(dark).a, 1.0);
-        assert_eq!(
-            dark_style.shadow.color,
-            Color::from_rgba(0.0, 0.0, 0.0, 0.55)
-        );
-        assert_eq!(dark_style.shadow.offset, Vector::new(0.0, 18.0));
-        assert_eq!(dark_style.shadow.blur_radius, 50.0);
-
-        let light = Palette::build(Seed::DEFAULT, false);
-        let light_style = dock_pill_style(light);
-        assert_eq!(light_style.border.width, 1.0);
-        assert_eq!(
-            light_style.border.color,
-            Color::from_rgba(0.0, 0.0, 0.0, 0.05)
-        );
-        assert_eq!(light_style.border.radius.top_left, DOCK_RADIUS);
-        assert_eq!(
-            light_style.background,
-            Some(Background::Color(velvet_glass_bg(light)))
-        );
-        assert_eq!(velvet_glass_bg(light).a, 1.0);
-        assert_eq!(
-            light_style.shadow.color,
-            Color::from_rgba(0.0, 0.0, 0.0, 0.20)
-        );
-        assert_eq!(light_style.shadow.offset, Vector::new(0.0, 18.0));
-        assert_eq!(light_style.shadow.blur_radius, 50.0);
-
-        let dark_pop = popover_pill_style(dark);
-        assert_eq!(dark_pop.background, dark_style.background);
-        assert_eq!(dark_pop.border.color, dark_style.border.color);
-        assert_eq!(dark_pop.border.radius.top_left, POPOVER_RADIUS);
-        assert_eq!(dark_pop.shadow, dark_style.shadow);
-
-        let light_pop = popover_pill_style(light);
-        assert_eq!(light_pop.background, light_style.background);
-        assert_eq!(light_pop.border.color, light_style.border.color);
-        assert_eq!(light_pop.border.radius.top_left, POPOVER_RADIUS);
-        assert_eq!(light_pop.shadow, light_style.shadow);
     }
 
     #[test]

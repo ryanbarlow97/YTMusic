@@ -784,6 +784,19 @@ pub fn srgb_to_oklch(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
     (l.clamp(0.0, 1.0), c.max(0.0), h)
 }
 
+/// `color-mix(in oklab, b share, a)` of two opaque colours.
+#[must_use]
+pub fn mix_oklab(a: Color, b: Color, share: f32) -> Color {
+    let lab = |colour: Color| {
+        let (l, c, h) = srgb_to_oklch(colour.r, colour.g, colour.b);
+        let (sin, cos) = h.to_radians().sin_cos();
+        [l, c * cos, c * sin]
+    };
+    let (a, b) = (lab(a), lab(b));
+    let [l, x, y] = std::array::from_fn(|at| a[at] + (b[at] - a[at]) * share);
+    oklch_to_color(l, x.hypot(y), y.atan2(x).to_degrees(), 1.0)
+}
+
 /// Computes the WCAG 2.1 relative-luminance contrast ratio in `[1.0, 21.0]`.
 #[must_use]
 pub fn contrast_ratio(a: Color, b: Color) -> f32 {
@@ -1425,6 +1438,18 @@ mod tests {
 
     fn angular_distance(a: f32, b: f32) -> f32 {
         shortest_hue_delta(wrap_hue(a), wrap_hue(b)).abs()
+    }
+
+    #[test]
+    fn mixing_starts_and_ends_at_the_two_colours() {
+        let (a, b) = (Color::from_rgb8(131, 66, 63), Color::WHITE);
+        for (share, wanted) in [(0.0, a), (1.0, b)] {
+            let mixed = mix_oklab(a, b, share);
+            assert!((mixed.r - wanted.r).abs() < 0.005, "{mixed:?}");
+            assert!((mixed.g - wanted.g).abs() < 0.005, "{mixed:?}");
+        }
+        // As Chrome gives it for the lyrics card under the pointer
+        assert!(mix_oklab(a, b, 0.12).r > a.r);
     }
 
     #[test]

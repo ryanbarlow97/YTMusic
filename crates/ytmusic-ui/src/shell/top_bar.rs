@@ -26,6 +26,7 @@ use crate::theme::{
 };
 use crate::widgets::ahead::ahead;
 use crate::widgets::controls::icon_button;
+use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::media::cover;
 use crate::widgets::smooth_scroll::smooth;
 
@@ -112,9 +113,11 @@ pub fn search_dropdown<'a>(state: &'a UiState) -> Option<Element<'a, UiMessage>>
         suggestions_body(trimmed_input, state, palette)
     };
 
-    let card = container(card_body)
-        .width(Length::Fill)
-        .style(move |_| dropdown_card_style(palette));
+    let card = container(card_body).width(Length::Fill);
+    let glass = Frost::new(palette, SEARCH_DROPDOWN_RADIUS)
+        .tint(palette.raise, 0.88)
+        .blur(40.0, 1.6);
+    let card = frosted(glass, card);
 
     // Align directly beneath the SearchBox (offset past the 44px Home button + 8px gap)
     // within the centered 560px center cluster footprint.
@@ -2112,42 +2115,6 @@ fn search_input_style(p: Palette) -> impl Fn(&Theme, text_input::Status) -> text
     }
 }
 
-fn dropdown_card_style(p: Palette) -> container::Style {
-    let (bg_alpha, rim_color, shadow) = if p.dark {
-        (
-            0.96,
-            Color::from_rgba(1.0, 1.0, 1.0, 0.08),
-            Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.50),
-                offset: Vector::new(0.0, 18.0),
-                blur_radius: 50.0,
-            },
-        )
-    } else {
-        (
-            0.98,
-            Color::from_rgba(0.0, 0.0, 0.0, 0.06),
-            Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.20),
-                offset: Vector::new(0.0, 16.0),
-                blur_radius: 44.0,
-            },
-        )
-    };
-
-    container::Style {
-        text_color: Some(p.ink),
-        background: Some(Background::Color(p.raise.scale_alpha(bg_alpha))),
-        border: Border {
-            color: rim_color,
-            width: 1.0,
-            radius: SEARCH_DROPDOWN_RADIUS.into(),
-        },
-        shadow,
-        ..container::Style::default()
-    }
-}
-
 fn transparent_row_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     let press_bg = p.ink.scale_alpha(if p.dark { 0.06 } else { 0.05 });
 
@@ -2425,21 +2392,9 @@ mod tests {
     }
 
     #[test]
-    fn dropdown_surface_and_scrollbar_match_reference_tokens() {
+    fn dropdown_scrollbar_is_hidden_at_rest() {
         for dark in [true, false] {
             let p = Palette::build(Seed::DEFAULT, dark);
-            let card = dropdown_card_style(p);
-            assert_eq!(card.border.radius.top_left, SEARCH_DROPDOWN_RADIUS);
-            assert_eq!(card.border.width, 1.0);
-            assert_eq!(
-                card.background,
-                Some(Background::Color(p.raise.scale_alpha(if dark {
-                    0.96
-                } else {
-                    0.98
-                })))
-            );
-
             let theme = p.iced_theme();
             let scroll = dropdown_scrollable_style(p);
             let rest = scroll(

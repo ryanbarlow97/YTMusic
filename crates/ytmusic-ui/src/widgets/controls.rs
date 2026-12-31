@@ -76,7 +76,7 @@ const DEFAULT_SEEK_BAR_HEIGHT: f32 = 20.0;
 
 /// Horizontal inset at both ends of [`SeekBar`] so the circular knob never
 /// clips at `0%` or `100%`.
-const SEEK_TRACK_INSET: f32 = 7.0;
+pub const SEEK_TRACK_INSET: f32 = 7.0;
 
 /// Default dimensions for [`keybind_chip`] field matching `KeybindInput.vue`
 /// and `tokens.css` `.field`.

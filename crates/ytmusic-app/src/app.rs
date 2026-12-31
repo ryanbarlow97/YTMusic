@@ -592,6 +592,7 @@ impl YtMusicApp {
                     self.ui.lyrics.loading = false;
                     self.ui.lyrics.offset_secs = offset_secs;
                     self.ui.lyrics.lyrics = lyrics;
+                    self.ui.lyrics.before.clear();
                     self.light_lyric_at(self.ui.effective_position());
                 }
                 Task::none()
@@ -3438,9 +3439,11 @@ impl YtMusicApp {
         self.ui.config.window.last_playlist_id = self.ui.player.playlist_id.clone();
         self.config_dirty = true;
 
+        let before = self.ui.lyrics.preview(self.ui.effective_position());
         self.ui.lyrics = ytmusic_ui::LyricsState {
             video_id: Some(track.id.clone()),
             loading: true,
+            before,
             ..ytmusic_ui::LyricsState::default()
         };
 

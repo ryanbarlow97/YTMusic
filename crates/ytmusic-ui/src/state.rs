@@ -30,12 +30,21 @@ pub struct ContextMenuState {
 
 const LYRICS_LEAD_SECS: f64 = 0.18;
 
+/// A line on the card in the Playing tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewLine {
+    pub text: String,
+    pub is_now: bool,
+}
+
 /// Active lyrics view state for the currently playing track.
 #[derive(Debug, Clone, Default)]
 pub struct LyricsState {
     pub video_id: Option<String>,
     pub loading: bool,
     pub lyrics: Option<Lyrics>,
+    /// The last song's lines on the card, which stay until the new ones are there.
+    pub before: Vec<PreviewLine>,
     pub offset_secs: f64,
     pub active_line: Option<usize>,
     /// Goes up each time someone reading ahead should be taken back to the line being sung.
@@ -60,6 +69,49 @@ impl LyricsState {
         let lines = &self.lyrics.as_ref()?.lines;
         let next = lines.get(self.line_at(position_secs).map_or(0, |line| line + 1))?;
         Some(next.start_secs - LYRICS_LEAD_SECS - self.offset_secs)
+    }
+
+    /// The line being sung at `position_secs` and the three after it.
+    pub fn preview(&self, position_secs: f64) -> Vec<PreviewLine> {
+        const LINES: usize = 4;
+        let Some(lyrics) = &self.lyrics else {
+            return if self.loading {
+                self.before.clone()
+            } else {
+                Vec::new()
+            };
+        };
+        if lyrics.lines.is_empty() {
+            let plain = lyrics.plain.as_deref().unwrap_or_default();
+            return plain
+                .lines()
+                .filter(|line| !line.is_empty())
+                .take(LINES)
+                .map(|line| PreviewLine {
+                    text: line.to_owned(),
+                    is_now: true,
+                })
+                .collect();
+        }
+        let now = self.active_line.or_else(|| self.line_at(position_secs));
+        let first = now
+            .unwrap_or(0)
+            .min(lyrics.lines.len().saturating_sub(LINES));
+        lyrics
+            .lines
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(LINES)
+            .map(|(index, line)| PreviewLine {
+                text: if line.text.trim().is_empty() {
+                    "♪".to_owned()
+                } else {
+                    line.text.clone()
+                },
+                is_now: lyrics.unsure || now == Some(index),
+            })
+            .collect()
     }
 
     pub fn recall(&mut self) {
@@ -727,6 +779,50 @@ pub fn library_route(tab: LibraryTab) -> Route {
 mod tests {
     use super::*;
     use ytmusic_core::LyricLine;
+
+    #[test]
+    fn the_card_shows_the_line_being_sung_and_the_next_ones() {
+        let line = |second: u32| ytmusic_core::LyricLine {
+            start_secs: f64::from(second * 10),
+            end_secs: f64::from(second * 10 + 10),
+            text: if second == 3 {
+                String::new()
+            } else {
+                format!("Line {second}")
+            },
+        };
+        let mut lyrics = LyricsState {
+            lyrics: Some(Lyrics {
+                lines: (1..=6).map(line).collect(),
+                plain: None,
+                source: None,
+                borrowed: false,
+                unsure: false,
+            }),
+            ..LyricsState::default()
+        };
+        let texts = |lyrics: &LyricsState, at| {
+            let shown = lyrics.preview(at);
+            let now = shown.iter().position(|line| line.is_now);
+            (
+                shown.into_iter().map(|line| line.text).collect::<Vec<_>>(),
+                now,
+            )
+        };
+        assert_eq!(texts(&lyrics, 0.0).1, None);
+        let (shown, now) = texts(&lyrics, 21.0);
+        assert_eq!(shown, ["Line 2", "♪", "Line 4", "Line 5"]);
+        assert_eq!(now, Some(0));
+        // The last lines stay together
+        assert_eq!(texts(&lyrics, 61.0).1, Some(3));
+
+        // The next song's lyrics are not there yet
+        lyrics.before = lyrics.preview(21.0);
+        lyrics.lyrics = None;
+        assert!(lyrics.preview(0.0).is_empty());
+        lyrics.loading = true;
+        assert_eq!(texts(&lyrics, 0.0).0.len(), 4);
+    }
 
     #[test]
     fn next_line_is_lit_when_it_says() {
