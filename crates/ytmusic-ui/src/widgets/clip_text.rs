@@ -17,25 +17,19 @@ pub struct ClipText<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Shape {
-    size: f32,
-    line_height: f32,
-    font: Option<Font>,
-    lines: u8,
-    align: text::Alignment,
+pub(super) struct Shape {
+    pub(super) size: f32,
+    pub(super) line_height: f32,
+    pub(super) font: Option<Font>,
+    pub(super) lines: u8,
+    pub(super) align: text::Alignment,
 }
 
 /// On one line, unless told otherwise. Text without a colour takes on that of what it is in.
 pub fn clip_text<'a>(content: impl Into<Cow<'a, str>>) -> ClipText<'a> {
     ClipText {
         content: content.into(),
-        shape: Shape {
-            size: 14.0,
-            line_height: 1.4,
-            font: None,
-            lines: 1,
-            align: text::Alignment::Default,
-        },
+        shape: Shape::ONE_LINE,
         color: None,
     }
 }
@@ -79,9 +73,17 @@ impl ClipText<'_> {
 }
 
 impl Shape {
-    fn paragraph(self, content: &str, width: f32, default: Font) -> Paragraph {
+    pub(super) const ONE_LINE: Self = Self {
+        size: 14.0,
+        line_height: 1.4,
+        font: None,
+        lines: 1,
+        align: text::Alignment::Default,
+    };
+
+    fn text<C>(self, content: C, width: f32, default: Font) -> text::Text<C, Font> {
         let one = self.lines == 1;
-        Paragraph::with_text(text::Text {
+        text::Text {
             content,
             bounds: Size::new(if one { f32::INFINITY } else { width }, f32::INFINITY),
             size: Pixels(self.size),
@@ -95,7 +97,16 @@ impl Shape {
             } else {
                 text::Wrapping::WordOrGlyph
             },
-        })
+        }
+    }
+
+    pub(super) fn of_spans(
+        self,
+        spans: &[text::Span<'_, ()>],
+        width: f32,
+        default: Font,
+    ) -> Paragraph {
+        Paragraph::with_spans(self.text(spans, width, default))
     }
 
     fn fits(self, paragraph: &Paragraph, width: f32) -> bool {
@@ -104,22 +115,40 @@ impl Shape {
         size.width <= width && size.height <= height + 1.0
     }
 
-    /// As much of `content` as fits, with an ellipsis if that is not all.
-    fn clip(self, content: &str, width: f32, default: Font) -> Paragraph {
-        let whole = self.paragraph(content, width, default);
-        if self.fits(&whole, width) {
+    /// As much of `content` as fits. `make` gets that, and whether an ellipsis belongs after it.
+    pub(super) fn clip<T>(
+        self,
+        content: &str,
+        width: f32,
+        make: impl Fn(&str, bool) -> (Paragraph, T),
+    ) -> (Paragraph, T) {
+        let whole = make(content, false);
+        if self.fits(&whole.0, width) {
             return whole;
         }
         let ends: Vec<usize> = content.char_indices().map(|(at, _)| at).collect();
-        let part = |count: usize| {
-            let shown = format!("{}…", content[..ends[count]].trim_end());
-            self.paragraph(&shown, width, default)
-        };
+        let part = |count: usize| make(content[..ends[count]].trim_end(), true);
         let counts: Vec<usize> = (0..ends.len()).collect();
-        match counts.partition_point(|count| self.fits(&part(*count), width)) {
-            0 => self.paragraph("", width, default),
+        match counts.partition_point(|count| self.fits(&part(*count).0, width)) {
+            0 => make("", false),
             fitting => part(fitting - 1),
         }
+    }
+}
+
+impl ClipText<'_> {
+    fn paragraph(&self, width: f32, default: Font) -> Paragraph {
+        let shape = self.shape;
+        let made = shape.clip(&self.content, width, |shown, is_cut| {
+            let shown = if is_cut {
+                Cow::Owned(format!("{shown}…"))
+            } else {
+                Cow::Borrowed(shown)
+            };
+            let text = shape.text(shown.as_ref(), width, default);
+            (Paragraph::with_text(text), ())
+        });
+        made.0
     }
 }
 
@@ -152,9 +181,7 @@ impl<M> Widget<M, Theme, iced::Renderer> for ClipText<'_> {
         let state = tree.state.downcast_mut::<State>();
         let width = limits.max().width;
         if state.drawn != Some((self.shape, width)) || state.content != self.content {
-            state.paragraph = self
-                .shape
-                .clip(&self.content, width, renderer.default_font());
+            state.paragraph = self.paragraph(width, renderer.default_font());
             state.drawn = Some((self.shape, width));
             state.content.clear();
             state.content.push_str(&self.content);
@@ -211,8 +238,8 @@ mod tests {
     const NAMES: &str = "Justin Timberlake, Katy Perry, Rihanna, Então é Natal, P!nk and many more";
 
     fn clip(lines: u8, width: f32) -> (Size, f32) {
-        let text = clip_text("").size(13.0).line_height(1.38).lines(lines);
-        let clipped = text.shape.clip(NAMES, width, FONT_SEMIBOLD);
+        let text = clip_text(NAMES).size(13.0).line_height(1.38).lines(lines);
+        let clipped = text.paragraph(width, FONT_SEMIBOLD);
         (clipped.min_bounds(), 13.0 * 1.38)
     }
 

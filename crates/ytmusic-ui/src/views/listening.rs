@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, button, column, container, hover, mouse_area, row, scrollable, space, stack, text,
+    Column, Row, button, column, container, hover, mouse_area, row, space, stack, text,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Theme, Vector};
 use ytmusic_core::{
@@ -81,20 +81,14 @@ pub fn listening_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         page = page.push(inset(nothing(summary, state.listening.range, p)));
     }
 
-    let padded = container(page).width(Length::Fill).padding(Padding {
-        top: 28.0,
-        right: pad - ROW_REACH,
-        bottom: 136.0,
-        left: pad - ROW_REACH,
-    });
-
-    scrollable(padded)
+    container(page)
         .width(Length::Fill)
-        .height(Length::Fill)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::hidden(),
-        ))
-        .style(theme::subtle_scrollable_style(p))
+        .padding(Padding {
+            top: 28.0,
+            right: pad - ROW_REACH,
+            bottom: 136.0,
+            left: pad - ROW_REACH,
+        })
         .into()
 }
 

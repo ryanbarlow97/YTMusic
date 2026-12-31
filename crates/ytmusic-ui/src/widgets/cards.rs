@@ -14,7 +14,8 @@ use iced::{
     Size, Theme, Vector, border, gradient,
 };
 use ytmusic_core::{
-    CollectionDownloadProgress, CollectionDownloadState, Item, ItemKind, best_thumbnail,
+    BrowseTarget, CollectionDownloadProgress, CollectionDownloadState, Item, ItemKind, Link,
+    best_thumbnail,
 };
 
 use crate::glow::Made;
@@ -23,9 +24,11 @@ use crate::image_cache::ImageCache;
 use crate::theme::{
     FONT_BOLD, FONT_HEADING, FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD, Palette, oklch_to_color,
 };
+use crate::widgets::ahead::Hints;
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::{icon_in, play_disc_button};
 use crate::widgets::fit_title::text_width;
+use crate::widgets::links::{Links, links};
 use crate::widgets::media::fit_title;
 use crate::widgets::sleeve::{Blank, image_radius, sleeve};
 use crate::widgets::smooth_scroll::smooth;
@@ -47,6 +50,7 @@ pub struct CardActions<M> {
     pub on_open: M,
     pub on_play: Option<M>,
     pub on_menu: Option<M>,
+    pub on_link: fn(&BrowseTarget) -> M,
 }
 
 /// Borderless fixed-width browsing card matching `Card.vue`: `12px` padding,
@@ -56,7 +60,7 @@ pub struct CardActions<M> {
 /// at top-right, and a `48px` (proportionally scaled on narrow rails) accent
 /// play disc revealed only on hover or while actively playing.
 #[allow(clippy::too_many_arguments)]
-pub fn card<'a, M: Clone + 'a>(
+pub fn card<'a, M: Clone + Hints + 'a>(
     item: &'a Item,
     width: f32,
     is_current: bool,
@@ -147,29 +151,22 @@ pub fn card<'a, M: Clone + 'a>(
     .align_y(Vertical::Center)
     .clip(true);
 
-    let subtitle_raw = item_subtitle(item);
-    let sub_color = if item.unavailable {
-        palette.ink3.scale_alpha(0.75)
-    } else {
-        palette.ink2
-    };
-    let subtitle = clip_text(subtitle_raw)
-        .size(13.0)
-        .line_height(1.38)
-        .lines(2)
-        .color(sub_color);
+    let subtitle = card_detail(item, actions.on_link, palette);
     let subtitle = if is_artist {
         subtitle.centred()
     } else {
         subtitle
     };
-    let subtitle_row = container(subtitle)
-        .width(Length::Fixed(art_size))
-        .align_x(text_align);
+    let subtitle_row = (!subtitle.is_empty()).then(|| {
+        container(subtitle)
+            .width(Length::Fixed(art_size))
+            .align_x(text_align)
+    });
 
     let card_body = column![
         artwork_box,
-        column![title_row, subtitle_row]
+        column![title_row]
+            .push(subtitle_row)
             .spacing(2.0)
             .width(Length::Fixed(art_size)),
     ]
@@ -280,7 +277,7 @@ pub fn card<'a, M: Clone + 'a>(
 /// radius, `--shadow-sleeve`, hover-only `30px` overflow menu button and accent
 /// play disc).
 #[allow(clippy::too_many_arguments)]
-pub fn wide_card<'a, M: Clone + 'a>(
+pub fn wide_card<'a, M: Clone + Hints + 'a>(
     item: &'a Item,
     width: f32,
     is_current: bool,
@@ -360,24 +357,14 @@ pub fn wide_card<'a, M: Clone + 'a>(
     .align_y(Vertical::Center)
     .clip(true);
 
-    let subtitle_raw = item_subtitle(item);
-    let sub_color = if item.unavailable {
-        palette.ink3.scale_alpha(0.75)
-    } else {
-        palette.ink2
-    };
-    let subtitle = clip_text(subtitle_raw)
-        .size(13.0)
-        .line_height(1.38)
-        .lines(2)
-        .color(sub_color);
-    let subtitle_row = container(subtitle)
-        .width(Length::Fixed(art_w))
-        .align_x(Horizontal::Left);
+    let subtitle = card_detail(item, actions.on_link, palette);
+    let subtitle_row =
+        (!subtitle.is_empty()).then(|| container(subtitle).width(Length::Fixed(art_w)));
 
     let card_body = column![
         artwork_box,
-        column![title_row, subtitle_row]
+        column![title_row]
+            .push(subtitle_row)
             .spacing(2.0)
             .width(Length::Fixed(art_w)),
     ]
@@ -481,162 +468,6 @@ pub fn wide_card<'a, M: Clone + 'a>(
     } else {
         interactive_card
     }
-}
-
-/// Borderless horizontal Quick Picks tile matching `Tile.vue`: `66px` tall,
-/// `12px` radius, flush-left `66×66` square artwork, `14px` gap, translucent
-/// `ink @ 8%` rest surface (`16%` hover), Mona Sans `15px` / `13px` typography,
-/// and a shadowless `38px` accent play disc at `right: 12px` revealed only on
-/// hover or while `is_current` (right-click opens the context menu).
-pub fn quick_tile<'a, M: Clone + 'a>(
-    item: &'a Item,
-    is_current: bool,
-    is_playing: bool,
-    images: &'a ImageCache,
-    palette: Palette,
-    on_play: M,
-    on_menu: M,
-) -> Element<'a, M> {
-    const TILE_HEIGHT: f32 = 66.0;
-    const TILE_RADIUS: f32 = 12.0;
-    const PLAY_DIAMETER: f32 = 38.0;
-    const PLAY_RIGHT_PAD: f32 = 12.0;
-
-    let thumb_url = best_thumbnail(&item.thumbs, 132);
-    let art_radius = border::Radius {
-        top_left: TILE_RADIUS,
-        top_right: 0.0,
-        bottom_right: 0.0,
-        bottom_left: TILE_RADIUS,
-    };
-    let artwork = sleeve(
-        thumb_url,
-        Size::new(TILE_HEIGHT, TILE_HEIGHT),
-        art_radius,
-        item.kind == ItemKind::Artist,
-        images,
-        Blank::on(palette),
-    );
-
-    let title_color = if item.unavailable {
-        palette.ink3
-    } else if is_current {
-        palette.accent
-    } else {
-        palette.ink
-    };
-
-    let title_row = container(
-        clip_text(item.title.as_str())
-            .size(15.0)
-            .font(FONT_SEMIBOLD)
-            .line_height(1.35)
-            .color(title_color),
-    )
-    .width(Length::Fill)
-    .height(Length::Fixed(21.0))
-    .align_y(Vertical::Center)
-    .clip(true);
-
-    let subtitle_raw = item_subtitle(item);
-    let subtitle_color = if item.unavailable {
-        palette.ink3.scale_alpha(0.75)
-    } else {
-        palette.ink2
-    };
-    let subtitle_text = clip_text(subtitle_raw)
-        .size(13.0)
-        .line_height(1.35)
-        .color(subtitle_color);
-
-    let subtitle_content: Element<'a, M> = if item.explicit {
-        row![explicit_badge(palette), subtitle_text]
-            .spacing(5.0)
-            .align_y(Vertical::Center)
-            .into()
-    } else {
-        subtitle_text.into()
-    };
-
-    let subtitle_row = container(subtitle_content)
-        .width(Length::Fill)
-        .height(Length::Fixed(18.0))
-        .align_y(Vertical::Center)
-        .clip(true);
-
-    let meta_col = column![title_row, subtitle_row]
-        .spacing(1.0)
-        .width(Length::Fill);
-
-    let content = row![artwork, meta_col]
-        .spacing(14.0)
-        .align_y(Vertical::Center)
-        .width(Length::Fill)
-        .height(Length::Fixed(TILE_HEIGHT));
-
-    let text_right_pad = if is_current {
-        PLAY_RIGHT_PAD + PLAY_DIAMETER + 10.0
-    } else {
-        14.0
-    };
-
-    let tile_btn = button(content)
-        .width(Length::Fill)
-        .height(Length::Fixed(TILE_HEIGHT))
-        .padding(Padding {
-            top: 0.0,
-            right: text_right_pad,
-            bottom: 0.0,
-            left: 0.0,
-        })
-        .clip(true)
-        .style(quick_tile_style(palette, is_current))
-        .on_press_maybe((!item.unavailable).then_some(on_play.clone()));
-
-    let interactive_tile: Element<'a, M> = if is_current {
-        let persistent_play = container(tile_play_button(
-            is_playing,
-            PLAY_DIAMETER,
-            palette,
-            (!item.unavailable).then_some(on_play),
-        ))
-        .width(Length::Fill)
-        .height(Length::Fixed(TILE_HEIGHT))
-        .align_x(Horizontal::Right)
-        .align_y(Vertical::Center)
-        .padding(Padding {
-            top: 0.0,
-            right: PLAY_RIGHT_PAD,
-            bottom: 0.0,
-            left: 0.0,
-        });
-
-        stack![tile_btn, persistent_play]
-            .width(Length::Fill)
-            .height(Length::Fixed(TILE_HEIGHT))
-            .into()
-    } else {
-        let play_overlay = container(tile_play_button(
-            false,
-            PLAY_DIAMETER,
-            palette,
-            (!item.unavailable).then_some(on_play),
-        ))
-        .width(Length::Fill)
-        .height(Length::Fixed(TILE_HEIGHT))
-        .align_x(Horizontal::Right)
-        .align_y(Vertical::Center)
-        .padding(Padding {
-            top: 0.0,
-            right: PLAY_RIGHT_PAD,
-            bottom: 0.0,
-            left: 0.0,
-        });
-
-        hover(tile_btn, play_overlay)
-    };
-
-    mouse_area(interactive_tile).on_right_press(on_menu).into()
 }
 
 /// Editorial hero card rendered on an always-dark `#1b1718` surface with a
@@ -1464,67 +1295,6 @@ fn card_play_button<'a, M: Clone + 'a>(
         .into()
 }
 
-/// Shadowless `38px` accent play disc for Quick Picks tiles matching `Tile.vue`
-/// (zero box-shadow, `18px` play/pause glyph).
-fn tile_play_button<'a, M: Clone + 'a>(
-    playing: bool,
-    diameter: f32,
-    palette: Palette,
-    on_press: Option<M>,
-) -> Element<'a, M> {
-    let icon_color = if on_press.is_some() {
-        palette.on_accent
-    } else {
-        palette.on_accent.scale_alpha(0.55)
-    };
-
-    let glyph = icons::play_or_pause(playing, 18.0, icon_color);
-
-    button(container(glyph).center(Length::Fill))
-        .width(Length::Fixed(diameter))
-        .height(Length::Fixed(diameter))
-        .padding(Padding::ZERO)
-        .on_press_maybe(on_press)
-        .style(move |_theme, status| {
-            let border = Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 999.0.into(),
-            };
-            match status {
-                button::Status::Active => button::Style {
-                    background: Some(Background::Color(palette.accent)),
-                    text_color: palette.on_accent,
-                    border,
-                    shadow: Shadow::default(),
-                    ..button::Style::default()
-                },
-                button::Status::Hovered => button::Style {
-                    background: Some(Background::Color(palette.accent_hover)),
-                    text_color: palette.on_accent,
-                    border,
-                    shadow: Shadow::default(),
-                    ..button::Style::default()
-                },
-                button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(palette.accent.scale_alpha(0.88))),
-                    text_color: palette.on_accent,
-                    border,
-                    shadow: Shadow::default(),
-                    ..button::Style::default()
-                },
-                button::Status::Disabled => button::Style {
-                    background: Some(Background::Color(palette.accent.scale_alpha(0.38))),
-                    text_color: palette.on_accent.scale_alpha(0.55),
-                    border,
-                    shadow: Shadow::default(),
-                    ..button::Style::default()
-                },
-            }
-        })
-        .into()
-}
-
 /// Inverted crisp monochrome white play/pause disc (`#fff` / `#000`, `20px`
 /// solid filled glyph) used on dark editorial feature cards (`Feature.vue`).
 fn white_play_disc_button<'a, M: Clone + 'a>(
@@ -1874,46 +1644,6 @@ fn card_surface_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::
     }
 }
 
-fn quick_tile_style(
-    p: Palette,
-    _is_current: bool,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 12.0.into(),
-        };
-
-        match status {
-            button::Status::Active => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.08))),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.16))),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.20))),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.05))),
-                text_color: p.ink3,
-                border,
-                ..button::Style::default()
-            },
-        }
-    }
-}
-
 fn feature_card_style(dark: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     let tint_chroma = if dark.seed.is_vivid() {
         dark.seed.ground.c.clamp(0.06, 0.11)
@@ -2048,46 +1778,33 @@ fn item_kind_label(kind: ItemKind) -> &'static str {
     }
 }
 
-fn item_subtitle(item: &Item) -> String {
-    let artists = item
-        .artists
-        .iter()
-        .map(|link| link.text.trim())
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    if !artists.is_empty() {
-        return artists;
+/// What is under the title of a card, as in Electron's `Card.vue`.
+fn card_detail<'a, M>(
+    item: &'a Item,
+    on_link: fn(&BrowseTarget) -> M,
+    palette: Palette,
+) -> Links<'a, M> {
+    let color = if item.unavailable {
+        palette.ink3.scale_alpha(0.75)
+    } else {
+        palette.ink2
+    };
+    let year = item.year();
+    let detail = links(color, palette.ink)
+        .size(13.0)
+        .line_height(1.38)
+        .lines(2);
+    if item.artists.is_empty() {
+        let is_year = |link: &Link| Some(link.text.trim()) == year;
+        let only_year = item.details.iter().all(is_year);
+        let rest = item.details.iter();
+        return detail.names(rest.filter(|link| only_year || !is_year(link)), on_link);
     }
-
-    let details = item
-        .details
-        .iter()
-        .map(|link| link.text.trim())
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    if !details.is_empty() {
-        return details;
+    let detail = detail.names(&item.artists, on_link);
+    match year {
+        Some(year) => detail.text(", ").text(year),
+        None => detail,
     }
-
-    if let Some(album) = &item.album {
-        let text = album.text.trim();
-        if !text.is_empty() {
-            return text.to_string();
-        }
-    }
-
-    if let Some(plays) = &item.plays {
-        let text = plays.trim();
-        if !text.is_empty() {
-            return text.to_string();
-        }
-    }
-
-    item_kind_label(item.kind).to_string()
 }
 
 fn item_feature_subtitle(item: &Item) -> String {
@@ -2203,7 +1920,7 @@ fn truncate_description<'a>(input: &'a str, max_chars: usize) -> Cow<'a, str> {
 mod tests {
     use super::*;
     use crate::theme::Seed;
-    use ytmusic_core::{Link, Thumbnail};
+    use ytmusic_core::Thumbnail;
 
     #[derive(Clone)]
     enum Msg {
@@ -2214,6 +1931,12 @@ mod tests {
         Download,
         Pin,
         Menu,
+    }
+
+    impl Hints for Msg {
+        fn hint(&self) -> Option<Self> {
+            None
+        }
     }
 
     fn sample_item(kind: ItemKind, title: &str) -> Item {
@@ -2257,6 +1980,26 @@ mod tests {
     }
 
     #[test]
+    fn cards_say_who_made_it_and_when() {
+        let said = |item: &Item| {
+            let palette = Palette::build(Seed::DEFAULT, true);
+            card_detail(item, |_| Msg::Open, palette).to_string()
+        };
+        let mut album = sample_item(ItemKind::Album, "Hurry Up");
+        assert_eq!(said(&album), "Artist One, 2025");
+        album.artists.clear();
+        assert_eq!(said(&album), "2025");
+        let detail = |text: &str| Link {
+            text: text.to_owned(),
+            browse: None,
+        };
+        album.details.push(detail("12 songs"));
+        assert_eq!(said(&album), "12 songs");
+        album.details.clear();
+        assert_eq!(said(&album), "");
+    }
+
+    #[test]
     fn feature_subtitle_deduplicates_and_formats_metadata() {
         let item = sample_item(ItemKind::Song, "Midnight City");
         assert_eq!(
@@ -2283,13 +2026,6 @@ mod tests {
             assert!(card_fn(&theme, button::Status::Active).background.is_none());
             for status in statuses {
                 assert_eq!(card_fn(&theme, status).border.width, 0.0);
-            }
-
-            for current in [false, true] {
-                let qt_fn = quick_tile_style(p, current);
-                for status in statuses {
-                    assert_eq!(qt_fn(&theme, status).border.width, 0.0);
-                }
             }
 
             let feat_fn = feature_card_style(Palette::forced_dark(seed));
@@ -2361,6 +2097,7 @@ mod tests {
                     on_open: Msg::Open,
                     on_play: Some(Msg::Play),
                     on_menu: Some(Msg::Menu),
+                    on_link: |_| Msg::Open,
                 },
             );
             let c2 = card(
@@ -2375,6 +2112,7 @@ mod tests {
                     on_open: Msg::Open,
                     on_play: Some(Msg::Play),
                     on_menu: None,
+                    on_link: |_| Msg::Open,
                 },
             );
             let _shelf = card_shelf(vec![c1, c2], 14.0);
@@ -2390,6 +2128,7 @@ mod tests {
                     on_open: Msg::Open,
                     on_play: Some(Msg::Play),
                     on_menu: Some(Msg::Menu),
+                    on_link: |_| Msg::Open,
                 },
             );
             let vf = vertical_feature_card(
@@ -2404,14 +2143,13 @@ mod tests {
                     on_open: Msg::Open,
                     on_play: Some(Msg::Play),
                     on_menu: Some(Msg::Menu),
+                    on_link: |_| Msg::Open,
                 },
             );
             let _shelf = card_shelf(vec![wc, vf], 14.0);
 
-            let qt_idle = quick_tile(&album, false, false, &images, p, Msg::Play, Msg::Menu);
-            let qt_curr = quick_tile(&album, true, true, &images, p, Msg::Play, Msg::Menu);
             let mt = crate::widgets::mood_tile::mood_tile(&mood, p, Msg::Open);
-            let _grid = card_grid(vec![qt_idle, qt_curr, mt], 3, 12.0);
+            let _grid = card_grid(vec![mt], 3, 12.0);
             let _empty_grid: Element<'_, Msg> = card_grid(Vec::new(), 4, 12.0);
             let _empty_shelf: Element<'_, Msg> = card_shelf(Vec::new(), 12.0);
 

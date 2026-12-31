@@ -28,9 +28,7 @@ use iced::{
     Rectangle, Renderer, Shadow, Size, Theme, Vector, border, mouse, touch,
 };
 use std::borrow::Cow;
-use ytmusic_core::{
-    BrowseTarget, ItemKind, LikeStatus, PanelTab, RepeatMode, Track, best_thumbnail, clock,
-};
+use ytmusic_core::{LikeStatus, PanelTab, RepeatMode, Track, best_thumbnail, clock};
 
 use crate::icons::{self, Icon};
 use crate::image_cache::ImageCache;
@@ -38,13 +36,13 @@ use crate::menus::MenuAbout;
 use crate::shell::side_panel::item_from_track;
 use crate::state::{NARROW, UiMessage, UiState};
 use crate::theme::{self, Palette};
-use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::{
     SEEK_TRACK_INSET, SeekBar, SeekBarProps, dock_play_button, icon_button,
 };
 use crate::widgets::crossing::Look;
 use crate::widgets::frost::{Frost, frosted};
+use crate::widgets::links::players;
 use crate::widgets::media::cover;
 use crate::widgets::tip::tip_at;
 
@@ -466,8 +464,7 @@ fn build_track_metadata<'a>(
         .on_press(title_action)
         .style(title_link_button_style(palette));
 
-    let has_named_artists = track.artists.iter().any(|a| !a.text.trim().is_empty());
-    let has_author = !track.author.trim().is_empty();
+    let players = players(track, palette.ink2).size(13.0).line_height(1.25);
 
     let mut col = Column::new()
         .spacing(1.0)
@@ -475,72 +472,11 @@ fn build_track_metadata<'a>(
         .clip(true)
         .push(title_btn);
 
-    if has_named_artists || has_author {
-        let artists_el = build_artist_subtitle(track, has_named_artists, palette);
-        col = col.push(container(artists_el).align_y(Vertical::Center).clip(true));
+    if !players.is_empty() {
+        col = col.push(players);
     }
 
     col.into()
-}
-
-fn build_artist_subtitle<'a>(
-    track: &'a Track,
-    has_named_artists: bool,
-    palette: Palette,
-) -> Element<'a, UiMessage> {
-    let fallback_browse = || {
-        track
-            .channel_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map(|id| BrowseTarget {
-                id: id.to_owned(),
-                params: None,
-                kind: Some(ItemKind::Artist),
-            })
-    };
-
-    if has_named_artists {
-        let mut artists_row = Row::new().align_y(Vertical::Center);
-        let names = track.artists.iter().filter(|a| !a.text.trim().is_empty());
-        for (place, artist) in names.enumerate() {
-            let mut target = artist.browse.clone();
-            if place == 0 {
-                target = target.or_else(fallback_browse);
-            } else {
-                artists_row = artists_row.push(artist_link_element(", ", None, palette));
-            }
-            artists_row =
-                artists_row.push(artist_link_element(artist.text.trim(), target, palette));
-        }
-
-        return artists_row.into();
-    }
-
-    artist_link_element(track.author.trim(), fallback_browse(), palette)
-}
-
-fn artist_link_element<'a>(
-    label: &'a str,
-    target: Option<BrowseTarget>,
-    palette: Palette,
-) -> Element<'a, UiMessage> {
-    if let Some(browse) = target {
-        let open = UiMessage::OpenBrowse(browse);
-        let hint = open.hint();
-        let link = button(clip_text(label).size(13.0).line_height(1.25))
-            .padding(Padding::ZERO)
-            .style(inline_link_button_style(palette))
-            .on_press(open);
-        ahead(link, hint)
-    } else {
-        clip_text(label)
-            .size(13.0)
-            .line_height(1.25)
-            .color(palette.ink2)
-            .into()
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1463,43 +1399,6 @@ fn title_link_button_style(palette: Palette) -> impl Fn(&Theme, button::Status) 
     }
 }
 
-fn inline_link_button_style(palette: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 4.0.into(),
-        };
-
-        match status {
-            button::Status::Active => button::Style {
-                background: None,
-                text_color: palette.ink2,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: None,
-                text_color: palette.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: None,
-                text_color: palette.accent,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: None,
-                text_color: palette.ink3,
-                border,
-                ..button::Style::default()
-            },
-        }
-    }
-}
-
 fn borderless_pill_style(palette: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let border = Border {
@@ -1542,7 +1441,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::theme::Seed;
     use iced::event;
-    use ytmusic_core::{Link, PlaybackState, Thumbnail, VideoType};
+    use ytmusic_core::{BrowseTarget, ItemKind, Link, PlaybackState, Thumbnail, VideoType};
 
     pub(crate) fn sample_track() -> Track {
         Track {

@@ -6,7 +6,7 @@ use std::fmt;
 use iced::alignment::Vertical;
 use iced::overlay;
 use iced::widget::{
-    button, column, container, pick_list, row, rule, scrollable, space, stack, text, text_input,
+    button, column, container, pick_list, row, rule, space, stack, text, text_input,
 };
 use iced::{Alignment, Border, Color, Element, Length, Padding, Shadow, Theme, Vector, border};
 use ytmusic_core::{
@@ -23,8 +23,6 @@ use crate::views::home_browse::{main_pane_width, page_pad_x, page_title};
 use crate::widgets::controls::{
     SEEK_TRACK_INSET, SeekBar, SeekBarProps, icon_button, keybind_field, toggle_switch,
 };
-use crate::widgets::scroll_bar;
-use crate::widgets::smooth_scroll::smooth;
 use crate::widgets::tip::tip;
 
 const REPO_URL: &str = "https://github.com/ryanbarlow97/YTMusic";
@@ -62,13 +60,7 @@ pub fn settings_view(state: &UiState, tab: SettingsTab) -> Element<'_, UiMessage
     let page = container(page.spacing(18.0).width(Length::Fill))
         .max_width(860.0)
         .padding(Padding::from([28.0, pad]).bottom(172.0));
-    smooth(
-        scrollable(container(page).width(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .direction(scroll_bar::over())
-            .style(scroll_bar::style(p)),
-    )
+    container(page).width(Length::Fill).into()
 }
 
 /// Words with a line below them, or pills where there is little room.

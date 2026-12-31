@@ -2,7 +2,6 @@
 //! browsing view plus the shared section renderer reused by Artist, Library,
 //! and Search views.
 
-use std::borrow::Cow;
 use std::collections::HashSet;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -10,7 +9,7 @@ use std::sync::Arc;
 use chrono::{Local, Timelike};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, button, column, container, hover, mouse_area, row, scrollable, space, stack, text,
+    Column, Row, button, column, container, hover, mouse_area, row, space, stack, text,
 };
 use iced::{Background, Border, Color, Element, Length, Padding, Size, Theme, border};
 use ytmusic_core::{
@@ -20,6 +19,7 @@ use ytmusic_core::{
 
 use crate::icons;
 use crate::menus::MenuAbout;
+use crate::selection::with_keys;
 use crate::shell::{side_panel, sidebar};
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette};
@@ -30,6 +30,7 @@ use crate::widgets::cards::{
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::play_disc_button;
 use crate::widgets::drag::draggable;
+use crate::widgets::links::{links, said_below};
 use crate::widgets::media::{chips_bar, empty_state, skeleton_shelves};
 use crate::widgets::mood_tile::mood_tile;
 use crate::widgets::shelf::{Rail, shelf};
@@ -167,7 +168,7 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             .push(page_title(state, heading))
             .push(invite);
 
-        return wrap_page_scrollable(content.into(), pad_x, p);
+        return with_room(content.into(), pad_x);
     }
 
     let error_msg = state
@@ -308,7 +309,7 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         }
     }
 
-    wrap_page_scrollable(content.into(), pad_x, p)
+    with_room(content.into(), pad_x)
 }
 
 fn chips_above(chips: &[Chip], palette: Palette) -> Element<'_, UiMessage> {
@@ -935,27 +936,16 @@ fn padded_header<'a>(header: Element<'a, UiMessage>, pad_x: f32) -> Element<'a, 
         .into()
 }
 
-fn wrap_page_scrollable<'a>(
-    content: Element<'a, UiMessage>,
-    pad_x: f32,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    scrollable(container(content).width(Length::Fill).padding(Padding {
-        top: PAGE_PAD_TOP,
-        right: pad_x,
-        bottom: PAGE_PAD_BOTTOM,
-        left: pad_x,
-    }))
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .direction(scrollable::Direction::Vertical(
-        scrollable::Scrollbar::new()
-            .width(6.0)
-            .margin(2.0)
-            .scroller_width(6.0),
-    ))
-    .style(theme::subtle_scrollable_style(p))
-    .into()
+fn with_room<'a>(content: Element<'a, UiMessage>, pad_x: f32) -> Element<'a, UiMessage> {
+    container(content)
+        .width(Length::Fill)
+        .padding(Padding {
+            top: PAGE_PAD_TOP,
+            right: pad_x,
+            bottom: PAGE_PAD_BOTTOM,
+            left: pad_x,
+        })
+        .into()
 }
 
 fn build_loading_skeleton<'a>(state: &UiState) -> Element<'a, UiMessage> {
@@ -1606,17 +1596,16 @@ fn build_home_tile<'a>(
     .align_y(Vertical::Center)
     .clip(true);
 
-    let subtitle_str = item_artists_or_details(item);
     let subtitle_color = if item.unavailable {
         p.ink3.scale_alpha(0.75)
     } else {
         p.ink2
     };
     let subtitle_row = container(
-        clip_text(subtitle_str)
+        links(subtitle_color, p.ink)
+            .names(said_below(item), UiMessage::open_page)
             .size(13.0)
-            .line_height(1.22_f32)
-            .color(subtitle_color),
+            .line_height(1.22),
     )
     .width(Length::Fill)
     .height(Length::Fixed(18.0))
@@ -1760,6 +1749,7 @@ fn render_lead_feature_shelf<'a>(
                         on_open,
                         on_play,
                         on_menu: Some(menu_message(item)),
+                        on_link: UiMessage::open_page,
                     },
                 ),
                 hint,
@@ -1854,9 +1844,10 @@ pub(crate) fn render_these_tracks<'a>(
         },
         |target| UiMessage::OpenBrowse(target.clone()),
         |target| UiMessage::OpenBrowse(target.clone()),
-        |_idx, item| menu_message(item),
+        |_idx, item| UiMessage::OpenSongMenu(item.clone()),
         UiMessage::CollectionSortClicked,
-    );
+    )
+    .with_keys(|rows, table| with_keys(state, rows, table));
 
     reach_out(track_table(
         items,
@@ -2257,6 +2248,7 @@ fn build_item_card<'a>(
                 on_open,
                 on_play,
                 on_menu: Some(menu_message(item)),
+                on_link: UiMessage::open_page,
             },
         ),
         hint,
@@ -2294,44 +2286,12 @@ fn build_wide_video_card<'a>(
                 on_open,
                 on_play,
                 on_menu: Some(menu_message(item)),
+                on_link: UiMessage::open_page,
             },
         ),
         hint,
     );
     draggable(card, item)
-}
-
-fn item_artists_or_details(item: &Item) -> Cow<'_, str> {
-    let artists: Vec<&str> = item
-        .artists
-        .iter()
-        .map(|l| l.text.trim())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if !artists.is_empty() {
-        return Cow::Owned(artists.join(", "));
-    }
-
-    let details: Vec<&str> = item
-        .details
-        .iter()
-        .map(|l| l.text.trim())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if !details.is_empty() {
-        return Cow::Owned(details.join(" · "));
-    }
-
-    if let Some(album) = item
-        .album
-        .as_ref()
-        .map(|a| a.text.trim())
-        .filter(|s| !s.is_empty())
-    {
-        return Cow::Borrowed(album);
-    }
-
-    Cow::Borrowed("")
 }
 
 pub(crate) fn item_video_id(item: &Item) -> Option<&str> {

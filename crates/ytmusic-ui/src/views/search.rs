@@ -30,6 +30,7 @@ use ytmusic_core::{
 use crate::glow::Made;
 use crate::icons;
 use crate::menus::MenuAbout;
+use crate::selection::with_keys;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{
     self, FONT_BOLD, FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, Palette, oklch_to_color,
@@ -42,11 +43,12 @@ use crate::views::home_browse::{
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::drag::{draggable, song_id};
 use crate::widgets::fit_title::{fit_title, fitted_height};
+use crate::widgets::links::links;
 use crate::widgets::media::{cover, empty_state, skeleton_cards, skeleton_rows};
 use crate::widgets::smooth_scroll::smooth;
 use crate::widgets::track_table::{
-    TRACK_ROW_HEIGHT, TrackRowActions, TrackRowOptions, TrackRowState, TrackTableConfig, track_row,
-    track_rows, want_covers,
+    SongRows, TRACK_ROW_HEIGHT, TrackRowActions, TrackRowOptions, TrackRowState, TrackTableConfig,
+    track_row, track_rows, want_covers,
 };
 
 const PAGE_PAD_TOP: f32 = 24.0;
@@ -253,23 +255,14 @@ pub fn search_view<'a>(state: &'a UiState, query: &'a str) -> Element<'a, UiMess
         ));
     }
 
-    let body = container(content).width(Length::Fill).padding(Padding {
-        top: PAGE_PAD_TOP,
-        right: pad_x,
-        bottom: PAGE_PAD_BOTTOM,
-        left: pad_x,
-    });
-
-    scrollable(body)
+    container(content)
         .width(Length::Fill)
-        .height(Length::Fill)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new()
-                .width(6.0)
-                .scroller_width(6.0)
-                .margin(2.0),
-        ))
-        .style(theme::subtle_scrollable_style(p))
+        .padding(Padding {
+            top: PAGE_PAD_TOP,
+            right: pad_x,
+            bottom: PAGE_PAD_BOTTOM,
+            left: pad_x,
+        })
         .into()
 }
 
@@ -624,63 +617,16 @@ fn build_lead_spotlight_card<'a>(
 
     // Subtitle: `<Kind>` + optional `by <Artist links>`
     let kind_str = search_kind_label(lead.kind);
-    let mut sub_row = Row::new().spacing(0.0).align_y(Vertical::Center).push(
-        text(kind_str)
-            .size(15.0)
-            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.82))
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
-    );
-
-    let non_empty_artists: Vec<&ytmusic_core::Link> = lead
+    let mut said = links(Color::from_rgba(1.0, 1.0, 1.0, 0.82), Color::WHITE).text(kind_str);
+    if lead
         .artists
         .iter()
-        .filter(|a| !a.text.trim().is_empty())
-        .collect();
-    if !non_empty_artists.is_empty() {
-        sub_row = sub_row.push(
-            text(" by ")
-                .size(15.0)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.82))
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        );
-        for (idx, artist) in non_empty_artists.iter().enumerate() {
-            if idx > 0 {
-                sub_row = sub_row.push(
-                    text(", ")
-                        .size(15.0)
-                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.82))
-                        .shaping(text::Shaping::Auto)
-                        .wrapping(text::Wrapping::None),
-                );
-            }
-            if let Some(target) = artist.browse.as_ref() {
-                sub_row = sub_row.push(
-                    button(
-                        text(artist.text.as_str())
-                            .size(15.0)
-                            .font(FONT_MEDIUM)
-                            .shaping(text::Shaping::Auto)
-                            .wrapping(text::Wrapping::None),
-                    )
-                    .padding([1.0_f32, 0.0_f32])
-                    .style(lead_artist_link_style)
-                    .on_press(UiMessage::OpenBrowse(target.clone())),
-                );
-            } else {
-                sub_row = sub_row.push(
-                    text(artist.text.as_str())
-                        .size(15.0)
-                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.90))
-                        .shaping(text::Shaping::Auto)
-                        .wrapping(text::Wrapping::None),
-                );
-            }
-        }
+        .any(|artist| !artist.text.trim().is_empty())
+    {
+        said = said.text(" by ").names(&lead.artists, UiMessage::open_page);
     }
 
-    let subtitle_box = container(sub_row.wrap().vertical_spacing(2.0))
+    let subtitle_box = container(said.size(15.0).lines(2))
         .width(Length::Fill)
         .padding(Padding {
             top: 8.0,
@@ -895,18 +841,6 @@ fn lead_secondary_button_style(_theme: &Theme, status: button::Status) -> button
     }
 }
 
-fn lead_artist_link_style(_theme: &Theme, status: button::Status) -> button::Style {
-    button::Style {
-        background: None,
-        text_color: match status {
-            button::Status::Hovered | button::Status::Pressed => Color::WHITE,
-            _ => Color::from_rgba(1.0, 1.0, 1.0, 0.88),
-        },
-        border: Border::default(),
-        ..button::Style::default()
-    }
-}
-
 fn search_kind_label(kind: ItemKind) -> &'static str {
     match kind {
         ItemKind::Song => "Song",
@@ -999,7 +933,28 @@ fn render_search_track_table<'a>(
         .collect();
 
     want_covers(items.iter().copied(), config, &state.images);
-    let items = items.to_vec();
+    let items: Rc<[&'a Item]> = items.into();
+    let play = move |item: &Item| {
+        state.click_on_song(item, || {
+            if song_id(item).is_some_and(|id| state.is_track_current(id)) {
+                UiMessage::TogglePlayPause
+            } else {
+                UiMessage::PlayItem {
+                    item: item.clone(),
+                    context_items: Arc::clone(&context_items),
+                    playlist_id: item.playlist_id.clone(),
+                }
+            }
+        })
+    };
+    let play = Rc::new(play);
+    let (known, shown, played) = (Rc::clone(&items), Rc::clone(&items), Rc::clone(&play));
+    let song_rows = SongRows {
+        count: items.len(),
+        head: 0.0,
+        item: Rc::new(move |place| known[place]),
+        play: Box::new(move |place| played(shown[place])),
+    };
     let rows = track_rows(items.len(), &state.images, move |place| {
         let item = items[place];
         let now = TrackRowState::of(state, item);
@@ -1017,7 +972,7 @@ fn render_search_track_table<'a>(
             };
             UiMessage::ToggleLikeVideo(id.to_owned(), next)
         });
-        let context_items = Arc::clone(&context_items);
+        let play = Rc::clone(&play);
         let open = Rc::new(|target: &BrowseTarget| UiMessage::OpenBrowse(target.clone()));
         track_row(
             item,
@@ -1025,28 +980,16 @@ fn render_search_track_table<'a>(
             &state.images,
             palette,
             TrackRowActions {
-                play: Box::new(move || {
-                    state.click_on_song(item, || {
-                        if now.is_current {
-                            UiMessage::TogglePlayPause
-                        } else {
-                            UiMessage::PlayItem {
-                                item: item.clone(),
-                                context_items: Arc::clone(&context_items),
-                                playlist_id: item.playlist_id.clone(),
-                            }
-                        }
-                    })
-                }),
+                play: Box::new(move || play(item)),
                 like,
                 artist: open.clone(),
                 album: open,
-                menu: Rc::new(|| UiMessage::OpenMenu(MenuAbout::Item(item.clone()))),
+                menu: Rc::new(|| UiMessage::OpenSongMenu(item.clone())),
             },
         )
     });
 
-    reach_out(rows)
+    reach_out(with_keys(state, song_rows, rows))
 }
 
 fn render_message_sections<'a>(messages: &[&'a Section], p: Palette) -> Element<'a, UiMessage> {

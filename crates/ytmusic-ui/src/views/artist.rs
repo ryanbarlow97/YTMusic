@@ -2,9 +2,7 @@
 //! the name and the actions, then the top songs, the releases and what is written about the artist.
 
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{
-    Column, Row, Stack, button, column, container, row, scrollable, shader, space, text,
-};
+use iced::widget::{Column, Row, Stack, button, column, container, row, shader, space, text};
 use iced::{
     Background, Border, Color, Element, Gradient, Length, Padding, Radians, Theme, border, gradient,
 };
@@ -56,10 +54,7 @@ pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, Ui
         }
 
         if state.page_loading {
-            return wrap_scrollable(
-                artist_loading_skeleton(hero_h, pad_x, state.skeleton_palette()),
-                palette,
-            );
+            return artist_loading_skeleton(hero_h, pad_x, state.skeleton_palette());
         }
 
         if let Some(err) = state.page_error.as_deref() {
@@ -105,10 +100,7 @@ pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, Ui
     };
 
     if state.page_loading && page.header.is_none() && page.sections.is_empty() {
-        return wrap_scrollable(
-            artist_loading_skeleton(hero_h, pad_x, state.skeleton_palette()),
-            palette,
-        );
+        return artist_loading_skeleton(hero_h, pad_x, state.skeleton_palette());
     }
 
     let header = page.header.as_ref();
@@ -268,7 +260,7 @@ pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, Ui
         .height(Length::Fixed((hero_h * PHOTO_REACH).round()));
         layers = layers.push_under(container(photo).width(Length::Fill).height(Length::Fill));
     }
-    wrap_scrollable(layers.into(), palette)
+    layers.into()
 }
 
 fn hero_height(state: &UiState) -> f32 {
@@ -790,20 +782,6 @@ fn action_accent_button<'a>(
     .style(theme::accent_button_style(palette))
     .on_press(on_press)
     .into()
-}
-
-fn wrap_scrollable(content: Element<'_, UiMessage>, palette: Palette) -> Element<'_, UiMessage> {
-    scrollable(container(content).width(Length::Fill))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new()
-                .width(6.0)
-                .margin(2.0)
-                .scroller_width(6.0),
-        ))
-        .style(theme::subtle_scrollable_style(palette))
-        .into()
 }
 
 // ---------------------------------------------------------------------------

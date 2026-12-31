@@ -3,6 +3,7 @@
 use super::*;
 use ytmusic_core::{add_large_sleeve, kind_of_browse, light_source, sized_picture};
 use ytmusic_ui::image_cache::Light;
+use ytmusic_ui::views::downloads::resolve_collection_cover_key;
 use ytmusic_ui::views::stage::large_cover;
 
 /// As long as in Electron, a page is as good as new.
@@ -149,7 +150,12 @@ fn hero_picture(thumbs: &[Thumbnail]) -> Option<String> {
 /// Whether a page is about one album, playlist, podcast or artist and takes its colours from that.
 fn has_own_colours(route: &Route) -> bool {
     let Route::Browse { target } = route else {
-        return false;
+        return matches!(
+            route,
+            Route::Downloads {
+                collection_id: Some(_)
+            }
+        );
     };
     matches!(
         kind_of_browse(&target.id),
@@ -334,7 +340,7 @@ impl YtMusicApp {
         self.ui.collection.loading_more = false;
         self.ui.collection.about_open = false;
         self.ui.collection.is_away = false;
-        self.ui.selection.clear();
+        self.ui.selection.forget();
         self.ui.menu = None;
         self.ui.search.focused = false;
         self.ui.page_error = None;
@@ -347,6 +353,13 @@ impl YtMusicApp {
         }
         self.ui.search.suggestions.clear();
 
+        if matches!(
+            route,
+            Route::Listening | Route::Downloads { .. } | Route::Settings { .. }
+        ) {
+            // They are made of what is on this computer
+            self.ui.current_page = None;
+        }
         match &route {
             Route::Listening => {
                 self.ui.page_loading = false;
@@ -356,15 +369,23 @@ impl YtMusicApp {
                 tasks.push(self.load_listening_stats());
                 batch_tasks(tasks)
             }
-            Route::Downloads { .. } | Route::Settings { .. } => {
+            Route::Downloads { collection_id } => {
+                self.ui.page_loading = false;
+                self.populate_local_download_covers();
+                let id = collection_id.as_deref();
+                let open = id.and_then(|id| self.ui.downloads.collections.get(id));
+                let sleeve = open.and_then(|open| resolve_collection_cover_key(open, &self.ui));
+                let folder = Path::new(&self.ui.downloads.directory);
+                let sleeve = sleeve.map(|file| folder.join(file).to_string_lossy().into_owned());
+                let mut tasks = Vec::new();
+                self.light_new_page(sleeve.into_iter().collect(), &mut tasks);
+                batch_tasks(tasks)
+            }
+            Route::Settings { .. } => {
                 self.ui.page_loading = false;
                 let mut tasks = Vec::new();
                 self.light_new_page(Vec::new(), &mut tasks);
-                if matches!(route, Route::Downloads { .. }) {
-                    self.populate_local_download_covers();
-                } else {
-                    self.sync_integration_health_from_lock();
-                }
+                self.sync_integration_health_from_lock();
                 batch_tasks(tasks)
             }
             _ => self.open_page(route, &thumbs, again),

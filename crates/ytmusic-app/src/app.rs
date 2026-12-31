@@ -36,10 +36,11 @@ use ytmusic_ui::shell::suggestions::{Suggested, suggested};
 use ytmusic_ui::shell::top_bar::SEARCH_INPUT_ID;
 use ytmusic_ui::shell::{side_panel, sidebar};
 use ytmusic_ui::views::collection::COLLECTION_FILTER_INPUT_ID;
-use ytmusic_ui::views::downloads::format_bytes;
+use ytmusic_ui::views::downloads::{format_bytes, kept_songs, listed_songs};
 use ytmusic_ui::widgets::controls::format_keybind;
 use ytmusic_ui::widgets::crossing::{Crossing, Step};
 use ytmusic_ui::widgets::drag::{Drag, DropTarget, song_id};
+use ytmusic_ui::widgets::key_list::{To, step, to_list};
 use ytmusic_ui::widgets::overlays::{
     COMMAND_PALETTE_INPUT_ID, MODAL_PLAYLIST_FILTER_INPUT_ID, MODAL_PLAYLIST_TITLE_INPUT_ID,
     ModalKind, Privacy, RevealSelectedCommand, next_command_id,
@@ -1636,6 +1637,11 @@ impl YtMusicApp {
                 Task::none()
             }
 
+            UiMessage::QueueGoTo(place) => {
+                self.ui.queue_at = Some(place);
+                Task::none()
+            }
+
             UiMessage::QueueRemoveIndex(idx) => {
                 if self.queue.remove_item(idx).is_some() {
                     self.sync_queue_to_ui();
@@ -1877,6 +1883,34 @@ impl YtMusicApp {
                 let shown = self.shown_keys();
                 self.ui.selection.pick(&key, range, &shown);
                 Task::none()
+            }
+
+            UiMessage::PickSongs(keys) => {
+                self.ui.selection.pick_all(keys);
+                Task::none()
+            }
+
+            UiMessage::GoToSong { key, range } => {
+                let shown = self.shown_keys();
+                self.ui.selection.go_to(&key, range, &shown);
+                Task::none()
+            }
+
+            UiMessage::PointAtSong(key) => {
+                self.ui.selection.point_at(key);
+                Task::none()
+            }
+
+            UiMessage::OpenSongMenu(item) => {
+                if !self.ui.selection.has(&item) {
+                    self.ui.selection.go_to(&item.key, false, &[]);
+                }
+                self.handle_ui(UiMessage::OpenMenu(MenuAbout::Item(item)))
+            }
+
+            UiMessage::ScrollBy(id, by) => {
+                let way = AbsoluteOffset { x: 0.0, y: by };
+                operation::scroll_by(widget::Id::new(id), way)
             }
 
             UiMessage::QueueSongs { items, next } => self.queue_songs(&items, next),
@@ -2389,11 +2423,10 @@ impl YtMusicApp {
                     title: title.clone(),
                 });
                 self.ui.modal = Some(ModalKind::Confirm {
-                    title: "Remove downloaded collection?".to_owned(),
-                    body: format!(
-                        "Remove \"{title}\" from offline downloads? Tracks used by other downloads will be kept."
-                    ),
-                    confirm_label: "Remove".to_owned(),
+                    title: format!("Remove {title}?"),
+                    body: "Deletes downloaded audio files that are not used by any other saved download."
+                        .to_owned(),
+                    confirm_label: "Remove download".to_owned(),
                     danger: true,
                 });
                 Task::none()
@@ -2447,33 +2480,6 @@ impl YtMusicApp {
                 collection_id,
                 shuffle,
             } => self.play_downloaded_collection(collection_id.as_deref(), shuffle),
-
-            UiMessage::QueueDownloadedTrack {
-                video_id,
-                play_next,
-            } => {
-                // Strictly inserts into queue without hijacking active online playback
-                let Some(dl_track) = self.ui.downloads.tracks.get(&video_id).cloned() else {
-                    return Task::none();
-                };
-                let title = dl_track.title.clone();
-                let track = self.track_from_downloaded(&dl_track, None);
-                let qitem = QueueItem {
-                    track,
-                    set_video_id: None,
-                    counterpart_id: None,
-                    is_automix: false,
-                };
-                if play_next {
-                    self.queue.play_next(qitem);
-                    self.push_info_toast(format!("Playing \"{title}\" next"));
-                } else {
-                    self.queue.add_to_queue(qitem);
-                    self.push_info_toast(format!("Added \"{title}\" to queue"));
-                }
-                self.sync_queue_to_ui();
-                self.push_integration_snapshot()
-            }
 
             UiMessage::ChooseDownloadsFolder => {
                 let current_dir = self.services.downloads.directory();
@@ -3326,7 +3332,10 @@ impl YtMusicApp {
                 }
                 // The songs of a collection, or else everything
                 Key::Character("f" | "F") => {
-                    if matches!(self.ui.route, Route::Library { .. }) {
+                    if matches!(
+                        self.ui.route,
+                        Route::Library { .. } | Route::Downloads { .. }
+                    ) {
                         let close = self.close_stage();
                         self.field_behind_stage = Some(COLLECTION_FILTER_INPUT_ID);
                         let field = widget::Id::new(COLLECTION_FILTER_INPUT_ID);
@@ -3394,6 +3403,18 @@ impl YtMusicApp {
             || self.ui.search.focused;
         if overlay_input_active {
             return Task::none();
+        }
+
+        // A list that has the keyboard has taken its keys already
+        let plain = !modifiers.command() && !modifiers.alt() && !modifiers.logo();
+        let to = match key {
+            Key::Named(Named::Tab) if modifiers.shift() => Some(To::Previous),
+            Key::Named(Named::Tab) => Some(To::Next),
+            _ => step(&key).map(To::Seen),
+        };
+        if let Some(to) = to.filter(|_| plain) {
+            let then = AppMessage::Ui(UiMessage::Noop);
+            return iced::advanced::widget::operate(to_list(to, then));
         }
 
         // Those that lead to what is behind the full screen player close it
@@ -3978,17 +3999,7 @@ impl YtMusicApp {
         video_id: &str,
         collection_id: Option<&str>,
     ) -> Task<AppMessage> {
-        let scoped = self.scoped_downloaded_tracks(collection_id);
-        let qitems: Vec<QueueItem> = scoped
-            .iter()
-            .map(|dl| QueueItem {
-                track: self.track_from_downloaded(dl, collection_id),
-                set_video_id: None,
-                counterpart_id: None,
-                is_automix: false,
-            })
-            .collect();
-
+        let qitems = self.queue_of_downloads(&listed_songs(&self.ui, collection_id), collection_id);
         if let Some(idx) = qitems.iter().position(|q| q.track.id == video_id) {
             return self.play_downloads(qitems, idx, false, collection_id);
         }
@@ -4012,17 +4023,28 @@ impl YtMusicApp {
         collection_id: Option<&str>,
         shuffle: bool,
     ) -> Task<AppMessage> {
-        let scoped = self.scoped_downloaded_tracks(collection_id);
-        let qitems: Vec<QueueItem> = scoped
-            .iter()
-            .map(|dl| QueueItem {
-                track: self.track_from_downloaded(dl, collection_id),
-                set_video_id: None,
-                counterpart_id: None,
-                is_automix: false,
-            })
-            .collect();
+        let kept = collection_id.and_then(|id| self.ui.downloads.collections.get(id));
+        // All of an album, but of everything only what is looked for, as in Electron
+        let songs = match kept {
+            Some(kept) => kept_songs(&self.ui, Some(kept)),
+            None => listed_songs(&self.ui, None),
+        };
+        let qitems = self.queue_of_downloads(&songs, collection_id);
         self.play_downloads(qitems, 0, shuffle, collection_id)
+    }
+
+    fn queue_of_downloads(
+        &self,
+        songs: &[&DownloadedTrack],
+        collection_id: Option<&str>,
+    ) -> Vec<QueueItem> {
+        let queued = songs.iter().map(|song| QueueItem {
+            track: self.track_from_downloaded(song, collection_id),
+            set_video_id: None,
+            counterpart_id: None,
+            is_automix: false,
+        });
+        queued.collect()
     }
 
     fn start_playback(
@@ -5425,18 +5447,19 @@ impl YtMusicApp {
                         collection_id: Some(cur),
                     } if cur == &collection_id
                 ) {
-                    tasks.push(self.navigate_to(
-                        Route::Downloads {
+                    tasks.push(self.handle_ui(if self.ui.can_go_back {
+                        UiMessage::GoBack
+                    } else {
+                        UiMessage::Navigate(Route::Downloads {
                             collection_id: None,
-                        },
-                        false,
-                    ));
+                        })
+                    }));
                 }
                 tasks.push(Task::perform(
                     async move {
                         dl.remove_collection(&collection_id)
                             .await
-                            .map(|()| format!("Removed \"{title}\" from Downloads"))
+                            .map(|()| format!("Removed {title} from downloads"))
                             .map_err(|e| format!("Failed to remove collection: {e}"))
                     },
                     |result| AppMessage::MutationFinished {
@@ -5938,26 +5961,6 @@ impl YtMusicApp {
                 .resolve_local_cover(&track.id)
                 .map(|p| p.to_string_lossy().into_owned());
         }
-    }
-
-    fn scoped_downloaded_tracks(&self, collection_id: Option<&str>) -> Vec<DownloadedTrack> {
-        if let Some(cid) = collection_id
-            && let Some(col) = self.ui.downloads.collections.get(cid)
-        {
-            return col
-                .track_ids
-                .iter()
-                .filter_map(|vid| self.ui.downloads.tracks.get(vid).cloned())
-                .collect();
-        }
-        let mut all: Vec<DownloadedTrack> = self.ui.downloads.tracks.values().cloned().collect();
-        all.sort_by(|a, b| {
-            b.added_at_ms
-                .cmp(&a.added_at_ms)
-                .then_with(|| a.title.cmp(&b.title))
-                .then_with(|| a.video_id.cmp(&b.video_id))
-        });
-        all
     }
 
     fn track_from_downloaded(&self, dl: &DownloadedTrack, collection_id: Option<&str>) -> Track {

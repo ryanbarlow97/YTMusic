@@ -10,17 +10,16 @@
 //! and `132px` bottom clearance above `PlayerDock`.
 
 use std::path::Path;
-use std::time::Duration;
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, Space, Stack, button, column, container, hover, row, rule, scrollable, space,
-    stack, text, text_input, tooltip,
+    Column, Row, Space, Stack, button, column, container, hover, mouse_area, row, rule, space,
+    stack, text, text_input,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Theme, Vector};
 use ytmusic_core::{
     DownloadJob, DownloadJobStatus, DownloadedCollection, DownloadedTrack, Item, ItemKind,
-    LikeStatus, Route, SettingsTab, Thumbnail, WatchEndpoint, clock, duration_text,
+    LikeStatus, Route, SettingsTab, Thumbnail, WatchEndpoint, clock, duration_text, fold_search,
     humanize_download_error,
 };
 
@@ -28,24 +27,21 @@ use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::menus::MenuAbout;
 use crate::state::{UiMessage, UiState};
-use crate::theme::{self, FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
-use crate::views::home_browse::{main_pane_width, page_title};
-use crate::widgets::cards::card_grid;
+use crate::theme::{self, FONT_HEADING, FONT_REGULAR, FONT_SEMIBOLD, Palette};
+use crate::views::collection::COLLECTION_FILTER_INPUT_ID;
+use crate::views::home_browse::{inner_pane_width, main_pane_width, page_pad_x, page_title};
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::{icon_button, play_disc_button};
 use crate::widgets::drag::{Drags, drag_source};
+use crate::widgets::fit_title::text_width;
 use crate::widgets::hover_row::{Frame, hover_row};
 use crate::widgets::long_list::long_list;
 use crate::widgets::media::{cover, empty_state};
 use crate::widgets::playing_bars::playing_bars;
-use crate::widgets::track_table::sort_track_indices;
+use crate::widgets::tip::tip;
 
-const PAGE_PADDING: Padding = Padding {
-    top: 28.0,
-    right: 32.0,
-    bottom: 132.0,
-    left: 32.0,
-};
+/// How far the rows reach out of the page's padding.
+const REACH: f32 = 10.0;
 
 /// Renders the Offline Downloads overview or a single downloaded collection detail view.
 pub fn downloads_view<'a>(
@@ -55,7 +51,7 @@ pub fn downloads_view<'a>(
     let p = state.palette;
     let active_collection = active_collection_id.and_then(|id| state.downloads.collections.get(id));
 
-    let scoped_tracks = collect_scoped_tracks(state, active_collection);
+    let scoped_tracks = kept_songs(state, active_collection);
     let scoped_bytes = compute_scoped_bytes(state, active_collection, &scoped_tracks);
 
     let failed_jobs: Vec<&'a DownloadJob> = state
@@ -80,10 +76,7 @@ pub fn downloads_view<'a>(
         })
         .collect();
 
-    let mut page = Column::new()
-        .spacing(28.0)
-        .width(Length::Fill)
-        .max_width(1180.0);
+    let mut page = Column::new().spacing(28.0).width(Length::Fill);
 
     // 1. Editorial Header (overview or collection sub-view) + Borderless Action Pills
     page = page.push(header_section(
@@ -139,18 +132,9 @@ pub fn downloads_view<'a>(
         ));
     }
 
-    let padded = container(page).width(Length::Fill).padding(PAGE_PADDING);
-
-    scrollable(padded)
+    container(page)
         .width(Length::Fill)
-        .height(Length::Fill)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new()
-                .width(6.0)
-                .margin(2.0)
-                .scroller_width(6.0),
-        ))
-        .style(theme::subtle_scrollable_style(p))
+        .padding(Padding::from([28.0, page_pad_x(state)]).bottom(132.0))
         .into()
 }
 
@@ -221,53 +205,49 @@ fn header_section<'a>(
         }
         let meta_line = meta_parts.join(" · ");
 
-        let is_col_current = active_collection.is_some_and(|col| {
-            state
-                .player
-                .playlist_id
-                .as_deref()
-                .is_some_and(|pid| pid == col.id || col.playlist_id.as_deref() == Some(pid))
-        });
-        let is_col_playing = is_col_current && state.is_playing();
-
-        let play_action = can_play.then(|| {
-            if is_col_playing {
-                UiMessage::TogglePlayPause
-            } else {
-                UiMessage::PlayDownloadedCollection {
-                    collection_id: active_collection_id.map(str::to_owned),
-                    shuffle: false,
-                }
-            }
-        });
+        let is_col_playing =
+            active_collection.is_some_and(|col| state.is_playing_from(col)) && state.is_playing();
+        let play_action = active_collection
+            .filter(|_| can_play)
+            .map(|col| state.play_downloaded(col));
+        let play_name = if is_col_playing { "Pause" } else { "Play" };
 
         let mut col_actions = Row::new()
             .spacing(10.0)
             .align_y(Alignment::Center)
             .width(Length::Fill)
-            .push(play_disc_button(is_col_playing, 56.0, p, play_action))
-            .push(icon_button(
-                icons::SHUFFLE
-                    .bold()
-                    .at(20.0, if can_play { p.ink2 } else { p.ink3 })
-                    .into(),
-                44.0,
-                false,
+            .push(tip(
+                play_disc_button(is_col_playing, 56.0, p, play_action),
+                play_name,
                 p,
-                can_play.then(|| UiMessage::PlayDownloadedCollection {
-                    collection_id: active_collection_id.map(str::to_owned),
-                    shuffle: true,
-                }),
+            ))
+            .push(tip(
+                icon_button(
+                    icons::SHUFFLE
+                        .bold()
+                        .at(20.0, if can_play { p.ink2 } else { p.ink3 })
+                        .into(),
+                    44.0,
+                    false,
+                    p,
+                    can_play.then(|| UiMessage::PlayDownloadedCollection {
+                        collection_id: active_collection_id.map(str::to_owned),
+                        shuffle: true,
+                    }),
+                ),
+                "Shuffle",
+                p,
             ));
 
         if let Some(col) = active_collection {
-            col_actions = col_actions.push(icon_button(
+            let remove = icon_button(
                 icons::TRASH.at(19.0, p.ink2).into(),
                 44.0,
                 false,
                 p,
                 Some(UiMessage::RemoveDownloadedCollection(col.id.clone())),
-            ));
+            );
+            col_actions = col_actions.push(tip(remove, "Remove download", p));
         }
 
         if can_play || !state.collection.filter.is_empty() {
@@ -305,6 +285,13 @@ fn header_section<'a>(
 
         let hero_body: Element<'a, UiMessage> = if let Some(col) = active_collection {
             let cover_key = resolve_collection_cover_key(col, state);
+            let width = main_pane_width(state);
+            let is_narrow = width <= 560.0;
+            let size = if is_narrow {
+                170.0
+            } else {
+                (width * 0.22).clamp(140.0, 220.0).round()
+            };
             let float_shadow = Shadow {
                 color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.44 } else { 0.18 }),
                 offset: Vector::new(0.0, 14.0),
@@ -312,14 +299,14 @@ fn header_section<'a>(
             };
             let cover_box = container(cover(
                 cover_key.as_deref(),
-                192.0,
+                size,
                 14.0,
                 col.kind == ItemKind::Artist,
                 &state.images,
                 p,
             ))
-            .width(Length::Fixed(192.0))
-            .height(Length::Fixed(192.0))
+            .width(Length::Fixed(size))
+            .height(Length::Fixed(size))
             .style(move |_theme: &Theme| container::Style {
                 border: Border {
                     color: Color::TRANSPARENT,
@@ -330,15 +317,16 @@ fn header_section<'a>(
                 ..container::Style::default()
             });
 
-            if state.viewport_w >= 680.0 {
-                row![cover_box, meta_col]
-                    .spacing(26.0)
-                    .align_y(Vertical::Bottom)
+            let gap = (width * 0.03).clamp(18.0, 28.0);
+            if is_narrow {
+                column![cover_box, meta_col]
+                    .spacing(gap)
                     .width(Length::Fill)
                     .into()
             } else {
-                column![cover_box, meta_col]
-                    .spacing(16.0)
+                row![cover_box, meta_col]
+                    .spacing(gap)
+                    .align_y(Vertical::Bottom)
                     .width(Length::Fill)
                     .into()
             }
@@ -452,17 +440,7 @@ fn header_section<'a>(
     };
     actions = actions.push(offline_pill);
 
-    let folder_tip = container(
-        text("Open downloads folder")
-            .size(12.0)
-            .font(FONT_MEDIUM)
-            .color(p.ink)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
-    )
-    .padding(Padding::from([5.0_f32, 10.0_f32]));
-
-    let open_folder_btn = tooltip(
+    let open_folder_btn = tip(
         icon_button(
             icons::FOLDER_OPEN.at(18.0, p.ink2).into(),
             36.0,
@@ -470,13 +448,9 @@ fn header_section<'a>(
             p,
             Some(UiMessage::OpenDownloadsFolder),
         ),
-        folder_tip,
-        tooltip::Position::Bottom,
-    )
-    .gap(8.0)
-    .padding(0.0)
-    .delay(Duration::from_millis(350))
-    .style(move |_theme: &Theme| tooltip_box_style(p));
+        "Open downloads folder",
+        p,
+    );
     actions = actions.push(open_folder_btn);
 
     let collection_count = state.downloads.collections.len();
@@ -497,6 +471,7 @@ fn header_section<'a>(
         )
     };
 
+    let beside = fits_beside_buttons(&meta_text, inner_pane_width(state));
     let title_block = column![
         page_title(state, "Downloads"),
         text(meta_text)
@@ -506,7 +481,7 @@ fn header_section<'a>(
     ]
     .spacing(8.0);
 
-    if header_uses_single_row(state) {
+    if beside {
         row![title_block, space::horizontal(), actions]
             .spacing(16.0)
             .align_y(Vertical::Bottom)
@@ -582,14 +557,18 @@ fn single_failed_job_banner<'a>(
     .height(Length::Fixed(30.0))
     .padding([0.0, 11.0])
     .style(retry_pill_style(p))
-    .on_press(UiMessage::RetryFailedDownloads);
+    .on_press(UiMessage::RetryDownload(job.video_id.clone()));
 
-    let dismiss_btn = icon_button(
-        icons::X.at(14.0, p.ink2).into(),
-        28.0,
-        false,
+    let dismiss_btn = tip(
+        icon_button(
+            icons::X.at(14.0, p.ink2).into(),
+            28.0,
+            false,
+            p,
+            Some(UiMessage::CancelDownloadTrack(job.video_id.clone())),
+        ),
+        "Dismiss",
         p,
-        Some(UiMessage::CancelDownloadTrack(job.video_id.clone())),
     );
 
     container(
@@ -904,22 +883,26 @@ fn queue_job_row<'a>(
     .width(Length::Fill);
 
     let mut controls = Row::new().spacing(4.0).align_y(Alignment::Center);
-    if job.status == DownloadJobStatus::Failed {
-        controls = controls.push(icon_button(
+    let has_failed = job.status == DownloadJobStatus::Failed;
+    if has_failed {
+        let again = icon_button(
             icons::ARROW_CLOCKWISE.bold().at(13.5, p.ink2).into(),
             28.0,
             false,
             p,
-            Some(UiMessage::RetryFailedDownloads),
-        ));
+            Some(UiMessage::RetryDownload(job.video_id.clone())),
+        );
+        controls = controls.push(tip(again, "Try again", p));
     }
-    controls = controls.push(icon_button(
+    let cancel = icon_button(
         icons::X.at(14.0, p.ink2).into(),
         28.0,
         false,
         p,
         Some(UiMessage::CancelDownloadTrack(job.video_id.clone())),
-    ));
+    );
+    let cancel_name = if has_failed { "Dismiss" } else { "Cancel" };
+    controls = controls.push(tip(cancel, cancel_name, p));
 
     container(
         row![artwork, info_col, controls]
@@ -988,6 +971,18 @@ fn progress_strip<'a>(percent: u8, paused: bool, p: Palette) -> Element<'a, UiMe
 // Downloaded Albums & Playlists Grid (Borderless 1:1 Open Cards)
 // ---------------------------------------------------------------------------
 
+const CARD_PAD: f32 = 12.0;
+const CARD_GAP: f32 = 4.0;
+
+/// How many cards go next to each other, and how large their covers are.
+fn card_columns(width: f32) -> (usize, f32) {
+    const LEAST: f32 = 176.0;
+    let width = width + 2.0 * CARD_PAD;
+    let columns = ((width + CARD_GAP) / (LEAST + CARD_GAP)).floor().max(1.0);
+    let card = (width - (columns - 1.0) * CARD_GAP) / columns;
+    (columns as usize, (card - 2.0 * CARD_PAD).floor())
+}
+
 fn downloaded_collections_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
     let mut collections: Vec<&'a DownloadedCollection> =
         state.downloads.collections.values().collect();
@@ -998,16 +993,16 @@ fn downloaded_collections_section<'a>(state: &'a UiState, p: Palette) -> Element
             .then_with(|| a.title.cmp(&b.title))
     });
 
-    let content_w = effective_content_width(state);
-    let cols = collection_grid_columns(content_w);
-    let art_size = collection_card_art_size(content_w, cols);
-
-    let cards: Vec<Element<'a, UiMessage>> = collections
-        .into_iter()
-        .map(|col| downloaded_collection_card(col, art_size, state, p))
-        .collect();
-
-    let grid = card_grid(cards, cols, 6.0);
+    let (columns, art_size) = card_columns(inner_pane_width(state));
+    let rows = collections.chunks(columns).map(|collections| {
+        let cards = collections
+            .iter()
+            .map(|col| downloaded_collection_card(col, art_size, state, p));
+        Row::with_children(cards).spacing(CARD_GAP).into()
+    });
+    // The cards have room around them, so the covers line up with the heading
+    let grid = container(Column::with_children(rows).spacing(10.0))
+        .padding(Padding::ZERO.left(-CARD_PAD).right(-CARD_PAD));
 
     column![
         text("Albums & playlists")
@@ -1027,7 +1022,6 @@ fn downloaded_collection_card<'a>(
     state: &'a UiState,
     p: Palette,
 ) -> Element<'a, UiMessage> {
-    const CARD_PAD: f32 = 12.0;
     let card_w = art_size + CARD_PAD * 2.0;
 
     let downloaded_count = col
@@ -1063,13 +1057,9 @@ fn downloaded_collection_card<'a>(
         ..container::Style::default()
     });
 
-    let is_col_current = state
-        .player
-        .playlist_id
-        .as_deref()
-        .is_some_and(|pid| pid == col.id || col.playlist_id.as_deref() == Some(pid));
+    let is_col_current = state.is_playing_from(col);
     let is_col_playing = is_col_current && state.is_playing();
-    let play_diameter = (art_size * 0.28).clamp(38.0, 44.0).round();
+    let play_diameter = 44.0;
 
     let mut art_layers: Stack<'a, UiMessage> = stack![artwork];
 
@@ -1079,16 +1069,7 @@ fn downloaded_collection_card<'a>(
                 is_col_playing,
                 play_diameter,
                 p,
-                (downloaded_count > 0).then(|| {
-                    if is_col_playing {
-                        UiMessage::TogglePlayPause
-                    } else {
-                        UiMessage::PlayDownloadedCollection {
-                            collection_id: Some(col.id.clone()),
-                            shuffle: false,
-                        }
-                    }
-                }),
+                (downloaded_count > 0).then(|| state.play_downloaded(col)),
             ))
             .width(Length::Fixed(art_size))
             .height(Length::Fixed(art_size))
@@ -1150,24 +1131,10 @@ fn downloaded_collection_card<'a>(
             collection_id: Some(col.id.clone()),
         }));
 
-    // Overlay layer: top-right delete button + hover play disc (never nested inside open_card_btn)
-    let delete_btn = button(container(icons::TRASH.at(14.0, Color::WHITE)).center(Length::Fill))
-        .width(Length::Fixed(30.0))
-        .height(Length::Fixed(30.0))
-        .padding(0.0)
-        .style(artwork_delete_button_style(p))
-        .on_press(UiMessage::RemoveDownloadedCollection(col.id.clone()));
-
     let mut hover_layers: Stack<'a, UiMessage> = stack![
         space()
             .width(Length::Fixed(art_size))
-            .height(Length::Fixed(art_size)),
-        container(delete_btn)
-            .width(Length::Fixed(art_size))
             .height(Length::Fixed(art_size))
-            .align_x(Horizontal::Right)
-            .align_y(Vertical::Top)
-            .padding(8.0),
     ];
 
     if !is_col_current && downloaded_count > 0 {
@@ -1176,10 +1143,7 @@ fn downloaded_collection_card<'a>(
                 false,
                 play_diameter,
                 p,
-                Some(UiMessage::PlayDownloadedCollection {
-                    collection_id: Some(col.id.clone()),
-                    shuffle: false,
-                }),
+                Some(state.play_downloaded(col)),
             ))
             .width(Length::Fixed(art_size))
             .height(Length::Fixed(art_size))
@@ -1203,7 +1167,10 @@ fn downloaded_collection_card<'a>(
         left: CARD_PAD,
     });
 
-    hover(open_card_btn, overlay)
+    let menu = UiMessage::OpenMenu(MenuAbout::DownloadedList(col.id.clone()));
+    mouse_area(hover(open_card_btn, overlay))
+        .on_right_press(menu)
+        .into()
 }
 
 // ---------------------------------------------------------------------------
@@ -1220,67 +1187,33 @@ fn downloaded_tracks_section<'a>(
     scoped_tracks: &[&'a DownloadedTrack],
     p: Palette,
 ) -> Element<'a, UiMessage> {
-    let items: Vec<Item> = scoped_tracks
-        .iter()
-        .map(|track| downloaded_track_to_item(track, active_collection_id, state))
-        .collect();
+    let filter = state.collection.filter.as_str();
+    let mut shown = scoped_tracks.to_vec();
+    shown.retain(|track| is_looked_for(track, filter));
+    let visible_count = shown.len();
+    let filter_has_text = !filter.is_empty();
 
-    let visible_indices = sort_track_indices(
-        &items,
-        state.collection.sort,
-        state.collection.dir,
-        &state.collection.filter,
-    );
-    let visible_count = visible_indices.len();
-    let filter_has_text = !state.collection.filter.is_empty();
+    let width = main_pane_width(state);
+    let show_album = active_collection.is_none_or(|c| c.kind != ItemKind::Album) && width > 780.0;
+    let show_size = width > 560.0;
 
-    let content_w = effective_content_width(state);
-    let show_album =
-        active_collection.is_none_or(|c| c.kind != ItemKind::Album) && content_w >= 780.0;
-    let show_size = content_w >= 560.0;
-
-    let table_body: Element<'a, UiMessage> = if visible_indices.is_empty() {
-        let clear_action = button(
-            container(
-                text("Clear filter")
-                    .size(13.0)
-                    .font(FONT_SEMIBOLD)
-                    .wrapping(text::Wrapping::None),
-            )
-            .height(Length::Fill)
-            .align_y(Vertical::Center),
-        )
-        .height(Length::Fixed(36.0))
-        .padding([0.0, 16.0])
-        .style(theme::secondary_button_style(p))
-        .on_press(UiMessage::CollectionFilterChanged(String::new()));
-
-        container(empty_state(
-            icons::MAGNIFYING_GLASS.at(26.0, p.ink3),
-            "No matching tracks",
-            "Try a different search term or clear your filter.",
-            Some(clear_action.into()),
-            p,
-        ))
-        .width(Length::Fill)
-        .height(Length::Fixed(240.0))
-        .into()
+    let table_body: Element<'a, UiMessage> = if shown.is_empty() {
+        let none = text(format!("No downloaded tracks match “{filter}”."));
+        container(none.size(14.0).color(p.ink2))
+            .padding([18.0, 0.0])
+            .into()
     } else {
-        let shown: Vec<_> = visible_indices
-            .into_iter()
-            .map(|index| (scoped_tracks[index], items[index].clone()))
-            .collect();
-        long_list(
+        let rows = long_list(
             shown.len(),
             DOWNLOAD_ROW_HEIGHT,
             0.0,
             &state.images,
             move |place| {
-                let (track, item) = &shown[place];
+                let track = shown[place];
                 downloaded_track_row(
                     place + 1,
                     track,
-                    item.clone(),
+                    downloaded_track_to_item(track, active_collection_id, state),
                     active_collection_id,
                     show_album,
                     show_size,
@@ -1288,7 +1221,10 @@ fn downloaded_tracks_section<'a>(
                     p,
                 )
             },
-        )
+        );
+        container(rows)
+            .padding(Padding::ZERO.left(-REACH).right(-REACH))
+            .into()
     };
 
     if active_collection_id.is_some() {
@@ -1352,7 +1288,12 @@ fn downloaded_track_row<'a>(
     let duration_label = downloaded_track_duration_label(track);
     let album_label = track.album.as_ref().map(|a| a.text.as_str()).unwrap_or("");
 
-    let (menu_item, dragged) = (item.clone(), item.clone());
+    let dragged = item.clone();
+    let menu = UiMessage::OpenMenu(MenuAbout::Downloaded {
+        item,
+        collection: collection_id.map(str::to_owned),
+    });
+    let more = menu.clone();
     let frame = Frame {
         height: DOWNLOAD_ROW_HEIGHT,
         radius: DOWNLOAD_ROW_RADIUS,
@@ -1371,9 +1312,7 @@ fn downloaded_track_row<'a>(
                 }
             }
         })),
-        on_menu: Some(Box::new(move || {
-            UiMessage::OpenMenu(MenuAbout::Item(menu_item.clone()))
-        })),
+        on_menu: Some(Box::new(move || menu.clone())),
     };
     let row = hover_row(frame, move |hovered| {
         build_downloaded_track_row_content(
@@ -1389,7 +1328,7 @@ fn downloaded_track_row<'a>(
             show_album,
             show_size,
             hovered,
-            &item,
+            &more,
             state,
             p,
         )
@@ -1411,7 +1350,7 @@ fn build_downloaded_track_row_content<'a>(
     show_album: bool,
     show_size: bool,
     show_hover: bool,
-    menu_item: &Item,
+    menu: &UiMessage,
     state: &'a UiState,
     p: Palette,
 ) -> Element<'a, UiMessage> {
@@ -1507,11 +1446,9 @@ fn build_downloaded_track_row_content<'a>(
                 .wrapping(text::Wrapping::None),
         )
         .width(Length::Fixed(68.0))
-        .height(Length::Fill)
         .align_x(Horizontal::Right)
-        .align_y(Vertical::Center)
         .clip(true);
-        row_el = row_el.push(size_cell);
+        row_el = row_el.push(tip(size_cell, format_label(track), p));
     }
 
     let duration_cell = container(
@@ -1527,13 +1464,14 @@ fn build_downloaded_track_row_content<'a>(
     .clip(true);
 
     let more_cell: Element<'a, UiMessage> = if show_hover {
-        icon_button(
+        let more = icon_button(
             icons::DOTS_THREE.bold().at(18.0, p.ink2).into(),
             36.0,
             false,
             p,
-            Some(UiMessage::OpenMenu(MenuAbout::Item(menu_item.clone()))),
-        )
+            Some(menu.clone()),
+        );
+        tip(more, "More", p)
     } else {
         Space::new()
             .width(Length::Fixed(36.0))
@@ -1556,6 +1494,7 @@ fn filter_input_field<'a>(
         .push(icons::MAGNIFYING_GLASS.at(15.0, p.ink3))
         .push(
             text_input(placeholder, value)
+                .id(COLLECTION_FILTER_INPUT_ID)
                 .padding([6.0, 2.0])
                 .size(13.5)
                 .style(transparent_input_style(p))
@@ -1679,7 +1618,31 @@ fn downloads_empty_state<'a>(p: Palette) -> Element<'a, UiMessage> {
 // Data Conversion & Formatting Helpers
 // ---------------------------------------------------------------------------
 
-fn collect_scoped_tracks<'a>(
+/// Whether the filter of the page leaves it in.
+fn is_looked_for(track: &DownloadedTrack, filter: &str) -> bool {
+    let wanted = fold_search(filter.trim());
+    let artists = track.artists.iter().map(|artist| artist.text.as_str());
+    let album = track.album.iter().map(|album| album.text.as_str());
+    let title = std::iter::once(track.title.as_str());
+    let said: Vec<&str> = title.chain(artists).chain(album).collect();
+    wanted.is_empty() || fold_search(&said.join(" ")).contains(&wanted)
+}
+
+/// The songs that the page of the downloads lists at the moment.
+pub fn listed_songs<'a>(
+    state: &'a UiState,
+    collection_id: Option<&str>,
+) -> Vec<&'a DownloadedTrack> {
+    let collection = collection_id.and_then(|id| state.downloads.collections.get(id));
+    let mut songs = kept_songs(state, collection);
+    if matches!(state.route, Route::Downloads { .. }) {
+        songs.retain(|track| is_looked_for(track, &state.collection.filter));
+    }
+    songs
+}
+
+/// All songs of a collection, or of all the downloads.
+pub fn kept_songs<'a>(
     state: &'a UiState,
     active_collection: Option<&'a DownloadedCollection>,
 ) -> Vec<&'a DownloadedTrack> {
@@ -1733,7 +1696,7 @@ fn resolve_local_cover_key(
     Some(raw.to_owned())
 }
 
-fn resolve_collection_cover_key(col: &DownloadedCollection, state: &UiState) -> Option<String> {
+pub fn resolve_collection_cover_key(col: &DownloadedCollection, state: &UiState) -> Option<String> {
     if let Some(key) = resolve_local_cover_key(
         col.cover.as_deref(),
         &state.downloads.directory,
@@ -1851,8 +1814,20 @@ fn downloaded_track_duration_label(track: &DownloadedTrack) -> String {
     }
 }
 
-fn header_uses_single_row(state: &UiState) -> bool {
-    state.viewport_w >= 780.0 && effective_content_width(state) >= 560.0
+fn format_label(track: &DownloadedTrack) -> String {
+    let format = track.format.to_uppercase();
+    match track.bitrate_kbps {
+        Some(rate) if rate > 0 => format!("{format} · {rate} kbps"),
+        _ => format,
+    }
+}
+
+/// Whether the buttons have room next to the title and what is said under it.
+fn fits_beside_buttons(said: &str, width: f32) -> bool {
+    const TITLE: f32 = 220.0;
+    const BUTTONS: f32 = 400.0;
+    const GAP: f32 = 24.0;
+    text_width(said, 14.0, FONT_REGULAR).max(TITLE) + GAP + BUTTONS <= width
 }
 
 fn tracks_count_label(count: usize) -> String {
@@ -1892,46 +1867,9 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
-fn effective_content_width(state: &UiState) -> f32 {
-    const PADDING: f32 = 64.0;
-    (main_pane_width(state) - PADDING).clamp(320.0, 1180.0)
-}
-
-fn collection_grid_columns(content_w: f32) -> usize {
-    ((content_w / 176.0).floor() as usize).clamp(2, 6)
-}
-
-fn collection_card_art_size(content_w: f32, cols: usize) -> f32 {
-    let gaps = (cols.saturating_sub(1) as f32) * 6.0;
-    let card_w = (content_w - gaps) / (cols.max(1) as f32);
-    (card_w - 24.0).clamp(120.0, 156.0).floor()
-}
-
 // ---------------------------------------------------------------------------
 // Component Styles (100% Borderless)
 // ---------------------------------------------------------------------------
-
-fn tooltip_box_style(palette: Palette) -> container::Style {
-    container::Style {
-        text_color: Some(palette.ink),
-        background: Some(Background::Color(if palette.dark {
-            palette.raise2
-        } else {
-            palette.surface
-        })),
-        border: Border {
-            color: palette.border_strong,
-            width: 1.0,
-            radius: 8.0.into(),
-        },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.40 } else { 0.14 }),
-            offset: Vector::new(0.0, 4.0),
-            blur_radius: 12.0,
-        },
-        ..container::Style::default()
-    }
-}
 
 fn subtle_queue_surface_style(p: Palette, failed_tint: bool) -> container::Style {
     let bg = if failed_tint {
@@ -2099,29 +2037,6 @@ fn open_collection_card_style(p: Palette) -> impl Fn(&Theme, button::Status) -> 
     }
 }
 
-fn artwork_delete_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let border = Border {
-        color: Color::TRANSPARENT,
-        width: 0.0,
-        radius: 999.0.into(),
-    };
-
-    move |_theme, status| match status {
-        button::Status::Hovered | button::Status::Pressed => button::Style {
-            background: Some(Background::Color(p.danger)),
-            text_color: Color::WHITE,
-            border,
-            ..button::Style::default()
-        },
-        _ => button::Style {
-            background: Some(Background::Color(Color::from_rgba(0.06, 0.06, 0.08, 0.72))),
-            text_color: Color::WHITE,
-            border,
-            ..button::Style::default()
-        },
-    }
-}
-
 fn transparent_input_style(p: Palette) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
     let selection = p.accent.scale_alpha(0.32);
 
@@ -2192,21 +2107,53 @@ mod tests {
     }
 
     #[test]
-    fn downloads_header_stays_single_row_on_desktop_and_wraps_below_780px() {
-        let desktop = UiState::default();
-        assert!(header_uses_single_row(&desktop));
+    fn covers_fill_the_width() {
+        for width in [320.0, 548.0, 700.0, 1180.0] {
+            let (columns, art) = card_columns(width);
+            let count = columns as f32;
+            let taken = count * (art + 2.0 * CARD_PAD) + (count - 1.0) * CARD_GAP;
+            assert!(taken <= width + 2.0 * CARD_PAD, "{width}");
+            assert!(taken > width + 2.0 * CARD_PAD - count - 1.0, "{width}");
+            assert!((152.0..344.0).contains(&art), "{art} in {width}");
+        }
+    }
 
-        let laptop = UiState {
-            viewport_w: 1320.0,
-            ..UiState::default()
+    #[test]
+    fn the_filter_finds_titles_artists_and_albums() {
+        let link = |text: &str| Link {
+            text: text.to_owned(),
+            browse: None,
         };
-        assert!(header_uses_single_row(&laptop));
+        let track = DownloadedTrack {
+            video_id: "v1".to_owned(),
+            title: "Déjà Vu".to_owned(),
+            artists: vec![link("Beyoncé"), link("JAY-Z")],
+            album: Some(link("B'Day")),
+            duration_seconds: 0,
+            duration_text: String::new(),
+            file: String::new(),
+            cover: None,
+            size_bytes: 0,
+            format: "m4a".to_owned(),
+            bitrate_kbps: Some(256),
+            added_at_ms: 0,
+            collection_ids: Vec::new(),
+        };
+        for wanted in ["", "deja", "beyonce", "jay", "  DAY "] {
+            assert!(is_looked_for(&track, wanted), "{wanted}");
+        }
+        assert!(!is_looked_for(&track, "rihanna"));
+        assert_eq!(format_label(&track), "M4A · 256 kbps");
+    }
 
-        let narrow = UiState {
-            viewport_w: 760.0,
-            ..UiState::default()
-        };
-        assert!(!header_uses_single_row(&narrow));
+    #[test]
+    fn the_buttons_go_below_the_title_where_there_is_no_room() {
+        let said = "30 tracks · 2 collections · 42 MB";
+        assert!(fits_beside_buttons(said, 660.0));
+        assert!(!fits_beside_buttons(said, 574.0));
+        let more = "Save songs, albums and playlists locally to play offline.";
+        assert!(!fits_beside_buttons(more, 660.0));
+        assert!(fits_beside_buttons(more, 900.0));
     }
 
     #[test]

@@ -20,10 +20,11 @@ use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::state::UiState;
 use crate::theme::{FONT_BOLD, FONT_SEMIBOLD, Palette};
-use crate::widgets::ahead::{Hints, ahead};
+use crate::widgets::ahead::Hints;
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::drag::{Drags, draggable, song_id};
 use crate::widgets::hover_row::{Frame, hover_row};
+use crate::widgets::links::links;
 use crate::widgets::long_list::long_list;
 use crate::widgets::media::cover;
 use crate::widgets::playing_bars::playing_bars;
@@ -39,6 +40,8 @@ pub const TRACK_ROW_HEIGHT: f32 = 56.0;
 
 /// Fixed table header bar height in logical pixels.
 pub const TRACK_HEADER_HEIGHT: f32 = 36.0;
+const HEAD_LINE: f32 = 1.0;
+const TABLE_HEAD_GAP: f32 = 4.0;
 
 const ROW_PADDING: Padding = Padding {
     top: 0.0,
@@ -455,7 +458,20 @@ pub struct TrackRowCallbacks<'a, M> {
     pub on_album: Rc<dyn Fn(&BrowseTarget) -> M + 'a>,
     pub on_menu: TrackItemCallback<'a, M>,
     pub on_sort: Box<dyn Fn(TrackSort) -> M + 'a>,
+    /// Lets the keyboard go through the table.
+    pub with_keys: Option<WithKeys<'a, M>>,
 }
+
+/// The rows of a table as they are shown.
+pub struct SongRows<'a, M> {
+    pub count: usize,
+    /// What is above the first one.
+    pub head: f32,
+    pub item: Rc<dyn Fn(usize) -> &'a Item + 'a>,
+    pub play: Box<dyn Fn(usize) -> M + 'a>,
+}
+
+pub type WithKeys<'a, M> = Box<dyn FnOnce(SongRows<'a, M>, Element<'a, M>) -> Element<'a, M> + 'a>;
 
 impl<'a, M> TrackRowCallbacks<'a, M> {
     /// Creates a new [`TrackRowCallbacks`] bundle from closure arguments.
@@ -474,7 +490,17 @@ impl<'a, M> TrackRowCallbacks<'a, M> {
             on_album: Rc::new(on_album),
             on_menu: Box::new(on_menu),
             on_sort: Box::new(on_sort),
+            with_keys: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_keys(
+        mut self,
+        with_keys: impl FnOnce(SongRows<'a, M>, Element<'a, M>) -> Element<'a, M> + 'a,
+    ) -> Self {
+        self.with_keys = Some(Box::new(with_keys));
+        self
     }
 }
 
@@ -607,7 +633,7 @@ pub fn track_table<'a, M: Clone + Hints + Drags + 'a>(
     images: &'a ImageCache,
     palette: Palette,
     row_state: impl Fn(usize, &Item) -> TrackRowState + 'a,
-    callbacks: TrackRowCallbacks<'a, M>,
+    mut callbacks: TrackRowCallbacks<'a, M>,
 ) -> Element<'a, M> {
     let mut visible = match indices {
         Some(slice) => slice.to_vec(),
@@ -616,12 +642,26 @@ pub fn track_table<'a, M: Clone + Hints + Drags + 'a>(
     visible.retain(|&index| index < items.len());
 
     let mut rows = Column::new().width(Length::Fill);
+    let mut head = 0.0;
     if config.sortable {
         rows = rows.push(build_table_header(config, palette, &*callbacks.on_sort));
-        rows = rows.push(Space::new().height(Length::Fixed(4.0)));
+        rows = rows.push(Space::new().height(Length::Fixed(TABLE_HEAD_GAP)));
+        head = TRACK_HEADER_HEIGHT + HEAD_LINE + TABLE_HEAD_GAP;
     }
     want_covers(visible.iter().map(|&index| &items[index]), config, images);
+    let with_keys = callbacks.with_keys.take();
     let callbacks = Rc::new(callbacks);
+    let visible: Rc<[usize]> = visible.into();
+    let (shown, played) = (Rc::clone(&visible), Rc::clone(&callbacks));
+    let song_rows = SongRows {
+        count: visible.len(),
+        head,
+        item: Rc::new({
+            let shown = Rc::clone(&shown);
+            move |place| &items[shown[place]]
+        }),
+        play: Box::new(move |place| (played.on_play)(shown[place], &items[shown[place]])),
+    };
     rows = rows.push(track_rows(visible.len(), images, move |place| {
         let index = visible[place];
         let item = &items[index];
@@ -646,7 +686,10 @@ pub fn track_table<'a, M: Clone + Hints + Drags + 'a>(
         )
     }));
 
-    rows.into()
+    match with_keys {
+        Some(with_keys) => with_keys(song_rows, rows.into()),
+        None => rows.into(),
+    }
 }
 
 /// The rows of a table, each made by [`track_row`].
@@ -812,7 +855,7 @@ fn build_table_header<'a, M: Clone + Hints + 'a>(
             .padding(Padding::ZERO.right(ACTION_BTN_SIZE + END_COL_GAP)),
     );
 
-    let hairline = rule::horizontal(1.0).style(move |_theme: &Theme| rule::Style {
+    let hairline = rule::horizontal(HEAD_LINE).style(move |_theme: &Theme| rule::Style {
         color: palette.ink.scale_alpha(0.12),
         radius: 0.0.into(),
         fill_mode: rule::FillMode::Full,
@@ -1098,34 +1141,9 @@ fn build_title_and_artists<'a, M: Clone + Hints + 'a>(
             palette.ink2
         };
 
-        let mut artists_row = Row::new().spacing(0.0).align_y(Vertical::Center);
         let artists = item.artists.iter().filter(|_| shows_artists);
-        for (idx, artist) in artists.enumerate() {
-            if idx > 0 {
-                artists_row = artists_row.push(clip_text(", ").color(artist_base_color));
-            }
-
-            if !item.unavailable
-                && let Some(target) = artist.browse.as_ref()
-            {
-                let open = on_artist(target);
-                let hint = open.hint();
-                let link = button(clip_text(&artist.text))
-                    .padding(Padding::ZERO)
-                    .style(inline_link_button_style(palette))
-                    .on_press(open);
-                artists_row = artists_row.push(ahead(link, hint));
-            } else {
-                artists_row = artists_row.push(clip_text(&artist.text).color(artist_base_color));
-            }
-        }
-
-        sub_line = sub_line.push(
-            container(artists_row)
-                .width(Length::Fill)
-                .align_y(Vertical::Center)
-                .clip(true),
-        );
+        sub_line =
+            sub_line.push(links(artist_base_color, palette.ink).names(artists, |to| on_artist(to)));
 
         stack_col = stack_col.push(sub_line);
     }
@@ -1179,24 +1197,14 @@ fn build_album_cell<'a, M: Clone + Hints + 'a>(
 ) -> Element<'a, M> {
     let content: Element<'a, M> = match item.album.as_ref() {
         Some(album) if !album.text.is_empty() => {
-            if !item.unavailable
-                && let Some(target) = album.browse.as_ref()
-            {
-                let open = on_album(target);
-                let hint = open.hint();
-                let link = button(clip_text(&album.text))
-                    .padding(Padding::ZERO)
-                    .style(inline_link_button_style(palette))
-                    .on_press(open);
-                ahead(link, hint)
+            let color = if item.unavailable {
+                palette.ink2.scale_alpha(0.45)
             } else {
-                let color = if item.unavailable {
-                    palette.ink2.scale_alpha(0.45)
-                } else {
-                    palette.ink2
-                };
-                clip_text(&album.text).color(color).into()
-            }
+                palette.ink2
+            };
+            links(color, palette.ink)
+                .names([album], |to| on_album(to))
+                .into()
         }
         _ => Space::new()
             .width(Length::Shrink)
@@ -1344,43 +1352,6 @@ fn row_surface_color(
         Some(palette.ink.scale_alpha(0.09))
     } else {
         None
-    }
-}
-
-fn inline_link_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 4.0.into(),
-        };
-
-        match status {
-            button::Status::Active => button::Style {
-                background: None,
-                text_color: p.ink2,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: None,
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: None,
-                text_color: p.accent,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: None,
-                text_color: p.ink3.scale_alpha(0.45),
-                border,
-                ..button::Style::default()
-            },
-        }
     }
 }
 

@@ -103,6 +103,19 @@ pub struct Item {
     pub colour: Option<u32>,
 }
 
+impl Item {
+    /// When it came out. It is one of the details.
+    pub fn year(&self) -> Option<&str> {
+        let is_digit = |letter: u8| letter.is_ascii_digit();
+        let is_year = |word: &&str| {
+            let of_our_time = word.starts_with("19") || word.starts_with("20");
+            of_our_time && word.len() == 4 && word.bytes().all(is_digit)
+        };
+        let mut details = self.details.iter().map(|link| link.text.trim());
+        details.find(is_year)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Section {
     pub key: String,

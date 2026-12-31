@@ -19,9 +19,9 @@ use std::sync::Arc;
 use ytmusic_audio::{SpectrumFrame, VideoScreen};
 use ytmusic_core::{
     AccountInfo, AppConfig, AppearanceScheme, AudioQuality, BrowseTarget, Chip, DownloadQuality,
-    DownloadSnapshot, EqPreset, Item, ItemKind, LibraryTab, LikeStatus, ListeningSummary, Lyrics,
-    Page, PanelTab, PinnedItem, PlayerSnapshot, Route, SearchSuggestion, SettingsTab,
-    SidebarLibraryTab, StatsRange, TrayIconStyle, UpdateInfo, VideoQuality, VideoType,
+    DownloadSnapshot, DownloadedCollection, EqPreset, Item, ItemKind, LibraryTab, LikeStatus,
+    ListeningSummary, Lyrics, Page, PanelTab, PinnedItem, PlayerSnapshot, Route, SearchSuggestion,
+    SettingsTab, SidebarLibraryTab, StatsRange, TrayIconStyle, UpdateInfo, VideoQuality, VideoType,
     WatchEndpoint, active_line_index,
 };
 
@@ -387,6 +387,8 @@ pub struct UiState {
     /// Those of the home page, while what one of them leads to is on its way.
     pub kept_chips: Vec<Chip>,
     pub selection: Selection,
+    /// The row of the queue that the keyboard is at.
+    pub queue_at: Option<usize>,
     pub downloads: DownloadSnapshot,
     pub integrations: IntegrationsUiState,
 
@@ -467,6 +469,7 @@ impl Default for UiState {
             collection: CollectionUiState::default(),
             kept_chips: Vec::new(),
             selection: Selection::default(),
+            queue_at: None,
             downloads: DownloadSnapshot::default(),
             integrations: IntegrationsUiState::default(),
             window_maximized: false,
@@ -544,6 +547,23 @@ impl UiState {
         matches!(self.player.state, Buffering | Loading)
     }
 
+    /// Whether what plays was started from this one of the downloads.
+    pub fn is_playing_from(&self, list: &DownloadedCollection) -> bool {
+        let playing = self.player.playlist_id.as_deref();
+        playing.is_some_and(|id| id == list.id || list.playlist_id.as_deref() == Some(id))
+    }
+
+    /// What the play button of an album or a playlist in the downloads does.
+    pub fn play_downloaded(&self, list: &DownloadedCollection) -> UiMessage {
+        if self.is_playing_from(list) {
+            return UiMessage::TogglePlayPause;
+        }
+        UiMessage::PlayDownloadedCollection {
+            collection_id: Some(list.id.clone()),
+            shuffle: false,
+        }
+    }
+
     pub fn is_track_downloaded(&self, video_id: &str) -> bool {
         self.downloads.tracks.contains_key(video_id)
     }
@@ -572,6 +592,10 @@ impl UiState {
 }
 
 impl UiMessage {
+    pub fn open_page(target: &BrowseTarget) -> Self {
+        Self::OpenBrowse(target.clone())
+    }
+
     /// What a click that plays something does when that is a music video. `large` is for a click on the card,
     /// and not on its play button.
     pub fn watching(self, large: bool) -> Self {
@@ -623,6 +647,8 @@ pub enum UiMessage {
     GoForward,
     RefreshPage,
     LoadMorePage,
+    /// What has this name, for a row that the keyboard went to.
+    ScrollBy(&'static str, f32),
     /// There is not much left below on the page.
     NearTheEnd,
     LoadPictures(Vec<String>),
@@ -707,6 +733,8 @@ pub enum UiMessage {
         to: usize,
     },
     QueueRemoveIndex(usize),
+    /// Where the keyboard is in the queue.
+    QueueGoTo(usize),
     QueueClearUpcoming,
     SaveQueueAsPlaylist,
 
@@ -757,6 +785,16 @@ pub enum UiMessage {
         key: String,
         range: bool,
     },
+    PickSongs(Vec<String>),
+    /// With the keyboard.
+    GoToSong {
+        key: String,
+        range: bool,
+    },
+    /// The keyboard goes on from this one.
+    PointAtSong(String),
+    /// The menu of a song in a table, which is picked by that.
+    OpenSongMenu(Item),
     QueueSongs {
         items: Vec<Item>,
         next: bool,
@@ -856,10 +894,6 @@ pub enum UiMessage {
     PlayDownloadedCollection {
         collection_id: Option<String>,
         shuffle: bool,
-    },
-    QueueDownloadedTrack {
-        video_id: String,
-        play_next: bool,
     },
     ChooseDownloadsFolder,
     OpenDownloadsFolder,

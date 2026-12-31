@@ -138,18 +138,9 @@ pub fn library_view<'a>(state: &'a UiState, active_tab: LibraryTab) -> Element<'
         content = content.push(tab_empty_state(active_tab, p));
     }
 
-    let body = container(content).width(Length::Fill).padding(PAGE_PADDING);
-
-    scrollable(body)
+    container(content)
         .width(Length::Fill)
-        .height(Length::Fill)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new()
-                .width(6.0)
-                .scroller_width(6.0)
-                .margin(2.0),
-        ))
-        .style(theme::subtle_scrollable_style(p))
+        .padding(PAGE_PADDING)
         .into()
 }
 
@@ -376,6 +367,7 @@ fn render_library_content<'a>(
                         on_open,
                         on_play,
                         on_menu: Some(UiMessage::OpenMenu(MenuAbout::Item(item.clone()))),
+                        on_link: UiMessage::open_page,
                     },
                 ),
                 hint,

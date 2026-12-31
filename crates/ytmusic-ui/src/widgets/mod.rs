@@ -13,6 +13,8 @@ pub mod fade;
 pub mod fit_title;
 pub mod frost;
 pub mod hover_row;
+pub mod key_list;
+pub mod links;
 pub mod long_list;
 pub mod lyrics_follow;
 pub mod lyrics_preview;

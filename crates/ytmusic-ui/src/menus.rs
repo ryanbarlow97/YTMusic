@@ -3,8 +3,9 @@
 use iced::widget::text_input;
 use iced::{Element, Point, Size, widget};
 use ytmusic_core::{
-    CollectionDownloadState, DownloadJobStatus, Item, ItemKind, LikeStatus, PlaylistOption, Route,
-    SettingsTab, WatchEndpoint, collection_progress, fold_search, normalize_playlist_id,
+    BrowseTarget, CollectionDownloadState, DownloadJobStatus, Item, ItemKind, LikeStatus,
+    PlaylistOption, Route, SettingsTab, WatchEndpoint, collection_progress, fold_search,
+    normalize_playlist_id,
 };
 
 use crate::icons;
@@ -29,6 +30,13 @@ pub enum MenuAbout {
     },
     /// The album or the playlist that is open.
     OpenList(Item),
+    /// A song of the downloads, and the collection that is open there.
+    Downloaded {
+        item: Item,
+        collection: Option<String>,
+    },
+    /// An album or a playlist of the downloads.
+    DownloadedList(String),
     Several(Vec<Item>),
     LyricLine(usize),
     Account,
@@ -38,9 +46,11 @@ impl MenuAbout {
     /// The songs that can go into a playlist.
     pub fn songs(&self) -> Vec<String> {
         let items = match self {
-            Self::Item(item) | Self::Queued { item, .. } => std::slice::from_ref(item),
+            Self::Item(item) | Self::Queued { item, .. } | Self::Downloaded { item, .. } => {
+                std::slice::from_ref(item)
+            }
             Self::Several(items) => items,
-            Self::OpenList(_) | Self::LyricLine(_) | Self::Account => &[],
+            Self::OpenList(_) | Self::DownloadedList(_) | Self::LyricLine(_) | Self::Account => &[],
         };
         let ids = items.iter().filter_map(|item| item.video_id.clone());
         ids.collect()
@@ -126,6 +136,8 @@ pub fn entries(state: &UiState, about: &MenuAbout) -> Vec<Entry> {
         MenuAbout::Item(item) => of_item(state, item),
         MenuAbout::Queued { place, item } => of_queued(state, *place, item),
         MenuAbout::OpenList(item) => of_open_list(state, item),
+        MenuAbout::Downloaded { item, collection } => of_downloaded(item, collection.as_ref()),
+        MenuAbout::DownloadedList(id) => of_downloaded_list(state, id),
         MenuAbout::Several(items) => of_several(state, items),
         MenuAbout::LyricLine(line) => of_lyric_line(state, *line),
         MenuAbout::Account => of_account(state),
@@ -214,25 +226,7 @@ fn of_item(state: &UiState, item: &Item) -> Vec<Entry> {
     }
     entries.push(MenuEntry::Divider);
 
-    let linked: Vec<_> = item
-        .artists
-        .iter()
-        .filter_map(|artist| Some((artist.text.as_str(), artist.browse.clone()?)))
-        .collect();
-    let only_one = linked.len() == 1;
-    for (name, target) in linked {
-        let label = if only_one || name.is_empty() {
-            "Go to artist".to_owned()
-        } else {
-            format!("Go to {name}")
-        };
-        let open = UiMessage::OpenBrowse(target);
-        entries.push(MenuEntry::new(icons::USER, label, open));
-    }
-    if let Some(album) = item.album.as_ref().and_then(|album| album.browse.clone()) {
-        let open = UiMessage::OpenBrowse(album);
-        entries.push(MenuEntry::new(icons::DISC, "Go to album", open));
-    }
+    entries.extend(ways_from(item));
     if let Some(browse) = browse.filter(|_| id.is_none()) {
         let open = UiMessage::OpenBrowse(browse.clone());
         entries.push(MenuEntry::new(icons::ARROW_SQUARE_OUT, "Open", open));
@@ -255,6 +249,30 @@ fn of_item(state: &UiState, item: &Item) -> Vec<Entry> {
         entries.push(delete(normalize_playlist_id(&browse.id), &item.title));
     }
     compact(entries)
+}
+
+/// To the artists and the album.
+fn ways_from(item: &Item) -> Vec<Entry> {
+    let linked: Vec<_> = item
+        .artists
+        .iter()
+        .filter_map(|artist| Some((artist.text.as_str(), artist.browse.clone()?)))
+        .collect();
+    let only_one = linked.len() == 1;
+    let artists = linked.into_iter().map(|(name, target)| {
+        let label = if only_one || name.is_empty() {
+            "Go to artist".to_owned()
+        } else {
+            format!("Go to {name}")
+        };
+        MenuEntry::new(icons::USER, label, UiMessage::OpenBrowse(target))
+    });
+    let album = item.album.as_ref().and_then(|album| album.browse.clone());
+    let album = album.map(|album| {
+        let open = UiMessage::OpenBrowse(album);
+        MenuEntry::new(icons::DISC, "Go to album", open)
+    });
+    artists.chain(album).collect()
 }
 
 /// The library lists playlists of others too.
@@ -490,6 +508,54 @@ fn of_open_list(state: &UiState, item: &Item) -> Vec<Entry> {
     compact(entries)
 }
 
+/// As in Electron, with the ways to other pages and playlists that all songs have here.
+fn of_downloaded(item: &Item, collection: Option<&String>) -> Vec<Entry> {
+    let Some(id) = item.video_id.clone() else {
+        return Vec::new();
+    };
+    let play = UiMessage::PlayDownloadedTrack {
+        video_id: id.clone(),
+        collection_id: collection.cloned(),
+    };
+    let playlists = UiMessage::MenuShowPlaylists(true);
+    let reveal = UiMessage::RevealDownload(id.clone());
+    let remove = UiMessage::RemoveDownloadedTrack(id);
+    let mut entries = vec![MenuEntry::new(icons::PLAY, "Play", play)];
+    entries.extend(to_queue(item));
+    entries.push(MenuEntry::Divider);
+    entries.push(MenuEntry::new(icons::PLAYLIST, "Add to playlist", playlists).leading_on());
+    entries.extend(ways_from(item));
+    entries.extend([
+        MenuEntry::Divider,
+        MenuEntry::new(icons::FOLDER_OPEN, "Reveal file in folder", reveal),
+        MenuEntry::new(icons::TRASH, "Remove download", remove).danger(),
+    ]);
+    entries
+}
+
+fn of_downloaded_list(state: &UiState, id: &str) -> Vec<Entry> {
+    let Some(list) = state.downloads.collections.get(id) else {
+        return Vec::new();
+    };
+    let shuffle = UiMessage::PlayDownloadedCollection {
+        collection_id: Some(id.to_owned()),
+        shuffle: true,
+    };
+    let open = UiMessage::OpenBrowse(BrowseTarget {
+        id: id.to_owned(),
+        params: None,
+        kind: Some(list.kind),
+    });
+    let remove = UiMessage::RemoveDownloadedCollection(id.to_owned());
+    vec![
+        MenuEntry::new(icons::PLAY, "Play", state.play_downloaded(list)),
+        MenuEntry::new(icons::SHUFFLE, "Shuffle", shuffle),
+        MenuEntry::Divider,
+        MenuEntry::new(icons::ARROW_SQUARE_OUT, "Open online page", open),
+        MenuEntry::new(icons::TRASH, "Remove download", remove).danger(),
+    ]
+}
+
 fn of_account(state: &UiState) -> Vec<Entry> {
     let own = if state.account.signed_in {
         let history = UiMessage::Navigate(Route::History);
@@ -581,7 +647,7 @@ fn link_to(item: &Item) -> Option<String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use ytmusic_core::{BrowseTarget, DownloadJob, Link};
+    use ytmusic_core::{DownloadJob, DownloadedCollection, Link};
 
     pub(crate) fn item(kind: ItemKind) -> Item {
         let link = |text: &str, id: &str| Link {
@@ -690,6 +756,57 @@ pub(crate) mod tests {
                 "Copy link",
             ]
         );
+    }
+
+    #[test]
+    fn downloads_have_menus_of_their_own() {
+        let mut state = UiState::default();
+        let song = MenuAbout::Downloaded {
+            item: item(ItemKind::Song),
+            collection: None,
+        };
+        assert_eq!(
+            labels(&entries(&state, &song)),
+            [
+                "Play",
+                "Play next",
+                "Add to queue",
+                "-",
+                "Add to playlist",
+                "Go to One",
+                "Go to Two",
+                "Go to album",
+                "-",
+                "Reveal file in folder",
+                "Remove download",
+            ]
+        );
+        let list = MenuAbout::DownloadedList("MPREb_1".to_owned());
+        assert!(entries(&state, &list).is_empty());
+        let kept = DownloadedCollection {
+            id: "MPREb_1".to_owned(),
+            playlist_id: None,
+            kind: ItemKind::Album,
+            title: "Title".to_owned(),
+            subtitle: String::new(),
+            cover: None,
+            track_ids: Vec::new(),
+            added_at_ms: 0,
+            updated_at_ms: 0,
+        };
+        state.downloads.collections.insert(kept.id.clone(), kept);
+        let listed = entries(&state, &list);
+        assert_eq!(
+            labels(&listed),
+            [
+                "Play",
+                "Shuffle",
+                "-",
+                "Open online page",
+                "Remove download"
+            ]
+        );
+        assert!(listed[4].row().unwrap().is_danger);
     }
 
     #[test]

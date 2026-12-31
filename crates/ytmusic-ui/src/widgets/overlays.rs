@@ -1346,7 +1346,9 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
 /// What a key does, and the key.
 type Shortcut = (&'static str, &'static str);
 
-const SHORTCUTS: [(&str, &[Shortcut]); 3] = [
+const SHEET_COLUMNS: usize = 3;
+
+const SHORTCUTS: [(&str, &[Shortcut]); 4] = [
     (
         "Playback",
         &[
@@ -1387,10 +1389,20 @@ const SHORTCUTS: [(&str, &[Shortcut]); 3] = [
     (
         "In a track list",
         &[
+            ("Go to the next list", "Tab"),
+            ("Go through the list", "↑ / ↓"),
+            ("Play the selected track", "Enter"),
             ("Select several", "Ctrl click"),
             ("Select a range", "Shift click"),
             ("Select all", "Ctrl A"),
             ("Select nothing", "Esc"),
+        ],
+    ),
+    (
+        "In the queue",
+        &[
+            ("Move in the queue", "Alt ↑ / ↓"),
+            ("Remove from the queue", "Delete"),
         ],
     ),
 ];
@@ -1413,10 +1425,14 @@ pub fn shortcut_sheet_overlay<'a, M: Clone + 'a>(palette: Palette, on_close: M) 
     })
     .width(Length::Fill);
 
-    let groups = SHORTCUTS
-        .iter()
-        .map(|(title, keys)| shortcut_section(title, keys, palette));
-    let grid = container(row(groups).spacing(36.0).width(Length::Fill))
+    let lines = SHORTCUTS.chunks(SHEET_COLUMNS).map(|groups| {
+        let sections = groups
+            .iter()
+            .map(|(title, keys)| shortcut_section(title, keys, palette));
+        let empty = (groups.len()..SHEET_COLUMNS).map(|_| space::horizontal().into());
+        row(sections.chain(empty)).spacing(36.0).into()
+    });
+    let grid = container(column(lines).spacing(24.0).width(Length::Fill))
         .padding(Padding {
             top: 20.0,
             right: 28.0,
@@ -1432,7 +1448,7 @@ pub fn shortcut_sheet_overlay<'a, M: Clone + 'a>(palette: Palette, on_close: M) 
             .direction(scroll_bar::beside())
             .style(scroll_bar::style(palette)),
     ))
-    .max_height(560.0)
+    .max_height(680.0)
     .width(Length::Fill);
 
     let card = container(

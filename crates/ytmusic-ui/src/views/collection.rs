@@ -27,17 +27,18 @@ use ytmusic_core::{
 
 use crate::icons;
 use crate::menus::MenuAbout;
+use crate::selection::with_keys;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette};
 use crate::views::home_browse::{
     calm_section_title_and_strap, inner_pane_width, is_wide_video_items, main_pane_width,
     page_pad_x, render_cards_shelf_items, render_tracks_section, shelf_header,
 };
-use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::clamped::{Set, clamped};
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::{flat_play_disc, icon_button, play_disc_button};
 use crate::widgets::frost::{Frost, frosted};
+use crate::widgets::links::links;
 use crate::widgets::media::{chips_bar, cover, empty_state, fit_title};
 use crate::widgets::page_scroll::HEAD_ID;
 use crate::widgets::sleeve::{Blank, large_sleeve};
@@ -249,9 +250,10 @@ fn loaded_collection_view<'a>(
                 move |_idx, item| track_like_message(state, item),
                 |target: &BrowseTarget| UiMessage::OpenBrowse(target.clone()),
                 |target: &BrowseTarget| UiMessage::OpenBrowse(target.clone()),
-                |_idx, item| UiMessage::OpenMenu(MenuAbout::Item(item.clone())),
+                |_idx, item| UiMessage::OpenSongMenu(item.clone()),
                 UiMessage::CollectionSortClicked,
-            );
+            )
+            .with_keys(|rows, table| with_keys(state, rows, table));
 
             tracks_col = tracks_col.push(track_table(
                 tracks,
@@ -296,7 +298,7 @@ fn loaded_collection_view<'a>(
         }));
     }
 
-    wrap_in_page_scroll(content.into(), pad_x, palette)
+    with_room(content.into(), pad_x)
 }
 
 // ---------------------------------------------------------------------------
@@ -604,45 +606,12 @@ fn build_by_metadata_row<'a>(
     }
 
     if !header.by.is_empty() {
-        let mut links_row = Row::new().spacing(0.0).align_y(Vertical::Center);
-        for (idx, creator) in header.by.iter().enumerate() {
-            if idx > 0 {
-                links_row = links_row.push(
-                    text(", ")
-                        .size(15.0)
-                        .font(theme::FONT_BOLD)
-                        .color(palette.ink)
-                        .shaping(text::Shaping::Auto)
-                        .wrapping(text::Wrapping::None),
-                );
-            }
-
-            if let Some(target) = creator.browse.as_ref() {
-                let open = UiMessage::OpenBrowse(target.clone());
-                let hint = open.hint();
-                let link = button(
-                    text(creator.text.as_str())
-                        .size(15.0)
-                        .font(theme::FONT_BOLD)
-                        .shaping(text::Shaping::Auto)
-                        .wrapping(text::Wrapping::None),
-                )
-                .padding([1.0_f32, 0.0_f32])
-                .style(creator_link_style(palette))
-                .on_press(open);
-                links_row = links_row.push(ahead(link, hint));
-            } else {
-                links_row = links_row.push(
-                    text(creator.text.as_str())
-                        .size(15.0)
-                        .font(theme::FONT_BOLD)
-                        .color(palette.ink)
-                        .shaping(text::Shaping::Auto)
-                        .wrapping(text::Wrapping::None),
-                );
-            }
-        }
-        by_row = by_row.push(links_row);
+        by_row = by_row.push(
+            links(palette.ink, palette.ink)
+                .names(&header.by, UiMessage::open_page)
+                .size(15.0)
+                .font(theme::FONT_BOLD),
+        );
     }
 
     let meta_detail = if !facts_text.is_empty() {
@@ -661,18 +630,6 @@ fn build_by_metadata_row<'a>(
     }
 
     Some(by_row.wrap().vertical_spacing(4.0).into())
-}
-
-fn creator_link_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme, status| button::Style {
-        background: None,
-        text_color: match status {
-            button::Status::Hovered | button::Status::Pressed => p.ink.scale_alpha(0.78),
-            _ => p.ink,
-        },
-        border: Border::default(),
-        ..button::Style::default()
-    }
 }
 
 fn big_icon_button<'a>(
@@ -1144,7 +1101,7 @@ fn loading_view<'a>(state: &'a UiState, browse_id: &str) -> Element<'a, UiMessag
         skeleton_table(10, with_covers, faint)
     ]
     .width(Length::Fill);
-    wrap_in_page_scroll(body.into(), page_pad_x(state), state.palette)
+    with_room(body.into(), page_pad_x(state))
 }
 
 fn full_error_view(error: &str, palette: Palette) -> Element<'_, UiMessage> {
@@ -1223,28 +1180,15 @@ fn inline_retry_banner(error: &str, palette: Palette) -> Element<'_, UiMessage> 
 // Pure Helpers & Widget Styles
 // ---------------------------------------------------------------------------
 
-fn wrap_in_page_scroll(
-    body: Element<'_, UiMessage>,
-    pad_x: f32,
-    palette: Palette,
-) -> Element<'_, UiMessage> {
-    let padded = container(body).width(Length::Fill).padding(Padding {
-        top: 0.0,
-        right: pad_x,
-        bottom: PAGE_PAD_BOTTOM,
-        left: pad_x,
-    });
-
-    scrollable(padded)
+fn with_room(body: Element<'_, UiMessage>, pad_x: f32) -> Element<'_, UiMessage> {
+    container(body)
         .width(Length::Fill)
-        .height(Length::Fill)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new()
-                .width(6.0)
-                .scroller_width(6.0)
-                .margin(2.0),
-        ))
-        .style(theme::subtle_scrollable_style(palette))
+        .padding(Padding {
+            top: 0.0,
+            right: pad_x,
+            bottom: PAGE_PAD_BOTTOM,
+            left: pad_x,
+        })
         .into()
 }
 

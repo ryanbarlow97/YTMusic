@@ -614,6 +614,58 @@ fn active_route_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
 mod tests {
     use super::*;
     use crate::theme::{Palette, Seed};
+    use iced::advanced::widget::Tree;
+
+    /// In a page that scrolls by itself, lists would take all of their rows for visible and build them.
+    #[test]
+    fn pages_leave_the_scrolling_to_the_window() {
+        let browse = |id: &str| Route::Browse {
+            target: ytmusic_core::BrowseTarget {
+                id: id.to_owned(),
+                params: None,
+                kind: None,
+            },
+        };
+        let downloads = |id: Option<&str>| Route::Downloads {
+            collection_id: id.map(str::to_owned),
+        };
+        let routes = [
+            Route::Home,
+            Route::Listening,
+            Route::Library {
+                tab: ytmusic_core::LibraryTab::default(),
+            },
+            Route::Settings {
+                tab: ytmusic_core::SettingsTab::General,
+            },
+            downloads(None),
+            downloads(Some("PL1")),
+            browse("VLPL1"),
+            browse("UC1"),
+        ];
+        let scrolls = Tree::new(Element::<UiMessage>::from(scrollable(space()))).tag;
+        let page = ytmusic_core::Page {
+            header: None,
+            chips: Vec::new(),
+            sections: Vec::new(),
+            continuation: None,
+        };
+        for route in routes {
+            for page_loading in [false, true] {
+                let state = UiState {
+                    route: route.clone(),
+                    page_loading,
+                    current_page: Some(page.clone()),
+                    ..UiState::default()
+                };
+                let mut part = Tree::new(active_route_view(&state));
+                while part.children.len() == 1 {
+                    assert_ne!(part.tag, scrolls, "{route:?}");
+                    part = part.children.remove(0);
+                }
+            }
+        }
+    }
 
     #[test]
     fn main_window_view_builds_floating_glass_shell_in_dark_and_light() {

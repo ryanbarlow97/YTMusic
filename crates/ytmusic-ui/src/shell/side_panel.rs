@@ -21,8 +21,8 @@ use iced::{
     Theme, Vector, border, mouse,
 };
 use ytmusic_core::{
-    AppearanceSettings, BrowseTarget, Item, ItemKind, LikeStatus, Lyrics, PanelTab, QueueItem,
-    Section, SectionLayout, Track, VideoType, WatchEndpoint, best_thumbnail, clock,
+    AppearanceSettings, Item, ItemKind, LikeStatus, Lyrics, PanelTab, QueueItem, Section,
+    SectionLayout, Track, VideoType, WatchEndpoint, best_thumbnail, clock,
 };
 
 use crate::icons;
@@ -41,6 +41,8 @@ use crate::widgets::drag::{DropTarget, Mark, drag_source, draggable, drop_target
 use crate::widgets::fade::strips;
 use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::hover_row::{Frame, hover_row};
+use crate::widgets::key_list::{Keys, Press, Ring, key_list};
+use crate::widgets::links::{links, players, said_below};
 use crate::widgets::long_list::long_list;
 use crate::widgets::lyrics_follow::{Follow, lyrics_follow};
 use crate::widgets::lyrics_preview::lyrics_preview;
@@ -100,6 +102,7 @@ impl LyricShape {
     }
 }
 
+const QUEUE_SCROLL_ID: &str = "ytmusic-queue-scroll";
 const LYRICS_SCROLLABLE_ID: &str = "ytmusic-side-lyrics-scroll";
 const STAGE_LYRICS_SCROLL_ID: &str = "ytmusic-stage-lyrics-scroll";
 
@@ -454,11 +457,9 @@ fn playing_tab<'a>(
             title_text.color(palette.ink).into()
         };
 
-    let mut words_col = Column::new().width(Length::Fill).push(title_el);
-
-    if let Some(artists_el) = clickable_artists_row(track, palette) {
-        words_col = words_col.push(artists_el);
-    }
+    let players = players(track, palette.ink2).size(15.0).lines(4);
+    let players = (!players.is_empty()).then_some(players);
+    let words_col = column![title_el].push(players).width(Length::Fill);
 
     let has_video_toggle = state.is_music_video();
 
@@ -502,89 +503,6 @@ fn playing_tab<'a>(
             .style(scroll_bar::style(palette)),
     );
     column![above, rest].into()
-}
-
-fn clickable_artists_row<'a>(track: &'a Track, palette: Palette) -> Option<Element<'a, UiMessage>> {
-    let valid_artists: Vec<&ytmusic_core::Link> = track
-        .artists
-        .iter()
-        .filter(|link| !link.text.trim().is_empty())
-        .collect();
-
-    if !valid_artists.is_empty() {
-        let mut links = Row::new()
-            .spacing(0.0)
-            .align_y(Vertical::Center)
-            .width(Length::Fill);
-        for (idx, artist) in valid_artists.iter().enumerate() {
-            if idx > 0 {
-                links = links.push(
-                    text(", ")
-                        .size(15.0)
-                        .color(palette.ink2)
-                        .line_height(1.4)
-                        .shaping(text::Shaping::Auto),
-                );
-            }
-
-            if let Some(target) = artist.browse.as_ref() {
-                links = links.push(
-                    button(
-                        text(artist.text.as_str())
-                            .size(15.0)
-                            .line_height(1.4)
-                            .shaping(text::Shaping::Auto),
-                    )
-                    .padding(0.0)
-                    .style(inline_link_button_style(palette, palette.ink2))
-                    .on_press(UiMessage::OpenBrowse(target.clone())),
-                );
-            } else {
-                links = links.push(
-                    text(artist.text.as_str())
-                        .size(15.0)
-                        .color(palette.ink2)
-                        .line_height(1.4)
-                        .shaping(text::Shaping::Auto),
-                );
-            }
-        }
-        return Some(links.wrap().into());
-    }
-
-    let author = track.author.trim();
-    if author.is_empty() {
-        return None;
-    }
-
-    if let Some(channel_id) = track.channel_id.as_deref().filter(|id| !id.is_empty()) {
-        let target = BrowseTarget {
-            id: channel_id.to_owned(),
-            params: None,
-            kind: Some(ItemKind::Artist),
-        };
-        Some(
-            button(
-                text(author)
-                    .size(15.0)
-                    .line_height(1.4)
-                    .shaping(text::Shaping::Auto),
-            )
-            .padding(0.0)
-            .style(inline_link_button_style(palette, palette.ink2))
-            .on_press(UiMessage::OpenBrowse(target))
-            .into(),
-        )
-    } else {
-        Some(
-            text(author)
-                .size(15.0)
-                .color(palette.ink2)
-                .line_height(1.4)
-                .shaping(text::Shaping::Auto)
-                .into(),
-        )
-    }
 }
 
 fn playing_title_actions<'a>(
@@ -902,16 +820,19 @@ pub fn queue_list<'a>(state: &'a UiState, palette: Palette, below: f32) -> Eleme
         }
     }
     let row = move |idx: usize| queue_row(state, idx, current_idx, own, palette);
+    let covered = (8.0, below - QUEUE_TAIL + 8.0);
     // Rows of one height, between what is not
     let rows = |places: Range<usize>| {
         (!places.is_empty()).then(|| {
-            long_list(
+            let first = places.start;
+            let list = long_list(
                 places.len(),
                 QUEUE_ROW_HEIGHT,
                 0.0,
                 &state.images,
-                move |place| row(places.start + place),
-            )
+                move |place| row(first + place),
+            );
+            queue_keys(state, places, own, covered, palette, list)
         })
     };
     // What has played is not listed
@@ -954,6 +875,7 @@ pub fn queue_list<'a>(state: &'a UiState, palette: Palette, below: f32) -> Eleme
 
     anywhere(pulled(
         scrollable(list)
+            .id(QUEUE_SCROLL_ID)
             .width(Length::Fill)
             .height(Length::Fill)
             .direction(scroll_bar::over())
@@ -961,6 +883,53 @@ pub fn queue_list<'a>(state: &'a UiState, palette: Palette, below: f32) -> Eleme
         state.drag.is_some(),
         below - QUEUE_TAIL,
     ))
+}
+
+/// Lets the keyboard go through these rows of the queue, as in Electron's `QueueList.vue`.
+fn queue_keys<'a>(
+    state: &'a UiState,
+    places: Range<usize>,
+    own: OwnSongs,
+    covered: (f32, f32),
+    palette: Palette,
+    list: Element<'a, UiMessage>,
+) -> Element<'a, UiMessage> {
+    let count = places.len();
+    let (first, last) = (places.start, places.end - 1);
+    let press = move |press, place: usize| {
+        let place = first + place;
+        match press {
+            Press::Go { .. } | Press::Point => vec![UiMessage::QueueGoTo(place)],
+            Press::Play => vec![UiMessage::PlayQueueIndex(place)],
+            // What is suggested is not in the queue yet
+            Press::Remove if own.contains(place) => vec![UiMessage::QueueRemoveIndex(place)],
+            Press::Move { to } if own.contains(place) => {
+                let to = first + to;
+                let go = UiMessage::QueueMoveItem { from: place, to };
+                vec![go, UiMessage::QueueGoTo(to)]
+            }
+            Press::Remove | Press::Move { .. } | Press::All => Vec::new(),
+        }
+    };
+    key_list(
+        list,
+        Keys {
+            count,
+            height: QUEUE_ROW_HEIGHT,
+            head: 0.0,
+            covered,
+            ring: Ring::Row {
+                surface: palette.ink.scale_alpha(0.09),
+                radius: QUEUE_ROW_RADIUS,
+            },
+            color: palette.ink,
+            is_open: !state.is_covered(),
+            // The next one takes the place of what was removed
+            at: Box::new(move || state.queue_at?.min(last).checked_sub(first)),
+            press: Box::new(press),
+            scroll: Box::new(|by| UiMessage::ScrollBy(QUEUE_SCROLL_ID, by)),
+        },
+    )
 }
 
 fn queue_section_header<'a>(
@@ -1829,17 +1798,8 @@ fn related_tracks_list<'a>(
         .width(Length::Fill)
         .clip(true);
 
-        let subtitle = related_item_subtitle(item);
-        let sub_text = container(
-            clip_text(subtitle)
-                .size(14.0)
-                .line_height(1.4)
-                .color(palette.ink2),
-        )
-        .width(Length::Fill)
-        .clip(true);
-
-        let meta_col = column![title_text, sub_text].width(Length::Fill);
+        let below = links(palette.ink2, palette.ink).names(said_below(item), UiMessage::open_page);
+        let meta_col = column![title_text, below].width(Length::Fill);
 
         let mut content_row = Row::new()
             .spacing(12.0)
@@ -1967,6 +1927,7 @@ fn related_card<'a>(
                 on_open,
                 on_play,
                 on_menu: Some(UiMessage::OpenMenu(MenuAbout::Item(item.clone()))),
+                on_link: UiMessage::open_page,
             },
         ),
         hint,
@@ -2084,25 +2045,6 @@ fn display_track_artists(track: &Track) -> String {
     } else {
         track.author.trim().to_owned()
     }
-}
-
-fn related_item_subtitle(item: &Item) -> String {
-    let artists = item
-        .artists
-        .iter()
-        .map(|link| link.text.trim())
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(", ");
-    if !artists.is_empty() {
-        return artists;
-    }
-    item.details
-        .iter()
-        .map(|link| link.text.trim())
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ")
 }
 
 fn count_upcoming_tracks(state: &UiState) -> usize {
@@ -2831,7 +2773,7 @@ fn lyric_line_button_style(
 mod tests {
     use super::*;
     use ytmusic_audio::VideoScreen;
-    use ytmusic_core::{Link, LyricLine, Page, PlaybackState, Thumbnail};
+    use ytmusic_core::{BrowseTarget, Link, LyricLine, Page, PlaybackState, Thumbnail};
 
     fn sample_track() -> Track {
         Track {

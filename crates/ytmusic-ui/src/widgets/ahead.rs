@@ -32,22 +32,58 @@ struct Ahead<'a, Message> {
     hint: Option<Message>,
 }
 
+/// Whether the pointer has been somewhere for long enough.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-enum State {
+pub enum Rest {
     #[default]
     Away,
-    /// Since when the pointer has been there.
+    /// Since when it has been there.
     Over(Instant),
     Told,
 }
 
+impl Rest {
+    /// Whether to send the hint now, which is once each time that the pointer is `over` it.
+    pub fn is_due<M>(&mut self, over: bool, event: &Event, shell: &mut Shell<'_, M>) -> bool {
+        let pressed = matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+        );
+        let now = match event {
+            Event::Window(window::Event::RedrawRequested(now)) => Some(*now),
+            _ => None,
+        };
+        *self = match *self {
+            _ if !over => Self::Away,
+            Self::Told => Self::Told,
+            Self::Over(since)
+                if pressed || now.is_some_and(|now| now.duration_since(since) >= REST) =>
+            {
+                *self = Self::Told;
+                return true;
+            }
+            Self::Over(since) => {
+                if now.is_some() {
+                    shell.request_redraw_at(since + REST);
+                }
+                Self::Over(since)
+            }
+            Self::Away => {
+                shell.request_redraw();
+                Self::Over(Instant::now())
+            }
+        };
+        false
+    }
+}
+
 impl<Message: Clone> Widget<Message, Theme, Renderer> for Ahead<'_, Message> {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<State>()
+        tree::Tag::of::<Rest>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(State::default())
+        tree::State::new(Rest::default())
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -101,39 +137,14 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Ahead<'_, Message> {
         viewport: &Rectangle,
     ) {
         if let Some(hint) = &self.hint {
-            let state = tree.state.downcast_mut::<State>();
             let over = layout
                 .bounds()
                 .intersection(viewport)
                 .is_some_and(|seen| cursor.is_over(seen));
-            let pressed = matches!(
-                event,
-                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
-            );
-            let now = match event {
-                Event::Window(window::Event::RedrawRequested(now)) => Some(*now),
-                _ => None,
-            };
-            *state = match *state {
-                _ if !over => State::Away,
-                State::Told => State::Told,
-                State::Over(since)
-                    if pressed || now.is_some_and(|now| now.duration_since(since) >= REST) =>
-                {
-                    shell.publish(hint.clone());
-                    State::Told
-                }
-                State::Over(since) => {
-                    if now.is_some() {
-                        shell.request_redraw_at(since + REST);
-                    }
-                    State::Over(since)
-                }
-                State::Away => {
-                    shell.request_redraw();
-                    State::Over(Instant::now())
-                }
-            };
+            let rest = tree.state.downcast_mut::<Rest>();
+            if rest.is_due(over, event, shell) {
+                shell.publish(hint.clone());
+            }
         }
         self.content.as_widget_mut().update(
             &mut tree.children[0],
