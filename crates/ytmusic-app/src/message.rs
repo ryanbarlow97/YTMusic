@@ -85,6 +85,11 @@ pub enum AppMessage {
         url: String,
         bytes: Result<Vec<u8>, services::NoPicture>,
     },
+    /// The next frame of the video is on the graphics card.
+    FrameReady {
+        generation: u64,
+        frame: Result<image::Allocation, image::Error>,
+    },
     /// A picture is on the graphics card, or there is no window for it.
     PictureReady {
         url: String,

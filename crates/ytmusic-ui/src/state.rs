@@ -6,6 +6,7 @@ use crate::widgets::overlays::ModalKind;
 use crate::widgets::page_scroll::Places;
 use crate::widgets::track_table::{SortDir, TrackSort};
 use iced::Point;
+use iced::widget::image;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -14,7 +15,8 @@ use ytmusic_core::{
     AccountInfo, AppConfig, AppearanceScheme, AudioQuality, BrowseTarget, DownloadQuality,
     DownloadSnapshot, EqPreset, Item, LibraryTab, LikeStatus, ListeningSummary, Lyrics, Page,
     PanelTab, PinnedItem, PlayerSnapshot, Route, SearchSuggestion, SettingsTab, SidebarLibraryTab,
-    StatsRange, TrayIconStyle, UpdateInfo, VideoQuality, WatchEndpoint, active_line_index,
+    StatsRange, TrayIconStyle, UpdateInfo, VideoQuality, VideoType, WatchEndpoint,
+    active_line_index,
 };
 
 /// Active right-hand or global floating drawer/overlay state.
@@ -136,12 +138,22 @@ pub struct SoundUiState {
 #[derive(Debug, Clone)]
 pub struct StageState {
     pub open: bool,
+    /// The window fills the whole screen.
+    pub full: bool,
+    /// Nobody has touched the pointer for a while.
     pub resting: bool,
-    pub show_lyrics: bool,
+    /// How much of the bars at the top and the bottom is there, from 0 to 1.
+    pub bars: f32,
+    /// Lyrics are wanted, whether or not there are any.
+    pub words: bool,
+    /// Lyrics are there. Between two songs this stays as it was until it is known of the new one.
+    pub has_words: bool,
     pub show_queue_drawer: bool,
-    pub show_video: bool,
-    pub vinyl_mode: bool,
-    pub vinyl_angle_rad: f32,
+    /// Someone reads along for a while without giving up on videos.
+    pub reading: bool,
+    pub record_angle: f32,
+    /// How fast the record turns, as a share of its full speed.
+    pub record_speed: f32,
     pub prev_glow: [[f32; 4]; 3],
     pub target_glow: [[f32; 4]; 3],
     pub glow_blend: f32,
@@ -155,12 +167,15 @@ impl Default for StageState {
     fn default() -> Self {
         Self {
             open: false,
+            full: false,
             resting: false,
-            show_lyrics: true,
+            bars: 1.0,
+            words: true,
+            has_words: false,
             show_queue_drawer: false,
-            show_video: false,
-            vinyl_mode: true,
-            vinyl_angle_rad: 0.0,
+            reading: false,
+            record_angle: 0.0,
+            record_speed: 0.0,
             prev_glow: [[0.12, 0.10, 0.10, 1.0]; 3],
             target_glow: [[0.12, 0.10, 0.10, 1.0]; 3],
             glow_blend: 1.0,
@@ -329,8 +344,8 @@ pub struct UiState {
     pub scrub_preview_secs: Option<f64>,
     pub volume_popover_open: bool,
     pub spectrum: SpectrumFrame,
-    pub video_frame: Option<VideoFrame>,
-    pub show_inline_video: bool,
+    /// What the video shows now. It has to be on the graphics card already, or it would not show in time.
+    pub video: Option<image::Handle>,
 
     // Sub-states
     pub sidebar_library: SidebarLibraryState,
@@ -398,8 +413,7 @@ impl Default for UiState {
             scrub_preview_secs: None,
             volume_popover_open: false,
             spectrum: SpectrumFrame::default(),
-            video_frame: None,
-            show_inline_video: false,
+            video: None,
             sidebar_library: SidebarLibraryState::default(),
             search: SearchUiState::default(),
             lyrics: LyricsState::default(),
@@ -425,6 +439,18 @@ impl Default for UiState {
     }
 }
 
+/// The picture of a video frame, if all of it is there.
+pub fn frame_picture(frame: VideoFrame) -> Option<image::Handle> {
+    let VideoFrame {
+        width,
+        height,
+        rgba,
+        ..
+    } = frame;
+    (width > 0 && rgba.len() == width as usize * height as usize * 4)
+        .then(|| image::Handle::from_rgba(width, height, Arc::unwrap_or_clone(rgba)))
+}
+
 impl UiState {
     /// Returns effective like status for a video (respecting optimistic overrides).
     pub fn effective_like(&self, video_id: &str, fallback: LikeStatus) -> LikeStatus {
@@ -432,6 +458,28 @@ impl UiState {
             .get(video_id)
             .copied()
             .unwrap_or(fallback)
+    }
+
+    pub fn is_music_video(&self) -> bool {
+        self.player
+            .track
+            .as_ref()
+            .is_some_and(|track| track.video_type == VideoType::MusicVideo)
+    }
+
+    /// Whether the song has a video and videos are wanted.
+    pub fn shows_video(&self) -> bool {
+        self.config.playback.show_video_by_default && self.is_music_video()
+    }
+
+    /// Whether the full screen player shows the video of the song.
+    pub fn stage_watching(&self) -> bool {
+        self.shows_video() && !self.stage.reading
+    }
+
+    /// Whether the full screen player shows the lyrics.
+    pub fn stage_words(&self) -> bool {
+        self.stage.words && self.stage.has_words && !self.stage_watching()
     }
 
     pub fn is_track_current(&self, video_id: &str) -> bool {
@@ -525,6 +573,8 @@ pub enum UiMessage {
     SidebarFilterChanged(String),
     ToggleSidePanel,
     SelectPanelTab(PanelTab),
+    /// Opens the side panel there, or closes it if that is what it shows.
+    TogglePanelTab(PanelTab),
     OpenStage(bool),
     ToggleMiniplayer,
     ToggleMiniplayerAlwaysOnTop,
@@ -581,7 +631,7 @@ pub enum UiMessage {
     QueueRemoveIndex(usize),
     QueueClearUpcoming,
     StartRadio(WatchEndpoint),
-    ToggleInlineVideo,
+    ToggleVideo,
 
     // Library, Likes, Subscriptions & Pins
     ToggleLikeCurrent,
@@ -657,8 +707,8 @@ pub enum UiMessage {
     // Stage
     StageToggleLyrics,
     StageToggleQueueDrawer,
-    StageToggleVideo,
-    StageToggleVinyl,
+    StageToggleRecord,
+    StageToggleFull,
     StagePointerActivity,
 
     // Listening Stats (Note: NO Clear mechanic!)

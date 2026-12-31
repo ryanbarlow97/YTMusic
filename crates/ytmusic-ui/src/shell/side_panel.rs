@@ -20,7 +20,6 @@ use iced::{
     Background, Border, Color, ContentFit, Element, Event, Length, Padding, Rectangle, Renderer,
     Shadow, Size, Theme, Vector, border, mouse,
 };
-use ytmusic_audio::VideoFrame;
 use ytmusic_core::{
     AppearanceSettings, BrowseTarget, Item, ItemKind, LikeStatus, Lyrics, PanelTab, QueueItem,
     Section, SectionLayout, Track, VideoType, WatchEndpoint, best_thumbnail, clock,
@@ -30,7 +29,9 @@ use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::shell::sidebar::{self, LEAST_PAGE_WIDTH};
 use crate::state::{PreviewLine, UiMessage, UiState};
-use crate::theme::{self, FONT_BOLD, FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
+use crate::theme::{
+    self, FONT_BOLD, FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, FONT_TITLE, Palette,
+};
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::balance::balanced_width;
 use crate::widgets::cards::{self, CardActions};
@@ -48,8 +49,53 @@ use crate::widgets::smooth_scroll::smooth;
 
 /// Stable scrollable widget ID for the side-panel Lyrics viewport so smooth
 /// active-line auto-scroll can target it reliably.
-const LYRIC_LINE_HEIGHT: f32 = 1.18;
-pub const LYRICS_SCROLLABLE_ID: &str = "ytmusic-side-lyrics-scroll";
+/// What the lines of the lyrics look like, and how much room there is around them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LyricShape {
+    size: f32,
+    line_height: f32,
+    font: iced::Font,
+    /// Above and below each line.
+    gap: f32,
+    above: f32,
+    below: f32,
+    sides: f32,
+}
+
+impl LyricShape {
+    fn new(state: &UiState, large: bool) -> Self {
+        if !large {
+            return Self {
+                size: 25.0,
+                line_height: 1.18,
+                font: FONT_HEADING,
+                gap: 9.0,
+                above: 8.0,
+                below: 340.0,
+                sides: 20.0,
+            };
+        }
+        let size = (state.viewport_w * 0.035).clamp(30.0, 60.0);
+        // Room for the first line and the last to get to where the one being sung belongs
+        let (above, below) = if state.viewport_h > 700.0 {
+            (0.3, 0.5)
+        } else {
+            (0.16, 0.36)
+        };
+        Self {
+            size,
+            line_height: 1.1,
+            font: FONT_TITLE,
+            gap: size * 0.3,
+            above: state.viewport_h * above,
+            below: state.viewport_h * below,
+            sides: 0.0,
+        }
+    }
+}
+
+const LYRICS_SCROLLABLE_ID: &str = "ytmusic-side-lyrics-scroll";
+const STAGE_LYRICS_SCROLL_ID: &str = "ytmusic-stage-lyrics-scroll";
 
 pub(crate) const PANEL_MIN_WIDTH: f32 = 332.0;
 const PANEL_MAX_WIDTH: f32 = 520.0;
@@ -109,18 +155,8 @@ pub fn side_panel<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         .into()
 }
 
-/// Shared synced & plain lyrics viewport reused by both the Side Panel
-/// (`large = false`, 25px ExtraBold) and Fullscreen Stage (`large = true`, 34px
-/// ExtraBold, 1.18 line height).
-///
-/// All styling derives strictly from the passed `palette` so callers such as
-/// Stage can supply `Palette::forced_dark(...)`.
-///
-/// Active-line transitions change **only** text color (`palette.ink` vs
-/// `palette.ink.scale_alpha(0.32)` dark / `0.44` light) while keeping font size,
-/// weight, line height, and padding completely invariant — guaranteeing zero
-/// layout jitter or scale bounce.
-pub fn lyrics_lines_view<'a>(
+/// The lyrics themselves. From one line to the next only colours change, so no text ever moves.
+fn lyrics_lines_view<'a>(
     state: &'a UiState,
     palette: Palette,
     large: bool,
@@ -150,7 +186,11 @@ pub fn lyrics_lines_view<'a>(
     }
 
     if state.lyrics.loading {
-        return lyrics_loading_skeleton(palette, large);
+        return if large {
+            space().into()
+        } else {
+            lyrics_loading_skeleton(palette)
+        };
     }
 
     let Some(lyrics) = state.lyrics.lyrics.as_ref() else {
@@ -177,7 +217,7 @@ pub fn lyrics_lines_view<'a>(
         None
     };
 
-    let pad_x = if large { 16.0 } else { 20.0 };
+    let pad_x = LyricShape::new(state, large).sides;
     let mut root = Column::new()
         .width(Length::Fill)
         .height(Length::Fill)
@@ -345,17 +385,12 @@ fn playing_tab<'a>(
 
     // 1. Full-width square sleeve (14px radius, --shadow-sleeve elevation, opens Stage on click)
     //    or 16:9 live video / widescreen music video frame.
-    let media_stage: Element<'a, UiMessage> = if state.show_inline_video
-        && let Some(frame) = state
-            .video_frame
-            .as_ref()
-            .filter(|f| is_valid_video_frame(f))
+    let media_stage: Element<'a, UiMessage> = if state.shows_video()
+        && let Some(picture) = &state.video
     {
         let video_w = content_w;
         let video_h = (video_w * 9.0 / 16.0).round().max(112.0);
-        let handle = image::Handle::from_rgba(frame.width, frame.height, frame.rgba.to_vec());
-
-        let video_img = image(handle)
+        let video_img = image(picture.clone())
             .width(Length::Fixed(video_w))
             .height(Length::Fixed(video_h))
             .content_fit(ContentFit::Contain)
@@ -446,10 +481,7 @@ fn playing_tab<'a>(
         words_col = words_col.push(artists_el);
     }
 
-    let has_video_toggle = state.player.stream_video_quality.is_some()
-        || state.video_frame.is_some()
-        || track.video_type == VideoType::MusicVideo
-        || state.show_inline_video;
+    let has_video_toggle = state.is_music_video();
 
     let titles_row = row![
         words_col,
@@ -585,13 +617,13 @@ fn playing_title_actions<'a>(
     let mut actions = Row::new().spacing(2.0).align_y(Vertical::Center);
 
     if has_video_toggle {
-        let showing_video = state.show_inline_video;
+        let showing_video = state.shows_video();
         actions = actions.push(borderless_icon_button(
             icons::VIDEO_CAMERA.fill_if(showing_video).size(22.0).into(),
             36.0,
             showing_video,
             palette,
-            Some(UiMessage::ToggleInlineVideo),
+            Some(UiMessage::ToggleVideo),
         ));
     }
 
@@ -747,6 +779,11 @@ fn up_next_preview_section<'a>(
 // ---------------------------------------------------------------------------
 
 fn queue_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {
+    queue_list(state, palette, DOCK_SCROLL_CLEARANCE)
+}
+
+/// What is playing and what comes after it, with `below` left free at the end.
+pub fn queue_list<'a>(state: &'a UiState, palette: Palette, below: f32) -> Element<'a, UiMessage> {
     if state.player.queue.is_empty() {
         return empty_state(
             icons::QUEUE.at(26.0, palette.ink3),
@@ -768,7 +805,7 @@ fn queue_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage>
     let mut list = Column::new().width(Length::Fill).padding(Padding {
         top: 0.0,
         right: 8.0 + scroll_bar::ROOM,
-        bottom: DOCK_SCROLL_CLEARANCE,
+        bottom: below,
         left: 8.0,
     });
 
@@ -1105,6 +1142,15 @@ fn queue_row<'a>(
 // ---------------------------------------------------------------------------
 
 fn lyrics_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {
+    lyrics_pane(state, palette, false)
+}
+
+/// The lyrics with a bar in the corner while the pointer is over them, `large` for full screen.
+pub fn lyrics_pane<'a>(
+    state: &'a UiState,
+    palette: Palette,
+    large: bool,
+) -> Element<'a, UiMessage> {
     let has_synced = state
         .lyrics
         .lyrics
@@ -1121,8 +1167,12 @@ fn lyrics_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage
     let viewport = container(lyrics_lines_view(
         state,
         palette,
-        false,
-        LYRICS_SCROLLABLE_ID,
+        large,
+        if large {
+            STAGE_LYRICS_SCROLL_ID
+        } else {
+            LYRICS_SCROLLABLE_ID
+        },
     ))
     .width(Length::Fill)
     .height(Length::Fill);
@@ -1139,9 +1189,14 @@ fn lyrics_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage
             .padding(Padding {
                 top: 0.0,
                 right: 16.0,
-                bottom: DOCK_TOOLBAR_CLEARANCE,
+                bottom: if large { 16.0 } else { DOCK_TOOLBAR_CLEARANCE },
                 left: 16.0,
             });
+        let floating_bar: Element<'a, UiMessage> = if large && state.stage.resting {
+            space().into()
+        } else {
+            floating_bar.into()
+        };
 
         hover(viewport, floating_bar)
     } else {
@@ -1247,13 +1302,7 @@ fn synced_lyrics_list<'a>(
     palette: Palette,
     large: bool,
 ) -> Element<'a, UiMessage> {
-    let font_size = if large { 34.0 } else { 25.0 };
-    let line_font = FONT_HEADING;
-    let pad_left = if large { 8.0 } else { 20.0 };
-    let pad_right = if large { 16.0 } else { 20.0 };
-    let pad_top = if large { 84.0 } else { 8.0 };
-    let pad_bottom = if large { 360.0 } else { 340.0 };
-    let btn_pad = [9.0, 0.0];
+    let shape = LyricShape::new(state, large);
 
     // Exact `LyricsView.vue` color-only contrast:
     // dark / large: ink @ 0.32 -> hover 0.70 -> active 1.0
@@ -1267,10 +1316,10 @@ fn synced_lyrics_list<'a>(
         .width(Length::Fill)
         .spacing(0.0)
         .padding(Padding {
-            top: pad_top,
-            right: pad_right,
-            bottom: pad_bottom,
-            left: pad_left,
+            top: shape.above,
+            right: shape.sides,
+            bottom: shape.below,
+            left: shape.sides,
         });
 
     let card_picker = state.lyrics.card_picker_open;
@@ -1309,24 +1358,21 @@ fn synced_lyrics_list<'a>(
             inactive_color
         };
 
-        // Pure color-only active transition: identical font size (25px / 34px),
-        // ExtraBold weight, 1.18 line height, and 9px 0 padding across all lines,
-        // faded cleanly per-line at the bottom viewport edge by `SideLyricsFadeLine`.
         let line_el = text(display_text)
-            .size(font_size)
-            .font(line_font)
-            .line_height(LYRIC_LINE_HEIGHT)
+            .size(shape.size)
+            .font(shape.font)
+            .line_height(shape.line_height)
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::WordOrGlyph)
             .width(Length::Fill);
 
         let faded_line: Element<'a, UiMessage> = SideLyricsFadeLine::new(line_el, large, None)
-            .balanced(display_text, font_size)
+            .balanced(display_text, shape)
             .into();
 
         let line_btn = button(faded_line)
             .width(Length::Fill)
-            .padding(btn_pad)
+            .padding([shape.gap, 0.0])
             .style(lyric_line_button_style(
                 palette,
                 base_color,
@@ -1366,10 +1412,7 @@ fn plain_lyrics_list<'a>(
     large: bool,
 ) -> Element<'a, UiMessage> {
     let font_size = if large { 22.0 } else { 16.0 };
-    let pad_left = if large { 8.0 } else { 20.0 };
-    let pad_right = if large { 16.0 } else { 20.0 };
-    let pad_top = if large { 84.0 } else { 8.0 };
-    let pad_bottom = if large { 320.0 } else { 260.0 };
+    let shape = LyricShape::new(state, large);
     let card_picker = state.lyrics.card_picker_open;
 
     let mut col = Column::new()
@@ -1382,10 +1425,10 @@ fn plain_lyrics_list<'a>(
             2.0
         })
         .padding(Padding {
-            top: pad_top,
-            right: pad_right,
-            bottom: pad_bottom,
-            left: pad_left,
+            top: shape.above,
+            right: shape.sides,
+            bottom: if large { shape.below } else { 260.0 },
+            left: shape.sides,
         });
 
     let unselected_color = palette.ink.scale_alpha(0.55);
@@ -1462,7 +1505,7 @@ fn lyrics_hint_banner<'a>(
 ) -> Element<'a, UiMessage> {
     // Matches `LyricsView.vue`'s `.hint` rounded banner for unsure / manual line-up lyrics.
     let hint_text = text(caption)
-        .size(if large { 15.0 } else { 13.0 })
+        .size(if large { 17.0 } else { 13.0 })
         .line_height(1.38_f32)
         .color(palette.ink)
         .shaping(text::Shaping::Auto)
@@ -1571,20 +1614,17 @@ fn card_picker_banner<'a>(
     .into()
 }
 
-fn lyrics_loading_skeleton<'a>(palette: Palette, large: bool) -> Element<'a, UiMessage> {
+fn lyrics_loading_skeleton<'a>(palette: Palette) -> Element<'a, UiMessage> {
     const LINE_PORTIONS: [u16; 8] = [76, 58, 86, 48, 72, 82, 54, 66];
-    let bar_h = if large { 30.0 } else { 22.0 };
-    let gap = if large { 22.0 } else { 18.0 };
-    let pad_x = if large { 16.0 } else { 20.0 };
 
     let mut col = Column::with_capacity(LINE_PORTIONS.len())
         .width(Length::Fill)
-        .spacing(gap)
+        .spacing(18.0)
         .padding(Padding {
-            top: if large { 48.0 } else { 16.0 },
-            right: pad_x,
+            top: 16.0,
+            right: 20.0,
             bottom: DOCK_SCROLL_CLEARANCE,
-            left: pad_x,
+            left: 20.0,
         });
 
     for (i, &portion) in LINE_PORTIONS.iter().enumerate() {
@@ -1595,7 +1635,7 @@ fn lyrics_loading_skeleton<'a>(palette: Palette, large: bool) -> Element<'a, UiM
         };
         let bar = container(space())
             .width(Length::FillPortion(portion))
-            .height(Length::Fixed(bar_h))
+            .height(Length::Fixed(22.0))
             .style(move |_theme: &Theme| container::Style {
                 background: Some(Background::Color(fill)),
                 border: Border {
@@ -2088,16 +2128,6 @@ fn clamp_panel_width(raw: f32) -> f32 {
     }
 }
 
-fn is_valid_video_frame(frame: &VideoFrame) -> bool {
-    if frame.width == 0 || frame.height == 0 {
-        return false;
-    }
-    let expected = (frame.width as usize)
-        .checked_mul(frame.height as usize)
-        .and_then(|px| px.checked_mul(4));
-    expected == Some(frame.rgba.len())
-}
-
 fn track_cover_url<'a>(track: &'a Track, images: &ImageCache, min_size: u32) -> Option<&'a str> {
     if let Some(local) = track.local_cover_path.as_deref().filter(|s| !s.is_empty())
         && images.has(local)
@@ -2334,8 +2364,8 @@ struct SideLyricsFadeLine<'a, M> {
     content: Element<'a, M>,
     fade_top: bool,
     override_color: Option<Color>,
-    /// A lyric line and its size, to break it into lines of about the same length.
-    balanced: Option<(&'a str, f32)>,
+    /// A lyric line and its shape, to break it into lines of about the same length.
+    balanced: Option<(&'a str, LyricShape)>,
 }
 
 /// The width a lyric line was given and the one it was balanced to.
@@ -2343,6 +2373,7 @@ struct SideLyricsFadeLine<'a, M> {
 struct Balanced {
     line: String,
     given: f32,
+    size: f32,
     width: f32,
 }
 
@@ -2360,8 +2391,8 @@ impl<'a, M> SideLyricsFadeLine<'a, M> {
         }
     }
 
-    const fn balanced(mut self, line: &'a str, size: f32) -> Self {
-        self.balanced = Some((line, size));
+    const fn balanced(mut self, line: &'a str, shape: LyricShape) -> Self {
+        self.balanced = Some((line, shape));
         self
     }
 }
@@ -2398,14 +2429,15 @@ impl<M> Widget<M, Theme, Renderer> for SideLyricsFadeLine<'_, M> {
         limits: &layout::Limits,
     ) -> layout::Node {
         let mut limits = *limits;
-        if let Some((line, size)) = self.balanced {
+        if let Some((line, shape)) = self.balanced {
             let state = tree.state.downcast_mut::<Balanced>();
             let given = limits.max().width;
-            if state.given != given || state.line != line {
+            if state.given != given || state.size != shape.size || state.line != line {
                 *state = Balanced {
                     line: line.to_owned(),
                     given,
-                    width: balanced_width(line, size, LYRIC_LINE_HEIGHT, FONT_HEADING, given),
+                    size: shape.size,
+                    width: balanced_width(line, shape.size, shape.line_height, shape.font, given),
                 };
             }
             limits = limits.max_width(state.width);
@@ -2935,7 +2967,9 @@ fn lyric_line_button_style(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::frame_picture;
     use std::sync::Arc;
+    use ytmusic_audio::VideoFrame;
     use ytmusic_core::{Link, LyricLine, Page, PlaybackState, Thumbnail};
 
     fn sample_track() -> Track {
@@ -3052,12 +3086,11 @@ mod tests {
             state.player.stream_codec = Some("opus".to_owned());
             state.player.stream_bitrate_kbps = Some(256);
             state.player.stream_video_quality = Some("1080p".to_owned());
-            state.show_inline_video = true;
-            state.video_frame = Some(VideoFrame {
+            state.video = frame_picture(VideoFrame {
                 width: 4,
                 height: 2,
                 pts_secs: 1.0,
-                rgba: Arc::from(vec![255_u8; 4 * 2 * 4]),
+                rgba: Arc::new(vec![255_u8; 4 * 2 * 4]),
             });
 
             state.player.queue = vec![
@@ -3172,7 +3205,7 @@ mod tests {
 
             // Stage-sized forced-dark shared lyrics view
             let stage_palette = Palette::forced_dark(theme::Seed::DEFAULT);
-            let _ = lyrics_lines_view(&state, stage_palette, true, "ytmusic-stage-lyrics-scroll");
+            let _ = lyrics_pane(&state, stage_palette, true);
         }
     }
 

@@ -74,7 +74,19 @@ fn filter_keyboard_event(
         return None;
     }
 
-    if let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event {
+    if let Event::Keyboard(keyboard::Event::KeyPressed {
+        key,
+        modified_key,
+        modifiers,
+        ..
+    }) = event
+    {
+        // Marks are where the keyboard has them, on some only with shift
+        let is_mark = matches!(
+            modified_key.as_ref(),
+            keyboard::Key::Character("?" | "/" | "[" | "]" | "\\")
+        );
+        let key = if is_mark { modified_key } else { key };
         return Some(AppMessage::KeyPressed(key, modifiers));
     }
 

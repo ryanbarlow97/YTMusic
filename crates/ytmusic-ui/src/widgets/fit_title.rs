@@ -9,6 +9,10 @@ use iced::{Color, Element, Font, Length, Pixels, Size};
 use crate::theme::FONT_HEADLINE;
 
 const LEADING: f32 = 0.98;
+/// What is between two lines, as a share of the size.
+const GAP: f32 = 0.16;
+/// For a title that is as small as it gets, which breaks its lines itself.
+const SMALL_LEADING: f32 = 1.14;
 const SMALLEST: f32 = 24.0;
 
 /// How wide `content` is on one line.
@@ -84,7 +88,7 @@ fn fit(
 /// How tall [`fit_title`] is.
 pub fn fitted_height(title: &str, width: f32, height: f32, largest: f32, most_lines: usize) -> f32 {
     let (size, lines) = fit_text(title, width, height, largest, most_lines);
-    size * LEADING * lines.len() as f32
+    size * (LEADING * lines.len() as f32 + GAP * (lines.len() - 1) as f32)
 }
 
 fn fit_text(
@@ -112,7 +116,11 @@ pub fn fit_title<'a, Message: 'a>(
         iced::widget::text(line)
             .size(size)
             .font(FONT_HEADLINE)
-            .line_height(LEADING)
+            .line_height(if size > SMALLEST {
+                LEADING
+            } else {
+                SMALL_LEADING
+            })
             .color(colour)
             .shaping(text::Shaping::Advanced)
             .wrapping(if size > SMALLEST {
@@ -122,6 +130,7 @@ pub fn fit_title<'a, Message: 'a>(
             })
             .into()
     }))
+    .spacing(size * GAP)
     .width(Length::Fill)
     .into()
 }

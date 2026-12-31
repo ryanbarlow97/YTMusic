@@ -42,7 +42,7 @@ pub struct VideoFrame {
     pub width: u32,
     pub height: u32,
     pub pts_secs: f64,
-    pub rgba: Arc<[u8]>,
+    pub rgba: Arc<Vec<u8>>,
 }
 
 /// Live spectrum & onset energy pushed from the audio engine for RecordPlayer / Stage / SoundPanel.

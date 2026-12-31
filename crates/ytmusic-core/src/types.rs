@@ -535,6 +535,9 @@ pub struct AppearanceSettings {
     pub widths_chosen: bool,
     pub panel_open: bool,
     pub panel_tab: PanelTab,
+    /// The full screen player shows a record instead of the sleeve.
+    #[serde(default)]
+    pub record: bool,
 }
 
 impl Default for AppearanceSettings {
@@ -549,6 +552,7 @@ impl Default for AppearanceSettings {
             widths_chosen: false,
             panel_open: true,
             panel_tab: PanelTab::Playing,
+            record: false,
         }
     }
 }

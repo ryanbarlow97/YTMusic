@@ -12,7 +12,7 @@ use crate::source::io_runtime;
 use crate::types::{AudioEvent, VideoFrame};
 
 const VIDEO_FPS: f64 = 24.0;
-const VIDEO_MAX_WIDTH: u32 = 960;
+const VIDEO_MAX_WIDTH: u32 = 1920;
 
 /// Shared lock-free playback clock updated by `AudioEngine` and observed by `VideoDecoder`.
 pub(crate) struct PlaybackClock {
@@ -251,10 +251,11 @@ async fn run_video_pipeline(
     if let Some(ref h) = header_str {
         cmd.arg("-headers").arg(h);
     }
+    let scale = format!("scale='min({VIDEO_MAX_WIDTH},iw)':-2");
     cmd.arg("-i").arg(&url).args([
         "-an",
         "-vf",
-        "scale='min(960,iw)':-2",
+        scale.as_str(),
         "-r",
         "24",
         "-f",
@@ -371,7 +372,7 @@ async fn run_video_pipeline(
             width,
             height,
             pts_secs,
-            rgba: Arc::from(buf),
+            rgba: Arc::new(buf),
         }));
     }
 
@@ -385,7 +386,8 @@ mod tests {
 
     #[test]
     fn compute_scaled_dimensions_preserves_even_height_and_caps_width() {
-        assert_eq!(compute_scaled_dimensions(1920, 1080), Some((960, 540)));
+        assert_eq!(compute_scaled_dimensions(3840, 2160), Some((1920, 1080)));
+        assert_eq!(compute_scaled_dimensions(1280, 720), Some((1280, 720)));
         assert_eq!(compute_scaled_dimensions(640, 361), Some((640, 362)));
         assert_eq!(compute_scaled_dimensions(0, 1080), None);
     }

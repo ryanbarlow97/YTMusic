@@ -78,6 +78,24 @@ pub fn large_sleeve<'a, Message: 'a>(
     build(url, under, size, radius, false, images, blank)
 }
 
+/// A round one, turned by `angle` radians.
+pub fn turned_sleeve<'a, Message: 'a>(
+    url: Option<&str>,
+    side: f32,
+    angle: f32,
+    images: &ImageCache,
+) -> Element<'a, Message> {
+    let picture = url.and_then(|url| images.get_ready(url));
+    Element::new(Sleeve {
+        picture,
+        under: None,
+        size: Size::new(side, side),
+        radius: border::radius(side / 2.0),
+        fill: Blank::ON_BLACK.fill,
+        angle,
+    })
+}
+
 fn build<'a, Message: 'a>(
     url: Option<&str>,
     under: Option<image::Handle>,
@@ -100,6 +118,7 @@ fn build<'a, Message: 'a>(
         size,
         radius,
         fill: blank.fill,
+        angle: 0.0,
     })
 }
 
@@ -137,6 +156,7 @@ struct Sleeve {
     size: Size,
     radius: border::Radius,
     fill: Color,
+    angle: f32,
 }
 
 fn fading(came: Option<Instant>, now: Instant) -> bool {
@@ -183,9 +203,9 @@ impl Sleeve {
                 handle: handle.clone(),
                 border_radius: image_radius(self.radius),
                 filter_method: core_image::FilterMethod::default(),
-                rotation: iced::Radians(0.0),
+                rotation: iced::Radians(self.angle),
                 opacity,
-                snap: true,
+                snap: self.angle == 0.0,
             },
             Rectangle::new(place, size),
             frame,

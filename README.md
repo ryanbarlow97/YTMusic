@@ -124,7 +124,7 @@ YTMUSIC_NO_KEYRING=1 cargo test --workspace
 YTMusic works out of the box for direct audio streaming and offline downloads without external binaries. Two optional tools unlock extra capabilities when installed on your `PATH`:
 
 - **`yt-dlp`** *(optional)* — Provides fallback stream resolution for restricted tracks and enables automatic cookie import from Chromium-family browsers.
-- **`ffmpeg`** *(optional)* — Enables synchronized music-video playback in Stage view (stays safely idle in audio-only mode when not installed).
+- **`ffmpeg`** *(optional)* — Enables synchronized music video playback (stays safely idle in audio-only mode when not installed).
 
 ## Keyboard Shortcuts
 
@@ -133,29 +133,25 @@ Press `?` anywhere in the app to open the interactive shortcut sheet. OS-wide gl
 | Category | Shortcut | Action |
 | --- | --- | --- |
 | **Playback** | `Space` | Play or pause |
-| | `Shift+N` | Next track |
-| | `Shift+P` | Previous track |
-| | `←` / `→` | Seek back / forward 5 seconds |
-| | `S` | Toggle shuffle |
-| | `R` | Cycle repeat mode |
-| **Queue & Stage** | `Q` | Toggle side panel & queue |
-| | `G` | Open lyrics tab |
-| | `F` | Toggle immersive Stage |
-| | `V` | Switch audio / video |
-| | `P` | Toggle miniplayer |
-| | `A` | Set or clear A–B loop |
-| **Volume & Sound** | `↑` / `↓` | Volume up / down |
-| | `M` | Mute or unmute |
-| | `E` | Toggle equaliser |
-| | `[` / `]` | Decrease / increase playback speed |
-| | `\` | Reset playback speed |
-| **Navigation** | `Ctrl+K` / `Cmd+K` | Open command palette |
-| | `/` | Focus search |
-| | `1`–`5` | Switch primary views |
-| | `Alt+←` / `Alt+→` | Navigate back / forward |
-| | `Ctrl+,` / `Cmd+,` | Open settings |
-| | `?` | Show keyboard shortcuts |
-| | `Esc` | Close overlay or dialog |
+| | `Ctrl+←` / `Ctrl+→` | Previous / next track |
+| | `Shift+←` / `Shift+→` | Back / forward 10 seconds |
+| | `Ctrl+↑` / `Ctrl+↓` | Volume up / down |
+| | `M` | Mute |
+| | `S` | Shuffle |
+| | `R` | Repeat |
+| | `Alt+L` | Like this track |
+| | `[` / `]` / `\` | Loop start / loop end / clear loop |
+| **Getting around** | `Ctrl+K` or `/` | Search |
+| | `Ctrl+P` | Command palette |
+| | `Ctrl+F` | Filter this page |
+| | `Alt+←` / `Alt+→` / `Alt+Home` | Back / forward / home |
+| | `P` / `Q` / `L` | Now playing / up next / lyrics |
+| | `F` | Full screen player |
+| | `Shift+F` or `F11` | Fill the screen |
+| | `E` | Sound and sleep timer |
+| | `Ctrl+,` | Settings |
+| | `?` | This list |
+| | `Esc` | Close what is on top |
 
 ## License
 

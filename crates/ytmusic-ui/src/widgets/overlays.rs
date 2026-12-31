@@ -1621,127 +1621,120 @@ const PLAYBACK_SHORTCUTS: &[ShortcutItem] = &[
         description: "Play or pause",
     },
     ShortcutItem {
-        keys: &["Shift", "N"],
-        description: "Next track",
-    },
-    ShortcutItem {
-        keys: &["Shift", "P"],
+        keys: &["Ctrl", "←"],
         description: "Previous track",
     },
     ShortcutItem {
-        keys: &["←"],
-        description: "Seek back 5 seconds",
+        keys: &["Ctrl", "→"],
+        description: "Next track",
     },
     ShortcutItem {
-        keys: &["→"],
-        description: "Seek forward 5 seconds",
+        keys: &["Shift", "←"],
+        description: "Back 10 seconds",
+    },
+    ShortcutItem {
+        keys: &["Shift", "→"],
+        description: "Forward 10 seconds",
+    },
+    ShortcutItem {
+        keys: &["Ctrl", "↑"],
+        description: "Volume up",
+    },
+    ShortcutItem {
+        keys: &["Ctrl", "↓"],
+        description: "Volume down",
+    },
+    ShortcutItem {
+        keys: &["M"],
+        description: "Mute",
     },
     ShortcutItem {
         keys: &["S"],
-        description: "Toggle shuffle",
+        description: "Shuffle",
     },
     ShortcutItem {
         keys: &["R"],
-        description: "Cycle repeat mode",
+        description: "Repeat",
+    },
+    ShortcutItem {
+        keys: &["Alt", "L"],
+        description: "Like this track",
+    },
+    ShortcutItem {
+        keys: &["["],
+        description: "Loop start",
+    },
+    ShortcutItem {
+        keys: &["]"],
+        description: "Loop end",
+    },
+    ShortcutItem {
+        keys: &["\\"],
+        description: "Clear loop",
     },
 ];
 
 const NAVIGATION_SHORTCUTS: &[ShortcutItem] = &[
     ShortcutItem {
         keys: &["Ctrl", "K"],
-        description: "Open command palette",
+        description: "Search",
     },
     ShortcutItem {
-        keys: &["/"],
-        description: "Focus search",
+        keys: &["Ctrl", "P"],
+        description: "Command palette",
     },
     ShortcutItem {
-        keys: &["1–5"],
-        description: "Switch primary views",
+        keys: &["Ctrl", "F"],
+        description: "Filter this page",
     },
     ShortcutItem {
         keys: &["Alt", "←"],
-        description: "Navigate back",
+        description: "Back",
     },
     ShortcutItem {
         keys: &["Alt", "→"],
-        description: "Navigate forward",
+        description: "Forward",
     },
     ShortcutItem {
-        keys: &["Ctrl", ","],
-        description: "Open settings",
-    },
-    ShortcutItem {
-        keys: &["?"],
-        description: "Show keyboard shortcuts",
-    },
-    ShortcutItem {
-        keys: &["Esc"],
-        description: "Close overlay or dialog",
-    },
-];
-
-const QUEUE_AND_STAGE_SHORTCUTS: &[ShortcutItem] = &[
-    ShortcutItem {
-        keys: &["Q"],
-        description: "Toggle side panel & queue",
-    },
-    ShortcutItem {
-        keys: &["G"],
-        description: "Open lyrics tab",
-    },
-    ShortcutItem {
-        keys: &["F"],
-        description: "Toggle immersive Stage",
-    },
-    ShortcutItem {
-        keys: &["V"],
-        description: "Switch audio / video",
+        keys: &["Alt", "Home"],
+        description: "Home",
     },
     ShortcutItem {
         keys: &["P"],
-        description: "Toggle miniplayer",
+        description: "Now playing",
     },
     ShortcutItem {
-        keys: &["A"],
-        description: "Set or clear A–B loop",
-    },
-];
-
-const VOLUME_AND_SOUND_SHORTCUTS: &[ShortcutItem] = &[
-    ShortcutItem {
-        keys: &["↑"],
-        description: "Volume up",
+        keys: &["Q"],
+        description: "Up next",
     },
     ShortcutItem {
-        keys: &["↓"],
-        description: "Volume down",
+        keys: &["L"],
+        description: "Lyrics",
     },
     ShortcutItem {
-        keys: &["M"],
-        description: "Mute or unmute",
+        keys: &["F"],
+        description: "Full screen player",
+    },
+    ShortcutItem {
+        keys: &["Shift", "F"],
+        description: "Fill the screen",
     },
     ShortcutItem {
         keys: &["E"],
-        description: "Toggle equaliser",
+        description: "Sound and sleep timer",
     },
     ShortcutItem {
-        keys: &["["],
-        description: "Decrease playback speed",
+        keys: &["Ctrl", ","],
+        description: "Settings",
     },
     ShortcutItem {
-        keys: &["]"],
-        description: "Increase playback speed",
-    },
-    ShortcutItem {
-        keys: &["\\"],
-        description: "Reset playback speed",
+        keys: &["?"],
+        description: "This list",
     },
 ];
 
 /// Renders a two-column opaque elevated keyboard shortcut cheat-sheet modal with
-/// unified borderless [`key_cap`] styling across `Playback`, `Navigation`,
-/// `Queue & Stage`, and `Volume & Sound`.
+/// unified borderless [`key_cap`] styling.
 pub fn shortcut_sheet_overlay<'a, M: Clone + 'a>(palette: Palette, on_close: M) -> Element<'a, M> {
     let header = container(modal_header_sized(
         "Keyboard shortcuts",
@@ -1759,21 +1752,11 @@ pub fn shortcut_sheet_overlay<'a, M: Clone + 'a>(palette: Palette, on_close: M) 
     })
     .width(Length::Fill);
 
-    let left_col = column![
+    let columns = row![
         shortcut_section("Playback", PLAYBACK_SHORTCUTS, palette),
-        shortcut_section("Queue & Stage", QUEUE_AND_STAGE_SHORTCUTS, palette),
-    ]
-    .spacing(24.0)
-    .width(Length::FillPortion(1));
-
-    let right_col = column![
-        shortcut_section("Navigation", NAVIGATION_SHORTCUTS, palette),
-        shortcut_section("Volume & Sound", VOLUME_AND_SOUND_SHORTCUTS, palette),
-    ]
-    .spacing(24.0)
-    .width(Length::FillPortion(1));
-
-    let grid = container(row![left_col, right_col].spacing(36.0).width(Length::Fill))
+        shortcut_section("Getting around", NAVIGATION_SHORTCUTS, palette),
+    ];
+    let grid = container(columns.spacing(36.0).width(Length::Fill))
         .padding(Padding {
             top: 20.0,
             right: 28.0,

@@ -837,7 +837,7 @@ pub fn filtered_palette_commands(state: &UiState) -> (Vec<PaletteCommand<UiMessa
             "Playback",
             "Toggle like on current track",
             None,
-            Some("L"),
+            Some("Alt L"),
             UiMessage::ToggleLikeCurrent,
         ),
         cmd(
@@ -877,7 +877,7 @@ pub fn filtered_palette_commands(state: &UiState) -> (Vec<PaletteCommand<UiMessa
             "View",
             "Show Lyrics panel",
             None,
-            None,
+            Some("L"),
             UiMessage::SelectPanelTab(PanelTab::Lyrics),
         ),
         cmd(

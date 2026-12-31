@@ -5,11 +5,8 @@
 //!    `plot_right + 10px` inside a `72px` right gutter, crisp solid accent bars capped at `26px`
 //!    with `4px` rounded tops, `0.42` sibling dimming only on non-zero hovers, and overlap-free
 //!    X-axis label thinning.
-//! 2. [`RecordPlayer`] / [`record_player`] — Glossy dark pressed-vinyl platter (`80.8%` diameter)
-//!    with fine concentric microgrooves and track-gap bands, smooth 20-layer raised-cosine
-//!    stationary diagonal specular reflections, `5px` dark collar around the `47%` center label
-//!    with soft drop shadow and realistic recessed spindle hole, and a gossamer bilaterally
-//!    mirrored 144-spoke radial accent spectrum halo with feathered tips and soft ambient bloom.
+//! 2. [`RecordPlayer`] / [`record_player`] — The record of the full screen player with the music around
+//!    it, as in `RecordPlayer.vue`.
 //! 3. [`EqCurve`] / [`eq_curve`] — Sleek borderless edge-to-edge 10-band parametric EQ spline
 //!    (`32 Hz .. 16 kHz` log-spaced across `22 Hz .. 20 kHz`, `-12 ..= +12 dB`) matching
 //!    `SoundPanel.vue`: subtle `±12 dB` (`8%`) and `0 dB` (`20%`) hairlines, smooth edge-to-edge
@@ -18,7 +15,7 @@
 //!    hover/drag, top-edge dB readout flip above `+8 dB`, left-button drag lock, and double-click
 //!    reset to `0.0 dB`.
 
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::{FRAC_PI_2, TAU};
 use std::marker::PhantomData;
 use std::time::{Duration, Instant};
 
@@ -53,31 +50,11 @@ fn sanitize_unit(v: f32) -> f32 {
 }
 
 #[inline]
-fn sanitize_angle(rad: f32) -> f32 {
-    if rad.is_finite() {
-        rad.rem_euclid(TAU)
-    } else {
-        0.0
-    }
-}
-
-#[inline]
 fn with_alpha(color: Color, alpha: f32) -> Color {
     Color {
         a: sanitize_unit(alpha),
         ..color
     }
-}
-
-#[inline]
-fn lerp_color(a: Color, b: Color, t: f32) -> Color {
-    let t = sanitize_unit(t);
-    Color::from_rgba(
-        (a.r + (b.r - a.r) * t).clamp(0.0, 1.0),
-        (a.g + (b.g - a.g) * t).clamp(0.0, 1.0),
-        (a.b + (b.b - a.b) * t).clamp(0.0, 1.0),
-        (a.a + (b.a - a.a) * t).clamp(0.0, 1.0),
-    )
 }
 
 // ============================================================================
@@ -566,567 +543,154 @@ impl<M> canvas::Program<M> for BarChart<'_> {
 }
 
 // ============================================================================
-// 2. RecordPlayer — Glossy Vinyl Platter + Gossamer 144-Spoke Accent Halo
+// 2. RecordPlayer
 // ============================================================================
 
 const RECORD_SPOKES: usize = 144;
-const RECORD_PLATTER_RADIUS_FRAC: f32 = 0.404; // 80.8% diameter (`inset: 9.6%`)
-const RECORD_INNER_RING_FRAC: f32 = 0.418; // exact `RecordPlayer.vue` inner radius
-const RECORD_REACH_FRAC: f32 = 0.068; // exact `RecordPlayer.vue` reach
-const RECORD_SPOKE_CORE_FRAC: f32 = 0.0033; // gossamer-fine core filament width
-const RECORD_SPOKE_EXPONENT: f32 = 1.7; // exact `level ** 1.7` dynamics
-const RECORD_LABEL_DIAMETER_FRAC: f32 = 0.47; // exact `width: 47%` label sleeve
-const RECORD_COLLAR_PX: f32 = 5.0; // exact `box-shadow: 0 0 0 5px #0c0a0a`
-const RECORD_GROOVE_PITCH: f32 = 3.2;
+/// How much of the widget the record itself takes up.
+pub const RECORD_SHARE: f32 = 0.808;
+/// How much of the record its label takes up.
+pub const LABEL_SHARE: f32 = 0.47;
+/// The dark edge around the label.
+const LABEL_EDGE: f32 = 5.0;
 
-const VINYL_BASE: Color = rgb8(0x13, 0x11, 0x11);
-const VINYL_RUNOUT: Color = rgb8(0x0f, 0x0d, 0x0d);
-const VINYL_RIM_BEVEL: Color = rgb8(0x09, 0x08, 0x08);
-const VINYL_GROOVE_RIDGE: Color = rgb8(0x1f, 0x1c, 0x1c);
+const VINYL: Color = rgb8(0x14, 0x12, 0x12);
+const VINYL_RIDGE: Color = rgb8(0x1f, 0x1c, 0x1c);
+const VINYL_GROOVE: Color = rgb8(0x12, 0x10, 0x10);
 const LABEL_COLLAR: Color = rgb8(0x0c, 0x0a, 0x0a);
-const SPINDLE_CORE: Color = rgb8(0x0a, 0x09, 0x09);
 
-/// Configuration and live audio telemetry for [`record_player`].
+/// A record and, around it, the music as 144 lines. The label goes on top.
 #[derive(Debug, Clone)]
-pub struct RecordPlayerProps {
+pub struct RecordPlayer {
     pub spectrum: SpectrumFrame,
     pub playing: bool,
-    pub angle_rad: f32,
-    pub palette: Palette,
-    pub size: f32,
+    pub accent: Color,
 }
 
-/// Glossy dark vinyl platter surrounded by a delicate, gossamer bilaterally mirrored
-/// 144-spoke radial accent spectrum halo with soft audiophile bloom.
-///
-/// Layers cleanly behind circular center cover artwork in Stage / Now Playing while
-/// remaining visually complete standalone with concentric microgrooves, smooth diagonal
-/// specular light reflections, `5px` dark center collar with soft shadow, and a realistic
-/// recessed spindle hole.
-pub fn record_player<'a, M: 'a>(props: RecordPlayerProps) -> Element<'a, M> {
-    let side = if props.size.is_finite() {
-        props.size.max(1.0)
-    } else {
-        240.0
-    };
-    canvas(RecordPlayer::new(props))
+pub fn record_player<'a, M: 'a>(record: RecordPlayer, side: f32) -> Element<'a, M> {
+    canvas(record)
         .width(Length::Fixed(side))
         .height(Length::Fixed(side))
         .into()
 }
 
-/// `iced::widget::canvas::Program` implementation for [`record_player`].
-#[derive(Debug, Clone)]
-pub struct RecordPlayer {
-    props: RecordPlayerProps,
-}
-
-impl RecordPlayer {
-    /// Creates a new [`RecordPlayer`] canvas program.
-    #[must_use]
-    pub fn new(props: RecordPlayerProps) -> Self {
-        Self { props }
-    }
-}
-
-/// Builds a closed annular wedge path spanning `[start_angle, end_angle]` between
-/// `inner_radius` and `outer_radius`, avoiding multi-arc `move_to` sub-path breaks.
-fn annular_wedge_path(
-    center: Point,
-    inner_radius: f32,
-    outer_radius: f32,
-    start_angle: f32,
-    end_angle: f32,
-    steps: usize,
-) -> canvas::Path {
-    let steps = steps.max(4);
-    let sweep = end_angle - start_angle;
-    canvas::Path::new(|b| {
-        for i in 0..=steps {
-            let t = i as f32 / steps as f32;
-            let a = start_angle + sweep * t;
-            let (sin_a, cos_a) = a.sin_cos();
-            let pt = Point::new(
-                center.x + outer_radius * cos_a,
-                center.y + outer_radius * sin_a,
-            );
-            if i == 0 {
-                b.move_to(pt);
-            } else {
-                b.line_to(pt);
-            }
-        }
-        for i in (0..=steps).rev() {
-            let t = i as f32 / steps as f32;
-            let a = start_angle + sweep * t;
-            let (sin_a, cos_a) = a.sin_cos();
-            let pt = Point::new(
-                center.x + inner_radius * cos_a,
-                center.y + inner_radius * sin_a,
-            );
-            b.line_to(pt);
-        }
-        b.close();
+/// A part of a ring between two angles.
+fn ring_part(center: Point, inner: f32, outer: f32, from: f32, to: f32) -> canvas::Path {
+    const STEPS: u8 = 16;
+    let at = |radius: f32, step: u8| {
+        let (sin, cos) = (from + (to - from) * f32::from(step) / f32::from(STEPS)).sin_cos();
+        Point::new(center.x + radius * cos, center.y + radius * sin)
+    };
+    canvas::Path::new(|path| {
+        path.move_to(at(outer, 0));
+        (1..=STEPS).for_each(|step| path.line_to(at(outer, step)));
+        (0..=STEPS)
+            .rev()
+            .for_each(|step| path.line_to(at(inner, step)));
+        path.close();
     })
 }
 
-/// Computes exact per-layer opacities for a smooth raised-cosine nested sheen stack so the
-/// outermost wedge fades to near-zero (eliminating hard pie-slice boundaries) while the
-/// stacked peak reaches `peak_alpha` exactly.
-fn raised_cosine_layer_alphas<const N: usize>(peak_alpha: f32) -> [f32; N] {
-    let peak = peak_alpha.clamp(0.0, 0.95);
-    if peak <= 1e-5 || N == 0 {
-        return [0.0; N];
-    }
-
-    let mut weights = [0.0_f32; N];
-    let mut sum_w = 0.0_f32;
-    for (k, slot) in weights.iter_mut().enumerate() {
-        let u = (k as f32 + 0.5) / N as f32;
-        let w = (PI * u).sin().max(0.0);
-        *slot = w;
-        sum_w += w;
-    }
-
-    let scale = -((1.0 - peak).ln()) / sum_w.max(1e-6);
-    std::array::from_fn(|k| (1.0 - (-scale * weights[k]).exp()).clamp(0.0, 0.95))
-}
-
-/// Draws a butter-smooth feathered stationary specular sheen lobe spanning `[start_rad, end_rad]`,
-/// peaking smoothly at `peak_rad` with exact combined peak opacity `peak_alpha` and zero hard edge.
-#[allow(clippy::too_many_arguments)]
-fn draw_specular_sheen_lobe(
+/// Light on the record that is strongest at `peak` and gone at both ends, as in a `conic-gradient` from
+/// 24 degrees. All three are shares of a turn.
+fn draw_sheen(
     frame: &mut canvas::Frame,
-    center: Point,
-    inner_r: f32,
-    outer_r: f32,
-    start_rad: f32,
-    peak_rad: f32,
-    end_rad: f32,
-    peak_alpha: f32,
+    inner: f32,
+    outer: f32,
+    ends: [f32; 2],
+    peak: f32,
+    strength: f32,
 ) {
-    const LAYERS: usize = 20;
-    let alphas = raised_cosine_layer_alphas::<LAYERS>(peak_alpha);
-
-    for (k, &alpha) in alphas.iter().enumerate().rev() {
-        if alpha <= 1e-5 {
-            continue;
-        }
-        let u = (k as f32 + 0.5) / LAYERS as f32;
-        let a0 = peak_rad - (peak_rad - start_rad) * u;
-        let a1 = peak_rad + (end_rad - peak_rad) * u;
-        let wedge = annular_wedge_path(center, inner_r, outer_r, a0, a1, 16);
-        frame.fill(&wedge, Color::from_rgba(1.0, 1.0, 1.0, alpha));
+    const LAYERS: u8 = 20;
+    let turn = |share: f32| (share * 360.0 + 24.0 - 90.0).to_radians();
+    let alpha = 1.0 - (1.0 - strength).powf(1.0 / f32::from(LAYERS));
+    for layer in 0..LAYERS {
+        let reach = (f32::from(layer) + 0.5) / f32::from(LAYERS);
+        let [from, to] = ends.map(|end| turn(peak + (end - peak) * reach));
+        let part = ring_part(frame.center(), inner, outer, from, to);
+        frame.fill(&part, Color::from_rgba(1.0, 1.0, 1.0, alpha));
     }
 }
 
-/// Converts a clockwise conic angle stop (`0.0..=1.0`, starting from `24°` clockwise of 12 o'clock)
-/// into standard canvas radians (`0` = 3 o'clock, `+PI/2` = 6 o'clock).
-#[inline]
-fn sheen_conic_rad(turn_frac: f32) -> f32 {
-    (-90.0_f32 + 24.0 + turn_frac * 360.0).to_radians()
+fn draw_record(frame: &mut canvas::Frame) {
+    let center = frame.center();
+    let radius = frame.width().min(frame.height()) * RECORD_SHARE / 2.0;
+    let label = radius * LABEL_SHARE;
+    let ring = |radius: f32| canvas::Path::circle(center, radius);
+    let stroke = |color: Color, width: f32| {
+        canvas::Stroke::default()
+            .with_color(color)
+            .with_width(width)
+    };
+
+    frame.fill(&ring(radius), VINYL);
+    let mut groove = (label / 4.0).floor() * 4.0;
+    while groove + 4.0 < radius {
+        frame.stroke(&ring(groove + 2.3), stroke(VINYL_RIDGE, 1.1));
+        frame.stroke(&ring(groove + 3.6), stroke(VINYL_GROOVE, 1.1));
+        groove += 4.0;
+    }
+    let edge = Color::from_rgba(1.0, 1.0, 1.0, 0.09);
+    frame.stroke(
+        &ring(radius * 0.987),
+        stroke(edge, (radius * 0.008).max(1.0)),
+    );
+
+    let inner = radius * 0.481;
+    draw_sheen(frame, inner, radius, [0.05, 0.16], 0.10, 0.17);
+    draw_sheen(frame, inner, radius, [0.49, 0.64], 0.57, 0.13);
+    frame.fill(&ring(label + LABEL_EDGE), LABEL_COLLAR);
 }
 
-/// Linearly interpolates the 48 log-FFT `bands` onto 72 half-circle samples mirrored
-/// bilaterally around the vertical axis across all 144 spokes (bass at 6 o'clock, treble
-/// at 12 o'clock).
-fn spoke_band_level(bands: &[f32; LEVEL_BANDS], spoke: usize, spoke_count: usize) -> f32 {
-    let count = spoke_count.max(1) as f32;
-    let share = ((spoke as f32 / count) * 2.0 - 1.0).abs();
+/// How loud it is at one of the lines. Both halves mirror each other, with the bass at the bottom.
+fn spoke_level(bands: &[f32; LEVEL_BANDS], spoke: usize) -> f32 {
+    let share = (spoke as f32 / RECORD_SPOKES as f32 * 2.0 - 1.0).abs();
     let place = (1.0 - share) * (LEVEL_BANDS - 1) as f32;
-    let lo = (place.floor() as usize).min(LEVEL_BANDS - 1);
-    let hi = (lo + 1).min(LEVEL_BANDS - 1);
-    let frac = (place - lo as f32).clamp(0.0, 1.0);
-
-    let v0 = sanitize_unit(bands[lo]);
-    let v1 = sanitize_unit(bands[hi]);
-    (v0 + (v1 - v0) * frac).clamp(0.0, 1.0)
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-struct SpokeSample {
-    sin_t: f32,
-    cos_t: f32,
-    shaped: f32,
-    far_r: f32,
+    let low = (place.floor() as usize).min(LEVEL_BANDS - 1);
+    let high = (low + 1).min(LEVEL_BANDS - 1);
+    let (from, to) = (sanitize_unit(bands[low]), sanitize_unit(bands[high]));
+    from + (to - from) * (place - low as f32)
 }
 
 impl<M> canvas::Program<M> for RecordPlayer {
-    type State = ();
+    /// The record looks the same all the time, so it is only drawn once.
+    type State = canvas::Cache;
 
     fn draw(
         &self,
-        _state: &Self::State,
+        record: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
+        let record = record.draw(renderer, bounds.size(), draw_record);
+
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let side = bounds.width.min(bounds.height);
-        if !side.is_finite() || side < 16.0 {
-            return vec![frame.into_geometry()];
-        }
-
-        let p = self.props.palette;
-        let center = Point::new(bounds.width * 0.5, bounds.height * 0.5);
-        let r_max = side * 0.5;
-        let platter_r = (side * RECORD_PLATTER_RADIUS_FRAC).max(8.0);
-        let label_r = (platter_r * RECORD_LABEL_DIAMETER_FRAC).max(4.0);
-        let collar_w = RECORD_COLLAR_PX.min((platter_r - label_r) * 0.25).max(1.5);
-        let collar_outer_r = label_r + collar_w;
-
-        // 1. Soft feathered floating platter drop shadow (`0 34px 90px rgb(0 0 0 / 0.55)`).
-        let shadow_offset_y = (side * 0.030).clamp(4.0, 22.0);
-        let max_spread = (side * 0.062).min((r_max - platter_r - 1.0).max(0.0));
-        if max_spread > 0.5 {
-            const SHADOW_LAYERS: usize = 10;
-            for step in (0..SHADOW_LAYERS).rev() {
-                let t = (step + 1) as f32 / SHADOW_LAYERS as f32;
-                let sr = platter_r + max_spread * t;
-                let sy = (center.y + shadow_offset_y * t)
-                    .min(bounds.height - sr - 0.5)
-                    .max(center.y);
-                let falloff = (1.0 - t * 0.78).powi(2);
-                let alpha = (if p.dark { 0.095 } else { 0.055 }) * falloff;
-                frame.fill(
-                    &canvas::Path::circle(Point::new(center.x, sy), sr),
-                    Color::from_rgba(0.0, 0.0, 0.0, alpha),
-                );
+        let center = frame.center();
+        let inner = side * 0.418;
+        let lines = canvas::Path::new(|path| {
+            for spoke in 0..RECORD_SPOKES {
+                let level = if self.playing {
+                    spoke_level(&self.spectrum.bands, spoke)
+                } else {
+                    0.0
+                };
+                let far = inner + 1.0 + side * 0.068 * level.powf(1.7);
+                let (sin, cos) = (spoke as f32 / RECORD_SPOKES as f32 * TAU + FRAC_PI_2).sin_cos();
+                path.move_to(Point::new(center.x + cos * inner, center.y + sin * inner));
+                path.line_to(Point::new(center.x + cos * far, center.y + sin * far));
             }
-        }
-
-        // 2. Delicate gossamer bilaterally mirrored 144-spoke halo with soft audiophile bloom.
-        //    Exact `RecordPlayer.vue` radii (`inner = 0.418`, `reach = 0.068`, `level^1.7`).
-        let inner_r = side * RECORD_INNER_RING_FRAC;
-        let reach = side * RECORD_REACH_FRAC;
-        let core_w = (side * RECORD_SPOKE_CORE_FRAC).clamp(1.1, 2.0);
-        let outer_bloom_w = (core_w * 3.0).clamp(3.2, 5.8);
-        let mid_bloom_w = (core_w * 1.85).clamp(2.0, 3.6);
-        let rest_len = (side * 0.0022).clamp(0.7, 1.1);
-        let max_tip_r = (r_max - outer_bloom_w * 0.5 - 0.5).max(inner_r + rest_len);
-
-        let mut samples = [SpokeSample::default(); RECORD_SPOKES];
-        let mut shaped_sum = 0.0_f32;
-        for (spoke, slot) in samples.iter_mut().enumerate() {
-            let level = if self.props.playing {
-                spoke_band_level(&self.props.spectrum.bands, spoke, RECORD_SPOKES)
-            } else {
-                0.0
-            };
-            let shaped = level.powf(RECORD_SPOKE_EXPONENT);
-            shaped_sum += shaped;
-
-            // Spoke 0 starts at 6 o'clock (+PI/2): bass blooms at bottom, treble at top.
-            let theta = FRAC_PI_2 + (spoke as f32 / RECORD_SPOKES as f32) * TAU;
-            let (sin_t, cos_t) = theta.sin_cos();
-            let far_r = (inner_r + rest_len + reach * shaped).min(max_tip_r);
-            *slot = SpokeSample {
-                sin_t,
-                cos_t,
-                shaped,
-                far_r,
-            };
-        }
-        let avg_shaped = shaped_sum / RECORD_SPOKES as f32;
-
-        // 2a. Whisper-soft backlit ambient halo rings behind the vinyl rim (solid batch).
-        let ambient_strength = if self.props.playing {
-            (0.26 + avg_shaped * 1.35).clamp(0.26, 1.0)
-        } else {
-            0.14
-        };
-        let halo_span = ((inner_r + reach * 0.85).min(r_max - 1.5) - platter_r).max(2.0);
-        const HALO_RINGS: usize = 7;
-        for ring in 0..HALO_RINGS {
-            let t = (ring as f32 + 0.5) / HALO_RINGS as f32;
-            let ring_r = platter_r + halo_span * t;
-            let ring_w = (halo_span / HALO_RINGS as f32) * 1.9;
-            let ring_alpha = 0.032 * (1.0 - t).powi(2) * ambient_strength;
-            frame.stroke(
-                &canvas::Path::circle(center, ring_r),
-                canvas::Stroke::default()
-                    .with_color(with_alpha(p.accent, ring_alpha))
-                    .with_width(ring_w),
-            );
-        }
-
-        // Delicate continuous gossamer inner anchor hairline unifying the 144 filaments.
+        });
         frame.stroke(
-            &canvas::Path::circle(center, inner_r),
+            &lines,
             canvas::Stroke::default()
-                .with_color(with_alpha(p.accent, 0.11 * ambient_strength))
-                .with_width(0.75),
+                .with_color(self.accent)
+                .with_width((side * 0.0062).max(2.0))
+                .with_line_cap(canvas::LineCap::Round),
         );
-
-        // 2b. Soft outer & mid bloom passes for active spokes (single gradient GPU batch).
-        let bloom_inner_r = (inner_r - 1.0).max(platter_r);
-        for s in &samples {
-            if s.shaped <= 0.015 {
-                continue;
-            }
-            let bloom_far_r = (s.far_r + 1.5).min(r_max - 1.0);
-            if bloom_far_r - bloom_inner_r < 1.8 {
-                continue;
-            }
-            let p0 = Point::new(
-                center.x + bloom_inner_r * s.cos_t,
-                center.y + bloom_inner_r * s.sin_t,
-            );
-            let p1 = Point::new(
-                center.x + bloom_far_r * s.cos_t,
-                center.y + bloom_far_r * s.sin_t,
-            );
-            let grad = canvas::gradient::Linear::new(p0, p1)
-                .add_stop(0.0, with_alpha(p.accent, 0.055 * s.shaped))
-                .add_stop(0.45, with_alpha(p.accent, 0.125 * s.shaped))
-                .add_stop(1.0, with_alpha(p.accent, 0.0));
-            frame.stroke(
-                &canvas::Path::line(p0, p1),
-                canvas::Stroke {
-                    style: canvas::Style::Gradient(canvas::Gradient::Linear(grad)),
-                    width: outer_bloom_w,
-                    line_cap: canvas::LineCap::Round,
-                    ..canvas::Stroke::default()
-                },
-            );
-        }
-
-        for s in &samples {
-            if s.shaped <= 0.015 || s.far_r - inner_r < 1.8 {
-                continue;
-            }
-            let p0 = Point::new(center.x + inner_r * s.cos_t, center.y + inner_r * s.sin_t);
-            let p1 = Point::new(center.x + s.far_r * s.cos_t, center.y + s.far_r * s.sin_t);
-            let grad = canvas::gradient::Linear::new(p0, p1)
-                .add_stop(0.0, with_alpha(p.accent, 0.13 * s.shaped))
-                .add_stop(0.50, with_alpha(p.accent, 0.21 * s.shaped))
-                .add_stop(1.0, with_alpha(p.accent, 0.03 * s.shaped));
-            frame.stroke(
-                &canvas::Path::line(p0, p1),
-                canvas::Stroke {
-                    style: canvas::Style::Gradient(canvas::Gradient::Linear(grad)),
-                    width: mid_bloom_w,
-                    line_cap: canvas::LineCap::Round,
-                    ..canvas::Stroke::default()
-                },
-            );
-        }
-
-        // 2c. Crisp gossamer core filaments with tapered translucent tips (gradient batch).
-        for s in &samples {
-            if s.far_r - inner_r < 1.8 {
-                continue;
-            }
-            let p0 = Point::new(center.x + inner_r * s.cos_t, center.y + inner_r * s.sin_t);
-            let p1 = Point::new(center.x + s.far_r * s.cos_t, center.y + s.far_r * s.sin_t);
-            let alpha = (0.16 + 0.72 * s.shaped.powf(0.72)).clamp(0.16, 0.88);
-            let heart = lerp_color(p.accent, Color::WHITE, 0.20 * s.shaped);
-            let grad = canvas::gradient::Linear::new(p0, p1)
-                .add_stop(0.0, with_alpha(p.accent, alpha * 0.78))
-                .add_stop(0.40, with_alpha(heart, alpha))
-                .add_stop(0.78, with_alpha(p.accent, alpha * 0.62))
-                .add_stop(1.0, with_alpha(p.accent, alpha * 0.24));
-            frame.stroke(
-                &canvas::Path::line(p0, p1),
-                canvas::Stroke {
-                    style: canvas::Style::Gradient(canvas::Gradient::Linear(grad)),
-                    width: core_w,
-                    line_cap: canvas::LineCap::Round,
-                    ..canvas::Stroke::default()
-                },
-            );
-        }
-
-        // 2d. Quiet/resting micro-filament beads (solid batch so tiny spokes never degenerate).
-        let rest_w = (core_w * 0.90).max(1.0);
-        for s in &samples {
-            if s.far_r - inner_r >= 1.8 {
-                continue;
-            }
-            let p0 = Point::new(center.x + inner_r * s.cos_t, center.y + inner_r * s.sin_t);
-            let p1 = Point::new(center.x + s.far_r * s.cos_t, center.y + s.far_r * s.sin_t);
-            let alpha = (0.15 + 0.30 * s.shaped).clamp(0.15, 0.45);
-            frame.stroke(
-                &canvas::Path::line(p0, p1),
-                canvas::Stroke::default()
-                    .with_color(with_alpha(p.accent, alpha))
-                    .with_width(rest_w)
-                    .with_line_cap(canvas::LineCap::Round),
-            );
-        }
-
-        // 3. Glossy dark pressed-vinyl platter (`#131111`), fine microgrooves, run-out band,
-        //    and realistic LP track-divider gaps.
-        frame.fill(&canvas::Path::circle(center, platter_r), VINYL_BASE);
-
-        // Outer beveled physical vinyl lip.
-        frame.stroke(
-            &canvas::Path::circle(center, (platter_r - 0.6).max(1.0)),
-            canvas::Stroke::default()
-                .with_color(VINYL_RIM_BEVEL)
-                .with_width(1.2),
-        );
-
-        let groove_start = collar_outer_r + 2.0;
-        let groove_end = platter_r - 2.0;
-        if groove_end > groove_start + 3.0 {
-            let total_band = groove_end - groove_start;
-            let runout_end = groove_start + total_band * 0.13;
-
-            // Smooth matte inner run-out zone surrounding the center label collar.
-            let runout_w = (runout_end - collar_outer_r).max(1.0);
-            frame.stroke(
-                &canvas::Path::circle(center, collar_outer_r + runout_w * 0.5),
-                canvas::Stroke::default()
-                    .with_color(VINYL_RUNOUT)
-                    .with_width(runout_w),
-            );
-
-            let playable_start = runout_end + 1.0;
-            let playable_span = (groove_end - playable_start).max(1.0);
-            let track_gap_1 = playable_start + playable_span * 0.37;
-            let track_gap_2 = playable_start + playable_span * 0.69;
-
-            let pitch = RECORD_GROOVE_PITCH.max(playable_span / 76.0);
-            let ridge_stroke = canvas::Stroke::default()
-                .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.044))
-                .with_width(0.65);
-            let trough_stroke = canvas::Stroke::default()
-                .with_color(Color::from_rgba(0.0, 0.0, 0.0, 0.22))
-                .with_width(0.70);
-
-            let mut r = playable_start;
-            while r < groove_end {
-                let in_track_gap = (r - track_gap_1).abs() < 1.8 || (r - track_gap_2).abs() < 1.8;
-                let ridge_r = r + pitch * 0.50;
-                if !in_track_gap && ridge_r < groove_end {
-                    frame.stroke(&canvas::Path::circle(center, ridge_r), ridge_stroke);
-                }
-                let trough_r = r + pitch * 0.85;
-                if trough_r < groove_end {
-                    frame.stroke(&canvas::Path::circle(center, trough_r), trough_stroke);
-                }
-                r += pitch;
-            }
-
-            // Whisper-subtle dark gloss rings at the two LP track-divider gaps.
-            let gap_stroke = canvas::Stroke::default()
-                .with_color(Color::from_rgba(0.0, 0.0, 0.0, 0.26))
-                .with_width(1.6);
-            frame.stroke(&canvas::Path::circle(center, track_gap_1), gap_stroke);
-            frame.stroke(&canvas::Path::circle(center, track_gap_2), gap_stroke);
-        }
-
-        // Exact `RecordPlayer.vue` outer lead-in rim glint (`rgb(255 255 255 / 0.09)`).
-        frame.stroke(
-            &canvas::Path::circle(center, (platter_r * 0.987).max(1.0)),
-            canvas::Stroke::default()
-                .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.09))
-                .with_width(1.0),
-        );
-        frame.stroke(
-            &canvas::Path::circle(center, (platter_r * 0.979).max(1.0)),
-            canvas::Stroke::default()
-                .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.03))
-                .with_width(1.0),
-        );
-
-        // 4. Butter-smooth stationary angled light specular reflections across the vinyl
-        //    grooves (masked cleanly off the center label & collar, zero hard pie-slice edges).
-        let sheen_inner = collar_outer_r.max(platter_r * 0.481);
-        let sheen_outer = platter_r - 0.8;
-        if sheen_outer > sheen_inner + 2.0 {
-            draw_specular_sheen_lobe(
-                &mut frame,
-                center,
-                sheen_inner,
-                sheen_outer,
-                sheen_conic_rad(0.038),
-                sheen_conic_rad(0.100),
-                sheen_conic_rad(0.172),
-                0.17,
-            );
-            draw_specular_sheen_lobe(
-                &mut frame,
-                center,
-                sheen_inner,
-                sheen_outer,
-                sheen_conic_rad(0.478),
-                sheen_conic_rad(0.570),
-                sheen_conic_rad(0.652),
-                0.13,
-            );
-        }
-
-        // 5. Soft shadow + exact `5px` `#0c0a0a` center label collar around the 47% cover area.
-        for ring in 0..3 {
-            let t = (ring as f32 + 1.0) / 3.0;
-            let sr = collar_outer_r + t * 4.5;
-            if sr < platter_r - 1.0 {
-                frame.stroke(
-                    &canvas::Path::circle(center, sr),
-                    canvas::Stroke::default()
-                        .with_color(Color::from_rgba(0.0, 0.0, 0.0, 0.24 * (1.0 - t * 0.7)))
-                        .with_width(2.0),
-                );
-            }
-        }
-
-        frame.fill(&canvas::Path::circle(center, collar_outer_r), LABEL_COLLAR);
-
-        let label_hi = lerp_color(VINYL_GROOVE_RIDGE, p.accent, 0.15);
-        let label_lo = lerp_color(VINYL_BASE, p.accent, 0.06);
-        if label_r >= 4.0 {
-            let label_grad = canvas::gradient::Linear::new(
-                Point::new(center.x - label_r, center.y - label_r),
-                Point::new(center.x + label_r, center.y + label_r),
-            )
-            .add_stop(0.0, label_hi)
-            .add_stop(1.0, label_lo);
-            frame.fill(&canvas::Path::circle(center, label_r), label_grad);
-        } else {
-            frame.fill(&canvas::Path::circle(center, label_r), label_hi);
-        }
-
-        if label_r > 12.0 {
-            frame.stroke(
-                &canvas::Path::circle(center, label_r * 0.86),
-                canvas::Stroke::default()
-                    .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.08))
-                    .with_width(0.8),
-            );
-            frame.stroke(
-                &canvas::Path::circle(center, label_r * 0.34),
-                canvas::Stroke::default()
-                    .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.05))
-                    .with_width(0.75),
-            );
-            let angle = sanitize_angle(self.props.angle_rad);
-            let marker_r = label_r * 0.68;
-            let (sin_a, cos_a) = angle.sin_cos();
-            let marker_pt = Point::new(center.x + marker_r * cos_a, center.y + marker_r * sin_a);
-            frame.fill(
-                &canvas::Path::circle(marker_pt, (platter_r * 0.014).clamp(1.4, 2.5)),
-                with_alpha(p.accent, 0.45),
-            );
-        }
-
-        // 6. Realistic recessed center spindle hole (`2.2%` of platter, `#0a0909` + `22%` rim).
-        let pin_r = (platter_r * 0.022).clamp(2.4, 5.5).min(label_r * 0.4);
-        frame.fill(
-            &canvas::Path::circle(center, pin_r + 2.2),
-            Color::from_rgba(0.0, 0.0, 0.0, 0.38),
-        );
-        frame.fill(&canvas::Path::circle(center, pin_r), SPINDLE_CORE);
-        frame.stroke(
-            &canvas::Path::circle(center, pin_r + 0.9),
-            canvas::Stroke::default()
-                .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.22))
-                .with_width(1.8),
-        );
-
-        vec![frame.into_geometry()]
+        vec![record, frame.into_geometry()]
     }
 }
 
@@ -2158,48 +1722,18 @@ mod tests {
     }
 
     #[test]
-    fn record_player_spokes_mirror_bilaterally_with_bass_at_bottom_and_treble_at_top() {
-        let bands: [f32; LEVEL_BANDS] =
-            std::array::from_fn(|i| i as f32 / (LEVEL_BANDS - 1) as f32);
-
-        let bottom = spoke_band_level(&bands, 0, RECORD_SPOKES);
-        let top = spoke_band_level(&bands, RECORD_SPOKES / 2, RECORD_SPOKES);
-        assert!(
-            bottom.abs() < 1e-5,
-            "expected bass (0.0) at bottom: {bottom}"
-        );
-        assert!(
-            (top - 1.0).abs() < 1e-5,
-            "expected treble (1.0) at top: {top}"
-        );
-
-        for k in 1..(RECORD_SPOKES / 2) {
-            let left = spoke_band_level(&bands, k, RECORD_SPOKES);
-            let right = spoke_band_level(&bands, RECORD_SPOKES - k, RECORD_SPOKES);
-            assert!(
-                (left - right).abs() < 1e-5,
-                "asymmetry at spoke {k}: left={left}, right={right}"
+    fn the_lines_around_the_record_mirror_each_other_with_the_bass_at_the_bottom() {
+        let bands = std::array::from_fn(|band| band as f32 / (LEVEL_BANDS - 1) as f32);
+        assert!(spoke_level(&bands, 0).abs() < 1e-5);
+        assert!((spoke_level(&bands, RECORD_SPOKES / 2) - 1.0).abs() < 1e-5);
+        for spoke in 1..RECORD_SPOKES / 2 {
+            let (left, right) = (
+                spoke_level(&bands, spoke),
+                spoke_level(&bands, RECORD_SPOKES - spoke),
             );
+            assert!((left - right).abs() < 1e-5, "{spoke}: {left} and {right}");
         }
-
-        let nan_bands = [f32::NAN; LEVEL_BANDS];
-        assert_eq!(spoke_band_level(&nan_bands, 12, RECORD_SPOKES), 0.0);
-    }
-
-    #[test]
-    fn record_player_specular_sheen_accumulates_smoothly_to_exact_peak_alpha() {
-        let alphas = raised_cosine_layer_alphas::<20>(0.17);
-        assert!(
-            alphas[19] < 0.003,
-            "outermost sheen skirt should be whisper-faint, got {}",
-            alphas[19]
-        );
-        let transmittance: f32 = alphas.iter().map(|&a| 1.0 - a).product();
-        let combined = 1.0 - transmittance;
-        assert!(
-            (combined - 0.17).abs() < 1e-4,
-            "expected combined peak 0.17, got {combined}"
-        );
+        assert_eq!(spoke_level(&[f32::NAN; LEVEL_BANDS], 12), 0.0);
     }
 
     #[test]

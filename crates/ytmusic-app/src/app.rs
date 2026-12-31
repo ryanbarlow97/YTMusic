@@ -40,7 +40,8 @@ use ytmusic_ui::widgets::picture_loader::picture_loader;
 use ytmusic_ui::widgets::track_table::{SortDir, TrackSort};
 use ytmusic_ui::{
     ContextMenuState, HotkeySlot, MAIN_SCROLLABLE_ID, Palette, Seed, UiMessage, UiState,
-    color_to_f32, filtered_palette_commands, main_window_view, miniplayer_view, seed_of,
+    color_to_f32, filtered_palette_commands, frame_picture, main_window_view, miniplayer_view,
+    seed_of,
 };
 
 const MAX_HISTORY_LEN: usize = 64;
@@ -50,6 +51,10 @@ const SKELETON_SETTLED: f32 = 0.5;
 /// The seek bar is not longer than this many pixels, as a rule.
 const SEEK_BAR_STEPS: f64 = 800.0;
 const STAGE_IDLE_TIMEOUT: Duration = Duration::from_millis(3200);
+const BARS_FADE_SECS: f32 = 0.5;
+const FRAME_WAIT: Duration = Duration::from_secs(1);
+/// 33⅓ turns a minute, in radians a second.
+const RECORD_TURN: f32 = 3.49;
 const TOAST_LIFETIME: Duration = Duration::from_millis(4500);
 const PLAY_RECORD_THRESHOLD_SECS: f64 = 20.0;
 const INTEGRATION_PROGRESS_THROTTLE: Duration = Duration::from_secs(1);
@@ -133,6 +138,11 @@ pub struct YtMusicApp {
     current_video_url: Option<String>,
     current_video_headers: Vec<(String, String)>,
     preloaded_next_video_id: Option<String>,
+    /// The song that was asked for with its video, so that one without is only asked for once.
+    video_asked_for: Option<String>,
+    /// Keeps the frame that is shown on the graphics card.
+    frame: Option<iced_image::Allocation>,
+    frame_asked_for: Option<Instant>,
     last_integration_push: Option<Instant>,
     config_dirty: bool,
     toast_actions: HashMap<u64, ToastActionKind>,
@@ -264,6 +274,9 @@ impl YtMusicApp {
             current_video_url: None,
             current_video_headers: Vec::new(),
             preloaded_next_video_id: None,
+            video_asked_for: None,
+            frame: None,
+            frame_asked_for: None,
             last_integration_push: None,
             config_dirty: false,
             toast_actions: HashMap::new(),
@@ -603,12 +616,30 @@ impl YtMusicApp {
                     self.ui.lyrics.offset_secs = offset_secs;
                     self.ui.lyrics.lyrics = lyrics;
                     self.ui.lyrics.before.clear();
+                    self.ui.stage.has_words = self.ui.lyrics.lyrics.as_ref().is_some_and(|words| {
+                        !words.lines.is_empty()
+                            || words
+                                .plain
+                                .as_deref()
+                                .is_some_and(|plain| !plain.trim().is_empty())
+                    });
                     self.light_lyric_at(self.ui.effective_position());
                 }
                 Task::none()
             }
 
             AppMessage::ImageFetched { url, bytes } => self.handle_image_fetched(url, bytes),
+
+            AppMessage::FrameReady { generation, frame } => {
+                self.frame_asked_for = None;
+                if let Ok(frame) = frame
+                    && generation == self.playback_gen
+                {
+                    self.ui.video = Some(frame.handle().clone());
+                    self.frame = Some(frame);
+                }
+                Task::none()
+            }
 
             AppMessage::PictureReady { url, ready } => {
                 self.handle_picture_ready(url, ready);
@@ -853,7 +884,10 @@ impl YtMusicApp {
             // -- Navigation & Chrome --
             UiMessage::Navigate(route) => self.navigate_to(route, true),
 
-            UiMessage::OpenBrowse(target) => self.navigate_to(Route::Browse { target }, true),
+            UiMessage::OpenBrowse(target) => {
+                let close = self.close_stage();
+                Task::batch([close, self.navigate_to(Route::Browse { target }, true)])
+            }
 
             UiMessage::SelectChip(target) => {
                 let route = if matches!(self.ui.route, Route::Search { .. }) {
@@ -964,13 +998,17 @@ impl YtMusicApp {
                 Task::none()
             }
 
-            UiMessage::OpenStage(open) => {
-                self.ui.stage.open = open;
-                self.ui.stage.resting = false;
-                self.stage_last_activity = Instant::now();
-                self.sync_audio_spectrum_and_video();
-                Task::none()
+            UiMessage::TogglePanelTab(tab) => {
+                let look = &self.ui.config.appearance;
+                if look.panel_open && look.panel_tab == tab {
+                    self.handle_ui(UiMessage::ToggleSidePanel)
+                } else {
+                    self.handle_ui(UiMessage::SelectPanelTab(tab))
+                }
             }
+
+            UiMessage::OpenStage(true) => self.open_stage(),
+            UiMessage::OpenStage(false) => self.close_stage(),
 
             UiMessage::ToggleMiniplayer => self.toggle_miniplayer(),
 
@@ -1279,10 +1317,14 @@ impl YtMusicApp {
 
             UiMessage::StartRadio(ep) => self.play_watch_endpoint(ep, true),
 
-            UiMessage::ToggleInlineVideo => {
-                self.ui.show_inline_video = !self.ui.show_inline_video;
+            UiMessage::ToggleVideo => {
+                // While someone reads along, this brings the video back
+                let show = self.ui.stage.reading || !self.ui.shows_video();
+                self.ui.stage.reading = false;
+                self.ui.config.playback.show_video_by_default = show;
+                self.persist_config();
                 self.sync_audio_spectrum_and_video();
-                if self.ui.show_inline_video && self.current_video_url.is_none() {
+                if self.ui.shows_video() && self.current_video_url.is_none() {
                     return self.reload_current_with_video();
                 }
                 Task::none()
@@ -1753,7 +1795,12 @@ impl YtMusicApp {
 
             // -- Stage --
             UiMessage::StageToggleLyrics => {
-                self.ui.stage.show_lyrics = !self.ui.stage.show_lyrics;
+                if self.ui.stage.has_words {
+                    let words = !self.ui.stage_words();
+                    self.ui.stage.words = words;
+                    self.ui.stage.reading = words && self.ui.shows_video();
+                    self.sync_audio_spectrum_and_video();
+                }
                 Task::none()
             }
 
@@ -1762,18 +1809,23 @@ impl YtMusicApp {
                 Task::none()
             }
 
-            UiMessage::StageToggleVideo => {
-                self.ui.stage.show_video = !self.ui.stage.show_video;
-                self.sync_audio_spectrum_and_video();
-                if self.ui.stage.show_video && self.current_video_url.is_none() {
-                    return self.reload_current_with_video();
-                }
+            UiMessage::StageToggleRecord => {
+                self.ui.config.appearance.record = !self.ui.config.appearance.record;
+                self.persist_config();
                 Task::none()
             }
 
-            UiMessage::StageToggleVinyl => {
-                self.ui.stage.vinyl_mode = !self.ui.stage.vinyl_mode;
-                Task::none()
+            UiMessage::StageToggleFull => {
+                if self.ui.player.track.is_none() {
+                    return Task::none();
+                }
+                let open = if self.ui.stage.open {
+                    Task::none()
+                } else {
+                    self.open_stage()
+                };
+                let full = !self.ui.stage.full;
+                Task::batch([open, self.fill_screen(full)])
             }
 
             UiMessage::StagePointerActivity => {
@@ -2169,6 +2221,7 @@ impl YtMusicApp {
             UiMessage::ToggleShowVideoByDefault(on) => {
                 self.ui.config.playback.show_video_by_default = on;
                 self.persist_config();
+                self.sync_audio_spectrum_and_video();
                 Task::none()
             }
 
@@ -2602,6 +2655,9 @@ impl YtMusicApp {
     }
 
     fn handle_key_pressed(&mut self, key: Key, modifiers: Modifiers) -> Task<AppMessage> {
+        self.stage_last_activity = Instant::now();
+        self.ui.stage.resting = false;
+
         // 1. Hotkey recorder captures next pressed key combination
         if let Some(slot) = self.ui.integrations.recording_hotkey {
             if matches!(key, Key::Named(Named::Escape)) {
@@ -2642,41 +2698,47 @@ impl YtMusicApp {
                 self.ui.volume_popover_open = false;
             } else if self.ui.search.focused {
                 self.ui.search.focused = false;
+            } else if self.ui.stage.open && self.ui.stage.show_queue_drawer {
+                self.ui.stage.show_queue_drawer = false;
+            } else if self.ui.stage.full {
+                return self.fill_screen(false);
             } else if self.ui.stage.open {
-                self.ui.stage.open = false;
-                self.sync_audio_spectrum_and_video();
+                return self.close_stage();
             } else if self.ui.collection.filtering {
                 return self.handle_ui(UiMessage::CollectionFilterOpened(false));
             }
             return Task::none();
         }
 
-        // 3. Ctrl/Cmd + K or Ctrl/Cmd + P toggles Command Palette
-        if modifiers.command() && matches!(key.as_ref(), Key::Character("k" | "K" | "p" | "P")) {
-            if self.ui.command_palette_open {
-                return self.handle_ui(UiMessage::CloseCommandPalette);
-            } else {
-                return self.handle_ui(UiMessage::OpenCommandPalette);
+        // 3. Keys that also work while someone types
+        if modifiers.command() {
+            match key.as_ref() {
+                Key::Character("k" | "K") => return self.focus_search(),
+                Key::Character("p" | "P") => {
+                    return self.handle_ui(if self.ui.command_palette_open {
+                        UiMessage::CloseCommandPalette
+                    } else {
+                        UiMessage::OpenCommandPalette
+                    });
+                }
+                // The songs of a collection, or else everything
+                Key::Character("f" | "F") => {
+                    let is_collection = matches!(self.ui.route, Route::Browse { .. })
+                        && self
+                            .ui
+                            .current_page
+                            .as_ref()
+                            .and_then(|page| page.header.as_ref())
+                            .is_some_and(|header| header.kind.is_collection());
+                    if !is_collection {
+                        return self.focus_search();
+                    }
+                    let close = self.close_stage();
+                    let filter = self.handle_ui(UiMessage::CollectionFilterOpened(true));
+                    return Task::batch([close, filter]);
+                }
+                _ => {}
             }
-        }
-
-        // 4. Ctrl/Cmd + F filters the songs of a collection, or else focuses the SearchBox
-        if modifiers.command() && matches!(key.as_ref(), Key::Character("f" | "F")) {
-            let is_collection = matches!(self.ui.route, Route::Browse { .. })
-                && self
-                    .ui
-                    .current_page
-                    .as_ref()
-                    .and_then(|page| page.header.as_ref())
-                    .is_some_and(|header| header.kind.is_collection());
-            if is_collection && !self.ui.stage.open {
-                return self.handle_ui(UiMessage::CollectionFilterOpened(true));
-            }
-            if !self.ui.stage.open {
-                self.ui.search.focused = true;
-                return operation::focus(widget::Id::new(SEARCH_INPUT_ID));
-            }
-            return Task::none();
         }
 
         if self.ui.command_palette_open
@@ -2696,71 +2758,144 @@ impl YtMusicApp {
             || self.ui.lyrics.card_picker_open
             || self.ui.sound.saving_preset
             || self.ui.search.focused;
-        if overlay_input_active || modifiers.control() || modifiers.alt() || modifiers.logo() {
+        if overlay_input_active {
             return Task::none();
         }
 
-        match key.as_ref() {
-            Key::Character("/") => {
-                if !self.ui.stage.open {
-                    self.ui.search.focused = true;
-                    return operation::focus(widget::Id::new(SEARCH_INPUT_ID));
-                }
-                Task::none()
+        // Those that lead to what is behind the full screen player close it
+        let (control, alt, shift) = (modifiers.command(), modifiers.alt(), modifiers.shift());
+        let louder = |by: f32| (self.ui.player.volume + by).clamp(0.0, 1.0);
+        let key = key.as_ref();
+        match (control, alt, &key) {
+            (true, false, Key::Named(Named::ArrowRight)) => {
+                return self.handle_ui(UiMessage::NextTrack);
             }
+            (true, false, Key::Named(Named::ArrowLeft)) => {
+                return self.handle_ui(UiMessage::PreviousTrack);
+            }
+            (true, false, Key::Named(Named::ArrowUp)) => return self.set_volume(louder(0.05)),
+            (true, false, Key::Named(Named::ArrowDown)) => return self.set_volume(louder(-0.05)),
+            (true, false, Key::Character(",")) => {
+                let tab = SettingsTab::General;
+                return self.leave_stage(UiMessage::Navigate(Route::Settings { tab }));
+            }
+            (false, true, Key::Named(Named::ArrowLeft)) => {
+                return self.leave_stage(UiMessage::GoBack);
+            }
+            (false, true, Key::Named(Named::ArrowRight)) => {
+                return self.leave_stage(UiMessage::GoForward);
+            }
+            (false, true, Key::Named(Named::Home)) => {
+                return self.leave_stage(UiMessage::Navigate(Route::Home));
+            }
+            (false, true, Key::Character("l" | "L")) => {
+                return self.handle_ui(UiMessage::ToggleLikeCurrent);
+            }
+            _ => {}
+        }
+        if control || alt || modifiers.logo() {
+            return Task::none();
+        }
+
+        match key {
+            Key::Character("/") => self.focus_search(),
             Key::Named(Named::Space) | Key::Character(" ") => {
                 self.handle_ui(UiMessage::TogglePlayPause)
             }
-            Key::Character("n" | "N") if modifiers.shift() => self.handle_ui(UiMessage::NextTrack),
-            Key::Character("p" | "P") if modifiers.shift() => {
-                self.handle_ui(UiMessage::PreviousTrack)
+            Key::Character("m" | "M") if !shift => self.handle_ui(UiMessage::ToggleMute),
+            Key::Character("s" | "S") if !shift => self.handle_ui(UiMessage::ToggleShuffle),
+            Key::Character("r" | "R") if !shift => self.handle_ui(UiMessage::CycleRepeat),
+            Key::Character("e" | "E") if !shift => self.handle_ui(UiMessage::ToggleSoundPanel),
+            Key::Character("l" | "L") if !shift => self.handle_ui(if self.ui.stage.open {
+                UiMessage::StageToggleLyrics
+            } else {
+                UiMessage::TogglePanelTab(PanelTab::Lyrics)
+            }),
+            Key::Character("q" | "Q") if !shift => {
+                self.leave_stage(UiMessage::TogglePanelTab(PanelTab::Queue))
             }
-            Key::Character("m" | "M") if !modifiers.shift() => {
-                self.handle_ui(UiMessage::ToggleMute)
+            Key::Character("p" | "P") if !shift => {
+                self.leave_stage(UiMessage::TogglePanelTab(PanelTab::Playing))
             }
-            Key::Character("l" | "L") if !modifiers.shift() => {
-                self.handle_ui(UiMessage::ToggleLikeCurrent)
-            }
-            Key::Character("f" | "F") if !modifiers.shift() => {
-                self.handle_ui(UiMessage::OpenStage(!self.ui.stage.open))
-            }
-            Key::Character("s" | "S") if !modifiers.shift() => {
-                self.handle_ui(UiMessage::ToggleShuffle)
-            }
-            Key::Character("r" | "R") if !modifiers.shift() => {
-                self.handle_ui(UiMessage::CycleRepeat)
-            }
-            Key::Character("e" | "E") if !modifiers.shift() => {
-                self.handle_ui(UiMessage::ToggleSoundPanel)
-            }
-            Key::Character("q" | "Q") if !modifiers.shift() => {
-                if self.ui.stage.open {
-                    self.handle_ui(UiMessage::StageToggleQueueDrawer)
-                } else {
-                    self.handle_ui(UiMessage::SelectPanelTab(PanelTab::Queue))
-                }
-            }
+            Key::Character("f" | "F") if shift => self.handle_ui(UiMessage::StageToggleFull),
+            Key::Named(Named::F11) => self.handle_ui(UiMessage::StageToggleFull),
+            Key::Character("f" | "F") => self.handle_ui(UiMessage::OpenStage(!self.ui.stage.open)),
+            Key::Character("[") => self.handle_ui(UiMessage::LoopSetA),
+            Key::Character("]") => self.handle_ui(UiMessage::LoopSetB),
+            Key::Character("\\") => self.handle_ui(UiMessage::LoopClear),
             Key::Character("?") => self.handle_ui(UiMessage::ToggleShortcutSheet),
-            Key::Named(Named::ArrowRight) => {
-                let target = (self.ui.effective_position() + 5.0).min(self.ui.player.duration_secs);
-                self.seek_to(target)
+            Key::Named(arrow @ (Named::ArrowRight | Named::ArrowLeft)) => {
+                let step = if shift { 10.0 } else { 5.0 };
+                let step = if arrow == Named::ArrowLeft {
+                    -step
+                } else {
+                    step
+                };
+                let to = self.ui.effective_position() + step;
+                self.seek_to(to.min(self.ui.player.duration_secs).max(0.0))
             }
-            Key::Named(Named::ArrowLeft) => {
-                let target = (self.ui.effective_position() - 5.0).max(0.0);
-                self.seek_to(target)
-            }
-            Key::Named(Named::ArrowUp) => {
-                let vol = (self.ui.player.volume + 0.05).clamp(0.0, 1.0);
-                let _ = self.handle_ui(UiMessage::SetVolume(vol));
-                self.handle_ui(UiMessage::CommitVolume)
-            }
-            Key::Named(Named::ArrowDown) => {
-                let vol = (self.ui.player.volume - 0.05).clamp(0.0, 1.0);
-                let _ = self.handle_ui(UiMessage::SetVolume(vol));
-                self.handle_ui(UiMessage::CommitVolume)
-            }
+            Key::Named(Named::ArrowUp) => self.set_volume(louder(0.05)),
+            Key::Named(Named::ArrowDown) => self.set_volume(louder(-0.05)),
             _ => Task::none(),
         }
+    }
+
+    fn set_volume(&mut self, volume: f32) -> Task<AppMessage> {
+        let _ = self.handle_ui(UiMessage::SetVolume(volume));
+        self.handle_ui(UiMessage::CommitVolume)
+    }
+
+    /// For what is behind the full screen player.
+    fn leave_stage(&mut self, then: UiMessage) -> Task<AppMessage> {
+        let close = self.close_stage();
+        Task::batch([close, self.handle_ui(then)])
+    }
+
+    fn focus_search(&mut self) -> Task<AppMessage> {
+        let close = self.close_stage();
+        self.ui.command_palette_open = false;
+        self.ui.search.focused = true;
+        Task::batch([close, operation::focus(widget::Id::new(SEARCH_INPUT_ID))])
+    }
+
+    fn open_stage(&mut self) -> Task<AppMessage> {
+        if self.ui.player.track.is_none() {
+            return Task::none();
+        }
+        self.ui.stage.open = true;
+        self.ui.stage.resting = false;
+        self.ui.stage.bars = 1.0;
+        self.ui.stage.reading = false;
+        self.ui.stage.show_queue_drawer = false;
+        self.stage_last_activity = Instant::now();
+        self.sync_audio_spectrum_and_video();
+        let mut tasks = Vec::new();
+        self.enqueue_large_cover(&mut tasks);
+        Task::batch(tasks)
+    }
+
+    fn close_stage(&mut self) -> Task<AppMessage> {
+        if !self.ui.stage.open {
+            return Task::none();
+        }
+        self.ui.stage.open = false;
+        self.ui.stage.resting = false;
+        self.sync_audio_spectrum_and_video();
+        self.fill_screen(false)
+    }
+
+    fn fill_screen(&mut self, full: bool) -> Task<AppMessage> {
+        if self.ui.stage.full == full {
+            return Task::none();
+        }
+        self.ui.stage.full = full;
+        let mode = if full {
+            window::Mode::Fullscreen
+        } else {
+            window::Mode::Windowed
+        };
+        self.main_window
+            .map_or_else(Task::none, |window| window::set_mode(window, mode))
     }
 
     fn handle_animation_tick(&mut self, now: Instant) -> Task<AppMessage> {
@@ -2791,15 +2926,29 @@ impl YtMusicApp {
             self.ui.page_waited += dt;
         }
 
-        if self.ui.is_playing() && self.ui.stage.open {
-            // Smooth 33.3 RPM vinyl rotation (~0.555 rev/sec -> ~3.49 rad/sec, slightly gentle ~1.25 rad/sec)
-            self.ui.stage.vinyl_angle_rad =
-                (self.ui.stage.vinyl_angle_rad + dt * 1.25) % std::f32::consts::TAU;
+        if self.ui.stage.open {
+            // A record takes a moment to get going and to stop
+            let wanted = if self.ui.is_playing() { 1.0 } else { 0.0 };
+            let stage = &mut self.ui.stage;
+            stage.record_speed += (wanted - stage.record_speed) * (1.0 - (-dt * 3.0).exp());
+            stage.record_angle = (stage.record_angle + RECORD_TURN * stage.record_speed * dt)
+                % std::f32::consts::TAU;
         }
 
         if self.ui.stage.open && self.verify_dir.is_none() {
+            let busy = !self.ui.is_playing()
+                || self.ui.stage.show_queue_drawer
+                || self.ui.lyrics.card_picker_open
+                || self.ui.lyrics.lining_up
+                || self.ui.sound.open;
+            if busy {
+                self.stage_last_activity = now;
+            }
             let idle = now.saturating_duration_since(self.stage_last_activity) > STAGE_IDLE_TIMEOUT;
             self.ui.stage.resting = idle;
+            let step = dt / BARS_FADE_SECS;
+            self.ui.stage.bars =
+                (self.ui.stage.bars + if idle { -step } else { step }).clamp(0.0, 1.0);
         }
 
         // The first step after a pause is not a long one
@@ -3449,7 +3598,7 @@ impl YtMusicApp {
         self.sync_ab_loop();
 
         self.ui.scrub_preview_secs = None;
-        self.ui.video_frame = None;
+        self.ui.video = None;
         self.ui.related_page = None;
         self.ui.related_loading = false;
 
@@ -3491,6 +3640,7 @@ impl YtMusicApp {
 
         // 1. Resolve audio (and optional video) stream
         let want_video = self.wants_video_for_track(&track);
+        self.video_asked_for = want_video.then(|| track.id.clone());
         let vid_for_stream = track.id.clone();
         let client_s = self.services.client.clone();
         let cache_s = self.services.stream_cache.clone();
@@ -3549,14 +3699,26 @@ impl YtMusicApp {
         batch_tasks(tasks)
     }
 
+    /// Whether the song turned out to have a video after it was asked for without.
+    fn lacks_video(&self) -> bool {
+        self.ui.shows_video()
+            && self.current_video_url.is_none()
+            && !self.ui.player.is_local
+            && !self.ui.config.downloads.offline_mode
+            && self.video_asked_for != self.ui.player.track.as_ref().map(|track| track.id.clone())
+    }
+
     fn reload_current_with_video(&mut self) -> Task<AppMessage> {
         let Some(track) = self.ui.player.track.clone() else {
             return Task::none();
         };
+        self.video_asked_for = Some(track.id.clone());
         if self.ui.config.downloads.offline_mode {
             return Task::none();
         }
-        self.pending_stream_autoplay = self.ui.is_playing();
+        // One that has yet to start is meant to play as well
+        self.pending_stream_autoplay =
+            self.ui.is_playing() || self.ui.player.state == PlaybackState::Loading;
         self.pending_stream_start_secs = self.ui.effective_position();
         let generation = self.playback_gen;
         let vid = track.id.clone();
@@ -3617,6 +3779,15 @@ impl YtMusicApp {
                 } else if let Some(dl) = self.ui.downloads.tracks.get(&video_id) {
                     self.ui.player.stream_codec = Some(dl.format.clone());
                     self.ui.player.stream_bitrate_kbps = dl.bitrate_kbps;
+                }
+
+                if self.lacks_video() {
+                    let (autoplay, start_secs) =
+                        (self.pending_stream_autoplay, self.pending_stream_start_secs);
+                    let reload = self.reload_current_with_video();
+                    self.pending_stream_autoplay = autoplay;
+                    self.pending_stream_start_secs = start_secs;
+                    return reload;
                 }
 
                 let start_secs = self.pending_stream_start_secs;
@@ -3698,6 +3869,7 @@ impl YtMusicApp {
             {
                 if cur.title == "Loading track…" || cur.title.is_empty() {
                     cur.title = rich.track.title.clone();
+                    cur.video_type = rich.track.video_type;
                 }
                 if cur.author.is_empty() {
                     cur.author = rich.track.author.clone();
@@ -3753,6 +3925,10 @@ impl YtMusicApp {
                 self.sync_queue_to_ui();
             }
 
+            // Without a stream yet, this is seen to when that arrives
+            if self.ui.player.stream_codec.is_some() && self.lacks_video() {
+                tasks.push(self.reload_current_with_video());
+            }
             self.enqueue_track_cover_and_queue_images(&mut tasks);
             self.maybe_preload_next_local();
             tasks.push(self.push_integration_snapshot());
@@ -3942,8 +4118,20 @@ impl YtMusicApp {
             }
 
             AudioEvent::VideoFrame(frame) => {
-                self.ui.video_frame = Some(frame);
-                Task::none()
+                // One at a time, so that they cannot pile up. Without a window there is no answer.
+                let waiting = self
+                    .frame_asked_for
+                    .is_some_and(|at| at.elapsed() < FRAME_WAIT);
+                if waiting {
+                    return Task::none();
+                }
+                let Some(picture) = frame_picture(frame) else {
+                    return Task::none();
+                };
+                self.frame_asked_for = Some(Instant::now());
+                let generation = self.playback_gen;
+                iced_image::allocate(picture)
+                    .map(move |frame| AppMessage::FrameReady { generation, frame })
             }
 
             AudioEvent::Error {
@@ -5041,10 +5229,13 @@ impl YtMusicApp {
 
     fn sync_audio_spectrum_and_video(&self) {
         let want_spectrum = self.ui.stage.open || self.ui.sound.open;
-        let want_video = (self.ui.stage.open && self.ui.stage.show_video)
-            || (self.ui.show_inline_video
-                && self.ui.config.appearance.panel_open
-                && self.ui.config.appearance.panel_tab == PanelTab::Playing);
+        let look = &self.ui.config.appearance;
+        let in_panel = look.panel_open && look.panel_tab == PanelTab::Playing;
+        let want_video = if self.ui.stage.open {
+            self.ui.stage_watching()
+        } else {
+            in_panel && self.ui.shows_video()
+        };
         self.services
             .audio
             .send(AudioCommand::SetSpectrumActive(want_spectrum));
@@ -5054,9 +5245,7 @@ impl YtMusicApp {
     }
 
     fn wants_video_for_track(&self, track: &Track) -> bool {
-        (track.video_type == VideoType::MusicVideo && self.ui.config.playback.show_video_by_default)
-            || (self.ui.stage.open && self.ui.stage.show_video)
-            || self.ui.show_inline_video
+        track.video_type == VideoType::MusicVideo && self.ui.config.playback.show_video_by_default
     }
 
     fn sync_queue_to_ui(&mut self) {
@@ -5575,9 +5764,10 @@ impl YtMusicApp {
         self.ui.stage.prev_flow_grid = self.ui.images.flow_grid("verify://cover_1").copied();
         self.ui.stage.target_flow_grid = self.ui.stage.prev_flow_grid;
         self.ui.stage.glow_blend = 1.0;
-        self.ui.stage.vinyl_angle_rad = 0.72;
-        self.ui.stage.show_lyrics = true;
-        self.ui.stage.vinyl_mode = true;
+        self.ui.stage.record_angle = 0.72;
+        self.ui.stage.words = true;
+        self.ui.stage.has_words = true;
+        self.ui.config.appearance.record = true;
         self.ui.stage.resting = false;
         self.ui.anim_time = 14.2;
         self.rebuild_palette();
@@ -5659,9 +5849,8 @@ impl YtMusicApp {
                 // Step 2: Fullscreen Stage with FlowShader + spinning Vinyl RecordPlayer + synced Lyrics
                 self.ui.config.appearance.scheme = AppearanceScheme::Dark;
                 self.ui.stage.open = true;
-                self.ui.stage.vinyl_mode = true;
-                self.ui.stage.show_lyrics = true;
-                self.ui.stage.show_video = false;
+                self.ui.config.appearance.record = true;
+                self.ui.stage.words = true;
                 self.ui.stage.show_queue_drawer = false;
                 self.ui.stage.resting = false;
                 self.rebuild_palette();
