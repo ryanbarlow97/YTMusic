@@ -401,6 +401,7 @@ fn check_hotkey_availability() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn validate_linux_hotkey_env(
     session_type: Option<&str>,
     wayland_display: Option<&str>,

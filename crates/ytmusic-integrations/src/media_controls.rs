@@ -218,15 +218,14 @@ impl MediaControlsBridge {
         }
 
         self.sync_playback(snapshot, Instant::now(), metadata_changed);
-        if !self.active {
-            return;
-        }
 
         #[cfg(all(
             unix,
             not(any(target_os = "macos", target_os = "ios", target_os = "android"))
         ))]
-        self.sync_volume(snapshot);
+        if self.active {
+            self.sync_volume(snapshot);
+        }
     }
 
     fn sync_metadata(&mut self, snapshot: &PlayerSnapshot) -> bool {

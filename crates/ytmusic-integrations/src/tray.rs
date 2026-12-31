@@ -343,6 +343,7 @@ fn check_tray_availability() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn validate_linux_tray_env(
     display: Option<&str>,
     wayland_display: Option<&str>,
