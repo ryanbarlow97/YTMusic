@@ -1,8 +1,9 @@
 use crate::image_cache::ImageCache;
 use crate::theme::{Palette, Seed};
 use crate::widgets::ahead::Hints;
+use crate::widgets::drag::{Drag, Drags, DropTarget};
 use crate::widgets::media::Toast;
-use crate::widgets::overlays::ModalKind;
+use crate::widgets::overlays::{ModalKind, Privacy};
 use crate::widgets::page_scroll::Places;
 use crate::widgets::track_table::{SortDir, TrackSort};
 use iced::Point;
@@ -365,6 +366,7 @@ pub struct UiState {
     pub miniplayer_open: bool,
     pub miniplayer_size: (f32, f32),
     pub context_menu: Option<ContextMenuState>,
+    pub drag: Option<Drag>,
     /// Where it was last seen in the main window.
     pub pointer: Cell<Point>,
     pub modal: Option<ModalKind>,
@@ -429,6 +431,7 @@ impl Default for UiState {
             miniplayer_open: false,
             miniplayer_size: (320.0, 320.0),
             context_menu: None,
+            drag: None,
             pointer: Cell::new(Point::ORIGIN),
             modal: None,
             command_palette_open: false,
@@ -543,6 +546,15 @@ impl UiMessage {
     }
 }
 
+impl Drags for UiMessage {
+    fn picked_up(item: &Item) -> Self {
+        Self::DragStart {
+            item: item.clone(),
+            from: None,
+        }
+    }
+}
+
 impl Hints for UiMessage {
     fn hint(&self) -> Option<Self> {
         match self {
@@ -647,6 +659,16 @@ pub enum UiMessage {
     },
     QueueRemoveIndex(usize),
     QueueClearUpcoming,
+    SaveQueueAsPlaylist,
+
+    // Dragging Songs
+    /// `from` is its place in the queue, if it was taken from there.
+    DragStart {
+        item: Item,
+        from: Option<usize>,
+    },
+    DragOver(Option<DropTarget>),
+    DragDrop(Option<DropTarget>),
     StartRadio(WatchEndpoint),
     ToggleVideo,
 
@@ -663,7 +685,8 @@ pub enum UiMessage {
         from: usize,
         to: usize,
     },
-    OpenCreatePlaylistModal,
+    /// With the songs to put in it.
+    OpenCreatePlaylistModal(Vec<String>),
     OpenRenamePlaylistModal {
         playlist_id: String,
         title: String,
@@ -826,6 +849,7 @@ pub enum UiMessage {
     ConfirmModal,
     ModalPlaylistTitleChanged(String),
     ModalPlaylistDescriptionChanged(String),
+    ModalPlaylistPrivacyChanged(Privacy),
     ModalPlaylistSubmit,
     ModalPlaylistFilterChanged(String),
     ModalToggleTrackInPlaylist {

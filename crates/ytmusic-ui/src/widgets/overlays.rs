@@ -17,6 +17,7 @@ use crate::image_cache::ImageCache;
 use crate::theme::{
     FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette, contrast_ratio, oklch_to_color,
 };
+use crate::widgets::controls::segmented_buttons;
 use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::pointer_moves::pointer_moves;
 use crate::widgets::scroll_bar;
@@ -310,6 +311,38 @@ pub fn context_menu_overlay<'a, M: Clone + 'a>(
 // 2. Modal Dialogs
 // ---------------------------------------------------------------------------
 
+/// Who can see a new playlist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Privacy {
+    Private,
+    Unlisted,
+    Public,
+}
+
+/// The one that is chosen, and what another choice does.
+type PrivacyChoice<M> = (Privacy, fn(Privacy) -> M);
+
+impl Privacy {
+    const ALL: [Self; 3] = [Self::Private, Self::Unlisted, Self::Public];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Private => "Only you",
+            Self::Unlisted => "Anyone with the link",
+            Self::Public => "Everyone",
+        }
+    }
+
+    /// What YouTube calls it.
+    pub fn status(self) -> &'static str {
+        match self {
+            Self::Private => "PRIVATE",
+            Self::Unlisted => "UNLISTED",
+            Self::Public => "PUBLIC",
+        }
+    }
+}
+
 /// Active modal dialog state rendered by [`modal_dialog_overlay`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModalKind {
@@ -322,6 +355,9 @@ pub enum ModalKind {
     CreatePlaylist {
         title: String,
         description: String,
+        privacy: Privacy,
+        /// The songs to put in it.
+        video_ids: Vec<String>,
         busy: bool,
         error: Option<String>,
     },
@@ -370,6 +406,8 @@ pub struct ModalCallbacks<M> {
     pub on_playlist_title_change: fn(String) -> M,
     /// Playlist description text changed in `CreatePlaylist` or `RenamePlaylist`.
     pub on_playlist_description_change: fn(String) -> M,
+    /// Another choice of who can see it in `CreatePlaylist`.
+    pub on_playlist_privacy_change: fn(Privacy) -> M,
     /// Submit action for `CreatePlaylist` or `RenamePlaylist`.
     pub on_playlist_submit: M,
     /// Filter query text changed in `AddToPlaylist`.
@@ -425,6 +463,8 @@ pub fn modal_dialog_overlay<'a, M: Clone + 'a>(
         ModalKind::CreatePlaylist {
             title,
             description,
+            privacy,
+            video_ids: _,
             busy,
             error,
         } => playlist_form_modal(
@@ -433,6 +473,7 @@ pub fn modal_dialog_overlay<'a, M: Clone + 'a>(
             "Creating…",
             title,
             description,
+            Some((*privacy, callbacks.on_playlist_privacy_change)),
             *busy,
             error.as_deref(),
             palette,
@@ -453,6 +494,7 @@ pub fn modal_dialog_overlay<'a, M: Clone + 'a>(
             "Saving…",
             title,
             description,
+            None,
             *busy,
             error.as_deref(),
             palette,
@@ -596,6 +638,7 @@ fn playlist_form_modal<'a, M: Clone + 'a>(
     busy_label: &'a str,
     title: &'a str,
     description: &'a str,
+    privacy: Option<PrivacyChoice<M>>,
     busy: bool,
     error: Option<&'a str>,
     palette: Palette,
@@ -642,6 +685,27 @@ fn playlist_form_modal<'a, M: Clone + 'a>(
     let mut form = column![header, title_field, desc_field]
         .spacing(16.0)
         .width(Length::Fill);
+
+    if let Some((chosen, on_change)) = privacy {
+        let choices = Privacy::ALL.map(|privacy| {
+            let is_on = privacy == chosen;
+            let label = text(privacy.label())
+                .size(13.0)
+                .font(if is_on { FONT_SEMIBOLD } else { FONT_MEDIUM })
+                .wrapping(text::Wrapping::None);
+            (label.into(), is_on, on_change(privacy))
+        });
+        form = form.push(
+            column![
+                text("Who can see it")
+                    .size(13.5)
+                    .font(FONT_MEDIUM)
+                    .color(palette.ink2),
+                segmented_buttons(choices.into(), palette),
+            ]
+            .spacing(6.0),
+        );
+    }
 
     if let Some(err) = error.filter(|s| !s.trim().is_empty()) {
         form = form.push(error_banner(err, palette));
@@ -2884,6 +2948,7 @@ mod tests {
         Select(String),
         Title(String),
         Desc(String),
+        Privacy(Privacy),
         SubmitPlaylist,
         Filter(String),
         TogglePlaylist(String, String, bool),
@@ -2903,6 +2968,7 @@ mod tests {
             on_confirm: TestMsg::Confirm,
             on_playlist_title_change: TestMsg::Title,
             on_playlist_description_change: TestMsg::Desc,
+            on_playlist_privacy_change: TestMsg::Privacy,
             on_playlist_submit: TestMsg::SubmitPlaylist,
             on_playlist_filter_change: TestMsg::Filter,
             on_toggle_playlist: TestMsg::TogglePlaylist,
@@ -3119,6 +3185,8 @@ mod tests {
                 ModalKind::CreatePlaylist {
                     title: "Late Night".into(),
                     description: String::new(),
+                    privacy: Privacy::Private,
+                    video_ids: Vec::new(),
                     busy: true,
                     error: Some("Network offline".into()),
                 },

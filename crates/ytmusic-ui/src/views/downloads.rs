@@ -32,6 +32,7 @@ use crate::views::home_browse::{main_pane_width, page_title};
 use crate::widgets::cards::card_grid;
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::{icon_button, play_disc_button};
+use crate::widgets::drag::{Drags, drag_source};
 use crate::widgets::hover_row::{Frame, hover_row};
 use crate::widgets::long_list::long_list;
 use crate::widgets::media::{cover, empty_state};
@@ -1350,7 +1351,7 @@ fn downloaded_track_row<'a>(
     let duration_label = downloaded_track_duration_label(track);
     let album_label = track.album.as_ref().map(|a| a.text.as_str()).unwrap_or("");
 
-    let menu_item = item.clone();
+    let (menu_item, dragged) = (item.clone(), item.clone());
     let frame = Frame {
         height: DOWNLOAD_ROW_HEIGHT,
         radius: DOWNLOAD_ROW_RADIUS,
@@ -1375,7 +1376,7 @@ fn downloaded_track_row<'a>(
             anchor_y: 0.0,
         })),
     };
-    hover_row(frame, move |hovered| {
+    let row = hover_row(frame, move |hovered| {
         build_downloaded_track_row_content(
             row_num,
             track,
@@ -1393,7 +1394,8 @@ fn downloaded_track_row<'a>(
             state,
             p,
         )
-    })
+    });
+    drag_source(row, Some(move || UiMessage::picked_up(&dragged)))
 }
 
 #[allow(clippy::too_many_arguments)]

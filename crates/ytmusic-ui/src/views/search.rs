@@ -39,6 +39,7 @@ use crate::views::home_browse::{
     reach_out, render_cards_grid_refs, render_cards_shelf, shelf_header,
 };
 use crate::widgets::ahead::{Hints, ahead};
+use crate::widgets::drag::draggable;
 use crate::widgets::fit_title::{fit_title, fitted_height};
 use crate::widgets::media::{cover, empty_state, skeleton_cards, skeleton_rows};
 use crate::widgets::smooth_scroll::smooth;
@@ -484,7 +485,10 @@ fn render_everything_results<'a>(
                 } else {
                     width
                 };
-                let lead_card = build_lead_spotlight_card(state, lead, lead_width, songs_height, p);
+                let lead_card = draggable(
+                    build_lead_spotlight_card(state, lead, lead_width, songs_height, p),
+                    lead,
+                );
                 let songs_width = if beside {
                     (width - 28.0) * 3.0 / 5.0
                 } else {
@@ -509,12 +513,9 @@ fn render_everything_results<'a>(
                         .into()
                 }
             }
-            (Some(lead), true) => container(build_lead_spotlight_card(
-                state,
+            (Some(lead), true) => container(draggable(
+                build_lead_spotlight_card(state, lead, width.min(520.0), 0.0, p),
                 lead,
-                width.min(520.0),
-                0.0,
-                p,
             ))
             .width(Length::Fill)
             .max_width(520.0)

@@ -920,6 +920,7 @@ impl InnertubeClient {
                 json!({
                     "action": "ACTION_ADD_VIDEO",
                     "addedVideoId": vid,
+                    "dedupeOption": "DEDUPE_OPTION_SKIP",
                 })
             })
             .collect();
@@ -935,7 +936,12 @@ impl InnertubeClient {
                 false,
             )
             .await?;
-        check_edit_playlist_status(&resp)
+        match resp.get("status").and_then(Value::as_str) {
+            Some(status) if status != "STATUS_SUCCEEDED" => {
+                Err(CoreError::Other("It may already be in there".to_owned()))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Removes `(video_id, set_video_id)` entries from a playlist via `browse/edit_playlist`.
@@ -1700,6 +1706,50 @@ mod tests {
         let parsed: Value = serde_json::from_str(req_body).unwrap();
         assert_eq!(parsed["browseId"], "FEmusic_home");
         assert_eq!(parsed["context"]["client"]["clientName"], "WEB_REMIX");
+    }
+
+    #[tokio::test]
+    async fn songs_are_added_to_playlists_as_in_electron() {
+        let songs = ["songA".to_string(), "songB".to_string()];
+        let answer = |body: &str| spawn_mock_server(0, 200, body.to_string());
+        let client = |url| {
+            InnertubeClient::with_base_url_override(Some("SAPISID=tok".into()), false, url).unwrap()
+        };
+
+        let (url, _, recorded) = answer(r#"{"status":"STATUS_SUCCEEDED"}"#).await;
+        client(url).add_to_playlist("VLPL1", &songs).await.unwrap();
+        {
+            let calls = recorded.lock().unwrap();
+            assert!(calls[0].0.contains("/browse/edit_playlist?"));
+            let sent: Value = serde_json::from_str(&calls[0].2).unwrap();
+            assert_eq!(sent["playlistId"], "PL1");
+            let add = |id| {
+                json!({
+                    "action": "ACTION_ADD_VIDEO",
+                    "addedVideoId": id,
+                    "dedupeOption": "DEDUPE_OPTION_SKIP",
+                })
+            };
+            assert_eq!(sent["actions"], json!([add("songA"), add("songB")]));
+        }
+
+        let (url, ..) = answer(r#"{"status":"STATUS_FAILED"}"#).await;
+        let reason = client(url).add_to_playlist("PL1", &songs).await;
+        assert_eq!(
+            reason.unwrap_err().to_string(),
+            "It may already be in there"
+        );
+
+        let (url, _, recorded) = answer(r#"{"playlistId":"PLnew"}"#).await;
+        let client = client(url);
+        let made = client.create_playlist("Road trip", "", "UNLISTED", &songs);
+        assert_eq!(made.await.unwrap(), "PLnew");
+        let calls = recorded.lock().unwrap();
+        assert!(calls[0].0.contains("/playlist/create?"));
+        let sent: Value = serde_json::from_str(&calls[0].2).unwrap();
+        assert_eq!(sent["title"], "Road trip");
+        assert_eq!(sent["privacyStatus"], "UNLISTED");
+        assert_eq!(sent["videoIds"], json!(songs));
     }
 
     #[tokio::test]

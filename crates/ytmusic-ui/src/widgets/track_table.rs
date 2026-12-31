@@ -18,6 +18,7 @@ use crate::image_cache::ImageCache;
 use crate::theme::{FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::clip_text::clip_text;
+use crate::widgets::drag::{Drags, draggable};
 use crate::widgets::hover_row::{Frame, hover_row};
 use crate::widgets::long_list::long_list;
 use crate::widgets::media::cover;
@@ -487,7 +488,7 @@ pub struct TrackRowActions<'a, M> {
 /// zero-jitter hover play/pause swap, download indicators, inline artist/album
 /// navigation, like toggle, clean duration, and context menu trigger (button +
 /// right-click).
-pub fn track_row<'a, M: Clone + Hints + 'a>(
+pub fn track_row<'a, M: Clone + Hints + Drags + 'a>(
     item: &'a Item,
     opts: TrackRowOptions,
     images: &'a ImageCache,
@@ -504,7 +505,7 @@ pub fn track_row<'a, M: Clone + Hints + 'a>(
     let unavailable = item.unavailable;
     let on_play: Option<Box<dyn Fn() -> M + 'a>> = if unavailable { None } else { Some(play) };
     let on_menu = Rc::clone(&menu);
-    hover_row(
+    let row = hover_row(
         Frame {
             height: TRACK_ROW_HEIGHT,
             radius: ROW_RADIUS,
@@ -527,7 +528,8 @@ pub fn track_row<'a, M: Clone + Hints + 'a>(
                 hovered || opts.is_selected,
             )
         },
-    )
+    );
+    draggable(row, item)
 }
 
 /// Renders the sortable column header bar matching the exact column geometry of [`track_row`].
@@ -590,7 +592,7 @@ pub fn skeleton_table<'a, M: 'a>(
 /// When `indices` is `Some(slice)`, rows are rendered in that exact index order
 /// (for views that pre-filter via [`sort_track_indices`]). When `indices` is `None`,
 /// indices are sorted automatically according to `config.sort` and `config.dir`.
-pub fn track_table<'a, M: Clone + Hints + 'a>(
+pub fn track_table<'a, M: Clone + Hints + Drags + 'a>(
     items: &'a [Item],
     indices: Option<&[usize]>,
     config: TrackTableConfig,

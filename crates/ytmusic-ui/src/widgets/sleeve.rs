@@ -51,7 +51,20 @@ pub fn sleeve<'a, Message: 'a>(
     images: &ImageCache,
     blank: Blank,
 ) -> Element<'a, Message> {
-    build(url, None, size, radius, round, images, blank)
+    dim_sleeve(url, size, radius, round, images, blank, 1.0)
+}
+
+/// One that is drawn with less `strength`.
+pub fn dim_sleeve<'a, Message: 'a>(
+    url: Option<&str>,
+    size: Size,
+    radius: border::Radius,
+    round: bool,
+    images: &ImageCache,
+    blank: Blank,
+    strength: f32,
+) -> Element<'a, Message> {
+    build(url, None, size, radius, round, images, blank, strength)
 }
 
 /// A large one, which shows a smaller version of the picture or `before` until it is there.
@@ -75,7 +88,7 @@ pub fn large_sleeve<'a, Message: 'a>(
             Some(images.get_ready(before)?.0)
         })
     };
-    build(url, under, size, radius, false, images, blank)
+    build(url, under, size, radius, false, images, blank, 1.0)
 }
 
 /// A round one, turned by `angle` radians.
@@ -93,9 +106,11 @@ pub fn turned_sleeve<'a, Message: 'a>(
         radius: border::radius(side / 2.0),
         fill: Blank::ON_BLACK.fill,
         angle,
+        strength: 1.0,
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build<'a, Message: 'a>(
     url: Option<&str>,
     under: Option<image::Handle>,
@@ -104,6 +119,7 @@ fn build<'a, Message: 'a>(
     round: bool,
     images: &ImageCache,
     blank: Blank,
+    strength: f32,
 ) -> Element<'a, Message> {
     let picture = url
         .filter(|url| !url.is_empty())
@@ -119,6 +135,7 @@ fn build<'a, Message: 'a>(
         radius,
         fill: blank.fill,
         angle: 0.0,
+        strength,
     })
 }
 
@@ -157,6 +174,7 @@ struct Sleeve {
     radius: border::Radius,
     fill: Color,
     angle: f32,
+    strength: f32,
 }
 
 fn fading(came: Option<Instant>, now: Instant) -> bool {
@@ -204,7 +222,7 @@ impl Sleeve {
                 border_radius: image_radius(self.radius),
                 filter_method: core_image::FilterMethod::default(),
                 rotation: iced::Radians(self.angle),
-                opacity,
+                opacity: opacity * self.strength,
                 snap: self.angle == 0.0,
             },
             Rectangle::new(place, size),

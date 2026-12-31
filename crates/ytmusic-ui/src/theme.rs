@@ -224,6 +224,33 @@ impl Default for Palette {
 }
 
 impl Palette {
+    /// For something that is drawn with less `strength`, like `opacity` in CSS.
+    #[must_use]
+    pub fn faded(self, strength: f32) -> Self {
+        let fade = |color: Color| color.scale_alpha(strength);
+        Self {
+            ink: fade(self.ink),
+            ink2: fade(self.ink2),
+            ink3: fade(self.ink3),
+            accent: fade(self.accent),
+            on_accent: fade(self.on_accent),
+            glow: self.glow.map(fade),
+            ..self
+        }
+    }
+
+    /// For what lies on the accent colour.
+    #[must_use]
+    pub const fn on_the_accent(self) -> Self {
+        Self {
+            ink: self.on_accent,
+            ink2: self.on_accent,
+            ink3: self.on_accent,
+            accent: self.on_accent,
+            ..self
+        }
+    }
+
     /// Builds a full WCAG-verified Dark or Light palette.
     #[must_use]
     pub fn build(seed: Seed, dark: bool) -> Self {

@@ -26,7 +26,7 @@ use crate::icons;
 use crate::state::{HotkeySlot, UiMessage, UiState};
 use crate::theme::{self, FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::views::home_browse::page_title;
-use crate::widgets::controls::{keybind_chip, toggle_switch};
+use crate::widgets::controls::{keybind_chip, segmented_buttons, toggle_switch};
 
 const REPO_URL: &str = "https://github.com/ryanbarlow97/YTMusic";
 const FALLBACK_RELEASE_URL: &str = "https://github.com/ryanbarlow97/YTMusic/releases/latest";
@@ -2004,41 +2004,6 @@ fn inline_note<'a>(message: &'a str, is_error: bool, p: Palette) -> Element<'a, 
     .into()
 }
 
-/// Sleek borderless pill-in-pill segmented control (`ink @ 0.08` track, `ink`/`well` selected pill).
-fn segmented_buttons<'a>(
-    options: Vec<(Element<'a, UiMessage>, bool, UiMessage)>,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    let mut strip = Row::new().spacing(2.0).align_y(Alignment::Center);
-
-    for (label, active, msg) in options {
-        let btn = button(
-            container(label)
-                .height(Length::Fill)
-                .align_y(Vertical::Center),
-        )
-        .height(Length::Fixed(30.0))
-        .padding([0.0, 14.0])
-        .style(segmented_item_style(p, active))
-        .on_press(msg);
-        strip = strip.push(btn);
-    }
-
-    let track_bg = p.ink.scale_alpha(0.08);
-    container(strip)
-        .padding(3.0)
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(track_bg)),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 999.0.into(),
-            },
-            ..container::Style::default()
-        })
-        .into()
-}
-
 fn status_callout<'a>(message: &'a str, is_error: bool, p: Palette) -> Element<'a, UiMessage> {
     let tone = if is_error { p.danger } else { p.ink2 };
     let bg = if is_error {
@@ -2183,56 +2148,6 @@ fn underline_tab_style(
             text_color,
             border,
             ..button::Style::default()
-        }
-    }
-}
-
-fn segmented_item_style(
-    p: Palette,
-    active: bool,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hover_bg = p.ink.scale_alpha(0.08);
-    let press_bg = p.ink.scale_alpha(0.14);
-    let border = Border {
-        color: Color::TRANSPARENT,
-        width: 0.0,
-        radius: 999.0.into(),
-    };
-
-    move |_theme, status| {
-        if active {
-            let bg = match status {
-                button::Status::Hovered => p.ink.scale_alpha(0.90),
-                button::Status::Pressed => p.ink.scale_alpha(0.84),
-                _ => p.ink,
-            };
-            button::Style {
-                background: Some(Background::Color(bg)),
-                text_color: p.well,
-                border,
-                ..button::Style::default()
-            }
-        } else {
-            match status {
-                button::Status::Hovered => button::Style {
-                    background: Some(Background::Color(hover_bg)),
-                    text_color: p.ink,
-                    border,
-                    ..button::Style::default()
-                },
-                button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(press_bg)),
-                    text_color: p.ink,
-                    border,
-                    ..button::Style::default()
-                },
-                _ => button::Style {
-                    background: None,
-                    text_color: p.ink2,
-                    border,
-                    ..button::Style::default()
-                },
-            }
         }
     }
 }

@@ -4,14 +4,16 @@ use crate::shaders::{
 };
 use crate::shell::{player_dock, side_panel, sidebar, top_bar};
 use crate::state::{UiMessage, UiState};
-use crate::theme::{self, hidden_scrollable_style};
+use crate::theme::{self, FONT_SEMIBOLD, Palette, hidden_scrollable_style};
 use crate::views::{
     artist, collection, downloads, home_browse, library, listening, search, settings, stage,
 };
+use crate::widgets::clip_text::clip_text;
+use crate::widgets::drag::{Drag, DropTarget, drag_layer, drop_target};
 use crate::widgets::media::toast_stack;
 use crate::widgets::overlays::{
-    MenuEntry, ModalCallbacks, PaletteCommand, command_palette_overlay, context_menu_overlay,
-    modal_dialog_overlay, shortcut_sheet_overlay,
+    MenuEntry, ModalCallbacks, ModalKind, PaletteCommand, command_palette_overlay,
+    context_menu_overlay, modal_dialog_overlay, shortcut_sheet_overlay,
 };
 use crate::widgets::page_light::page_light;
 use crate::widgets::page_scroll::page_scroll;
@@ -19,7 +21,7 @@ use crate::widgets::pane_edges::{Edges, pane_edges};
 use crate::widgets::smooth_scroll::smooth;
 use iced::alignment::Vertical;
 use iced::widget::{column, container, image, mouse_area, opaque, row, scrollable, space, stack};
-use iced::{Background, ContentFit, Element, Length, Padding, mouse, window};
+use iced::{Background, ContentFit, Element, Length, Padding, border, mouse, window};
 use ytmusic_core::{
     AppearanceScheme, ItemKind, LibraryTab, LikeStatus, PanelTab, Route, SettingsTab,
     best_thumbnail, kind_of_browse,
@@ -51,6 +53,24 @@ fn room_light(state: &UiState) -> Option<image::Handle> {
         })
     })?;
     state.images.ambient_room(url, state.shell_palette.dark)
+}
+
+/// What is at the pointer while a song is dragged.
+fn drag_ghost<'a>(drag: &'a Drag, p: Palette) -> Element<'a, UiMessage> {
+    container(
+        clip_text(drag.item.title.as_str())
+            .font(FONT_SEMIBOLD)
+            .line_height(1.45)
+            .color(p.on_accent),
+    )
+    .max_width(260.0)
+    .padding([7.0, 12.0])
+    .style(move |_| container::Style {
+        background: Some(Background::Color(p.accent)),
+        border: border::rounded(6.0),
+        ..container::Style::default()
+    })
+    .into()
 }
 
 /// Renders the complete Main Window UI tree (adaptive backdrop, shell chrome,
@@ -243,7 +263,8 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             .height(Length::Fill);
 
         // Layer 2: Detached floating PlayerDock pill anchored above the 3 glass panes
-        let floating_dock = container(opaque(player_dock::player_dock(state)))
+        let dock = opaque(player_dock::player_dock(state));
+        let floating_dock = container(drop_target(dock, state.drag.as_ref(), DropTarget::Cover))
             .width(Length::Fill)
             .height(Length::Fill)
             .align_y(Vertical::Bottom)
@@ -260,6 +281,12 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             .into()
     };
 
+    let base = drag_layer(
+        base,
+        state.drag.as_ref().map(|drag| (drag, drag_ghost(drag, p))),
+        UiMessage::DragOver,
+        UiMessage::DragDrop,
+    );
     let mut layers: Vec<Element<'a, UiMessage>> = vec![base];
 
     // Search suggestions dropdown (main shell only)
@@ -304,7 +331,7 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     // Modal dialogs (Confirm, Create/Rename/AddToPlaylist, SignIn, CompanionPairing)
     if let Some(modal) = state.modal.as_ref() {
         let pairing_code = match modal {
-            crate::widgets::overlays::ModalKind::CompanionPairing { code, .. } => code.clone(),
+            ModalKind::CompanionPairing { code, .. } => code.clone(),
             _ => String::new(),
         };
         let callbacks = ModalCallbacks {
@@ -312,6 +339,7 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             on_confirm: UiMessage::ConfirmModal,
             on_playlist_title_change: UiMessage::ModalPlaylistTitleChanged,
             on_playlist_description_change: UiMessage::ModalPlaylistDescriptionChanged,
+            on_playlist_privacy_change: UiMessage::ModalPlaylistPrivacyChanged,
             on_playlist_submit: UiMessage::ModalPlaylistSubmit,
             on_playlist_filter_change: UiMessage::ModalPlaylistFilterChanged,
             on_toggle_playlist: |video_id, playlist_id, should_add| {
@@ -321,7 +349,10 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
                     currently_contains: !should_add,
                 }
             },
-            on_new_playlist: Some(UiMessage::OpenCreatePlaylistModal),
+            on_new_playlist: Some(UiMessage::OpenCreatePlaylistModal(match modal {
+                ModalKind::AddToPlaylist { video_id, .. } => vec![video_id.clone()],
+                _ => Vec::new(),
+            })),
             on_cookie_input_change: UiMessage::SignInCookieChanged,
             on_cookie_submit: UiMessage::SignInCookieSubmit,
             on_import_browser: UiMessage::SignInImportBrowser,
@@ -504,61 +535,6 @@ fn build_context_menu_entries(
 ) -> Vec<MenuEntry<UiMessage>> {
     let mut entries = Vec::new();
 
-    if let Some(q_idx) = menu.queue_index
-        && let Some(qitem) = state.player.queue.get(q_idx)
-    {
-        entries.push(MenuEntry::Action {
-            label: "Play now".into(),
-            subtitle: None,
-            danger: false,
-            checked: false,
-            on_press: UiMessage::PlayQueueIndex(q_idx),
-        });
-        if q_idx > 0 {
-            entries.push(MenuEntry::Action {
-                label: "Move up".into(),
-                subtitle: None,
-                danger: false,
-                checked: false,
-                on_press: UiMessage::QueueMoveItem {
-                    from: q_idx,
-                    to: q_idx - 1,
-                },
-            });
-        }
-        if q_idx + 1 < state.player.queue.len() {
-            entries.push(MenuEntry::Action {
-                label: "Move down".into(),
-                subtitle: None,
-                danger: false,
-                checked: false,
-                on_press: UiMessage::QueueMoveItem {
-                    from: q_idx,
-                    to: q_idx + 1,
-                },
-            });
-        }
-        entries.push(MenuEntry::Separator);
-        entries.push(MenuEntry::Action {
-            label: "Add to playlist…".into(),
-            subtitle: None,
-            danger: false,
-            checked: false,
-            on_press: UiMessage::OpenAddToPlaylistModal {
-                video_id: qitem.track.id.clone(),
-                title: qitem.track.title.clone(),
-            },
-        });
-        entries.push(MenuEntry::Action {
-            label: "Remove from queue".into(),
-            subtitle: None,
-            danger: true,
-            checked: false,
-            on_press: UiMessage::QueueRemoveIndex(q_idx),
-        });
-        return entries;
-    }
-
     let Some(item) = menu.item.as_ref() else {
         return entries;
     };
@@ -711,6 +687,30 @@ fn build_context_menu_entries(
             danger: false,
             checked: false,
             on_press: UiMessage::CopyText(url),
+        });
+    }
+
+    if let Some(place) = menu.queue_index {
+        let next = state.player.current_index.map_or(0, |current| current + 1);
+        entries.push(MenuEntry::Separator);
+        if place > next {
+            entries.push(MenuEntry::Action {
+                label: "Move to top of queue".into(),
+                subtitle: None,
+                danger: false,
+                checked: false,
+                on_press: UiMessage::QueueMoveItem {
+                    from: place,
+                    to: next,
+                },
+            });
+        }
+        entries.push(MenuEntry::Action {
+            label: "Remove from queue".into(),
+            subtitle: None,
+            danger: false,
+            checked: false,
+            on_press: UiMessage::QueueRemoveIndex(place),
         });
     }
 
@@ -983,7 +983,7 @@ pub fn filtered_palette_commands(state: &UiState) -> (Vec<PaletteCommand<UiMessa
             "Create new playlist",
             None,
             None,
-            UiMessage::OpenCreatePlaylistModal,
+            UiMessage::OpenCreatePlaylistModal(Vec::new()),
         ));
     } else {
         all.push(cmd(

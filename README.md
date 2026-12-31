@@ -35,6 +35,7 @@
   - Live 48-band FFT vinyl visualizer & sub-bass beat response
 - **Synchronized Lyrics & Lyric Cards** — Timed lyric playback with automatic studio-song alignment, SponsorBlock `music_offtopic` segment skipping, manual timing nudge controls, and a PNG lyric card exporter.
 - **Offline Library & Downloads** — Download individual tracks, albums, and playlists locally with full Offline Mode support and SQLite-backed library caching.
+- **Drag and Drop** — Drag any song onto a playlist in the sidebar, onto "New playlist", or between the songs of the queue.
 - **Listening History & Analytics** — Track play history, top artists/tracks, listening streaks, and total time with a dedicated podcast filter.
 - **Floating Miniplayer** — Compact always-available miniplayer window with artwork, transport controls, and quick access back to the main window.
 - **Native Cross-Platform OS Integrations**:

@@ -2073,6 +2073,91 @@ pub fn format_keybind(key: &Key, modifiers: Modifiers) -> Option<String> {
 // Tests
 // ---------------------------------------------------------------------------
 
+/// Sleek borderless pill-in-pill segmented control (`ink @ 0.08` track, `ink`/`well` selected pill).
+pub fn segmented_buttons<'a, M: Clone + 'a>(
+    options: Vec<(Element<'a, M>, bool, M)>,
+    p: Palette,
+) -> Element<'a, M> {
+    let mut strip = Row::new().spacing(2.0).align_y(Alignment::Center);
+
+    for (label, active, msg) in options {
+        let btn = button(
+            container(label)
+                .height(Length::Fill)
+                .align_y(alignment::Vertical::Center),
+        )
+        .height(Length::Fixed(30.0))
+        .padding([0.0, 14.0])
+        .style(segmented_item_style(p, active))
+        .on_press(msg);
+        strip = strip.push(btn);
+    }
+
+    let track_bg = p.ink.scale_alpha(0.08);
+    container(strip)
+        .padding(3.0)
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(track_bg)),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 999.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn segmented_item_style(
+    p: Palette,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let hover_bg = p.ink.scale_alpha(0.08);
+    let press_bg = p.ink.scale_alpha(0.14);
+    let border = Border {
+        color: Color::TRANSPARENT,
+        width: 0.0,
+        radius: 999.0.into(),
+    };
+
+    move |_theme, status| {
+        if active {
+            let bg = match status {
+                button::Status::Hovered => p.ink.scale_alpha(0.90),
+                button::Status::Pressed => p.ink.scale_alpha(0.84),
+                _ => p.ink,
+            };
+            button::Style {
+                background: Some(Background::Color(bg)),
+                text_color: p.well,
+                border,
+                ..button::Style::default()
+            }
+        } else {
+            match status {
+                button::Status::Hovered => button::Style {
+                    background: Some(Background::Color(hover_bg)),
+                    text_color: p.ink,
+                    border,
+                    ..button::Style::default()
+                },
+                button::Status::Pressed => button::Style {
+                    background: Some(Background::Color(press_bg)),
+                    text_color: p.ink,
+                    border,
+                    ..button::Style::default()
+                },
+                _ => button::Style {
+                    background: None,
+                    text_color: p.ink2,
+                    border,
+                    ..button::Style::default()
+                },
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

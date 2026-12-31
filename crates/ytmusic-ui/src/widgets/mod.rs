@@ -4,6 +4,7 @@ pub mod canvas;
 pub mod cards;
 pub mod clip_text;
 pub mod controls;
+pub mod drag;
 pub mod fade;
 pub mod fit_title;
 pub mod frost;

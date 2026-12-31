@@ -2884,8 +2884,6 @@ dependencies = [
 [[package]]
 name = "iced_wgpu"
 version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff144a999b0ca0f8a10257934500060240825c42e950ec0ebee9c8ae30561c13"
 dependencies = [
  "bitflags 2.13.3",
  "bytemuck",
@@ -3529,15 +3527,6 @@ name = "lru"
 version = "0.16.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f66e8d5d03f609abc3a39e6f08e4164ebf1447a732906d39eb9b99b7919ef39"
-
-[[package]]
-name = "lucide-icons"
-version = "1.97.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b1dfc1b50b866a0535e6fd1b6e3bb08855a10caab5d5b323fdcc076d80419c3"
-dependencies = [
- "iced",
-]
 
 [[package]]
 name = "lyon"
@@ -8489,8 +8478,8 @@ dependencies = [
  "directories",
  "futures-util",
  "iced",
+ "iced_wgpu",
  "image",
- "lucide-icons",
  "open",
  "rand 0.10.5",
  "reqwest",
@@ -8499,6 +8488,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "wayland-client",
+ "wayland-protocols",
  "ytmusic-audio",
  "ytmusic-auth",
  "ytmusic-core",
@@ -8606,8 +8597,8 @@ dependencies = [
  "bytemuck",
  "chrono",
  "iced",
+ "iced_wgpu",
  "image",
- "lucide-icons",
  "serde",
  "tracing",
  "url",

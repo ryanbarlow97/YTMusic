@@ -15,15 +15,44 @@ use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector, mou
 /// How far one notch goes in Chromium. In iced it is 60.
 const NOTCH: f32 = 120.0;
 
+/// How near to an edge something is dragged for the list to move, and how fast it does, in px a second.
+const EDGE: f32 = 36.0;
+const PULL: f32 = 420.0;
+
 /// Wraps something that scrolls.
 pub fn smooth<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    pulled(content, false, 0.0)
+}
+
+/// Also scrolls while `is_dragging` near its upper and lower edge, of which `covered` lies under something.
+pub fn pulled<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    is_dragging: bool,
+    covered: f32,
+) -> Element<'a, Message> {
     Element::new(SmoothScroll {
         content: content.into(),
+        covered: is_dragging.then_some(covered),
     })
 }
 
 struct SmoothScroll<'a, Message> {
     content: Element<'a, Message>,
+    /// How much of the bottom is, if something is being dragged.
+    covered: Option<f32>,
+}
+
+/// Which way to scroll for something dragged at `y` in a list this high.
+fn pull(y: f32, height: f32, covered: f32) -> f32 {
+    let seen = height - covered;
+    let edge = EDGE.min(seen / 4.0);
+    if y < edge {
+        -PULL
+    } else if y > seen - edge {
+        PULL
+    } else {
+        0.0
+    }
 }
 
 /// The way from one place to another.
@@ -152,6 +181,8 @@ fn notch_further(from: Vector, moved: Vector, notches: f32, reach: Vector) -> Ve
 #[derive(Debug, Default)]
 struct State {
     glide: Option<Glide>,
+    /// When it was pulled along last, and to where.
+    pulled: Option<(Instant, f32)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -282,6 +313,33 @@ impl<Message> Widget<Message, Theme, Renderer> for SmoothScroll<'_, Message> {
     ) {
         let state = tree.state.downcast_mut::<State>();
         let content = &mut tree.children[0];
+        let speed = self.covered.map_or(0.0, |covered| {
+            let bounds = layout.bounds();
+            let at = cursor.land().position_over(bounds);
+            at.map_or(0.0, |at| pull(at.y - bounds.y, bounds.height, covered))
+        });
+        if speed == 0.0 {
+            state.pulled = None;
+        } else if let Event::Window(window::Event::RedrawRequested(now)) = event {
+            if let Some(place) = self.read(content, layout, renderer, None) {
+                let (last, from) = state.pulled.unwrap_or((*now, place.offset.y));
+                let seconds = now.saturating_duration_since(last).as_secs_f32().min(0.05);
+                let to = (from + speed * seconds).clamp(0.0, place.reach.y);
+                self.read(
+                    content,
+                    layout,
+                    renderer,
+                    Some(Vector::new(place.offset.x, to)),
+                );
+                state.pulled = Some((*now, to));
+                state.glide = None;
+                if to > 0.0 && speed < 0.0 || to < place.reach.y && speed > 0.0 {
+                    shell.request_redraw();
+                }
+            }
+        } else if state.pulled.is_none() {
+            shell.request_redraw();
+        }
         let mut before = None;
         match event {
             Event::Mouse(mouse::Event::WheelScrolled { delta })
@@ -416,6 +474,17 @@ mod tests {
 
     fn after(start: Instant, millis: f32) -> Instant {
         start + Duration::from_secs_f32(millis / 1000.0)
+    }
+
+    #[test]
+    fn a_list_moves_only_near_its_edges() {
+        assert_eq!(pull(5.0, 500.0, 90.0), -PULL);
+        assert_eq!(pull(200.0, 500.0, 90.0), 0.0);
+        assert_eq!(pull(370.0, 500.0, 90.0), 0.0);
+        assert_eq!(pull(380.0, 500.0, 90.0), PULL);
+        assert_eq!(pull(499.0, 500.0, 90.0), PULL);
+        // A low one keeps room to rest in
+        assert_eq!(pull(35.0, 160.0, 90.0), 0.0);
     }
 
     #[test]

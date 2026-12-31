@@ -13,7 +13,8 @@ use iced::advanced::widget::tree::{self, Tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, overlay, renderer};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, button, column, container, hover, mouse_area, opaque, row, scrollable, space, text,
+    Column, Row, button, column, container, hover, mouse_area, opaque, row, scrollable, space,
+    stack, text,
 };
 use iced::{
     Background, Border, Color, Element, Event, Length, Padding, Rectangle, Renderer, Shadow, Size,
@@ -35,16 +36,18 @@ use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::balance::balanced_width;
 use crate::widgets::cards::{self, CardActions};
 use crate::widgets::clip_text::clip_text;
+use crate::widgets::drag::{DropTarget, Mark, drag_source, draggable, drop_target};
 use crate::widgets::fade::strips;
 use crate::widgets::frost::{Frost, frosted};
+use crate::widgets::hover_row::{Frame, hover_row};
 use crate::widgets::long_list::long_list;
 use crate::widgets::lyrics_follow::{Follow, lyrics_follow};
 use crate::widgets::lyrics_preview::lyrics_preview;
-use crate::widgets::media::{cover, cover_rect, empty_state, skeleton_rows};
+use crate::widgets::media::{cover, cover_rect, dim_cover, empty_state, skeleton_rows};
 use crate::widgets::mood_tile::mood_tile;
 use crate::widgets::playing_bars::playing_bars;
 use crate::widgets::scroll_bar;
-use crate::widgets::smooth_scroll::smooth;
+use crate::widgets::smooth_scroll::{pulled, smooth};
 use crate::widgets::video::video;
 
 /// Stable scrollable widget ID for the side-panel Lyrics viewport so smooth
@@ -110,6 +113,11 @@ const DOCK_TOOLBAR_CLEARANCE: f32 = 104.0;
 const UNSURE_LYRICS_HINT: &str = "The video is not timed like the song these lyrics are from. Click the line you hear and the rest will follow.";
 const QUEUE_ROW_HEIGHT: f32 = 60.0;
 const QUEUE_CURRENT_ROW_HEIGHT: f32 = 64.0;
+const QUEUE_ROW_RADIUS: f32 = 11.0;
+/// Below the last row, apart from what the player covers.
+const QUEUE_TAIL: f32 = 24.0;
+/// What the song that is being moved is drawn with.
+const LIFTED: f32 = 0.35;
 const RELATED_CARD_WIDTH: f32 = 136.0;
 const UP_NEXT_PREVIEW_LIMIT: usize = 3;
 const CARD_PADDING: f32 = 16.0;
@@ -744,7 +752,14 @@ fn up_next_preview_section<'a>(
             .padding([7.0, REACH])
             .style(borderless_row_button_style(palette, false))
             .on_press(UiMessage::PlayQueueIndex(index));
-        card = card.push(mouse_area(next).on_right_press(song_menu(&item.track)));
+        let next = mouse_area(next).on_right_press(song_menu(&item.track));
+        card = card.push(drag_source(
+            next,
+            Some(move || UiMessage::DragStart {
+                item: item_from_track(&item.track),
+                from: Some(index),
+            }),
+        ));
     }
 
     container(card)
@@ -766,23 +781,95 @@ fn queue_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage>
     queue_list(state, palette, DOCK_SCROLL_CLEARANCE)
 }
 
+/// What of the queue is still to come and was put there by someone, which is where songs can be put.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OwnSongs {
+    from: usize,
+    to: usize,
+}
+
+impl OwnSongs {
+    fn of(queue: &[QueueItem], current: Option<usize>) -> Self {
+        let from = current.map_or(0, |current| current + 1).min(queue.len());
+        let count = queue[from..].iter().take_while(|item| !item.is_automix);
+        Self {
+            from,
+            to: from + count.count(),
+        }
+    }
+
+    fn is_empty(self) -> bool {
+        self.from == self.to
+    }
+
+    fn contains(self, place: usize) -> bool {
+        (self.from..self.to).contains(&place)
+    }
+
+    fn first(self) -> Option<DropTarget> {
+        (!self.is_empty()).then_some(DropTarget::Queue(self.from))
+    }
+
+    /// What a row takes on its upper and its lower half.
+    fn targets(self, place: usize, current: Option<usize>) -> Option<(DropTarget, DropTarget)> {
+        if self.is_empty() {
+            None
+        } else if self.contains(place) {
+            Some((DropTarget::Queue(place), DropTarget::Queue(place + 1)))
+        } else if current == Some(place) {
+            Some((DropTarget::Queue(self.from), DropTarget::Queue(self.from)))
+        } else {
+            // What has played and what is suggested
+            Some((DropTarget::Cover, DropTarget::Cover))
+        }
+    }
+
+    /// Where a row shows that a song would land on `target`.
+    fn mark(self, place: usize, target: &DropTarget, color: Color) -> Option<Mark> {
+        let at = match target {
+            DropTarget::Queue(at) => *at,
+            DropTarget::QueueEnd => self.to,
+            _ => return None,
+        };
+        if self.is_empty() {
+            None
+        } else if place == at && self.contains(place) {
+            Some(Mark::Before(color))
+        } else if place + 1 == at && at == self.to {
+            Some(Mark::After(color))
+        } else {
+            None
+        }
+    }
+}
+
 /// What is playing and what comes after it, with `below` left free at the end.
 pub fn queue_list<'a>(state: &'a UiState, palette: Palette, below: f32) -> Element<'a, UiMessage> {
-    if state.player.queue.is_empty() {
-        return empty_state(
+    let queue = &state.player.queue;
+    let total = queue.len();
+    let current_idx = state.player.current_index.filter(|&i| i < total);
+    let own = OwnSongs::of(queue, current_idx);
+    let drag = state.drag.as_ref();
+    // Where there are no rows to put it between, a song goes to the end
+    let anywhere = |list: Element<'a, UiMessage>| -> Element<'a, UiMessage> {
+        let is_over =
+            own.is_empty() && drag.is_some_and(|drag| drag.is_over(&DropTarget::QueueEnd));
+        let frame = Mark::Around(palette.accent.scale_alpha(0.55), CARD_RADIUS);
+        drop_target(list, drag, DropTarget::QueueEnd)
+            .mark(is_over.then_some(frame))
+            .into()
+    };
+    if queue.is_empty() {
+        return anywhere(empty_state(
             icons::QUEUE.at(26.0, palette.ink3),
             "Queue is empty",
             "Play something and the tracks after it line up here. Right click any track to add it.",
             None,
             palette,
-        );
+        ));
     }
 
-    let queue = &state.player.queue;
-    let total = queue.len();
-    let current_idx = state.player.current_index.filter(|&i| i < total);
     let upcoming_count = count_upcoming_tracks(state);
-
     let (manual_upcoming_count, manual_upcoming_secs) =
         count_manual_upcoming_stats(queue, current_idx);
 
@@ -795,7 +882,6 @@ pub fn queue_list<'a>(state: &'a UiState, palette: Palette, below: f32) -> Eleme
 
     let mut shown_next_header = false;
     let mut shown_autoplay_header = false;
-    let is_playing = state.is_playing();
 
     if current_idx.is_none() {
         shown_next_header = true;
@@ -803,14 +889,9 @@ pub fn queue_list<'a>(state: &'a UiState, palette: Palette, below: f32) -> Eleme
             .iter()
             .map(|q| u64::from(q.track.duration_seconds))
             .sum();
-        list = list.push(queue_section_header(
-            "Next in the queue",
-            total,
-            all_secs,
-            upcoming_count > 0,
-            false,
-            palette,
-        ));
+        let header =
+            queue_section_header(state, total, all_secs, upcoming_count > 0, false, palette);
+        list = list.push(drop_target(header, drag, own.first()));
     }
 
     for item in queue {
@@ -818,18 +899,7 @@ pub fn queue_list<'a>(state: &'a UiState, palette: Palette, below: f32) -> Eleme
             state.images.get(url);
         }
     }
-    let row = move |idx: usize| {
-        queue_row(
-            &queue[idx],
-            idx,
-            total,
-            current_idx == Some(idx),
-            current_idx.is_some_and(|current| idx < current),
-            is_playing,
-            &state.images,
-            palette,
-        )
-    };
+    let row = move |idx: usize| queue_row(state, idx, current_idx, own, palette);
     // Rows of one height, between what is not
     let rows = |places: Range<usize>| {
         (!places.is_empty()).then(|| {
@@ -852,14 +922,15 @@ pub fn queue_list<'a>(state: &'a UiState, palette: Palette, below: f32) -> Eleme
             shown_next_header = true;
             list = list.push(rows(from..idx));
             from = idx;
-            list = list.push(queue_section_header(
-                "Next in the queue",
+            let header = queue_section_header(
+                state,
                 manual_upcoming_count,
                 manual_upcoming_secs,
                 upcoming_count > 0,
                 true,
                 palette,
-            ));
+            );
+            list = list.push(drop_target(header, drag, own.first()));
         }
 
         if q_item.is_automix && !shown_autoplay_header {
@@ -878,17 +949,19 @@ pub fn queue_list<'a>(state: &'a UiState, palette: Palette, below: f32) -> Eleme
     }
     list = list.push(rows(from..total));
 
-    smooth(
+    anywhere(pulled(
         scrollable(list)
             .width(Length::Fill)
             .height(Length::Fill)
             .direction(scroll_bar::over())
             .style(scroll_bar::style(palette)),
-    )
+        state.drag.is_some(),
+        below - QUEUE_TAIL,
+    ))
 }
 
 fn queue_section_header<'a>(
-    title: &'static str,
+    state: &'a UiState,
     track_count: usize,
     total_secs: u64,
     show_clear: bool,
@@ -898,7 +971,7 @@ fn queue_section_header<'a>(
     let meta = format_queue_meta(track_count, total_secs);
 
     let mut label_col = Column::new().spacing(2.0).width(Length::Fill).push(
-        clip_text(title)
+        clip_text("Next in the queue")
             .size(15.0)
             .font(FONT_BOLD)
             .color(palette.ink),
@@ -920,17 +993,15 @@ fn queue_section_header<'a>(
         .width(Length::Fill)
         .push(label_col);
 
-    if show_clear {
-        let clear_btn = borderless_icon_button(
-            icons::TRASH.size(15.5).into(),
-            28.0,
-            false,
-            palette,
-            Some(UiMessage::QueueClearUpcoming),
-        );
-
-        header_row = header_row.push(clear_btn);
-    }
+    let head_button = |icon: icons::Icon, message| {
+        borderless_icon_button(icon.size(16.0).into(), 28.0, false, palette, Some(message))
+    };
+    let save = state
+        .account
+        .signed_in
+        .then(|| head_button(icons::PLAYLIST, UiMessage::SaveQueueAsPlaylist));
+    let clear = show_clear.then(|| head_button(icons::TRASH, UiMessage::QueueClearUpcoming));
+    header_row = header_row.push(row![].push(save).push(clear).spacing(2.0));
 
     container(header_row)
         .width(Length::Fill)
@@ -978,147 +1049,157 @@ fn autoplay_section_header<'a>(palette: Palette, show_clear: bool) -> Element<'a
         .into()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn queue_row<'a>(
-    q_item: &'a QueueItem,
+    state: &'a UiState,
     idx: usize,
-    total: usize,
-    is_current: bool,
-    is_past: bool,
-    is_playing: bool,
-    images: &'a ImageCache,
+    current_idx: Option<usize>,
+    own: OwnSongs,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
-    let row_height = if is_current {
-        QUEUE_CURRENT_ROW_HEIGHT
-    } else {
-        QUEUE_ROW_HEIGHT
+    let q_item = &state.player.queue[idx];
+    let track = &q_item.track;
+    let is_current = current_idx == Some(idx);
+    let is_past = current_idx.is_some_and(|current| idx < current);
+    let is_playing = state.is_playing();
+    let drag = state.drag.as_ref();
+    // The one that is being moved
+    let is_lifted = drag.is_some_and(|drag| drag.from == Some(idx));
+    let strength = if is_lifted { LIFTED } else { 1.0 };
+    let accent = palette.accent;
+    let palette = palette.faded(strength);
+
+    let frame = Frame {
+        height: if is_current {
+            QUEUE_CURRENT_ROW_HEIGHT
+        } else {
+            QUEUE_ROW_HEIGHT
+        },
+        radius: QUEUE_ROW_RADIUS,
+        surface: Box::new(move |hovered, pressed| {
+            let share = match (is_current, hovered, pressed) {
+                (true, _, true) => 0.22,
+                (true, true, false) => 0.18,
+                (true, false, false) | (false, _, true) => 0.15,
+                (false, true, false) => 0.09,
+                (false, false, false) => return None,
+            };
+            Some(palette.ink.scale_alpha(share))
+        }),
+        on_play: Some(Box::new(move || UiMessage::PlayQueueIndex(idx))),
+        on_menu: Some(Box::new(move || {
+            if is_current || q_item.is_automix {
+                song_menu(track)
+            } else {
+                UiMessage::OpenQueueContextMenu {
+                    index: idx,
+                    anchor_x: 0.0,
+                    anchor_y: 0.0,
+                }
+            }
+        })),
     };
-
-    let thumb = cover(
-        track_cover_url(&q_item.track, images, 96),
-        44.0,
-        8.0,
-        false,
-        images,
-        palette,
-    );
-
-    let title_color = if is_current {
-        palette.accent
-    } else if is_past {
-        palette.ink2
-    } else {
-        palette.ink
-    };
-
-    let title_el = clip_text(q_item.track.title.as_str())
-        .size(14.0)
-        .font(FONT_SEMIBOLD)
-        .line_height(1.2)
-        .color(title_color);
-
-    let artist_text = display_track_artists(&q_item.track);
-    let artist_color = if is_past { palette.ink3 } else { palette.ink2 };
-
-    let artist_el = clip_text(artist_text)
-        .size(13.0)
-        .line_height(1.2)
-        .color(artist_color);
-
-    let meta_col = column![title_el, artist_el]
+    let row = hover_row(frame, move |hovered| {
+        let images = &state.images;
+        let thumb = dim_cover(
+            track_cover_url(track, images, 96),
+            44.0,
+            8.0,
+            false,
+            images,
+            palette,
+            strength,
+        );
+        let (title_color, artist_color) = if is_current {
+            (palette.accent, palette.ink2)
+        } else if is_past {
+            (palette.ink2, palette.ink3)
+        } else {
+            (palette.ink, palette.ink2)
+        };
+        let words = column![
+            clip_text(track.title.as_str())
+                .size(14.0)
+                .font(FONT_SEMIBOLD)
+                .line_height(1.2)
+                .color(title_color),
+            clip_text(display_track_artists(track))
+                .size(13.0)
+                .line_height(1.2)
+                .color(artist_color),
+        ]
         .spacing(2.0)
         .width(Length::Fill);
 
-    let mut content_row = Row::new()
-        .spacing(12.0)
-        .align_y(Vertical::Center)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .push(thumb)
-        .push(meta_col);
-
-    if is_current {
-        content_row = content_row.push(playing_bars(is_playing, palette.accent, 14.0));
-    } else if q_item.track.duration_seconds > 0 {
-        content_row = content_row.push(
-            text(clock(f64::from(q_item.track.duration_seconds)))
-                .size(13.0)
-                .font(FONT_MEDIUM)
-                .color(palette.ink3)
-                .wrapping(text::Wrapping::None),
+        let content = row![thumb, words]
+            .spacing(12.0)
+            .padding([0.0, 8.0])
+            .align_y(Vertical::Center)
+            .width(Length::Fill)
+            .height(Length::Fill);
+        if is_current {
+            return content
+                .push(playing_bars(is_playing, palette.accent, 14.0))
+                .into();
+        }
+        let grip = icons::DOTS_SIX_VERTICAL.at(
+            16.0,
+            palette.ink3.scale_alpha(if hovered { 1.0 } else { 0.25 }),
         );
-    }
-
-    let base_row = button(content_row)
-        .width(Length::Fill)
-        .height(Length::Fixed(row_height))
-        .padding(Padding {
-            top: 0.0,
-            right: 8.0,
-            bottom: 0.0,
-            left: 8.0,
-        })
-        .clip(true)
-        .style(borderless_row_button_style(palette, is_current))
-        .on_press(UiMessage::PlayQueueIndex(idx));
-
-    let can_up = idx > 0;
-    let can_down = idx + 1 < total;
-
-    let up_btn = compact_row_action_btn(
-        icons::CARET_UP.bold().size(12.5).into(),
-        palette,
-        can_up.then_some(UiMessage::QueueMoveItem {
-            from: idx,
-            to: idx.saturating_sub(1),
-        }),
-    );
-
-    let down_btn = compact_row_action_btn(
-        icons::CARET_DOWN.bold().size(12.5).into(),
-        palette,
-        can_down.then_some(UiMessage::QueueMoveItem {
-            from: idx,
-            to: idx + 1,
-        }),
-    );
-
-    let remove_btn = compact_row_action_btn(
-        icons::X.size(12.5).into(),
-        palette,
-        Some(UiMessage::QueueRemoveIndex(idx)),
-    );
-
-    let actions_pill = container(
-        row![up_btn, down_btn, remove_btn]
-            .spacing(2.0)
-            .align_y(Vertical::Center),
-    )
-    .padding([3.0, 4.0])
-    .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(palette.raise.scale_alpha(0.94))),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 14.0.into(),
-        },
-        ..container::Style::default()
+        content
+            .push(queue_row_end(track, idx, hovered, palette))
+            .push((!q_item.is_automix).then_some(grip))
+            .into()
     });
 
-    let actions_overlay = container(actions_pill)
-        .width(Length::Fill)
-        .height(Length::Fixed(row_height))
-        .align_x(Horizontal::Right)
-        .align_y(Vertical::Center)
-        .padding(Padding {
-            top: 0.0,
-            right: 8.0,
-            bottom: 0.0,
-            left: 0.0,
-        });
+    let row = drag_source(
+        row,
+        Some(move || UiMessage::DragStart {
+            item: item_from_track(track),
+            // What is playing stays where it is, and what is suggested is not in the queue yet
+            from: (!is_current).then_some(idx),
+        }),
+    );
+    let targets = own.targets(idx, current_idx);
+    let over = drag.and_then(|drag| drag.over.as_ref());
+    let mark = over.and_then(|over| own.mark(idx, over, accent));
+    let (upper, lower) = targets.unzip();
+    drop_target(row, drag, upper).below(lower).mark(mark).into()
+}
 
-    hover(base_row, actions_overlay)
+/// How long a song is, or what takes it out of the queue while the pointer is on the row.
+fn queue_row_end<'a>(
+    track: &Track,
+    idx: usize,
+    hovered: bool,
+    palette: Palette,
+) -> Element<'a, UiMessage> {
+    let length = if track.duration_seconds > 0 {
+        clock(f64::from(track.duration_seconds))
+    } else {
+        String::new()
+    };
+    let time = text(length)
+        .size(13.0)
+        .color(if hovered {
+            Color::TRANSPARENT
+        } else {
+            palette.ink3
+        })
+        .wrapping(text::Wrapping::None);
+    let time = container(column![space().width(36.0), time].align_x(Horizontal::Right))
+        .height(28.0)
+        .align_y(Vertical::Center);
+    let remove = hovered.then(|| {
+        container(borderless_icon_button(
+            icons::X.size(14.0).into(),
+            28.0,
+            false,
+            palette,
+            Some(UiMessage::QueueRemoveIndex(idx)),
+        ))
+        .align_right(Length::Fill)
+    });
+    stack![time].push(remove).into()
 }
 
 // ---------------------------------------------------------------------------
@@ -2002,7 +2083,7 @@ fn related_tracks_list<'a>(
             row_btn.into()
         };
 
-        rows = rows.push(row_el);
+        rows = rows.push(draggable(row_el, item));
     }
 
     rows.into()
@@ -2038,7 +2119,7 @@ fn related_card<'a>(
             .map(|ep| UiMessage::PlayWatchEndpoint(ep.clone()))
     };
 
-    ahead(
+    let card = ahead(
         cards::card(
             item,
             RELATED_CARD_WIDTH,
@@ -2054,7 +2135,8 @@ fn related_card<'a>(
             },
         ),
         hint,
-    )
+    );
+    draggable(card, item)
 }
 
 fn related_item_primary_action(item: &Item, section_items: &Arc<[Item]>) -> Option<UiMessage> {
@@ -2230,7 +2312,7 @@ fn format_queue_meta(track_count: usize, total_secs: u64) -> String {
     }
 }
 
-fn item_from_track(track: &Track) -> Item {
+pub fn item_from_track(track: &Track) -> Item {
     let kind = match track.video_type {
         VideoType::MusicVideo => ItemKind::Video,
         VideoType::PodcastEpisode => ItemKind::Episode,
@@ -2982,6 +3064,49 @@ mod tests {
             local_cover_path: None,
             playlist_id: Some("PL123".to_owned()),
         }
+    }
+
+    #[test]
+    fn a_song_can_be_put_between_what_is_still_to_come() {
+        let queued = |is_automix| QueueItem {
+            track: sample_track(),
+            set_video_id: None,
+            counterpart_id: None,
+            is_automix,
+        };
+        let queue: Vec<_> = [false, false, false, false, true].map(queued).into();
+        let own = OwnSongs::of(&queue, Some(1));
+        assert_eq!(own, OwnSongs { from: 2, to: 4 });
+
+        let at = |place| Some((DropTarget::Queue(place), DropTarget::Queue(place + 1)));
+        let nothing = Some((DropTarget::Cover, DropTarget::Cover));
+        assert_eq!(own.targets(0, Some(1)), nothing);
+        let next = DropTarget::Queue(2);
+        assert_eq!(own.targets(1, Some(1)), Some((next.clone(), next)));
+        assert_eq!(own.targets(2, Some(1)), at(2));
+        assert_eq!(own.targets(3, Some(1)), at(3));
+        assert_eq!(own.targets(4, Some(1)), nothing);
+
+        // Every place is shown by one row
+        let color = Color::WHITE;
+        for (target, mark) in [
+            (DropTarget::Queue(2), (2, Mark::Before(color))),
+            (DropTarget::Queue(3), (3, Mark::Before(color))),
+            (DropTarget::Queue(4), (3, Mark::After(color))),
+            (DropTarget::QueueEnd, (3, Mark::After(color))),
+        ] {
+            let shown: Vec<_> = (0..5)
+                .filter_map(|place| Some((place, own.mark(place, &target, color)?)))
+                .collect();
+            assert_eq!(shown, [mark]);
+        }
+
+        let none = OwnSongs::of(&queue, Some(3));
+        assert!(none.is_empty() && none.first().is_none());
+        assert_eq!(none.targets(4, Some(3)), None);
+        assert_eq!(none.mark(3, &DropTarget::QueueEnd, color), None);
+        assert!(OwnSongs::of(&[], None).is_empty());
+        assert_eq!(OwnSongs::of(&queue, None), OwnSongs { from: 0, to: 4 });
     }
 
     #[test]

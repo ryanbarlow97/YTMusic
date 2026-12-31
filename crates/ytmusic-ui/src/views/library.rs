@@ -24,6 +24,7 @@ use crate::theme::{self, FONT_BOLD, FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, Pa
 use crate::views::home_browse::{main_pane_width, page_title, render_sections};
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::cards::{CardActions, card};
+use crate::widgets::drag::draggable;
 use crate::widgets::media::{chips_bar, empty_state, skeleton_cards, skeleton_rows};
 use crate::widgets::smooth_scroll::smooth;
 
@@ -180,7 +181,7 @@ fn new_playlist_button<'a>(p: Palette) -> Element<'a, UiMessage> {
     .height(Length::Fixed(38.0))
     .padding(Padding::from([0.0_f32, 18.0_f32]))
     .style(theme::primary_button_style(p))
-    .on_press(UiMessage::OpenCreatePlaylistModal)
+    .on_press(UiMessage::OpenCreatePlaylistModal(Vec::new()))
     .into()
 }
 
@@ -333,7 +334,7 @@ fn render_library_content<'a>(
             let hint = on_open.hint();
             let on_play = play_action_for_item(item, &context_items, fallback_pl, is_current);
 
-            ahead(
+            let card = ahead(
                 card(
                     item,
                     card_w,
@@ -353,7 +354,8 @@ fn render_library_content<'a>(
                     },
                 ),
                 hint,
-            )
+            );
+            draggable(card, item)
         })
         .collect();
 

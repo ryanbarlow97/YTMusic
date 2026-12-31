@@ -28,6 +28,7 @@ use crate::widgets::cards::{
 };
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::play_disc_button;
+use crate::widgets::drag::draggable;
 use crate::widgets::media::{chips_bar, empty_state, skeleton_shelves};
 use crate::widgets::mood_tile::mood_tile;
 use crate::widgets::shelf::{Rail, shelf};
@@ -1675,7 +1676,8 @@ fn build_home_tile<'a>(
         hover(tile_btn, disc_overlay)
     };
 
-    lights_page(item, mouse_area(interactive).on_right_press(on_menu))
+    let tile = mouse_area(interactive).on_right_press(on_menu);
+    draggable(lights_page(item, tile), item)
 }
 
 fn home_tile_style(
@@ -1759,7 +1761,7 @@ fn render_lead_feature_shelf<'a>(
                 ),
                 hint,
             );
-            lights_page(item, card)
+            draggable(lights_page(item, card), item)
         })
         .collect();
 
@@ -2037,6 +2039,7 @@ fn render_feature_section<'a>(
         ),
         hint,
     );
+    let hero = draggable(hero, top);
 
     let body: Element<'a, UiMessage> = if section.items.len() > 1 {
         let extras = &section.items[1..];
@@ -2241,7 +2244,7 @@ fn build_item_card<'a>(
     let hint = on_open.hint();
     let on_play = play_action_for_item(item, context_items, fallback_playlist_id, is_current);
 
-    ahead(
+    let card = ahead(
         card(
             item,
             width,
@@ -2257,7 +2260,8 @@ fn build_item_card<'a>(
             },
         ),
         hint,
-    )
+    );
+    draggable(card, item)
 }
 
 /// 16:9 landscape music video card matching `Card.vue` `:wide="true"`,
@@ -2277,7 +2281,7 @@ fn build_wide_video_card<'a>(
     let hint = on_open.hint();
     let on_play = play_action_for_item(item, context_items, fallback_playlist_id, is_current);
 
-    ahead(
+    let card = ahead(
         wide_card(
             item,
             width,
@@ -2293,7 +2297,8 @@ fn build_wide_video_card<'a>(
             },
         ),
         hint,
-    )
+    );
+    draggable(card, item)
 }
 
 fn item_artists_or_details(item: &Item) -> Cow<'_, str> {

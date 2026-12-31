@@ -105,6 +105,8 @@ pub enum AppMessage {
         video_id: String,
         result: Result<Vec<PlaylistOption>, String>,
     },
+    /// The id and the name of a new playlist.
+    PlaylistCreated(Result<(String, String), String>),
     MutationFinished {
         result: Result<String, String>,
         refresh_page: bool,

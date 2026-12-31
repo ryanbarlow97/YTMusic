@@ -18,7 +18,7 @@ use iced::widget::{
 };
 use iced::{
     Background, Border, Color, Element, Gradient, Length, Padding, Radians, Shadow, Theme, Vector,
-    gradient,
+    border, gradient,
 };
 use ytmusic_core::{
     AppearanceSettings, BrowseTarget, CollectionDownloadState, DownloadJobStatus, Item, ItemKind,
@@ -28,14 +28,16 @@ use ytmusic_core::{
 
 use crate::icons::{self, Icon};
 use crate::image_cache::ImageCache;
+use crate::shell::player_dock::PLAYER_DOCK_HEIGHT;
 use crate::shell::side_panel;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD, Palette};
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::clip_text::clip_text;
-use crate::widgets::media::cover;
+use crate::widgets::drag::{Drag, DropTarget, drop_target};
+use crate::widgets::media::dim_cover;
 use crate::widgets::scroll_bar;
-use crate::widgets::smooth_scroll::smooth;
+use crate::widgets::smooth_scroll::{pulled, smooth};
 
 /// Fixed width in logical pixels of the collapsed/slim navigation rail.
 pub const SIDEBAR_SLIM_WIDTH: f32 = 76.0;
@@ -61,6 +63,12 @@ const SIDEBAR_FILTER_INPUT_ID: &str = "ytmusic-sidebar-library-filter";
 
 /// Bottom offset of the `36px` circular collapse toggle (`calc(var(--dock) + 22px)`).
 const FLOATING_COLLAPSE_BOTTOM: f32 = 102.0;
+
+/// How much of the bottom of the sidebar lies under the player.
+const DOCK_COVERS: f32 = PLAYER_DOCK_HEIGHT + 10.0;
+
+/// What an item that cannot take what is dragged is drawn with.
+const FADED: f32 = 0.4;
 
 /// Below the last item, so that it can come out from behind the player and the collapse button
 /// (`calc(var(--dock) + 72px)`).
@@ -150,7 +158,7 @@ pub fn sidebar<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             left: 0.0,
         });
 
-        smooth(
+        pulled(
             scrollable(combined)
                 .direction(if slim {
                     sidebar_scrollable_direction(true)
@@ -160,6 +168,8 @@ pub fn sidebar<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .style(scroll_bar::style(palette)),
+            state.drag.is_some(),
+            DOCK_COVERS,
         )
     } else {
         column![
@@ -408,15 +418,24 @@ fn signed_in_section_expanded<'a>(
         root = root.push(sidebar_filter_box(state, palette));
     }
 
+    let right = if embed_in_outer_scroll {
+        0.0
+    } else {
+        scroll_bar::ROOM
+    };
+    root = root.push(new_playlist_place(state, right, palette));
+
     if embed_in_outer_scroll {
         root.push(list_body).into()
     } else {
-        let scroller = smooth(
+        let scroller = pulled(
             scrollable(list_body)
                 .direction(sidebar_scrollable_direction(false))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .style(scroll_bar::style(palette)),
+            state.drag.is_some(),
+            DOCK_COVERS,
         );
 
         root.height(Length::Fill).push(scroller).into()
@@ -437,14 +456,20 @@ fn signed_in_section_slim<'a>(
         col = col.height(Length::Fill);
     }
 
+    let drag = state.drag.as_ref();
     let new_playlist_btn = with_tooltip(
-        small_icon_button(
-            icons::PLUS.size(16.0).into(),
-            32.0,
-            false,
-            palette,
-            UiMessage::OpenCreatePlaylistModal,
-        ),
+        drop_target(
+            small_icon_button(
+                icons::PLUS.size(16.0).into(),
+                32.0,
+                drag.is_some_and(|drag| drag.is_over(&DropTarget::NewPlaylist)),
+                palette,
+                UiMessage::OpenCreatePlaylistModal(Vec::new()),
+            ),
+            drag,
+            DropTarget::NewPlaylist,
+        )
+        .into(),
         "New playlist",
         tooltip::Position::Right,
         palette,
@@ -492,12 +517,14 @@ fn signed_in_section_slim<'a>(
     if embed_in_outer_scroll {
         col.push(list).into()
     } else {
-        let scroller = smooth(
+        let scroller = pulled(
             scrollable(list)
                 .direction(sidebar_scrollable_direction(true))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .style(scroll_bar::style(palette)),
+            state.drag.is_some(),
+            DOCK_COVERS,
         );
 
         col.push(scroller).into()
@@ -566,7 +593,7 @@ fn signed_in_header<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiM
             icon,
             false,
             palette,
-            UiMessage::OpenCreatePlaylistModal,
+            UiMessage::OpenCreatePlaylistModal(Vec::new()),
         ),
         "New playlist",
         tooltip::Position::Top,
@@ -862,48 +889,153 @@ fn signed_out_invite_box<'a>(palette: Palette) -> Element<'a, UiMessage> {
 }
 
 // ---------------------------------------------------------------------------
+// What a dragged song does to the list
+// ---------------------------------------------------------------------------
+
+/// How an item is drawn while a song is dragged.
+struct Drop<'a> {
+    /// Nothing for what cannot take it.
+    target: Option<DropTarget>,
+    /// What lies behind it if the song would land there.
+    surface: Option<Color>,
+    /// Of the words, and of the picture.
+    words: Palette,
+    picture: Palette,
+    strength: f32,
+    drag: Option<&'a Drag>,
+}
+
+fn drop_on<'a>(state: &'a UiState, data: &EntryViewData<'_>, palette: Palette) -> Drop<'a> {
+    let drag = state.drag.as_ref();
+    let target = drag.and_then(|_| playlist_target(data.kind, &data.browse.id, data.title));
+    let is_over = drag
+        .zip(target.as_ref())
+        .is_some_and(|(drag, target)| drag.is_over(target));
+    let strength = if drag.is_some() && target.is_none() {
+        FADED
+    } else {
+        1.0
+    };
+    let picture = palette.faded(strength);
+    Drop {
+        target,
+        surface: is_over.then_some(palette.accent),
+        words: if is_over {
+            palette.on_the_accent()
+        } else {
+            picture
+        },
+        picture,
+        strength,
+        drag,
+    }
+}
+
+/// Only what someone has made themselves, and the liked songs, can be added to.
+fn playlist_target(kind: ItemKind, browse_id: &str, title: &str) -> Option<DropTarget> {
+    let id = browse_id.strip_prefix("VL")?;
+    (kind == ItemKind::Playlist && (id.starts_with("PL") || id.starts_with("LM"))).then(|| {
+        DropTarget::Playlist {
+            id: id.to_owned(),
+            title: title.trim().to_owned(),
+        }
+    })
+}
+
+/// Above the list while a song is dragged. There is always something in its place, so that the list stays
+/// where it is scrolled to.
+fn new_playlist_place<'a>(
+    state: &'a UiState,
+    right: f32,
+    palette: Palette,
+) -> Element<'a, UiMessage> {
+    let row = state.drag.as_ref().map(|drag| {
+        let target = DropTarget::NewPlaylist;
+        let is_over = drag.is_over(&target);
+        let art = gradient_sleeve(icons::PLUS.at(18.0, palette.on_accent), palette);
+        let label = clip_text("New playlist")
+            .size(15.0)
+            .font(FONT_MEDIUM)
+            .line_height(1.2)
+            .color(if is_over {
+                palette.on_accent
+            } else {
+                palette.ink
+            });
+        let row = container(row![art, label].spacing(12.0).align_y(Vertical::Center))
+            .width(Length::Fill)
+            .height(Length::Fixed(ITEM_ROW_HEIGHT))
+            .align_y(Vertical::Center)
+            .padding([0.0, 8.0])
+            .style(move |_theme: &Theme| container::Style {
+                background: is_over.then_some(Background::Color(palette.accent)),
+                border: border::rounded(ITEM_RADIUS),
+                ..container::Style::default()
+            });
+        Element::from(drop_target(row, Some(drag), target))
+    });
+    container(row.unwrap_or_else(|| space().into()))
+        .width(Length::Fill)
+        .padding(Padding {
+            top: 0.0,
+            right,
+            bottom: 0.0,
+            left: 10.0,
+        })
+        .into()
+}
+
+// ---------------------------------------------------------------------------
 // Unified Sidebar Entry Rendering (Pinned & Live Library Items)
 // ---------------------------------------------------------------------------
 
-fn sidebar_artwork<'a>(
-    liked: bool,
-    thumb: Option<&'a str>,
-    kind: ItemKind,
-    images: &'a ImageCache,
+/// `icon` on the colours of the liked songs.
+fn gradient_sleeve<'a>(
+    icon: impl Into<Element<'a, UiMessage>>,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
-    if liked {
-        let stop_end = if palette.dark {
-            mix_color(palette.accent, palette.glow[0], 0.45)
-        } else {
-            mix_color(palette.accent, Color::BLACK, 0.28)
+    let stop_end = if palette.dark {
+        mix_color(palette.accent, palette.glow[0], 0.45)
+    } else {
+        let black = Color {
+            a: palette.accent.a,
+            ..Color::BLACK
         };
-        let grad = gradient::Linear::new(Radians(140.0_f32.to_radians()))
-            .add_stop(0.0, palette.accent)
-            .add_stop(1.0, stop_end);
+        mix_color(palette.accent, black, 0.28)
+    };
+    let grad = gradient::Linear::new(Radians(140.0_f32.to_radians()))
+        .add_stop(0.0, palette.accent)
+        .add_stop(1.0, stop_end);
 
-        return container(icons::HEART.fill().at(20.0, palette.on_accent))
-            .center_x(Length::Fixed(ITEM_COVER_SIZE))
-            .center_y(Length::Fixed(ITEM_COVER_SIZE))
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Gradient(Gradient::Linear(grad))),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: ITEM_COVER_RADIUS.into(),
-                },
-                ..container::Style::default()
-            })
-            .into();
+    container(icon)
+        .center_x(Length::Fixed(ITEM_COVER_SIZE))
+        .center_y(Length::Fixed(ITEM_COVER_SIZE))
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Gradient(Gradient::Linear(grad))),
+            border: border::rounded(ITEM_COVER_RADIUS),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn sidebar_artwork<'a>(
+    data: &EntryViewData<'a>,
+    drop: &Drop<'_>,
+    images: &'a ImageCache,
+) -> Element<'a, UiMessage> {
+    if data.liked {
+        let heart = icons::HEART.fill().at(20.0, drop.picture.on_accent);
+        return gradient_sleeve(heart, drop.picture);
     }
 
-    cover(
-        thumb,
+    dim_cover(
+        data.thumb,
         ITEM_COVER_SIZE,
         ITEM_COVER_RADIUS,
-        kind == ItemKind::Artist,
+        data.kind == ItemKind::Artist,
         images,
-        palette,
+        drop.picture,
+        drop.strength,
     )
 }
 
@@ -913,8 +1045,9 @@ fn sidebar_entry_row_expanded<'a>(
     palette: Palette,
 ) -> Element<'a, UiMessage> {
     let data = resolve_entry_view_data(state, entry);
-
-    let artwork = sidebar_artwork(data.liked, data.thumb, data.kind, &state.images, palette);
+    let drop = drop_on(state, &data, palette);
+    let artwork = sidebar_artwork(&data, &drop, &state.images);
+    let palette = drop.words;
 
     let title_el = container(
         clip_text(data.title.trim())
@@ -984,7 +1117,7 @@ fn sidebar_entry_row_expanded<'a>(
         .padding(Padding::from([0.0_f32, 8.0_f32]))
         .clip(true)
         .on_press(open)
-        .style(sidebar_item_style(palette, data.active));
+        .style(dropped_item_style(palette, data.active, drop.surface));
 
     let menu_msg = UiMessage::OpenItemContextMenu {
         item: data.menu_item,
@@ -992,7 +1125,12 @@ fn sidebar_entry_row_expanded<'a>(
         anchor_y: 0.0,
     };
 
-    ahead(mouse_area(row_btn).on_right_press(menu_msg), hint)
+    drop_target(
+        ahead(mouse_area(row_btn).on_right_press(menu_msg), hint),
+        drop.drag,
+        drop.target,
+    )
+    .into()
 }
 
 fn sidebar_entry_tile_slim<'a>(
@@ -1001,8 +1139,8 @@ fn sidebar_entry_tile_slim<'a>(
     palette: Palette,
 ) -> Element<'a, UiMessage> {
     let data = resolve_entry_view_data(state, entry);
-
-    let artwork = sidebar_artwork(data.liked, data.thumb, data.kind, &state.images, palette);
+    let drop = drop_on(state, &data, palette);
+    let artwork = sidebar_artwork(&data, &drop, &state.images);
 
     let open = UiMessage::OpenBrowse(data.browse.clone());
     let hint = open.hint();
@@ -1011,7 +1149,7 @@ fn sidebar_entry_tile_slim<'a>(
         .height(Length::Fixed(SLIM_ITEM_WIDTH))
         .padding(0.0)
         .on_press(open)
-        .style(sidebar_item_style(palette, data.active));
+        .style(dropped_item_style(drop.words, data.active, drop.surface));
 
     let menu_msg = UiMessage::OpenItemContextMenu {
         item: data.menu_item,
@@ -1019,10 +1157,14 @@ fn sidebar_entry_tile_slim<'a>(
         anchor_y: 0.0,
     };
 
-    let interactive = ahead(mouse_area(tile).on_right_press(menu_msg), hint);
+    let interactive = drop_target(
+        ahead(mouse_area(tile).on_right_press(menu_msg), hint),
+        drop.drag,
+        drop.target,
+    );
 
     with_tooltip(
-        interactive,
+        interactive.into(),
         entry_tooltip_label(data.title, &data.subtitle),
         tooltip::Position::Right,
         palette,
@@ -1520,6 +1662,22 @@ fn nav_pill_style(
                     ..button::Style::default()
                 },
             }
+        }
+    }
+}
+
+/// On `surface` if a song would land there.
+fn dropped_item_style(
+    palette: Palette,
+    active: bool,
+    surface: Option<Color>,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let usual = sidebar_item_style(palette, active);
+    move |theme, status| {
+        let style = usual(theme, status);
+        button::Style {
+            background: surface.map(Background::Color).or(style.background),
+            ..style
         }
     }
 }
@@ -2361,6 +2519,22 @@ mod tests {
             SidebarEntry::Pinned(pin) => &pin.browse.id,
             SidebarEntry::Library { browse, .. } => &browse.id,
         }
+    }
+
+    #[test]
+    fn only_playlists_of_ones_own_take_songs() {
+        let target = |kind, id| playlist_target(kind, id, " Mine ");
+        let mine = |id: &str| {
+            Some(DropTarget::Playlist {
+                id: id.to_owned(),
+                title: "Mine".to_owned(),
+            })
+        };
+        assert_eq!(target(ItemKind::Playlist, "VLPL123"), mine("PL123"));
+        assert_eq!(target(ItemKind::Playlist, "VLLM"), mine("LM"));
+        assert_eq!(target(ItemKind::Playlist, "VLRDCLAK5"), None);
+        assert_eq!(target(ItemKind::Album, "MPREb_1"), None);
+        assert_eq!(target(ItemKind::Artist, "UC1"), None);
     }
 
     #[test]

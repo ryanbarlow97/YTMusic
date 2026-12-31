@@ -29,14 +29,16 @@ use ytmusic_core::{
 use ytmusic_integrations::{IntegrationEvent, IntegrationManager, PairingDecision};
 use ytmusic_ui::overlays::lyric_card::{MAX_LYRIC_CARD_LINES, render_lyric_card_png};
 use ytmusic_ui::overlays::sound_panel::SOUND_PRESET_NAME_INPUT_ID;
+use ytmusic_ui::shell::side_panel::item_from_track;
 use ytmusic_ui::shell::top_bar::SEARCH_INPUT_ID;
 use ytmusic_ui::shell::{side_panel, sidebar};
 use ytmusic_ui::views::collection::COLLECTION_FILTER_INPUT_ID;
 use ytmusic_ui::widgets::controls::format_keybind;
+use ytmusic_ui::widgets::drag::{Drag, DropTarget, song_id};
 use ytmusic_ui::widgets::media::Toast;
 use ytmusic_ui::widgets::overlays::{
     COMMAND_PALETTE_INPUT_ID, MODAL_PLAYLIST_FILTER_INPUT_ID, MODAL_PLAYLIST_TITLE_INPUT_ID,
-    ModalKind, RevealSelectedCommand, next_command_id,
+    ModalKind, Privacy, RevealSelectedCommand, next_command_id,
 };
 use ytmusic_ui::widgets::picture_loader::picture_loader;
 use ytmusic_ui::widgets::track_table::{SortDir, TrackSort};
@@ -697,6 +699,45 @@ impl YtMusicApp {
                 batch_tasks(tasks)
             }
 
+            AppMessage::PlaylistCreated(result) => {
+                match result {
+                    Ok((id, title)) => {
+                        if matches!(self.ui.modal, Some(ModalKind::CreatePlaylist { .. })) {
+                            self.ui.modal = None;
+                        }
+                        let target = BrowseTarget {
+                            id: format!("VL{id}"),
+                            params: None,
+                            kind: Some(ItemKind::Playlist),
+                        };
+                        self.push_action_toast(
+                            format!("Created {title}"),
+                            "Open",
+                            ToastActionKind::Navigate(Route::Browse { target }),
+                        );
+                        // YouTube takes a moment to list it
+                        return Task::perform(
+                            tokio::time::sleep(Duration::from_millis(1200)),
+                            |()| AppMessage::MutationFinished {
+                                result: Ok(String::new()),
+                                refresh_page: true,
+                            },
+                        );
+                    }
+                    Err(reason) => {
+                        if let Some(ModalKind::CreatePlaylist { busy, error, .. }) =
+                            self.ui.modal.as_mut()
+                        {
+                            *busy = false;
+                            *error = Some(reason);
+                        } else {
+                            self.push_error_toast(reason);
+                        }
+                    }
+                }
+                Task::none()
+            }
+
             AppMessage::MutationFinished {
                 result,
                 refresh_page,
@@ -1291,25 +1332,13 @@ impl YtMusicApp {
             }
 
             UiMessage::PlayNextItem(item) => {
-                if let Some(mut qitem) = QueueManager::queue_item_from_item(&item) {
-                    self.enrich_track_local(&mut qitem.track);
-                    self.queue.play_next(qitem);
-                    self.sync_queue_to_ui();
-                    self.push_info_toast(format!("Playing \"{}\" next", item.title));
-                    return self.push_integration_snapshot();
-                }
-                Task::none()
+                let message = format!("Playing \"{}\" next", item.title);
+                self.put_in_queue(&item, message, QueueManager::play_next)
             }
 
             UiMessage::AddToQueueItem(item) => {
-                if let Some(mut qitem) = QueueManager::queue_item_from_item(&item) {
-                    self.enrich_track_local(&mut qitem.track);
-                    self.queue.add_to_queue(qitem);
-                    self.sync_queue_to_ui();
-                    self.push_info_toast(format!("Added \"{}\" to queue", item.title));
-                    return self.push_integration_snapshot();
-                }
-                Task::none()
+                let message = format!("Added \"{}\" to queue", item.title);
+                self.put_in_queue(&item, message, QueueManager::add_to_queue)
             }
 
             UiMessage::QueueMoveItem { from, to } => {
@@ -1327,6 +1356,39 @@ impl YtMusicApp {
                 }
                 Task::none()
             }
+
+            UiMessage::SaveQueueAsPlaylist => {
+                let from = self.queue.current_index.unwrap_or(0);
+                let mut video_ids: Vec<String> = Vec::new();
+                for item in self.queue.items.iter().skip(from) {
+                    if item.is_automix {
+                        break;
+                    }
+                    if !video_ids.contains(&item.track.id) {
+                        video_ids.push(item.track.id.clone());
+                    }
+                }
+                self.handle_ui(UiMessage::OpenCreatePlaylistModal(video_ids))
+            }
+
+            // -- Dragging Songs --
+            UiMessage::DragStart { item, from } => {
+                self.ui.search.focused = false;
+                self.ui.drag = Some(Drag::new(item, from));
+                Task::none()
+            }
+
+            UiMessage::DragOver(target) => {
+                if let Some(drag) = self.ui.drag.as_mut() {
+                    drag.over = target;
+                }
+                Task::none()
+            }
+
+            UiMessage::DragDrop(target) => match self.ui.drag.take().zip(target) {
+                Some((drag, target)) => self.drop_song(drag, target),
+                None => Task::none(),
+            },
 
             UiMessage::QueueClearUpcoming => {
                 self.queue.clear_upcoming();
@@ -1400,13 +1462,15 @@ impl YtMusicApp {
                 Task::none()
             }
 
-            UiMessage::OpenCreatePlaylistModal => {
+            UiMessage::OpenCreatePlaylistModal(video_ids) => {
                 if !self.require_signed_in_toast("create playlists") {
                     return Task::none();
                 }
                 self.ui.modal = Some(ModalKind::CreatePlaylist {
                     title: String::new(),
                     description: String::new(),
+                    privacy: Privacy::Private,
+                    video_ids,
                     busy: false,
                     error: None,
                 });
@@ -2489,15 +2553,15 @@ impl YtMusicApp {
                 anchor_y,
             } => {
                 let (ax, ay) = self.menu_place(anchor_x, anchor_y);
-                let title = self
+                let item = self
                     .ui
                     .player
                     .queue
                     .get(index)
-                    .map(|q| q.track.title.clone());
+                    .map(|queued| item_from_track(&queued.track));
                 self.ui.context_menu = Some(ContextMenuState {
-                    title,
-                    item: None,
+                    title: item.as_ref().map(|item| item.title.clone()),
+                    item,
                     queue_index: Some(index),
                     collection_browse_id: None,
                     anchor_x: ax,
@@ -2544,6 +2608,13 @@ impl YtMusicApp {
                 {
                     *description = val;
                     *error = None;
+                }
+                Task::none()
+            }
+
+            UiMessage::ModalPlaylistPrivacyChanged(choice) => {
+                if let Some(ModalKind::CreatePlaylist { privacy, .. }) = self.ui.modal.as_mut() {
+                    *privacy = choice;
                 }
                 Task::none()
             }
@@ -2724,6 +2795,9 @@ impl YtMusicApp {
 
         // 2. Escape closes topmost active overlay layer
         if matches!(key, Key::Named(Named::Escape)) {
+            if self.ui.drag.take().is_some() {
+                return Task::none();
+            }
             if self.ui.context_menu.is_some() {
                 self.ui.context_menu = None;
             } else if self.ui.command_palette_open {
@@ -5008,6 +5082,8 @@ impl YtMusicApp {
             ModalKind::CreatePlaylist {
                 title,
                 description,
+                privacy,
+                video_ids,
                 busy,
                 error,
             } => {
@@ -5017,21 +5093,19 @@ impl YtMusicApp {
                     return Task::none();
                 }
                 let desc = description.trim().to_owned();
+                let (privacy, video_ids) = (privacy.status(), video_ids.clone());
                 *busy = true;
                 *error = None;
                 let client = self.services.client.clone();
                 Task::perform(
                     async move {
                         client
-                            .create_playlist(&clean_title, &desc, "PRIVATE", &[])
+                            .create_playlist(&clean_title, &desc, privacy, &video_ids)
                             .await
-                            .map(|_| format!("Created playlist \"{clean_title}\""))
+                            .map(|id| (id, clean_title))
                             .map_err(|e| format!("Failed to create playlist: {e}"))
                     },
-                    |result| AppMessage::MutationFinished {
-                        result,
-                        refresh_page: true,
-                    },
+                    AppMessage::PlaylistCreated,
                 )
             }
             ModalKind::RenamePlaylist {
@@ -5077,7 +5151,7 @@ impl YtMusicApp {
     ) -> Task<AppMessage> {
         // Resolve the true `(playlist_id, video_id, currently_contains)` against the active
         // AddToPlaylist modal state so parameter order stays resilient even if a caller swaps them.
-        let (actual_pid, actual_vid, already_in) = match self.ui.modal.as_mut() {
+        let (actual_pid, actual_vid, title, already_in) = match self.ui.modal.as_mut() {
             Some(ModalKind::AddToPlaylist {
                 video_id: modal_vid,
                 options,
@@ -5088,40 +5162,117 @@ impl YtMusicApp {
                     if !was_in {
                         opt.contains = true;
                     }
-                    (opt.id.clone(), modal_vid.clone(), was_in)
+                    (opt.id.clone(), modal_vid.clone(), opt.title.clone(), was_in)
                 } else if let Some(opt) = options.iter_mut().find(|o| o.id == arg_video_id) {
                     let was_in = opt.contains;
                     if !was_in {
                         opt.contains = true;
                     }
-                    (opt.id.clone(), modal_vid.clone(), was_in)
+                    (opt.id.clone(), modal_vid.clone(), opt.title.clone(), was_in)
                 } else {
-                    (arg_playlist_id, arg_video_id, arg_flag)
+                    (
+                        arg_playlist_id,
+                        arg_video_id,
+                        "the playlist".to_owned(),
+                        arg_flag,
+                    )
                 }
             }
-            _ => (arg_playlist_id, arg_video_id, arg_flag),
+            _ => (
+                arg_playlist_id,
+                arg_video_id,
+                "the playlist".to_owned(),
+                arg_flag,
+            ),
         };
 
         if already_in {
-            self.push_info_toast("Already in playlist — open the playlist to remove tracks.");
+            self.push_info_toast(format!("Already in {title}"));
             return Task::none();
         }
 
-        self.pages.playlist_changed(&actual_pid);
+        self.add_to_playlist(actual_pid, title, actual_vid)
+    }
+
+    fn add_to_playlist(
+        &mut self,
+        playlist_id: String,
+        title: String,
+        video_id: String,
+    ) -> Task<AppMessage> {
+        self.pages.playlist_changed(&playlist_id);
         let client = self.services.client.clone();
         Task::perform(
             async move {
                 client
-                    .add_to_playlist(&actual_pid, &[actual_vid])
+                    .add_to_playlist(&playlist_id, &[video_id])
                     .await
-                    .map(|()| "Added to playlist".to_owned())
-                    .map_err(|e| format!("Failed to add to playlist: {e}"))
+                    .map(|()| format!("Added to {title}"))
+                    .map_err(|reason| format!("Could not add to {title}. {reason}"))
             },
             |result| AppMessage::MutationFinished {
                 result,
                 refresh_page: false,
             },
         )
+    }
+
+    fn drop_song(&mut self, drag: Drag, target: DropTarget) -> Task<AppMessage> {
+        let Drag { item, from, .. } = drag;
+        let (place, from) = match (target, from) {
+            (DropTarget::NewPlaylist, _) => {
+                let video_ids = song_id(&item).map(str::to_owned).into_iter().collect();
+                return self.handle_ui(UiMessage::OpenCreatePlaylistModal(video_ids));
+            }
+            (DropTarget::Playlist { id, title }, _) => {
+                let Some(video_id) = song_id(&item).map(str::to_owned) else {
+                    return Task::none();
+                };
+                if !self.require_signed_in_toast("add songs to playlists") {
+                    return Task::none();
+                }
+                return self.add_to_playlist(id, title, video_id);
+            }
+            (DropTarget::Queue(place), None) => {
+                let message = format!("Added \"{}\" to queue", item.title);
+                return self.put_in_queue(&item, message, |queue, song| queue.insert(song, place));
+            }
+            (DropTarget::QueueEnd, None) => {
+                return self.handle_ui(UiMessage::AddToQueueItem(item));
+            }
+            (DropTarget::Queue(place), Some(from)) => (place, from),
+            (DropTarget::QueueEnd, Some(from)) => (self.queue.own_end(), from),
+            (DropTarget::Cover, _) => return Task::none(),
+        };
+        // The queue may have changed on the way
+        let taken = self.queue.items.get(from);
+        let is_same = taken.is_some_and(|taken| Some(taken.track.id.as_str()) == song_id(&item));
+        if !is_same || !self.queue.move_before(from, place) {
+            return Task::none();
+        }
+        self.sync_queue_to_ui();
+        self.push_integration_snapshot()
+    }
+
+    /// An empty queue starts to play, as in Electron.
+    fn put_in_queue(
+        &mut self,
+        item: &Item,
+        message: String,
+        put: impl FnOnce(&mut QueueManager, QueueItem),
+    ) -> Task<AppMessage> {
+        let Some(mut queued) = QueueManager::queue_item_from_item(item) else {
+            return Task::none();
+        };
+        self.enrich_track_local(&mut queued.track);
+        let was_empty = self.queue.is_empty();
+        put(&mut self.queue, queued);
+        if was_empty {
+            return self.handle_ui(UiMessage::PlayQueueIndex(0));
+        }
+        self.sync_queue_to_ui();
+        self.push_info_toast(message);
+        self.push_integration_snapshot()
     }
 
     fn cancel_active_signin(&mut self) {

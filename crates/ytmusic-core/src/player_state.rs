@@ -521,6 +521,45 @@ impl QueueManager {
         }
     }
 
+    /// Where the songs end that are still to come and were not suggested.
+    pub fn own_end(&self) -> usize {
+        let next = self.current_index.map_or(0, |current| current + 1);
+        let own = self.items.iter().skip(next);
+        next + own.take_while(|item| !item.is_automix).count()
+    }
+
+    /// Puts `item` before the one at `at`, after which it comes even without shuffle.
+    pub fn insert(&mut self, item: QueueItem, at: usize) {
+        let at = at.min(self.items.len());
+        if let Some(orig) = self.unshuffled.as_mut() {
+            let after = at.checked_sub(1).map(|before| &self.items[before]);
+            let place = after
+                .and_then(|before| {
+                    find_queue_item_index(orig, &before.track.id, before.set_video_id.as_deref())
+                })
+                .map_or(0, |before| before + 1);
+            orig.insert(place, item.clone());
+        }
+        self.items.insert(at, item);
+        if let Some(current) = self.current_index.as_mut()
+            && at <= *current
+        {
+            *current += 1;
+        }
+    }
+
+    /// Moves the item at `from` before the one that is at `at` now. A suggested one becomes part of the
+    /// queue. Returns whether anything has changed.
+    pub fn move_before(&mut self, from: usize, at: usize) -> bool {
+        let Some(item) = self.items.get_mut(from) else {
+            return false;
+        };
+        let was_suggested = std::mem::take(&mut item.is_automix);
+        let to = if at > from { at - 1 } else { at };
+        let has_moved = to != from && self.move_item(from, to);
+        has_moved || was_suggested
+    }
+
     /// Moves the item at `from` to `to`, keeping [`Self::current_index`] anchored to the same
     /// playing track. Returns `false` if either index is out of bounds.
     pub fn move_item(&mut self, from: usize, to: usize) -> bool {
@@ -1533,6 +1572,66 @@ mod tests {
             counterpart_id: None,
             is_automix: automix,
         }
+    }
+
+    #[test]
+    fn a_song_goes_where_it_is_dropped() {
+        let queue = |ids: &[&str], current| {
+            let mut queue = QueueManager::new();
+            let items = ids.iter().map(|id| {
+                let item = make_catalog_item(id, ItemKind::Song, false);
+                let mut item = QueueManager::queue_item_from_item(&item).unwrap();
+                item.is_automix = id.starts_with('~');
+                item
+            });
+            queue.items = items.collect();
+            queue.current_index = current;
+            queue
+        };
+        let ids = |queue: &QueueManager| {
+            let ids: Vec<_> = queue
+                .items
+                .iter()
+                .map(|item| item.track.id.clone())
+                .collect();
+            (ids.join(" "), queue.current_index)
+        };
+        let new = |id: &str| {
+            QueueManager::queue_item_from_item(&make_catalog_item(id, ItemKind::Song, false))
+                .unwrap()
+        };
+
+        let mut q = queue(&["a", "b", "c", "~d"], Some(0));
+        assert_eq!((q.own_end(), QueueManager::new().own_end()), (3, 0));
+        q.insert(new("x"), 2);
+        assert_eq!(ids(&q), ("a b x c ~d".into(), Some(0)));
+        q.insert(new("y"), 0);
+        assert_eq!(ids(&q), ("y a b x c ~d".into(), Some(1)));
+        q.insert(new("z"), 99);
+        assert_eq!(ids(&q), ("y a b x c ~d z".into(), Some(1)));
+
+        // Down, up, and to where it is already
+        let mut q = queue(&["a", "b", "c", "d"], Some(0));
+        assert!(q.move_before(1, 4));
+        assert_eq!(ids(&q), ("a c d b".into(), Some(0)));
+        assert!(q.move_before(3, 1));
+        assert_eq!(ids(&q), ("a b c d".into(), Some(0)));
+        assert!(!q.move_before(2, 2) && !q.move_before(2, 3) && !q.move_before(9, 1));
+
+        // One that has played, and one that is suggested
+        let mut q = queue(&["a", "b", "c", "~d"], Some(1));
+        assert!(q.move_before(0, 3));
+        assert_eq!(ids(&q), ("b c a ~d".into(), Some(0)));
+        assert!(q.move_before(3, 3) && !q.items[3].is_automix);
+
+        // Without shuffle it follows the same song
+        let mut q = queue(&["a", "b", "c", "d"], Some(0));
+        q.toggle_shuffle(7);
+        let before = q.items[1].track.id.clone();
+        q.insert(new("x"), 2);
+        q.toggle_shuffle(7);
+        let (order, _) = ids(&q);
+        assert!(order.contains(&format!("{before} x")), "{order}");
     }
 
     fn make_catalog_item(id: &str, kind: ItemKind, unavailable: bool) -> Item {

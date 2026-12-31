@@ -12,7 +12,7 @@ use ytmusic_core::Chip;
 use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::theme::{self, Palette};
-use crate::widgets::sleeve::{Blank, sleeve};
+use crate::widgets::sleeve::{Blank, dim_sleeve, sleeve};
 use crate::widgets::smooth_scroll::smooth;
 
 /// Floating notification pill displayed by [`toast_stack`].
@@ -63,19 +63,33 @@ pub fn cover<'a, M: 'a>(
     images: &'a ImageCache,
     palette: Palette,
 ) -> Element<'a, M> {
+    dim_cover(url, size, radius, round, images, palette, 1.0)
+}
+
+/// A [`cover`] that is drawn with less `strength`, with a `palette` that has as little.
+pub fn dim_cover<'a, M: 'a>(
+    url: Option<&str>,
+    size: f32,
+    radius: f32,
+    round: bool,
+    images: &'a ImageCache,
+    palette: Palette,
+    strength: f32,
+) -> Element<'a, M> {
     let side = sanitize_dim(size, 48.0);
     let corner_radius = if round {
         side * 0.5
     } else {
         sanitize_radius(radius).min(side * 0.5)
     };
-    sleeve(
+    dim_sleeve(
         url,
         Size::new(side, side),
         border::radius(corner_radius),
         round,
         images,
         Blank::on(palette),
+        strength,
     )
 }
 

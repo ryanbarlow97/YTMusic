@@ -25,6 +25,7 @@ use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::canvas::bar_chart;
 use crate::widgets::cards::card_grid;
 use crate::widgets::clip_text::clip_text;
+use crate::widgets::drag::{Drags, drag_source};
 use crate::widgets::fit_title::text_width;
 use crate::widgets::media::{cover, skeleton_rows};
 
@@ -415,14 +416,14 @@ fn track_row<'a>(
             ..Padding::ZERO
         });
 
-    mouse_area(hover(content, stack![light, over]))
+    let row = mouse_area(hover(content, stack![light, over]))
         .on_double_click(play)
         .on_right_press(UiMessage::OpenItemContextMenu {
             item: as_item(item),
             anchor_x: 0.0,
             anchor_y: 0.0,
-        })
-        .into()
+        });
+    drag_source(row, Some(move || UiMessage::picked_up(&as_item(item))))
 }
 
 fn as_item(ranked: &RankedItem) -> Item {
