@@ -41,7 +41,7 @@ pub const SIDEBAR_SLIM_WIDTH: f32 = 76.0;
 
 const SIDEBAR_MIN_WIDTH: f32 = 248.0;
 const SIDEBAR_MAX_WIDTH: f32 = 420.0;
-const SIDEBAR_DEFAULT_WIDTH: f32 = 248.0;
+const SIDEBAR_DEFAULT_WIDTH: f32 = 280.0;
 const SIDEBAR_AUTO_SLIM_BREAKPOINT: f32 = 1080.0;
 const SIDEBAR_SHORT_VIEWPORT_HEIGHT: f32 = 640.0;
 
@@ -517,8 +517,14 @@ fn signed_in_section_slim<'a>(
 fn signed_in_header<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {
     let active_tab = state.sidebar_library.tab;
 
+    // At its narrowest there are 2 px too few for the gaps that Electron has
+    let gap = if current_width(state) < SIDEBAR_MIN_WIDTH + 4.0 {
+        8.0
+    } else {
+        10.0
+    };
     let mut tabs_row: Row<'a, UiMessage> = Row::with_capacity(SidebarLibraryTab::ALL.len())
-        .spacing(10.0)
+        .spacing(gap)
         .align_y(Vertical::Center);
 
     for tab in SidebarLibraryTab::ALL {

@@ -1,5 +1,5 @@
 use crate::error::{CoreError, CoreResult};
-use crate::types::AppConfig;
+use crate::types::{AppConfig, AppearanceSettings};
 use directories::ProjectDirs;
 use std::fs;
 use std::path::PathBuf;
@@ -71,11 +71,25 @@ impl AppPaths {
 pub fn load_config(paths: &AppPaths) -> AppConfig {
     let file = paths.config_file();
     match fs::read_to_string(&file) {
-        Ok(raw) => toml::from_str(&raw).unwrap_or_else(|err| {
-            tracing::warn!("invalid config.toml ({err}), using defaults");
-            AppConfig::default()
-        }),
+        Ok(raw) => {
+            let mut config = toml::from_str(&raw).unwrap_or_else(|err| {
+                tracing::warn!("invalid config.toml ({err}), using defaults");
+                AppConfig::default()
+            });
+            replace_old_widths(&mut config);
+            config
+        }
         Err(_) => AppConfig::default(),
+    }
+}
+
+/// The first versions saved their default widths, which nobody chose.
+fn replace_old_widths(config: &mut AppConfig) {
+    let look = &mut config.appearance;
+    if (look.sidebar_width, look.panel_width) == (248.0, 344.0) {
+        let now = AppearanceSettings::default();
+        look.sidebar_width = now.sidebar_width;
+        look.panel_width = now.panel_width;
     }
 }
 
@@ -121,5 +135,27 @@ impl SecretStore {
             .map_err(|e| CoreError::Config(format!("keyring init failed: {e}")))?;
         let _ = entry.delete_credential();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_old_default_widths_are_replaced() {
+        let widths = |sidebar, panel| {
+            let mut config = AppConfig::default();
+            config.appearance.sidebar_width = sidebar;
+            config.appearance.panel_width = panel;
+            replace_old_widths(&mut config);
+            (
+                config.appearance.sidebar_width,
+                config.appearance.panel_width,
+            )
+        };
+        assert_eq!(widths(248.0, 344.0), (280.0, 348.0));
+        assert_eq!(widths(248.0, 400.0), (248.0, 400.0));
+        assert_eq!(widths(300.0, 344.0), (300.0, 344.0));
     }
 }
