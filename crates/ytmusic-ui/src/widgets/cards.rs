@@ -11,7 +11,7 @@ use iced::widget::{
 };
 use iced::{
     Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Radians, Shadow,
-    Theme, Vector, border, gradient,
+    Size, Theme, Vector, border, gradient,
 };
 use ytmusic_core::{
     CollectionDownloadProgress, CollectionDownloadState, Item, ItemKind, best_thumbnail,
@@ -26,6 +26,7 @@ use crate::theme::{
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::{play_disc_button, solid_pause_glyph, solid_play_glyph};
 use crate::widgets::media::fit_title;
+use crate::widgets::sleeve::{Blank, image_radius, sleeve};
 
 /// Maximum total width (`248px`) for 16:9 wide music-video cards so ~3 wide
 /// cards fit cleanly across a desktop shelf instead of oversized billboards.
@@ -81,14 +82,13 @@ pub fn card<'a, M: Clone + 'a>(
         10.0
     };
 
-    let artwork = container(borderless_cover(
+    let artwork = container(sleeve(
         thumb_url,
-        art_size,
-        art_size,
+        Size::new(art_size, art_size),
         border::radius(art_radius),
         is_artist,
         images,
-        palette,
+        Blank::on(palette),
     ))
     .width(Length::Fixed(art_size))
     .height(Length::Fixed(art_size))
@@ -300,14 +300,13 @@ pub fn wide_card<'a, M: Clone + 'a>(
     let thumb_url = best_thumbnail(&item.thumbs, (art_w.ceil() as u32).max(400));
     let play_diameter = 42.0_f32.min((art_h * 0.36).round()).max(34.0);
 
-    let artwork = container(borderless_cover(
+    let artwork = container(sleeve(
         thumb_url,
-        art_w,
-        art_h,
+        Size::new(art_w, art_h),
         border::radius(10.0),
         false,
         images,
-        palette,
+        Blank::on(palette),
     ))
     .width(Length::Fixed(art_w))
     .height(Length::Fixed(art_h))
@@ -508,14 +507,13 @@ pub fn quick_tile<'a, M: Clone + 'a>(
         bottom_right: 0.0,
         bottom_left: TILE_RADIUS,
     };
-    let artwork = borderless_cover(
+    let artwork = sleeve(
         thumb_url,
-        TILE_HEIGHT,
-        TILE_HEIGHT,
+        Size::new(TILE_HEIGHT, TILE_HEIGHT),
         art_radius,
         item.kind == ItemKind::Artist,
         images,
-        palette,
+        Blank::on(palette),
     );
 
     let title_color = if item.unavailable {
@@ -666,13 +664,13 @@ pub fn feature_card<'a, M: Clone + 'a>(
         (112.0_f32, 112.0_f32, 10.0_f32)
     };
 
-    let artwork = feature_cover(
+    let artwork = sleeve(
         thumb_url,
-        art_w,
-        art_h,
+        Size::new(art_w, art_h),
         border::radius(art_radius),
         is_artist,
         images,
+        Blank::ON_BLACK,
     );
 
     let artwork_frame = container(artwork)
@@ -792,34 +790,31 @@ pub fn vertical_feature_card<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let dark = Palette::forced_dark(dark_palette.seed);
     let card_w = width;
-    let sleeve = best_thumbnail(&item.thumbs, 400).filter(|url| !url.is_empty());
+    let picture = best_thumbnail(&item.thumbs, 400).filter(|url| !url.is_empty());
     let made = |made: Made| {
-        let handle = images.get(&made.of(sleeve?))?;
+        let handle = images.get(&made.of(picture?))?;
         Some(
             image(handle.clone())
                 .content_fit(ContentFit::Fill)
                 .width(Length::Fill),
         )
     };
-    let light = made(Made::FeatureLight).map(|light| {
-        light
-            .height(Length::Fill)
-            .border_radius(image_shader_radius(18.0.into()))
-    });
+    let light =
+        made(Made::FeatureLight).map(|light| light.height(Length::Fill).border_radius(18.0));
     let art: Element<'a, M> = made(Made::FeatureArt).map_or_else(
         || {
-            feature_cover(
+            sleeve(
                 None,
-                card_w,
-                card_w,
+                Size::new(card_w, card_w),
                 border::top(18.0),
                 item.kind == ItemKind::Artist,
                 images,
+                Blank::ON_BLACK,
             )
         },
         |art| {
             art.height(Length::Fixed(card_w))
-                .border_radius(image_shader_radius(border::top(18.0)))
+                .border_radius(image_radius(border::top(18.0)))
                 .into()
         },
     );
@@ -1089,14 +1084,13 @@ pub fn collection_header<'a, M: Clone + 'a>(
     let is_artist = props.kind_label.trim().eq_ignore_ascii_case("artist");
     let cover_radius = if is_artist { COVER_SIZE * 0.5 } else { 14.0 };
 
-    let cover_el = container(borderless_cover(
+    let cover_el = container(sleeve(
         props.cover_url,
-        COVER_SIZE,
-        COVER_SIZE,
+        Size::new(COVER_SIZE, COVER_SIZE),
         border::radius(cover_radius),
         is_artist,
         images,
-        palette,
+        Blank::on(palette),
     ))
     .width(Length::Fixed(COVER_SIZE))
     .height(Length::Fixed(COVER_SIZE))
@@ -1330,140 +1324,6 @@ fn float_shadow(dark: bool) -> Shadow {
             offset: Vector::new(0.0, 16.0),
             blur_radius: 44.0,
         }
-    }
-}
-
-/// Renders borderless artwork clipped cleanly to `radius`, falling back to a
-/// translucent `ink @ 0.08` placeholder with a music-note or artist silhouette
-/// glyph until cached (matching `Cover.vue`).
-/// Compensates for `iced_wgpu 0.14.0`'s `image.wgsl` corner swizzle where
-/// `rounded_box_sdf` reads `(tl, tr, br, bl)` as visual `(br, bl, tl, tr)`.
-const fn image_shader_radius(r: border::Radius) -> border::Radius {
-    border::Radius {
-        top_left: r.bottom_right,
-        top_right: r.bottom_left,
-        bottom_right: r.top_left,
-        bottom_left: r.top_right,
-    }
-}
-
-fn borderless_cover<'a, M: 'a>(
-    url: Option<&str>,
-    width: f32,
-    height: f32,
-    radius: border::Radius,
-    round: bool,
-    images: &'a ImageCache,
-    palette: Palette,
-) -> Element<'a, M> {
-    if let Some(handle) = url
-        .filter(|u| !u.is_empty())
-        .and_then(|u| images.get(u))
-        .cloned()
-    {
-        let img = image(handle)
-            .width(Length::Fixed(width))
-            .height(Length::Fixed(height))
-            .content_fit(ContentFit::Cover)
-            .border_radius(image_shader_radius(radius));
-
-        container(img)
-            .width(Length::Fixed(width))
-            .height(Length::Fixed(height))
-            .clip(true)
-            .style(move |_theme| container::Style {
-                background: None,
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius,
-                },
-                ..container::Style::default()
-            })
-            .into()
-    } else {
-        let min_side = width.min(height);
-        let icon_size = ((min_side * 0.30).clamp(16.0, 40.0) * 0.5).round() * 2.0;
-        let glyph = if round {
-            icons::user(icon_size, palette.ink3)
-        } else {
-            icons::music(icon_size, palette.ink3)
-        };
-
-        container(glyph)
-            .center_x(Length::Fixed(width))
-            .center_y(Length::Fixed(height))
-            .clip(true)
-            .style(move |_theme| container::Style {
-                background: Some(Background::Color(palette.ink.scale_alpha(0.08))),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius,
-                },
-                ..container::Style::default()
-            })
-            .into()
-    }
-}
-
-/// Renders artwork on always-dark editorial feature cards with `Feature.vue`'s
-/// `rgb(255 255 255 / 0.06)` blank frame and `rgb(255 255 255 / 0.35)` glyph.
-fn feature_cover<'a, M: 'a>(
-    url: Option<&str>,
-    width: f32,
-    height: f32,
-    radius: border::Radius,
-    round: bool,
-    images: &'a ImageCache,
-) -> Element<'a, M> {
-    if let Some(handle) = url
-        .filter(|u| !u.is_empty())
-        .and_then(|u| images.get(u))
-        .cloned()
-    {
-        let img = image(handle)
-            .width(Length::Fixed(width))
-            .height(Length::Fixed(height))
-            .content_fit(ContentFit::Cover)
-            .border_radius(image_shader_radius(radius));
-
-        container(img)
-            .width(Length::Fixed(width))
-            .height(Length::Fixed(height))
-            .clip(true)
-            .style(move |_theme| container::Style {
-                background: None,
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius,
-                },
-                ..container::Style::default()
-            })
-            .into()
-    } else {
-        let fallback_color = Color::from_rgba(1.0, 1.0, 1.0, 0.35);
-        let glyph = if round {
-            icons::user(40.0, fallback_color)
-        } else {
-            icons::music(40.0, fallback_color)
-        };
-
-        container(glyph)
-            .center_x(Length::Fixed(width))
-            .center_y(Length::Fixed(height))
-            .clip(true)
-            .style(move |_theme| container::Style {
-                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.06))),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius,
-                },
-                ..container::Style::default()
-            })
-            .into()
     }
 }
 

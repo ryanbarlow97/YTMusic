@@ -1925,11 +1925,10 @@ impl<'a> Widget<UiMessage, Theme, iced::Renderer> for DownloadedTrackRow<'a> {
                 }
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) if is_hovered => {
-                let (anchor_x, anchor_y) = cursor.position().map_or((0.0, 0.0), |pt| (pt.x, pt.y));
                 shell.publish(UiMessage::OpenItemContextMenu {
                     item: self.menu_item.clone(),
-                    anchor_x,
-                    anchor_y,
+                    anchor_x: 0.0,
+                    anchor_y: 0.0,
                 });
                 shell.capture_event();
             }

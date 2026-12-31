@@ -36,7 +36,8 @@ const DOCK_COVERS: f32 = player_dock::PLAYER_DOCK_HEIGHT + 10.0;
 /// Renders the complete Main Window UI tree (adaptive backdrop, shell chrome,
 /// active route view, optional Stage fullscreen showcase, and floating overlays).
 pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
-    let p = state.palette;
+    // Of the window. The page has colours of its own.
+    let p = state.shell_palette;
     let glow_intensity = if state.config.appearance.colour_from_artwork {
         1.0
     } else {
@@ -50,19 +51,15 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         // Layer 0: Real blurred-artwork room ambient backdrop (Electron App.vue `.room`),
         // falling back to GlowShader before artwork finishes decoding.
         let room_ambient_handle = if state.config.appearance.colour_from_artwork {
-            let ambient_url = state
-                .current_ambient_url
-                .as_deref()
-                .or_else(|| {
-                    state.player.track.as_ref().and_then(|t| {
-                        t.local_cover_path
-                            .as_deref()
-                            .filter(|s| !s.is_empty())
-                            .or_else(|| best_thumbnail(&t.thumbnails, 600))
-                            .or_else(|| best_thumbnail(&t.thumbnails, 320))
-                    })
+            let ambient_url = state.current_ambient_url.as_deref().or_else(|| {
+                state.player.track.as_ref().and_then(|t| {
+                    t.local_cover_path
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| best_thumbnail(&t.thumbnails, 600))
+                        .or_else(|| best_thumbnail(&t.thumbnails, 320))
                 })
-                .or(state.page_ambient_url.as_deref());
+            });
             ambient_url.and_then(|url| state.images.ambient_room(url, p.dark))
         } else {
             None
@@ -182,11 +179,7 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
                 .width(Length::Fill)
                 .height(Length::Fixed(640.0))
                 .content_fit(ContentFit::Fill)
-                .opacity(if prev_handle.is_some() {
-                    base_op * ease
-                } else {
-                    base_op
-                });
+                .opacity(base_op * ease);
             let wash_layer: Element<'a, UiMessage> = if let Some(prev) = prev_handle {
                 let prev_wash = image(prev)
                     .width(Length::Fill)
@@ -231,8 +224,9 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         let center_pane = container(page_scroll(
             main_scrollable,
             DOCK_COVERS,
+            &state.places,
             UiMessage::NearTheEnd,
-            p,
+            state.palette,
         ))
         .width(Length::Fill)
         .height(Length::Fill)
@@ -739,6 +733,49 @@ fn build_context_menu_entries(
             danger: false,
             checked: false,
             on_press: UiMessage::CopyText(url),
+        });
+    }
+
+    // For the playlist that is open, if it is one's own
+    if let Route::Browse { target } = &state.route
+        && item
+            .browse
+            .as_ref()
+            .is_some_and(|browse| browse.id == target.id)
+        && let Some(header) = state
+            .current_page
+            .as_ref()
+            .and_then(|page| page.header.as_ref())
+        && header.editable
+        && header.kind == ItemKind::Playlist
+    {
+        let playlist_id = header
+            .playlist_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| ytmusic_core::normalize_playlist_id(&target.id))
+            .to_owned();
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuEntry::Action {
+            label: "Edit details".into(),
+            subtitle: None,
+            danger: false,
+            checked: false,
+            on_press: UiMessage::OpenRenamePlaylistModal {
+                playlist_id: playlist_id.clone(),
+                title: header.title.clone(),
+                description: header.description.clone().unwrap_or_default(),
+            },
+        });
+        entries.push(MenuEntry::Action {
+            label: "Delete playlist".into(),
+            subtitle: None,
+            danger: true,
+            checked: false,
+            on_press: UiMessage::RequestDeletePlaylist {
+                playlist_id,
+                title: header.title.clone(),
+            },
         });
     }
 

@@ -16,6 +16,7 @@ use ytmusic_core::{
 };
 use ytmusic_integrations::{IntegrationEvent, IntegrationHandle};
 use ytmusic_ui::glow::Made;
+use ytmusic_ui::image_cache::Light;
 
 /// Process-wide channel registry enabling `iced::Subscription::run_with` (which requires
 /// `Hash + 'static` keys + function pointers) to stream events from live background engines.
@@ -708,6 +709,20 @@ pub async fn fetch_picture(http: reqwest::Client, url: String) -> Result<Vec<u8>
         .ok()
         .flatten()
         .ok_or(NoPicture::Gone)
+}
+
+/// What a sleeve gives off, from its picture if that is there already.
+pub async fn fetch_light(
+    http: reqwest::Client,
+    url: String,
+    known: Option<Vec<u8>>,
+) -> Option<Arc<Light>> {
+    let picture = match known {
+        Some(picture) => picture,
+        None => fetch_image_bytes(http, url).await.ok()?,
+    };
+    let light = tokio::task::spawn_blocking(move || Light::of(&picture)).await;
+    light.ok().flatten().map(Arc::new)
 }
 
 async fn fetch_image_bytes(http: reqwest::Client, url: String) -> Result<Vec<u8>, NoPicture> {

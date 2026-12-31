@@ -20,6 +20,7 @@ use crate::theme::{
     self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD, Palette,
 };
 use crate::views::home_browse::{ROW_REACH, main_pane_width, page_pad_x};
+use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::canvas::bar_chart;
 use crate::widgets::cards::card_grid;
 use crate::widgets::clip_text::clip_text;
@@ -473,12 +474,14 @@ fn artist_row<'a>(
         plays_label(item.plays).into(),
     ];
     let content = ranked_row(place, art, words, duration_text(item.seconds), p);
-    button(content)
+    let open = item.browse.clone().map(UiMessage::OpenBrowse);
+    let hint = open.as_ref().and_then(Hints::hint);
+    let row = button(content)
         .width(Length::Fill)
         .padding(0.0)
         .style(open_button_style(p, item.browse.is_some(), 12.0))
-        .on_press_maybe(item.browse.clone().map(UiMessage::OpenBrowse))
-        .into()
+        .on_press_maybe(open);
+    ahead(row, hint)
 }
 
 // ---------------------------------------------------------------------------
@@ -535,11 +538,13 @@ fn album_card<'a>(
     let by = item.artists.first().map_or("", |artist| &artist.text);
     let words = column![line(&item.title, 15.0, p.ink), line(by, 14.0, p.ink2)];
 
-    button(column![sleeve, words].spacing(10.0).width(size))
+    let open = item.browse.clone().map(UiMessage::OpenBrowse);
+    let hint = open.as_ref().and_then(Hints::hint);
+    let card = button(column![sleeve, words].spacing(10.0).width(size))
         .padding(ROW_REACH)
         .style(open_button_style(p, true, 14.0))
-        .on_press_maybe(item.browse.clone().map(UiMessage::OpenBrowse))
-        .into()
+        .on_press_maybe(open);
+    ahead(card, hint)
 }
 
 // ---------------------------------------------------------------------------

@@ -25,6 +25,7 @@ use crate::state::{UiMessage, UiState};
 use crate::theme::{
     FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD, Palette, primary_button_style, secondary_button_style,
 };
+use crate::widgets::ahead::ahead;
 use crate::widgets::controls::icon_button;
 use crate::widgets::media::cover;
 
@@ -67,7 +68,7 @@ const MAX_MATCHING_HISTORY_FALLBACK: usize = 5;
 /// with a borderless frosted SearchBox pill in the middle, and understated
 /// utility/account controls on the right without overlapping at any width.
 pub fn top_bar<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
-    let palette = state.palette;
+    let palette = state.shell_palette;
 
     let bar_inner = BalancedTopBar::new(
         left_cluster(state, palette),
@@ -98,7 +99,7 @@ pub fn search_dropdown<'a>(state: &'a UiState) -> Option<Element<'a, UiMessage>>
         return None;
     }
 
-    let palette = state.palette;
+    let palette = state.shell_palette;
     let trimmed_input = state.search.input.trim();
 
     let card_body: Element<'a, UiMessage> = if trimmed_input.is_empty() {
@@ -201,13 +202,13 @@ fn center_cluster<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMes
 fn home_button<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {
     let active = matches!(state.route, Route::Home);
 
-    button(container(lc::icon_home().size(22.0)).center(Length::Fill))
+    let home = button(container(lc::icon_home().size(22.0)).center(Length::Fill))
         .width(Length::Fixed(HOME_BUTTON_SIZE))
         .height(Length::Fixed(HOME_BUTTON_SIZE))
         .padding(0.0)
         .style(home_button_style(palette, active))
-        .on_press(UiMessage::Navigate(Route::Home))
-        .into()
+        .on_press(UiMessage::Navigate(Route::Home));
+    ahead(home, Some(UiMessage::Hint(Route::Home)))
 }
 
 fn search_box<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {

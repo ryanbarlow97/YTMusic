@@ -24,6 +24,7 @@ use ytmusic_core::{BrowseTarget, Item, best_thumbnail, fold_search, parse_durati
 use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::theme::{FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
+use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::media::{cover, playing_bars};
 
@@ -487,7 +488,7 @@ impl<'a, M> TrackRowCallbacks<'a, M> {
 /// navigation, like toggle, clean duration, and context menu trigger (button +
 /// right-click).
 #[allow(clippy::too_many_arguments)]
-pub fn track_row<'a, M: Clone + 'a>(
+pub fn track_row<'a, M: Clone + Hints + 'a>(
     item: &'a Item,
     opts: TrackRowOptions,
     images: &'a ImageCache,
@@ -512,7 +513,7 @@ pub fn track_row<'a, M: Clone + 'a>(
 }
 
 /// Renders the sortable column header bar matching the exact column geometry of [`track_row`].
-pub fn track_table_header<'a, M: Clone + 'a>(
+pub fn track_table_header<'a, M: Clone + Hints + 'a>(
     config: TrackTableConfig,
     palette: Palette,
     on_sort: impl Fn(TrackSort) -> M + 'a,
@@ -520,12 +521,58 @@ pub fn track_table_header<'a, M: Clone + 'a>(
     build_table_header(config, palette, &on_sort)
 }
 
+/// The place of a table that is still loading, with the same rows as [`track_table`].
+pub fn skeleton_table<'a, M: 'a>(
+    count: usize,
+    with_covers: bool,
+    palette: Palette,
+) -> Element<'a, M> {
+    let block = |width: Length, height: f32, radius: f32, alpha: f32| {
+        container(Space::new())
+            .width(width)
+            .height(Length::Fixed(height))
+            .style(move |_theme: &Theme| container::Style {
+                background: Some(Background::Color(palette.ink.scale_alpha(alpha))),
+                border: iced::border::rounded(radius),
+                ..container::Style::default()
+            })
+    };
+    let rows = (0..count).map(|place| {
+        let title = [230.0, 290.0, 190.0, 260.0][place % 4];
+        let artist = [120.0, 150.0, 100.0, 130.0][place % 4];
+        let mut row = Row::new()
+            .padding(ROW_PADDING)
+            .spacing(COL_GAP)
+            .align_y(Vertical::Center)
+            .height(Length::Fixed(TRACK_ROW_HEIGHT))
+            .push(Space::new().width(Length::Fixed(COL_INDEX_W)));
+        if with_covers {
+            row = row.push(block(COVER_SIZE.into(), COVER_SIZE, COVER_RADIUS, 0.07));
+        }
+        row.push(
+            Column::new()
+                .spacing(7.0)
+                .width(Length::Fill)
+                .push(block(Length::Fixed(title), 13.0, 4.0, 0.08))
+                .push(block(Length::Fixed(artist), 10.0, 4.0, 0.05)),
+        )
+        .into()
+    });
+    Column::with_children(rows)
+        .width(Length::Fill)
+        .padding(Padding {
+            top: TRACK_HEADER_HEIGHT + 5.0,
+            ..Padding::ZERO
+        })
+        .into()
+}
+
 /// Renders a unified track table, with column headers if it can be sorted.
 ///
 /// When `indices` is `Some(slice)`, rows are rendered in that exact index order
 /// (for views that pre-filter via [`sort_track_indices`]). When `indices` is `None`,
 /// indices are sorted automatically according to `config.sort` and `config.dir`.
-pub fn track_table<'a, M: Clone + 'a>(
+pub fn track_table<'a, M: Clone + Hints + 'a>(
     items: &'a [Item],
     indices: Option<&[usize]>,
     config: TrackTableConfig,
@@ -594,7 +641,7 @@ pub const fn track_number(place: usize, index: usize, config: TrackTableConfig) 
 // Internal Header & Row Builders
 // ---------------------------------------------------------------------------
 
-fn build_table_header<'a, M: Clone + 'a>(
+fn build_table_header<'a, M: Clone + Hints + 'a>(
     config: TrackTableConfig,
     palette: Palette,
     on_sort: &dyn Fn(TrackSort) -> M,
@@ -738,7 +785,7 @@ fn header_label<'a>(label: &'a str, color: Color) -> text::Text<'a, Theme, iced:
         .wrapping(text::Wrapping::None)
 }
 
-fn sort_header_button<'a, M: Clone + 'a>(
+fn sort_header_button<'a, M: Clone + Hints + 'a>(
     label: &'a str,
     column: TrackSort,
     active_sort: TrackSort,
@@ -782,7 +829,7 @@ fn sort_header_button<'a, M: Clone + 'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_track_row<'a, M: Clone + 'a>(
+fn build_track_row<'a, M: Clone + Hints + 'a>(
     item: &'a Item,
     opts: TrackRowOptions,
     images: &'a ImageCache,
@@ -829,7 +876,7 @@ fn build_track_row<'a, M: Clone + 'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_row_content<'a, M: Clone + 'a>(
+fn build_row_content<'a, M: Clone + Hints + 'a>(
     item: &'a Item,
     opts: TrackRowOptions,
     images: &'a ImageCache,
@@ -984,7 +1031,7 @@ fn build_cover_slot<'a, M: 'a>(
     base_cover
 }
 
-fn build_title_and_artists<'a, M: Clone + 'a>(
+fn build_title_and_artists<'a, M: Clone + Hints + 'a>(
     item: &'a Item,
     opts: TrackRowOptions,
     palette: Palette,
@@ -1069,11 +1116,13 @@ fn build_title_and_artists<'a, M: Clone + 'a>(
             if !item.unavailable
                 && let Some(target) = artist.browse.as_ref()
             {
-                let link_btn = button(clip_text(&artist.text))
+                let open = on_artist(target);
+                let hint = open.hint();
+                let link = button(clip_text(&artist.text))
                     .padding(Padding::ZERO)
                     .style(inline_link_button_style(palette))
-                    .on_press(on_artist(target));
-                artists_row = artists_row.push(link_btn);
+                    .on_press(open);
+                artists_row = artists_row.push(ahead(link, hint));
             } else {
                 artists_row = artists_row.push(clip_text(&artist.text).color(artist_base_color));
             }
@@ -1175,7 +1224,7 @@ fn downloading_pill<'a, M: 'a>(palette: Palette, progress: Option<u8>) -> Elemen
     .into()
 }
 
-fn build_album_cell<'a, M: Clone + 'a>(
+fn build_album_cell<'a, M: Clone + Hints + 'a>(
     item: &'a Item,
     palette: Palette,
     on_album: &dyn Fn(&BrowseTarget) -> M,
@@ -1185,11 +1234,13 @@ fn build_album_cell<'a, M: Clone + 'a>(
             if !item.unavailable
                 && let Some(target) = album.browse.as_ref()
             {
-                button(clip_text(&album.text))
+                let open = on_album(target);
+                let hint = open.hint();
+                let link = button(clip_text(&album.text))
                     .padding(Padding::ZERO)
                     .style(inline_link_button_style(palette))
-                    .on_press(on_album(target))
-                    .into()
+                    .on_press(open);
+                ahead(link, hint)
             } else {
                 let color = if item.unavailable {
                     palette.ink2.scale_alpha(0.45)
@@ -1214,7 +1265,7 @@ fn build_album_cell<'a, M: Clone + 'a>(
         .into()
 }
 
-fn build_like_cell<'a, M: Clone + 'a>(
+fn build_like_cell<'a, M: Clone + Hints + 'a>(
     item: &'a Item,
     opts: TrackRowOptions,
     palette: Palette,
@@ -1283,7 +1334,7 @@ fn build_like_cell<'a, M: Clone + 'a>(
         .into()
 }
 
-fn build_menu_cell<'a, M: Clone + 'a>(
+fn build_menu_cell<'a, M: Clone + Hints + 'a>(
     palette: Palette,
     on_menu: M,
     show_hover: bool,
@@ -1345,7 +1396,7 @@ struct TrackRowFrame<'a, M> {
 
 impl<'a, M> Widget<M, Theme, iced::Renderer> for TrackRowFrame<'a, M>
 where
-    M: Clone + 'a,
+    M: Clone + Hints + 'a,
 {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<TrackRowFrameState>()

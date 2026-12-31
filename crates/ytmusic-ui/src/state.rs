@@ -1,8 +1,12 @@
 use crate::image_cache::ImageCache;
 use crate::theme::{Palette, Seed};
+use crate::widgets::ahead::Hints;
 use crate::widgets::media::Toast;
 use crate::widgets::overlays::ModalKind;
+use crate::widgets::page_scroll::Places;
 use crate::widgets::track_table::{SortDir, TrackSort};
+use iced::Point;
+use std::cell::Cell;
 use std::collections::HashMap;
 use ytmusic_audio::{SpectrumFrame, VideoFrame};
 use ytmusic_core::{
@@ -152,6 +156,8 @@ pub struct ListeningUiState {
 #[derive(Debug, Clone, Default)]
 pub struct CollectionUiState {
     pub filter: String,
+    /// The field for the filter is there, even if it is empty.
+    pub filtering: bool,
     pub sort: TrackSort,
     pub dir: SortDir,
     pub loading_more: bool,
@@ -222,7 +228,10 @@ pub struct UiState {
     pub can_go_forward: bool,
     pub config: AppConfig,
     pub account: AccountInfo,
+    /// The page is in the colours of its own sleeve.
     pub palette: Palette,
+    /// Everything else is in those of the song that is playing.
+    pub shell_palette: Palette,
     pub page_seed: Seed,
     pub track_seed: Seed,
     pub system_dark: bool,
@@ -232,6 +241,12 @@ pub struct UiState {
 
     // Page data & cache
     pub page_loading: bool,
+    /// How long it has been loading, in seconds.
+    pub page_waited: f32,
+    /// The picture of what was clicked, until its page is there.
+    pub page_cover: Option<String>,
+    /// Where the pages of the history are scrolled to.
+    pub places: Places,
     pub page_error: Option<String>,
     pub current_page: Option<Page>,
     pub related_page: Option<Page>,
@@ -275,6 +290,8 @@ pub struct UiState {
     pub miniplayer_open: bool,
     pub miniplayer_size: (f32, f32),
     pub context_menu: Option<ContextMenuState>,
+    /// Where it was last seen in the main window.
+    pub pointer: Cell<Point>,
     pub modal: Option<ModalKind>,
     pub command_palette_open: bool,
     pub command_palette_query: String,
@@ -297,6 +314,7 @@ impl Default for UiState {
             config,
             account: AccountInfo::default(),
             palette,
+            shell_palette: palette,
             page_seed: Seed::DEFAULT,
             track_seed: Seed::DEFAULT,
             system_dark: true,
@@ -304,6 +322,9 @@ impl Default for UiState {
             viewport_w: 1380.0,
             viewport_h: 880.0,
             page_loading: false,
+            page_waited: 0.0,
+            page_cover: None,
+            places: Places::default(),
             page_error: None,
             current_page: None,
             related_page: None,
@@ -335,6 +356,7 @@ impl Default for UiState {
             miniplayer_open: false,
             miniplayer_size: (320.0, 320.0),
             context_menu: None,
+            pointer: Cell::new(Point::ORIGIN),
             modal: None,
             command_palette_open: false,
             command_palette_query: String::new(),
@@ -389,8 +411,32 @@ impl UiState {
             .any(|p| p.id == browse_id || p.browse.id == browse_id)
     }
 
+    /// For what stands in for a page that is loading. Like in Electron, it is only there for those that
+    /// take their time, and fades in.
+    pub fn skeleton_palette(&self) -> Palette {
+        const PATIENCE: f32 = 0.18;
+        const FADE: f32 = 0.3;
+        let shown = ((self.page_waited - PATIENCE) / FADE).clamp(0.0, 1.0);
+        Palette {
+            ink: self.palette.ink.scale_alpha(shown),
+            ..self.palette
+        }
+    }
+
     pub fn effective_position(&self) -> f64 {
         self.scrub_preview_secs.unwrap_or(self.player.position_secs)
+    }
+}
+
+impl Hints for UiMessage {
+    fn hint(&self) -> Option<Self> {
+        match self {
+            Self::OpenBrowse(target) => Some(Self::Hint(Route::Browse {
+                target: target.clone(),
+            })),
+            Self::Navigate(route) => Some(Self::Hint(route.clone())),
+            _ => None,
+        }
     }
 }
 
@@ -408,6 +454,8 @@ pub enum UiMessage {
     /// There is not much left below on the page.
     NearTheEnd,
     LoadPictures(Vec<String>),
+    /// The pointer rests on what opens this page.
+    Hint(Route),
     ToggleSidebarSlim,
     SidebarSetTab(SidebarLibraryTab),
     SidebarToggleFilter,
@@ -505,6 +553,7 @@ pub enum UiMessage {
 
     // Collection & Track Table
     CollectionFilterChanged(String),
+    CollectionFilterOpened(bool),
     CollectionSortClicked(TrackSort),
 
     // Lyrics & Lyric Card

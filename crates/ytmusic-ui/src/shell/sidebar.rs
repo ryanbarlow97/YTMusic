@@ -31,6 +31,7 @@ use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD, Palette};
+use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::media::cover;
 
@@ -129,7 +130,7 @@ impl DownloadBadgeSpec {
 /// `state.viewport_w < 1080.0`; otherwise clamps
 /// `state.config.appearance.sidebar_width` into `248.0..=420.0`.
 pub fn sidebar<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
-    let palette = state.palette;
+    let palette = state.shell_palette;
     let slim = is_slim_mode(state);
     let width = resolved_width(state, slim);
     let collapse_vis = collapse_visibility(state);
@@ -947,12 +948,14 @@ fn sidebar_entry_row_expanded<'a>(
         );
     }
 
+    let open = UiMessage::OpenBrowse(data.browse.clone());
+    let hint = open.hint();
     let row_btn = button(row_content)
         .width(Length::Fill)
         .height(Length::Fixed(ITEM_ROW_HEIGHT))
         .padding(Padding::from([0.0_f32, 8.0_f32]))
         .clip(true)
-        .on_press(UiMessage::OpenBrowse(data.browse.clone()))
+        .on_press(open)
         .style(sidebar_item_style(palette, data.active));
 
     let menu_msg = UiMessage::OpenItemContextMenu {
@@ -961,7 +964,7 @@ fn sidebar_entry_row_expanded<'a>(
         anchor_y: 0.0,
     };
 
-    mouse_area(row_btn).on_right_press(menu_msg).into()
+    ahead(mouse_area(row_btn).on_right_press(menu_msg), hint)
 }
 
 fn sidebar_entry_tile_slim<'a>(
@@ -973,11 +976,13 @@ fn sidebar_entry_tile_slim<'a>(
 
     let artwork = sidebar_artwork(data.liked, data.thumb, data.kind, &state.images, palette);
 
+    let open = UiMessage::OpenBrowse(data.browse.clone());
+    let hint = open.hint();
     let tile = button(container(artwork).center(Length::Fill))
         .width(Length::Fixed(SLIM_ITEM_WIDTH))
         .height(Length::Fixed(SLIM_ITEM_WIDTH))
         .padding(0.0)
-        .on_press(UiMessage::OpenBrowse(data.browse.clone()))
+        .on_press(open)
         .style(sidebar_item_style(palette, data.active));
 
     let menu_msg = UiMessage::OpenItemContextMenu {
@@ -986,7 +991,7 @@ fn sidebar_entry_tile_slim<'a>(
         anchor_y: 0.0,
     };
 
-    let interactive: Element<'a, UiMessage> = mouse_area(tile).on_right_press(menu_msg).into();
+    let interactive = ahead(mouse_area(tile).on_right_press(menu_msg), hint);
 
     with_tooltip(
         interactive,
@@ -1116,6 +1121,7 @@ fn nav_glyph<'a>(icon: Text<'a, Theme>, size: f32) -> Element<'a, UiMessage> {
 }
 
 fn nav_item<'a>(spec: NavItemSpec<'a>, slim: bool, palette: Palette) -> Element<'a, UiMessage> {
+    let hint = spec.message.hint();
     if slim {
         let btn = button(container(spec.icon).center(Length::Fill))
             .width(Length::Fixed(SLIM_ITEM_WIDTH))
@@ -1125,7 +1131,12 @@ fn nav_item<'a>(spec: NavItemSpec<'a>, slim: bool, palette: Palette) -> Element<
             .style(nav_pill_style(palette, spec.active));
 
         let tip_label = spec.tooltip_override.unwrap_or(Cow::Borrowed(spec.label));
-        return with_tooltip(btn.into(), tip_label, tooltip::Position::Right, palette);
+        return with_tooltip(
+            ahead(btn, hint),
+            tip_label,
+            tooltip::Position::Right,
+            palette,
+        );
     }
 
     let icon_slot = container(spec.icon)
@@ -1160,7 +1171,7 @@ fn nav_item<'a>(spec: NavItemSpec<'a>, slim: bool, palette: Palette) -> Element<
         content = content.push(download_expanded_badge(badge, palette));
     }
 
-    button(content)
+    let item = button(content)
         .width(Length::Fill)
         .height(Length::Fixed(NAV_ITEM_HEIGHT))
         .padding(Padding {
@@ -1171,8 +1182,8 @@ fn nav_item<'a>(spec: NavItemSpec<'a>, slim: bool, palette: Palette) -> Element<
         })
         .clip(true)
         .on_press(spec.message)
-        .style(nav_pill_style(palette, spec.active))
-        .into()
+        .style(nav_pill_style(palette, spec.active));
+    ahead(item, hint)
 }
 
 fn resolve_download_badge(

@@ -36,6 +36,7 @@ use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette};
+use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::{self, SeekBarProps, dock_play_button, icon_button, seek_bar};
 use crate::widgets::media::cover;
@@ -184,7 +185,7 @@ impl DockMetrics {
 /// Renders the `80px`-tall floating `20px`-rounded velvet frosted-glass player
 /// dock pill.
 pub fn player_dock<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
-    let palette = state.palette;
+    let palette = state.shell_palette;
     let speed_modified = is_speed_modified(state);
     let metrics = DockMetrics::for_viewport(state.viewport_w, speed_modified);
 
@@ -226,7 +227,7 @@ pub fn volume_popover<'a>(state: &'a UiState) -> Option<Element<'a, UiMessage>> 
         return None;
     }
 
-    let palette = state.palette;
+    let palette = state.shell_palette;
     let effective_vol = effective_volume(state);
     let vol_pct = volume_percent(effective_vol);
 
@@ -298,7 +299,7 @@ pub fn volume_popover<'a>(state: &'a UiState) -> Option<Element<'a, UiMessage>> 
 // ---------------------------------------------------------------------------
 
 fn build_left_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<'a, UiMessage> {
-    let palette = state.palette;
+    let palette = state.shell_palette;
     let cover_size = if metrics.ultra_compact {
         COMPACT_COVER_SIZE
     } else {
@@ -522,11 +523,13 @@ fn artist_link_element<'a>(
     palette: Palette,
 ) -> Element<'a, UiMessage> {
     if let Some(browse) = target {
-        button(clip_text(label).size(13.0).line_height(1.25))
+        let open = UiMessage::OpenBrowse(browse);
+        let hint = open.hint();
+        let link = button(clip_text(label).size(13.0).line_height(1.25))
             .padding(Padding::ZERO)
             .style(inline_link_button_style(palette))
-            .on_press(UiMessage::OpenBrowse(browse))
-            .into()
+            .on_press(open);
+        ahead(link, hint)
     } else {
         clip_text(label)
             .size(13.0)
@@ -541,7 +544,7 @@ fn artist_link_element<'a>(
 // ---------------------------------------------------------------------------
 
 fn build_center_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<'a, UiMessage> {
-    let palette = state.palette;
+    let palette = state.shell_palette;
     let has_track = state.player.track.is_some();
     let transport_gap = if metrics.ultra_compact { 4.0 } else { 8.0 };
     let transport_btn_size = if metrics.ultra_compact { 34.0 } else { 36.0 };
@@ -724,7 +727,7 @@ fn build_center_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element
 // ---------------------------------------------------------------------------
 
 fn build_right_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<'a, UiMessage> {
-    let palette = state.palette;
+    let palette = state.shell_palette;
     let btn_size = metrics.btn_size;
     let icon_size = 18.0;
     let has_track = state.player.track.is_some();

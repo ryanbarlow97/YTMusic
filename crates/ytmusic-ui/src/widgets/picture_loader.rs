@@ -1,23 +1,32 @@
-//! Asks for the pictures that the views wanted to show and that are not there.
+//! Asks for the pictures that the views wanted to show and that are not there, and notes where the pointer
+//! is, as that is where menus open.
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
 use iced::advanced::widget::Tree;
 use iced::advanced::{Clipboard, Shell, Widget};
-use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, mouse, window};
+use iced::{Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, mouse, window};
+use std::cell::Cell;
 
 use crate::image_cache::ImageCache;
 
-/// Takes no room. Has to be in the same window as the views, which are built before it is updated.
+/// Takes no room. Has to be in the same window as the views, which are built before it is updated, and
+/// above them.
 pub fn picture_loader<'a, Message: 'a>(
     images: &'a ImageCache,
+    pointer: Option<&'a Cell<Point>>,
     load: fn(Vec<String>) -> Message,
 ) -> Element<'a, Message> {
-    Element::new(PictureLoader { images, load })
+    Element::new(PictureLoader {
+        images,
+        pointer,
+        load,
+    })
 }
 
 struct PictureLoader<'a, Message> {
     images: &'a ImageCache,
+    pointer: Option<&'a Cell<Point>>,
     load: fn(Vec<String>) -> Message,
 }
 
@@ -35,12 +44,15 @@ impl<Message> Widget<Message, Theme, Renderer> for PictureLoader<'_, Message> {
         _tree: &mut Tree,
         event: &Event,
         _layout: Layout<'_>,
-        _cursor: mouse::Cursor,
+        cursor: mouse::Cursor,
         _renderer: &Renderer,
         _clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
         _viewport: &Rectangle,
     ) {
+        if let Some((pointer, at)) = self.pointer.zip(cursor.position()) {
+            pointer.set(at);
+        }
         if let Event::Window(window::Event::RedrawRequested(now)) = event {
             let (urls, later) = self.images.wanted(*now);
             if !urls.is_empty() {

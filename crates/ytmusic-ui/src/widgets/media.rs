@@ -1,17 +1,18 @@
 //! Core media, typography, loading placeholder, and feedback widgets for `ytmusic-ui`.
 
 use iced::widget::{
-    Column, Row, button, canvas, container, image, opaque, rich_text, scrollable, space, span, text,
+    Column, Row, button, canvas, container, opaque, rich_text, scrollable, space, span, text,
 };
 use iced::{
-    Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Point, Rectangle,
-    Renderer, Shadow, Size, Theme, Vector, alignment, border, mouse,
+    Alignment, Background, Border, Color, Element, Length, Padding, Point, Rectangle, Renderer,
+    Shadow, Size, Theme, Vector, alignment, border, mouse,
 };
 use ytmusic_core::Chip;
 
 use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::theme::{self, Palette};
+use crate::widgets::sleeve::{Blank, sleeve};
 
 /// Floating notification pill displayed by [`toast_stack`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,7 +68,14 @@ pub fn cover<'a, M: 'a>(
     } else {
         sanitize_radius(radius).min(side * 0.5)
     };
-    cover_box(url, side, side, corner_radius, round, images, palette)
+    sleeve(
+        url,
+        Size::new(side, side),
+        border::radius(corner_radius),
+        round,
+        images,
+        Blank::on(palette),
+    )
 }
 
 /// Renders rectangular (e.g. 16:9 video or banner) artwork clipped cleanly to
@@ -83,7 +91,14 @@ pub fn cover_rect<'a, M: 'a>(
     let w = sanitize_dim(width, 160.0);
     let h = sanitize_dim(height, 90.0);
     let corner_radius = sanitize_radius(radius).min(w.min(h) * 0.5);
-    cover_box(url, w, h, corner_radius, false, images, palette)
+    sleeve(
+        url,
+        Size::new(w, h),
+        border::radius(corner_radius),
+        false,
+        images,
+        Blank::on(palette),
+    )
 }
 
 /// Renders an ExtraBold display headline whose font size scales smoothly from
@@ -488,69 +503,6 @@ fn sanitize_radius(value: f32) -> f32 {
     }
 }
 
-fn cover_box<'a, M: 'a>(
-    url: Option<&str>,
-    width: f32,
-    height: f32,
-    corner_radius: f32,
-    round: bool,
-    images: &'a ImageCache,
-    palette: Palette,
-) -> Element<'a, M> {
-    if let Some(handle) = url
-        .filter(|u| !u.is_empty())
-        .and_then(|u| images.get(u))
-        .cloned()
-    {
-        let img = image(handle)
-            .width(Length::Fixed(width))
-            .height(Length::Fixed(height))
-            .content_fit(ContentFit::Cover)
-            .border_radius(border::radius(corner_radius));
-
-        container(img)
-            .width(Length::Fixed(width))
-            .height(Length::Fixed(height))
-            .clip(true)
-            .style(move |_theme: &Theme| container::Style {
-                background: None,
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: border::radius(corner_radius),
-                },
-                ..container::Style::default()
-            })
-            .into()
-    } else {
-        let min_side = width.min(height);
-        let raw_icon = (min_side * 0.32)
-            .clamp(12.0, 40.0)
-            .min((min_side * 0.65).max(8.0));
-        let icon_size = ((raw_icon * 0.5).round() * 2.0).max(8.0);
-        let placeholder = if round {
-            icons::user(icon_size, palette.ink3)
-        } else {
-            icons::music(icon_size, palette.ink3)
-        };
-
-        container(placeholder)
-            .center_x(Length::Fixed(width))
-            .center_y(Length::Fixed(height))
-            .clip(true)
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(palette.ink.scale_alpha(0.08))),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: border::radius(corner_radius),
-                },
-                ..container::Style::default()
-            })
-            .into()
-    }
-}
-
 fn chip_button_style(
     p: Palette,
     selected: bool,
@@ -840,6 +792,7 @@ impl<M> canvas::Program<M> for PlayingBarsProgram {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iced::widget::image;
     use ytmusic_core::BrowseTarget;
 
     #[derive(Debug, Clone)]

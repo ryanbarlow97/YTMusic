@@ -112,6 +112,42 @@ pub fn best_thumbnail(thumbs: &[Thumbnail], min_size: u32) -> Option<&str> {
     valid.iter().max_by_key(|t| dim(t)).map(|t| t.url.as_str())
 }
 
+/// Where the size starts and ends in the address of a picture that Google serves in any size, as in
+/// `…=w226-h226-l90-rj`.
+fn size_in(url: &str) -> Option<(usize, usize)> {
+    let digits = |from: usize| {
+        let count = url[from..].bytes().take_while(u8::is_ascii_digit).count();
+        (count > 0).then_some(from + count)
+    };
+    let start = url.rfind("=w")?;
+    let width_end = digits(start + 2)?;
+    let height = url[width_end..].strip_prefix("-h")?;
+    Some((start, digits(url.len() - height.len())?))
+}
+
+/// The address of a picture without its size, by which it can be known in all of them.
+#[must_use]
+pub fn picture_base(url: &str) -> &str {
+    size_in(url).map_or(url, |(start, _)| &url[..start])
+}
+
+/// The same picture in another size, if there is a choice.
+#[must_use]
+pub fn sized_picture(url: &str, side: u32) -> String {
+    size_in(url).map_or_else(
+        || url.to_owned(),
+        |(start, end)| format!("{}=w{side}-h{side}{}", &url[..start], &url[end..]),
+    )
+}
+
+/// The small picture that a page takes its light and its colours from, the same for a sleeve wherever it
+/// is shown.
+#[must_use]
+pub fn light_source(thumbs: &[Thumbnail]) -> Option<String> {
+    let first = thumbs.iter().find(|thumb| !thumb.url.is_empty())?;
+    Some(sized_picture(&first.url, 120))
+}
+
 // ---------------------------------------------------------------------------
 // Public Page & Endpoint Parsers
 // ---------------------------------------------------------------------------
@@ -3063,6 +3099,24 @@ mod tests {
         ];
 
         assert_eq!(best_thumbnail(&[], 100), None);
+
+        let sleeve = "https://lh3.googleusercontent.com/a=b=w544-h544-l90-rj";
+        assert_eq!(
+            sized_picture(sleeve, 120),
+            "https://lh3.googleusercontent.com/a=b=w120-h120-l90-rj"
+        );
+        assert_eq!(
+            picture_base(sleeve),
+            "https://lh3.googleusercontent.com/a=b"
+        );
+        for still in [
+            "https://i.ytimg.com/vi/x/sddefault.jpg?a=w1",
+            "",
+            "/a/cover.jpg",
+        ] {
+            assert_eq!(sized_picture(still, 120), still);
+            assert_eq!(picture_base(still), still);
+        }
         assert_eq!(best_thumbnail(&thumbs, 120), Some("https://img/226"));
         assert_eq!(best_thumbnail(&thumbs, 226), Some("https://img/226"));
         assert_eq!(best_thumbnail(&thumbs, 1000), Some("https://img/544"));

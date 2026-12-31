@@ -14,6 +14,9 @@ use iced::{
     Color, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector, mouse, touch, window,
 };
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use crate::theme::Palette;
 
 /// Room above the thumb, and between it and what covers the end of the page.
@@ -25,17 +28,46 @@ const SHORTEST: f32 = 40.0;
 const NEAR_THE_END: f32 = 1400.0;
 const FADE: Duration = Duration::from_millis(200);
 
+/// How far each page of the history was scrolled.
+#[derive(Debug, Default, Clone)]
+pub struct Places {
+    /// The page on screen. Another one starts at the top, or where it was left.
+    pub page: u64,
+    left_at: RefCell<HashMap<u64, f32>>,
+}
+
+impl Places {
+    fn left_at(&self) -> f32 {
+        self.left_at
+            .borrow()
+            .get(&self.page)
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    fn leave_at(&self, offset: f32) {
+        self.left_at.borrow_mut().insert(self.page, offset);
+    }
+
+    /// Forgets the pages that are not in the history any more.
+    pub fn keep(&mut self, known: impl Fn(u64) -> bool) {
+        self.left_at.get_mut().retain(|page, _| known(*page));
+    }
+}
+
 /// Wraps a [`scrollable`](iced::widget::scrollable) whose own scrollbar is hidden. `covered` is how much
 /// of its lower end lies under the player.
 pub fn page_scroll<'a, Message: Clone + 'a>(
     content: impl Into<Element<'a, Message>>,
     covered: f32,
+    places: &'a Places,
     on_end: Message,
     palette: Palette,
 ) -> Element<'a, Message> {
     Element::new(PageScroll {
         content: content.into(),
         covered,
+        places,
         on_end,
         rest: palette.ink.scale_alpha(0.34),
         lit: palette.ink.scale_alpha(0.60),
@@ -45,6 +77,7 @@ pub fn page_scroll<'a, Message: Clone + 'a>(
 struct PageScroll<'a, Message> {
     content: Element<'a, Message>,
     covered: f32,
+    places: &'a Places,
     /// For when there is not much left below.
     on_end: Message,
     rest: Color,
@@ -54,6 +87,10 @@ struct PageScroll<'a, Message> {
 #[derive(Debug, Default)]
 struct State {
     page: Option<Page>,
+    /// Which one of the history it is.
+    shows: Option<u64>,
+    /// Where it was left, until it is tall enough to be there again.
+    back_to: Option<f32>,
     /// Where on the thumb it is held.
     held: Option<f32>,
     over_thumb: bool,
@@ -181,6 +218,25 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for PageScroll<'_, Message
             .content
             .as_widget_mut()
             .layout(&mut tree.children[0], renderer, limits);
+
+        // Before it is drawn, so that it is never seen anywhere else
+        let state = tree.state.downcast_mut::<State>();
+        if state.shows != Some(self.places.page) {
+            state.shows = Some(self.places.page);
+            state.back_to = Some(self.places.left_at());
+        }
+        if let Some(place) = state.back_to {
+            let page = scrolled(
+                &mut self.content,
+                &mut tree.children[0],
+                Layout::new(&content),
+                renderer,
+                Some(place),
+            );
+            if page.is_some_and(|page| page.reach >= place) {
+                state.back_to = None;
+            }
+        }
         layout::Node::with_children(content.size(), vec![content])
     }
 
@@ -219,6 +275,16 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for PageScroll<'_, Message
 
         let page = scrolled(&mut self.content, content, inner, renderer, None);
         let thumb = page.and_then(|page| page.thumb(covered));
+        if matches!(
+            event,
+            Event::Mouse(
+                mouse::Event::WheelScrolled { .. }
+                    | mouse::Event::ButtonPressed(mouse::Button::Left)
+            ) | Event::Touch(touch::Event::FingerPressed { .. })
+        ) && cursor.is_over(layout.bounds())
+        {
+            state.back_to = None;
+        }
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
             | Event::Touch(touch::Event::FingerPressed { .. }) => {
@@ -279,6 +345,11 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for PageScroll<'_, Message
             .is_some_and(|(thumb, _)| cursor.is_over(target(thumb)));
         if page != state.page && page.is_some_and(|page| page.offset > page.reach - NEAR_THE_END) {
             shell.publish(self.on_end.clone());
+        }
+        if let Some(page) = page
+            && state.back_to.is_none()
+        {
+            self.places.leave_at(page.offset);
         }
         if page != state.page || over_thumb != state.over_thumb {
             state.page = page;
@@ -425,5 +496,20 @@ mod tests {
     fn no_thumb_when_the_page_fits() {
         assert!(page(0.0, 0.0).thumb(90.0).is_none());
         assert!(page(2.0, 0.0).thumb(90.0).is_none());
+    }
+
+    #[test]
+    fn every_page_has_its_own_place() {
+        let mut places = Places::default();
+        places.leave_at(900.0);
+        places.page = 1;
+        assert_eq!(places.left_at(), 0.0);
+        places.leave_at(40.0);
+        places.page = 0;
+        assert_eq!(places.left_at(), 900.0);
+
+        places.keep(|page| page == 0);
+        places.page = 1;
+        assert_eq!(places.left_at(), 0.0);
     }
 }

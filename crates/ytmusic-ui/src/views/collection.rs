@@ -4,7 +4,7 @@
 //! `PageFrame.vue`: responsive `clamp(150px, 24cqw, 264px)` 14px-rounded cover
 //! with float shadow, dramatic adaptive ExtraBold `FitTitle`, inline `.by`
 //! creator links and facts, 58px accent play disc + 46px circular icon actions +
-//! right-aligned inline filter pill (`height: 38px`, `10px` radius, `ink @ 0.09`,
+//! a filter on the right (`height: 38px`, `10px` radius, `ink @ 0.09`,
 //! zero border), unified sortable `TrackTable`, continuation pagination,
 //! related shelves (`52px` top margin), and generous `132px` bottom clearance.
 
@@ -13,12 +13,13 @@ use iced::widget::{
     Column, Row, Space, button, column, container, row, scrollable, space, text, text_input,
 };
 use iced::{
-    Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Theme, Vector, border,
+    Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Size, Theme, Vector,
+    border,
 };
 use ytmusic_core::{
     BrowseTarget, CollectionDownloadProgress, CollectionDownloadState, Header, Item, ItemKind,
     LikeStatus, Link, Page, PlaybackState, Route, Section, SectionLayout, best_thumbnail,
-    collection_progress, duration_text, kind_of_browse, normalize_playlist_id, parse_duration_str,
+    collection_progress, kind_of_browse, normalize_playlist_id,
 };
 
 use crate::icons;
@@ -28,11 +29,13 @@ use crate::views::home_browse::{
     calm_section_title_and_strap, inner_pane_width, is_wide_video_items, main_pane_width,
     page_pad_x, render_cards_shelf_items, shelf_header,
 };
-use crate::widgets::controls::play_disc_button;
-use crate::widgets::media::{chips_bar, cover, empty_state, fit_title, skeleton_rows};
+use crate::widgets::ahead::{Hints, ahead};
+use crate::widgets::controls::{icon_button, play_disc_button};
+use crate::widgets::media::{chips_bar, cover, empty_state, fit_title};
+use crate::widgets::sleeve::{Blank, large_sleeve};
 use crate::widgets::track_table::{
-    TrackRowCallbacks, TrackRowState, TrackTableConfig, sort_track_indices, track_number,
-    track_row, track_table, track_table_header,
+    TrackRowCallbacks, TrackRowState, TrackTableConfig, skeleton_table, sort_track_indices,
+    track_number, track_row, track_table, track_table_header,
 };
 
 /// Stable widget ID for focusing the collection's local track filter input.
@@ -46,10 +49,9 @@ const PAGE_PAD_BOTTOM: f32 = 132.0;
 /// Renders the Album, Playlist, or Podcast collection detail view for `browse_id`.
 pub fn collection_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, UiMessage> {
     let palette = state.palette;
-    let pad_x = page_pad_x(state);
 
     if state.page_loading && state.current_page.is_none() {
-        return loading_view(pad_x, palette);
+        return loading_view(state, browse_id);
     }
 
     if let Some(error) = state.page_error.as_deref()
@@ -154,7 +156,7 @@ fn loaded_collection_view<'a>(
         is_collection_current(state, browse_id, header_playlist_id, &all_track_refs);
     let header_is_playing = state.is_playing() && is_current_collection;
 
-    // Precompute filtered/sorted track indices and track count for the inline filter pill.
+    // Precompute filtered/sorted track indices.
     let context_items: Vec<Item> = all_track_refs.iter().map(|item| (*item).clone()).collect();
     let indices = if all_track_refs.is_empty() {
         Vec::new()
@@ -174,18 +176,6 @@ fn loaded_collection_view<'a>(
         )
     };
 
-    let total_secs = sum_track_durations_secs(&all_track_refs);
-    let is_filtered = !state.collection.filter.trim().is_empty();
-    let count_label = (!all_track_refs.is_empty()).then(|| {
-        format_track_count(
-            all_track_refs.len(),
-            indices.len(),
-            total_secs,
-            is_filtered,
-            kind,
-        )
-    });
-
     let mut content = Column::new().spacing(0.0).width(Length::Fill);
 
     if let Some(error) = state.page_error.as_deref() {
@@ -199,20 +189,9 @@ fn loaded_collection_view<'a>(
                     left: 0.0,
                 }),
         );
-    } else if state.page_loading {
-        content = content.push(
-            container(refreshing_strip(palette))
-                .width(Length::Fill)
-                .padding(Padding {
-                    top: 16.0,
-                    right: 0.0,
-                    bottom: 0.0,
-                    left: 0.0,
-                }),
-        );
     }
 
-    // 1. CollectionHeader (hero cover + metadata + actions bar with inline filter pill)
+    // 1. CollectionHeader (hero cover + metadata + actions bar with the filter)
     content = content.push(build_collection_header(
         state,
         header,
@@ -223,7 +202,6 @@ fn loaded_collection_view<'a>(
         download_progress,
         header_is_playing,
         !all_track_refs.is_empty(),
-        count_label,
     ));
 
     // 2. Optional page filter chips (e.g. podcast season / topic selectors)
@@ -353,17 +331,9 @@ fn build_collection_header<'a>(
     download_progress: CollectionDownloadProgress,
     is_playing: bool,
     has_track_list: bool,
-    count_label: Option<String>,
 ) -> Element<'a, UiMessage> {
     let palette = state.palette;
     let pane_w = main_pane_width(state);
-    let stacked = pane_w <= 560.0;
-    let cover_size = if stacked {
-        180.0
-    } else {
-        (pane_w * 0.24).clamp(150.0, 264.0).round()
-    };
-    let hero_gap = (pane_w * 0.03).clamp(20.0, 32.0).round();
 
     let kind_label = collection_kind_label(kind);
     let title = header
@@ -375,29 +345,7 @@ fn build_collection_header<'a>(
         .and_then(|h| best_thumbnail(&h.thumbs, 400))
         .or_else(|| tracks.first().and_then(|t| best_thumbnail(&t.thumbs, 400)));
 
-    let cover_art = container(cover(
-        cover_url,
-        cover_size,
-        14.0,
-        false,
-        &state.images,
-        palette,
-    ))
-    .width(Length::Fixed(cover_size))
-    .height(Length::Fixed(cover_size))
-    .style(move |_theme: &Theme| container::Style {
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 14.0.into(),
-        },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.48 } else { 0.20 }),
-            offset: Vector::new(0.0, 14.0),
-            blur_radius: 38.0,
-        },
-        ..container::Style::default()
-    });
+    let cover_art = hero_cover(state, cover_url, Blank::on(palette));
 
     // Words block: `.type` + dramatic ExtraBold `FitTitle` + `.about` + `.by`
     let mut words = Column::new().spacing(0.0).width(Length::Fill);
@@ -457,29 +405,9 @@ fn build_collection_header<'a>(
         }));
     }
 
-    let hero: Element<'a, UiMessage> = if stacked {
-        Column::new()
-            .spacing(20.0)
-            .width(Length::Fill)
-            .push(cover_art)
-            .push(words)
-            .into()
-    } else {
-        row![cover_art, words]
-            .spacing(hero_gap)
-            .align_y(Vertical::Bottom)
-            .width(Length::Fill)
-            .into()
-    };
+    let hero = hero(state, cover_art, words.into());
 
-    let hero_padded = container(hero).width(Length::Fill).padding(Padding {
-        top: 44.0,
-        right: 0.0,
-        bottom: 0.0,
-        left: 0.0,
-    });
-
-    // Actions bar (`padding: 26px 0 20px; gap: 10px`) + right-aligned inline filter pill
+    // Actions bar (`padding: 26px 0 20px; gap: 10px`) + the filter on the right
     let has_playable_tracks = !track_ids.is_empty();
     let can_play =
         has_playable_tracks || header.is_some_and(|h| h.play.is_some() || h.playlist_id.is_some());
@@ -550,22 +478,6 @@ fn build_collection_header<'a>(
         ));
     }
 
-    let is_pinned = state.is_pinned(browse_id);
-    action_row = action_row.push(big_icon_button(
-        icons::pin(
-            20.0,
-            if is_pinned {
-                palette.accent
-            } else {
-                palette.ink2
-            },
-        )
-        .into(),
-        is_pinned,
-        palette,
-        Some(UiMessage::TogglePinCurrentHeader),
-    ));
-
     if let Some(h) = header {
         action_row = action_row.push(big_icon_button(
             icons::more(24.0, palette.ink2).into(),
@@ -577,91 +489,98 @@ fn build_collection_header<'a>(
                 anchor_y: 0.0,
             }),
         ));
-
-        if h.editable {
-            let playlist_id = h
-                .playlist_id
-                .clone()
-                .filter(|id| !id.trim().is_empty())
-                .unwrap_or_else(|| normalize_playlist_id(browse_id).to_owned());
-
-            let rename_btn = button(
-                row![
-                    icons::pencil(14.0, palette.ink2),
-                    text("Rename")
-                        .size(13.5)
-                        .font(theme::FONT_MEDIUM)
-                        .wrapping(text::Wrapping::None),
-                ]
-                .spacing(6.0)
-                .align_y(Vertical::Center),
-            )
-            .padding([7.0_f32, 12.0_f32])
-            .style(theme::ghost_button_style(palette))
-            .on_press(UiMessage::OpenRenamePlaylistModal {
-                playlist_id: playlist_id.clone(),
-                title: h.title.clone(),
-                description: h.description.clone().unwrap_or_default(),
-            });
-
-            let delete_btn = button(
-                row![
-                    icons::trash(14.0, palette.ink2),
-                    text("Delete playlist")
-                        .size(13.5)
-                        .font(theme::FONT_MEDIUM)
-                        .wrapping(text::Wrapping::None),
-                ]
-                .spacing(6.0)
-                .align_y(Vertical::Center),
-            )
-            .padding([7.0_f32, 12.0_f32])
-            .style(theme::ghost_button_style(palette))
-            .on_press(UiMessage::RequestDeletePlaylist {
-                playlist_id,
-                title: h.title.clone(),
-            });
-
-            action_row = action_row.push(rename_btn).push(delete_btn);
-        }
     }
 
     if has_track_list {
-        action_row = action_row.push(space::horizontal());
-
-        if let Some(count) = count_label
-            && pane_w >= 860.0
-        {
-            action_row = action_row.push(
-                text(count)
-                    .size(13.0)
-                    .font(theme::FONT_MEDIUM)
-                    .color(palette.ink3)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            );
-        }
-
-        let filter_w = (pane_w * 0.42).clamp(168.0, 232.0).round();
-        action_row = action_row.push(build_inline_filter_pill(
-            &state.collection.filter,
-            filter_w,
-            palette,
-        ));
+        action_row = action_row
+            .push(space::horizontal())
+            .push(track_filter(state, palette));
     }
 
-    let actions_bar = container(action_row.wrap().vertical_spacing(10.0))
-        .width(Length::Fill)
-        .padding(Padding {
-            top: 26.0,
-            right: 0.0,
-            bottom: 20.0,
-            left: 0.0,
-        });
+    let actions_bar = container(action_row).width(Length::Fill).padding(Padding {
+        top: 26.0,
+        right: 0.0,
+        bottom: 20.0,
+        left: 0.0,
+    });
 
-    column![hero_padded, actions_bar]
+    column![hero, actions_bar]
         .spacing(0.0)
         .width(Length::Fill)
+        .into()
+}
+
+/// On top of each other in a narrow pane.
+fn is_stacked(state: &UiState) -> bool {
+    main_pane_width(state) <= 560.0
+}
+
+fn hero_cover_size(state: &UiState) -> f32 {
+    if is_stacked(state) {
+        180.0
+    } else {
+        (main_pane_width(state) * 0.24).clamp(150.0, 264.0).round()
+    }
+}
+
+/// Shows the picture that was clicked until its own is there.
+fn hero_cover<'a>(state: &UiState, url: Option<&str>, blank: Blank) -> Element<'a, UiMessage> {
+    const RADIUS: f32 = 14.0;
+    let dark = state.palette.dark;
+    let size = hero_cover_size(state);
+    let shown = url.is_some() || state.page_cover.is_some();
+    let sleeve = large_sleeve(
+        url.or(state.page_cover.as_deref()),
+        state.page_cover.as_deref(),
+        Size::new(size, size),
+        RADIUS.into(),
+        &state.images,
+        blank,
+    );
+    container(sleeve)
+        .style(move |_theme: &Theme| container::Style {
+            border: Border {
+                radius: RADIUS.into(),
+                ..Border::default()
+            },
+            shadow: if shown {
+                Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, if dark { 0.48 } else { 0.20 }),
+                    offset: Vector::new(0.0, 14.0),
+                    blur_radius: 38.0,
+                }
+            } else {
+                Shadow::default()
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn hero<'a>(
+    state: &UiState,
+    cover: Element<'a, UiMessage>,
+    words: Element<'a, UiMessage>,
+) -> Element<'a, UiMessage> {
+    let both: Element<'a, UiMessage> = if is_stacked(state) {
+        column![cover, words]
+            .spacing(20.0)
+            .width(Length::Fill)
+            .into()
+    } else {
+        // The words end where the cover does. Longer ones go on below it, and it stays where it is.
+        let words = row![words, space().height(hero_cover_size(state))].align_y(Vertical::Bottom);
+        row![cover, words]
+            .spacing((main_pane_width(state) * 0.03).clamp(20.0, 32.0).round())
+            .width(Length::Fill)
+            .into()
+    };
+    container(both)
+        .width(Length::Fill)
+        .padding(Padding {
+            top: 44.0,
+            ..Padding::ZERO
+        })
         .into()
 }
 
@@ -718,18 +637,19 @@ fn build_by_metadata_row<'a>(
             }
 
             if let Some(target) = creator.browse.as_ref() {
-                links_row = links_row.push(
-                    button(
-                        text(creator.text.as_str())
-                            .size(15.0)
-                            .font(theme::FONT_BOLD)
-                            .shaping(text::Shaping::Auto)
-                            .wrapping(text::Wrapping::None),
-                    )
-                    .padding([1.0_f32, 0.0_f32])
-                    .style(creator_link_style(palette))
-                    .on_press(UiMessage::OpenBrowse(target.clone())),
-                );
+                let open = UiMessage::OpenBrowse(target.clone());
+                let hint = open.hint();
+                let link = button(
+                    text(creator.text.as_str())
+                        .size(15.0)
+                        .font(theme::FONT_BOLD)
+                        .shaping(text::Shaping::Auto)
+                        .wrapping(text::Wrapping::None),
+                )
+                .padding([1.0_f32, 0.0_f32])
+                .style(creator_link_style(palette))
+                .on_press(open);
+                links_row = links_row.push(ahead(link, hint));
             } else {
                 links_row = links_row.push(
                     text(creator.text.as_str())
@@ -883,71 +803,32 @@ fn build_download_action_control<'a>(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Inline Borderless Filter Pill (`height: 38px`, `10px` radius, `ink @ 0.09`, zero border)
-// ---------------------------------------------------------------------------
-
-fn build_inline_filter_pill(filter: &str, width: f32, palette: Palette) -> Element<'_, UiMessage> {
-    let has_filter = !filter.is_empty();
-
-    let mut search_row = Row::new()
-        .spacing(8.0)
-        .align_y(Vertical::Center)
-        .width(Length::Fill)
-        .push(icons::search(
-            15.0,
-            if has_filter {
-                palette.ink
-            } else {
-                palette.ink3
-            },
-        ))
-        .push(
-            text_input("Filter these tracks", filter)
-                .id(COLLECTION_FILTER_INPUT_ID)
-                .padding([8.0_f32, 2.0_f32])
-                .size(14.0)
-                .width(Length::Fill)
-                .style(filter_input_style(palette))
-                .on_input(UiMessage::CollectionFilterChanged),
+/// A button that turns into a field, as in Electron.
+fn track_filter(state: &UiState, palette: Palette) -> Element<'_, UiMessage> {
+    let filter = state.collection.filter.as_str();
+    if !state.collection.filtering && filter.is_empty() {
+        return icon_button(
+            icons::search(20.0, palette.ink2).into(),
+            36.0,
+            false,
+            palette,
+            Some(UiMessage::CollectionFilterOpened(true)),
         );
-
-    if has_filter {
-        let clear_btn = button(
-            container(icons::close(13.0, palette.ink2))
-                .center_x(Length::Fixed(24.0))
-                .center_y(Length::Fixed(24.0)),
-        )
-        .width(Length::Fixed(24.0))
-        .height(Length::Fixed(24.0))
-        .padding(Padding::ZERO)
-        .style(theme::ghost_button_style(palette))
-        .on_press(UiMessage::CollectionFilterChanged(String::new()));
-
-        search_row = search_row.push(clear_btn);
     }
-
-    let field_fill = palette
-        .ink
-        .scale_alpha(if has_filter { 0.13 } else { 0.09 });
-
-    container(search_row)
-        .width(Length::Fixed(width))
-        .height(Length::Fixed(FILTER_FIELD_HEIGHT))
+    let field = text_input("Filter these tracks", filter)
+        .id(COLLECTION_FILTER_INPUT_ID)
+        .padding(0.0)
+        .size(14.0)
+        .style(filter_input_style(palette))
+        .on_input(UiMessage::CollectionFilterChanged);
+    container(field)
+        .width((main_pane_width(state) * 0.42).min(220.0))
+        .height(FILTER_FIELD_HEIGHT)
         .align_y(Vertical::Center)
-        .padding(Padding {
-            top: 0.0,
-            right: 10.0,
-            bottom: 0.0,
-            left: 12.0,
-        })
+        .padding([0.0, 14.0])
         .style(move |_theme| container::Style {
-            background: Some(Background::Color(field_fill)),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 10.0.into(),
-            },
+            background: Some(palette.ink.scale_alpha(0.09).into()),
+            border: border::rounded(10.0),
             ..container::Style::default()
         })
         .into()
@@ -1169,84 +1050,59 @@ fn build_extra_section<'a>(
 // Loading & Error States
 // ---------------------------------------------------------------------------
 
-fn loading_view<'a>(pad_x: f32, palette: Palette) -> Element<'a, UiMessage> {
-    let cover_ph = skeleton_block(
-        Length::Fixed(220.0),
-        220.0,
-        14.0,
-        palette.ink.scale_alpha(0.09),
-    );
+/// Everything is where it will be once the page is there.
+fn loading_view<'a>(state: &'a UiState, browse_id: &str) -> Element<'a, UiMessage> {
+    let faint = state.skeleton_palette();
+    let block = |width: f32, height: f32, radius: f32, alpha: f32| {
+        skeleton_block(
+            Length::Fixed(width),
+            height,
+            radius,
+            faint.ink.scale_alpha(alpha),
+        )
+    };
+    let round = |size: f32, alpha: f32| block(size, size, size / 2.0, alpha);
 
-    let actions_ph = row![
-        skeleton_block(
-            Length::Fixed(PLAY_DISC_SIZE),
-            PLAY_DISC_SIZE,
-            PLAY_DISC_SIZE * 0.5,
-            palette.ink.scale_alpha(0.12)
-        ),
-        skeleton_block(
-            Length::Fixed(BIG_ICON_SIZE),
-            BIG_ICON_SIZE,
-            BIG_ICON_SIZE * 0.5,
-            palette.ink.scale_alpha(0.08)
-        ),
-        skeleton_block(
-            Length::Fixed(BIG_ICON_SIZE),
-            BIG_ICON_SIZE,
-            BIG_ICON_SIZE * 0.5,
-            palette.ink.scale_alpha(0.08)
-        ),
-        skeleton_block(
-            Length::Fixed(BIG_ICON_SIZE),
-            BIG_ICON_SIZE,
-            BIG_ICON_SIZE * 0.5,
-            palette.ink.scale_alpha(0.08)
-        ),
+    let words = column![
+        block(300.0, 58.0, 8.0, 0.10),
+        container(block(190.0, 14.0, 4.0, 0.08))
+            .height(Length::Fixed(28.0))
+            .align_y(Vertical::Center),
     ]
-    .spacing(10.0)
-    .align_y(Vertical::Center);
-
-    let info_ph = column![
-        skeleton_block(
-            Length::Fixed(72.0),
-            12.0,
-            5.0,
-            palette.ink.scale_alpha(0.08)
-        ),
-        skeleton_block(
-            Length::Fixed(300.0),
-            44.0,
-            8.0,
-            palette.ink.scale_alpha(0.12)
-        ),
-        skeleton_block(
-            Length::Fixed(190.0),
-            14.0,
-            6.0,
-            palette.ink.scale_alpha(0.08)
-        ),
-    ]
-    .spacing(12.0)
+    .spacing(14.0)
     .width(Length::Fill);
-
-    let header_ph = container(
-        row![cover_ph, info_ph]
-            .spacing(28.0)
-            .align_y(Vertical::Bottom)
-            .width(Length::Fill),
+    let actions = container(
+        row![
+            container(round(PLAY_DISC_SIZE, 0.10)).padding(Padding {
+                right: 10.0,
+                ..Padding::ZERO
+            }),
+            round(BIG_ICON_SIZE, 0.07),
+            round(BIG_ICON_SIZE, 0.07),
+            round(BIG_ICON_SIZE, 0.07),
+            round(BIG_ICON_SIZE, 0.07),
+        ]
+        .spacing(10.0)
+        .align_y(Vertical::Center),
     )
     .padding(Padding {
-        top: 44.0,
-        right: 0.0,
-        bottom: 0.0,
-        left: 0.0,
+        top: 26.0,
+        bottom: 20.0,
+        ..Padding::ZERO
     });
+    let with_covers = resolve_collection_kind(None, browse_id) != ItemKind::Album;
 
-    let body = column![header_ph, actions_ph, skeleton_rows(10, palette)]
-        .spacing(24.0)
-        .width(Length::Fill);
-
-    wrap_in_page_scroll(body.into(), pad_x, palette)
+    let body = column![
+        hero(
+            state,
+            hero_cover(state, None, Blank::on(faint)),
+            words.into()
+        ),
+        actions,
+        skeleton_table(10, with_covers, faint)
+    ]
+    .width(Length::Fill);
+    wrap_in_page_scroll(body.into(), page_pad_x(state), state.palette)
 }
 
 fn full_error_view(error: &str, palette: Palette) -> Element<'_, UiMessage> {
@@ -1319,31 +1175,6 @@ fn inline_retry_banner(error: &str, palette: Palette) -> Element<'_, UiMessage> 
             ..container::Style::default()
         })
         .into()
-}
-
-fn refreshing_strip<'a>(palette: Palette) -> Element<'a, UiMessage> {
-    container(
-        row![
-            icons::refresh(13.0, palette.accent),
-            text("Updating collection…")
-                .size(12.5)
-                .font(theme::FONT_MEDIUM)
-                .color(palette.ink2),
-        ]
-        .spacing(8.0)
-        .align_y(Vertical::Center),
-    )
-    .padding([6.0_f32, 12.0_f32])
-    .style(move |_theme| container::Style {
-        background: Some(Background::Color(palette.ink.scale_alpha(0.07))),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 999.0.into(),
-        },
-        ..container::Style::default()
-    })
-    .into()
 }
 
 // ---------------------------------------------------------------------------
@@ -1667,37 +1498,6 @@ fn track_like_message(state: &UiState, item: &Item) -> Option<UiMessage> {
     Some(UiMessage::ToggleLikeVideo(vid.to_owned(), next))
 }
 
-fn sum_track_durations_secs(tracks: &[&Item]) -> u64 {
-    tracks
-        .iter()
-        .filter_map(|item| item.duration.as_deref())
-        .map(|raw| u64::from(parse_duration_str(raw)))
-        .sum()
-}
-
-fn format_track_count(
-    total: usize,
-    shown: usize,
-    total_secs: u64,
-    is_filtered: bool,
-    kind: ItemKind,
-) -> String {
-    let unit = match (kind, total == 1) {
-        (ItemKind::Podcast, true) => "episode",
-        (ItemKind::Podcast, false) => "episodes",
-        (_, true) => "track",
-        (_, false) => "tracks",
-    };
-
-    if is_filtered {
-        format!("{shown} of {total} {unit}")
-    } else if total_secs > 0 {
-        format!("{total} {unit} · {}", duration_text(total_secs))
-    } else {
-        format!("{total} {unit}")
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -1857,26 +1657,6 @@ mod tests {
             ],
             continuation: Some("cont-token-1".to_owned()),
         }
-    }
-
-    #[test]
-    fn track_count_formatting_handles_unfiltered_filtered_and_podcasts() {
-        assert_eq!(
-            format_track_count(14, 14, 48 * 60, false, ItemKind::Album),
-            "14 tracks · 48\u{00A0}min"
-        );
-        assert_eq!(
-            format_track_count(14, 3, 48 * 60, true, ItemKind::Playlist),
-            "3 of 14 tracks"
-        );
-        assert_eq!(
-            format_track_count(1, 1, 0, false, ItemKind::Album),
-            "1 track"
-        );
-        assert_eq!(
-            format_track_count(5, 2, 3600, true, ItemKind::Podcast),
-            "2 of 5 episodes"
-        );
     }
 
     #[test]

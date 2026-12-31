@@ -115,7 +115,7 @@ pub fn sound_panel_overlay<'a>(state: &'a UiState) -> Option<Element<'a, UiMessa
         return None;
     }
 
-    let p = state.palette;
+    let p = state.shell_palette;
     let max_h = sound_panel_max_height(state.viewport_h);
     let is_short = state.viewport_h.is_finite() && state.viewport_h <= SHORT_VIEWPORT_HEIGHT;
     let panel_width = if state.viewport_w.is_finite() && state.viewport_w > 120.0 {

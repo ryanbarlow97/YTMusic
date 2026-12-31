@@ -27,6 +27,7 @@ use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
+use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::cards::{self, CardActions};
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::lyrics_follow::{Follow, lyrics_follow};
@@ -61,7 +62,7 @@ const UP_NEXT_PREVIEW_LIMIT: usize = 3;
 /// `Lyrics`, `Related`) transparently inside the shell's rounded glass pane,
 /// with pure typographic tabs and a borderless close control.
 pub fn side_panel<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
-    let palette = state.palette;
+    let palette = state.shell_palette;
     let panel_width = clamp_panel_width(state.config.appearance.panel_width);
 
     let header = panel_header(state.config.appearance.panel_tab, panel_width, palette);
@@ -2124,6 +2125,7 @@ fn related_card<'a>(
         UiMessage::Noop
     };
 
+    let hint = on_open.hint();
     let on_play = if item.kind.is_playable_track() {
         Some(UiMessage::PlayItem {
             item: item.clone(),
@@ -2139,19 +2141,22 @@ fn related_card<'a>(
             .map(|ep| UiMessage::PlayWatchEndpoint(ep.clone()))
     };
 
-    cards::card(
-        item,
-        RELATED_CARD_WIDTH,
-        is_current,
-        state.is_playing(),
-        is_downloaded,
-        &state.images,
-        palette,
-        CardActions {
-            on_open,
-            on_play,
-            on_menu: None,
-        },
+    ahead(
+        cards::card(
+            item,
+            RELATED_CARD_WIDTH,
+            is_current,
+            state.is_playing(),
+            is_downloaded,
+            &state.images,
+            palette,
+            CardActions {
+                on_open,
+                on_play,
+                on_menu: None,
+            },
+        ),
+        hint,
     )
 }
 

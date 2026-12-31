@@ -36,6 +36,7 @@ use crate::views::home_browse::{
     main_pane_width, open_message_for_item, page_pad_x, play_action_for_item, reach_out,
     render_cards_grid_refs, render_cards_shelf, shelf_header,
 };
+use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::fit_title::{fit_title, fitted_height};
 use crate::widgets::media::{cover, empty_state, skeleton_cards, skeleton_rows};
 use crate::widgets::track_table::{TRACK_ROW_HEIGHT, TrackRowState, TrackTableConfig, track_row};
@@ -179,7 +180,7 @@ pub fn search_view<'a>(state: &'a UiState, query: &'a str) -> Element<'a, UiMess
 
         if nothing {
             if state.page_loading {
-                content = content.push(search_loading_skeleton(p));
+                content = content.push(search_loading_skeleton(state.skeleton_palette()));
             } else {
                 content = content.push(nothing_found_block(trimmed, p));
             }
@@ -227,7 +228,7 @@ pub fn search_view<'a>(state: &'a UiState, query: &'a str) -> Element<'a, UiMess
             );
         }
     } else if state.page_loading {
-        content = content.push(search_loading_skeleton(p));
+        content = content.push(search_loading_skeleton(state.skeleton_palette()));
     } else if let Some(err) = state
         .page_error
         .as_deref()
@@ -787,6 +788,7 @@ fn build_lead_spotlight_card<'a>(
     let height = Length::Fixed((others + title_height).max(beside));
 
     let open_msg = open_message_for_item(lead, &context, None, is_current);
+    let hint = open_msg.hint();
 
     let mut layers = stack![container(inner).padding(24.0).height(height)]
         .width(Length::Fill)
@@ -809,7 +811,7 @@ fn build_lead_spotlight_card<'a>(
         .style(lead_spotlight_card_style(dark))
         .on_press(open_msg);
 
-    mouse_area(card_btn).on_right_press(menu_msg).into()
+    ahead(mouse_area(card_btn).on_right_press(menu_msg), hint)
 }
 
 fn lead_spotlight_card_style(dark: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {

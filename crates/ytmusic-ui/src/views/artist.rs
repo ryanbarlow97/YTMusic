@@ -55,7 +55,10 @@ pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, Ui
         }
 
         if state.page_loading {
-            return wrap_scrollable(artist_loading_skeleton(hero_h, pad_x, palette), palette);
+            return wrap_scrollable(
+                artist_loading_skeleton(hero_h, pad_x, state.skeleton_palette()),
+                palette,
+            );
         }
 
         if let Some(err) = state.page_error.as_deref() {
@@ -95,7 +98,10 @@ pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, Ui
     };
 
     if state.page_loading && page.header.is_none() && page.sections.is_empty() {
-        return wrap_scrollable(artist_loading_skeleton(hero_h, pad_x, palette), palette);
+        return wrap_scrollable(
+            artist_loading_skeleton(hero_h, pad_x, state.skeleton_palette()),
+            palette,
+        );
     }
 
     let header = page.header.as_ref();

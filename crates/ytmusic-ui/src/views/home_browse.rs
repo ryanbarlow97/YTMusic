@@ -9,12 +9,11 @@ use std::hash::Hash;
 use chrono::{Local, Timelike};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, button, column, container, hover, image, mouse_area, row, scrollable, space,
-    stack, text,
+    Column, Row, button, column, container, hover, mouse_area, row, scrollable, space, stack, text,
 };
 use iced::{
-    Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Radians, Theme,
-    border, gradient,
+    Background, Border, Color, Element, Gradient, Length, Padding, Radians, Size, Theme, border,
+    gradient,
 };
 use ytmusic_core::{
     BrowseTarget, Item, ItemKind, LikeStatus, Page, Route, Section, SectionLayout, WatchEndpoint,
@@ -25,6 +24,7 @@ use crate::icons;
 use crate::shell::{side_panel, sidebar};
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette, oklch_to_color};
+use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::cards::{
     CardActions, card, card_grid, feature_card, vertical_feature_card, wide_card,
 };
@@ -32,6 +32,7 @@ use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::play_disc_button;
 use crate::widgets::media::{chips_bar, empty_state, skeleton_cards, skeleton_rows};
 use crate::widgets::shelf::{Rail, shelf};
+use crate::widgets::sleeve::{Blank, sleeve};
 use crate::widgets::track_table::{
     TrackRowCallbacks, TrackRowState, TrackTableConfig, track_table,
 };
@@ -309,7 +310,7 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             }
 
             if page.sections.is_empty() && state.page_loading {
-                content = content.push(build_loading_skeleton(p));
+                content = content.push(build_loading_skeleton(state.skeleton_palette()));
             } else if matches!(state.route, Route::History) {
                 content = content.push(render_history_sections(state, &page.sections, p));
             } else if !page.sections.is_empty() {
@@ -333,7 +334,7 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         }
         None => {
             if state.page_loading {
-                content = content.push(build_loading_skeleton(p));
+                content = content.push(build_loading_skeleton(state.skeleton_palette()));
             }
         }
     }
@@ -697,18 +698,15 @@ fn build_jump_back_tile<'a>(
     let is_current = is_jump_back_current(state, &entry);
     let is_playing = is_current && state.is_playing();
 
-    let cover_handle = entry
-        .thumb
-        .as_deref()
-        .and_then(|url| state.images.get(url))
-        .cloned();
+    let cover_url = entry.thumb.as_deref();
+    let no_cover = cover_url.is_none_or(|url| state.images.get(url).is_none());
     let art_radius = border::Radius {
         top_left: JUMP_BACK_RADIUS,
         top_right: 0.0,
         bottom_right: 0.0,
         bottom_left: JUMP_BACK_RADIUS,
     };
-    let artwork = if entry.browse.id == "VLLM" && cover_handle.is_none() {
+    let artwork = if entry.browse.id == "VLLM" && no_cover {
         let grad_end = if p.dark {
             Color::from_rgb(
                 p.accent.r * 0.55 + p.glow[0].r * 0.45,
@@ -736,13 +734,13 @@ fn build_jump_back_tile<'a>(
             })
             .into()
     } else {
-        render_cover_handle(
-            cover_handle,
-            JUMP_BACK_HEIGHT,
-            JUMP_BACK_HEIGHT,
+        sleeve(
+            cover_url,
+            Size::new(JUMP_BACK_HEIGHT, JUMP_BACK_HEIGHT),
             art_radius,
             false,
-            p,
+            &state.images,
+            Blank::on(p),
         )
     };
 
@@ -773,6 +771,8 @@ fn build_jump_back_tile<'a>(
         .width(Length::Fill)
         .height(Length::Fixed(JUMP_BACK_HEIGHT));
 
+    let open = UiMessage::OpenBrowse(entry.browse.clone());
+    let hint = open.hint();
     let tile_btn = button(row_body)
         .width(Length::Fill)
         .height(Length::Fixed(JUMP_BACK_HEIGHT))
@@ -784,7 +784,7 @@ fn build_jump_back_tile<'a>(
         })
         .clip(true)
         .style(jump_back_tile_style(p))
-        .on_press(UiMessage::OpenBrowse(entry.browse.clone()));
+        .on_press(open);
 
     let play_msg = if is_current {
         Some(UiMessage::TogglePlayPause)
@@ -827,7 +827,7 @@ fn build_jump_back_tile<'a>(
         tile_btn.into()
     };
 
-    mouse_area(interactive).on_right_press(menu_msg).into()
+    ahead(mouse_area(interactive).on_right_press(menu_msg), hint)
 }
 
 fn is_jump_back_current(state: &UiState, entry: &JumpBackEntry) -> bool {
@@ -1642,20 +1642,19 @@ fn build_home_tile<'a>(
     on_menu: UiMessage,
 ) -> Element<'a, UiMessage> {
     let thumb_url = best_thumbnail(&item.thumbs, 132);
-    let cover_handle = thumb_url.and_then(|u| state.images.get(u)).cloned();
     let art_radius = border::Radius {
         top_left: HOME_TILE_RADIUS,
         top_right: 0.0,
         bottom_right: 0.0,
         bottom_left: HOME_TILE_RADIUS,
     };
-    let artwork = render_cover_handle(
-        cover_handle,
-        HOME_TILE_HEIGHT,
-        HOME_TILE_HEIGHT,
+    let artwork = sleeve(
+        thumb_url,
+        Size::new(HOME_TILE_HEIGHT, HOME_TILE_HEIGHT),
         art_radius,
         item.kind == ItemKind::Artist,
-        p,
+        &state.images,
+        Blank::on(p),
     );
 
     let title_color = if item.unavailable {
@@ -1814,20 +1813,24 @@ fn render_lead_feature_shelf<'a>(
             let is_current = is_item_current(state, item);
             let is_playing = is_current && state.is_playing();
             let on_open = open_message_for_item(item, &context_items, fallback_pl, is_current);
+            let hint = on_open.hint();
             let on_play = play_action_for_item(item, &context_items, fallback_pl, is_current);
 
-            vertical_feature_card(
-                item,
-                card_w,
-                is_current,
-                is_playing,
-                &state.images,
-                p,
-                CardActions {
-                    on_open,
-                    on_play,
-                    on_menu: Some(menu_message(item)),
-                },
+            ahead(
+                vertical_feature_card(
+                    item,
+                    card_w,
+                    is_current,
+                    is_playing,
+                    &state.images,
+                    p,
+                    CardActions {
+                        on_open,
+                        on_play,
+                        on_menu: Some(menu_message(item)),
+                    },
+                ),
+                hint,
             )
         })
         .collect();
@@ -2166,17 +2169,21 @@ fn render_feature_section<'a>(
     let is_current = is_item_current(state, top);
     let is_playing = is_current && state.is_playing();
     let on_open = open_message_for_item(top, &context_items, fallback_pl, is_current);
+    let hint = on_open.hint();
     let on_play = play_action_for_item(top, &context_items, fallback_pl, is_current);
 
-    let hero = feature_card(
-        top,
-        is_current,
-        is_playing,
-        &state.images,
-        dark,
-        on_open,
-        on_play,
-        menu_message(top),
+    let hero = ahead(
+        feature_card(
+            top,
+            is_current,
+            is_playing,
+            &state.images,
+            dark,
+            on_open,
+            on_play,
+            menu_message(top),
+        ),
+        hint,
     );
 
     let body: Element<'a, UiMessage> = if section.items.len() > 1 {
@@ -2379,21 +2386,25 @@ fn build_item_card<'a>(
     let is_downloaded = is_item_downloaded(state, item);
 
     let on_open = open_message_for_item(item, context_items, fallback_playlist_id, is_current);
+    let hint = on_open.hint();
     let on_play = play_action_for_item(item, context_items, fallback_playlist_id, is_current);
 
-    card(
-        item,
-        width,
-        is_current,
-        is_playing,
-        is_downloaded,
-        &state.images,
-        p,
-        CardActions {
-            on_open,
-            on_play,
-            on_menu: Some(menu_message(item)),
-        },
+    ahead(
+        card(
+            item,
+            width,
+            is_current,
+            is_playing,
+            is_downloaded,
+            &state.images,
+            p,
+            CardActions {
+                on_open,
+                on_play,
+                on_menu: Some(menu_message(item)),
+            },
+        ),
+        hint,
     )
 }
 
@@ -2411,88 +2422,26 @@ fn build_wide_video_card<'a>(
     let is_playing = is_current && state.is_playing();
     let is_downloaded = is_item_downloaded(state, item);
     let on_open = open_message_for_item(item, context_items, fallback_playlist_id, is_current);
+    let hint = on_open.hint();
     let on_play = play_action_for_item(item, context_items, fallback_playlist_id, is_current);
 
-    wide_card(
-        item,
-        width,
-        is_current,
-        is_playing,
-        is_downloaded,
-        &state.images,
-        p,
-        CardActions {
-            on_open,
-            on_play,
-            on_menu: Some(menu_message(item)),
-        },
+    ahead(
+        wide_card(
+            item,
+            width,
+            is_current,
+            is_playing,
+            is_downloaded,
+            &state.images,
+            p,
+            CardActions {
+                on_open,
+                on_play,
+                on_menu: Some(menu_message(item)),
+            },
+        ),
+        hint,
     )
-}
-
-/// Compensates for `iced_wgpu 0.14.0`'s `image.wgsl` corner swizzle where
-/// `rounded_box_sdf` reads `(tl, tr, br, bl)` as visual `(br, bl, tl, tr)`.
-const fn image_shader_radius(r: border::Radius) -> border::Radius {
-    border::Radius {
-        top_left: r.bottom_right,
-        top_right: r.bottom_left,
-        bottom_right: r.top_left,
-        bottom_left: r.top_right,
-    }
-}
-
-fn render_cover_handle<'a>(
-    handle: Option<image::Handle>,
-    width: f32,
-    height: f32,
-    radius: border::Radius,
-    round: bool,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    if let Some(img_handle) = handle {
-        let img = image(img_handle)
-            .width(Length::Fixed(width))
-            .height(Length::Fixed(height))
-            .content_fit(ContentFit::Cover)
-            .border_radius(image_shader_radius(radius));
-
-        container(img)
-            .width(Length::Fixed(width))
-            .height(Length::Fixed(height))
-            .clip(true)
-            .style(move |_theme: &Theme| container::Style {
-                background: None,
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius,
-                },
-                ..container::Style::default()
-            })
-            .into()
-    } else {
-        let min_side = width.min(height);
-        let icon_size = ((min_side * 0.30).clamp(16.0, 40.0) * 0.5).round() * 2.0;
-        let glyph = if round {
-            icons::user(icon_size, p.ink3)
-        } else {
-            icons::music(icon_size, p.ink3)
-        };
-
-        container(glyph)
-            .center_x(Length::Fixed(width))
-            .center_y(Length::Fixed(height))
-            .clip(true)
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(p.ink.scale_alpha(0.08))),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius,
-                },
-                ..container::Style::default()
-            })
-            .into()
-    }
 }
 
 fn item_artists_or_details(item: &Item) -> Cow<'_, str> {

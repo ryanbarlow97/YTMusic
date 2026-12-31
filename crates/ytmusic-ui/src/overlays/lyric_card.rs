@@ -68,7 +68,7 @@ pub fn lyric_card_overlay<'a>(state: &'a UiState) -> Option<Element<'a, UiMessag
         return None;
     }
 
-    let palette = state.palette;
+    let palette = state.shell_palette;
     let card_dark = Palette::forced_dark(state.track_seed);
     let vw = sanitize_dim(state.viewport_w, 1280.0);
     let vh = sanitize_dim(state.viewport_h, 800.0);
@@ -593,7 +593,7 @@ fn build_live_card_preview<'a>(
         preview_card,
         text("Live preview · 1080 × 1350 PNG")
             .size(11.0)
-            .color(state.palette.ink3),
+            .color(state.shell_palette.ink3),
     ]
     .spacing(8.0)
     .align_x(Alignment::Center)

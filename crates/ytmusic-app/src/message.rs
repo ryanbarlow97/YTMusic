@@ -1,6 +1,8 @@
 use crate::services;
+use iced::widget::image;
 use iced::{Size, keyboard, theme, window};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 use ytmusic_audio::AudioEvent;
 use ytmusic_auth::AuthCookies;
@@ -10,6 +12,7 @@ use ytmusic_core::{
 };
 use ytmusic_integrations::IntegrationEvent;
 use ytmusic_ui::UiMessage;
+use ytmusic_ui::image_cache::Light;
 
 /// Top-level Iced application message combining UI actions, OS/window events,
 /// async backend results, and live audio/integration streams.
@@ -73,9 +76,15 @@ pub enum AppMessage {
     ImageFetched {
         url: String,
         bytes: Result<Vec<u8>, services::NoPicture>,
-        is_track_cover: bool,
-        is_page_cover: bool,
-        page_gen: u64,
+    },
+    /// A picture is on the graphics card, or there is no window for it.
+    PictureReady {
+        url: String,
+        ready: Option<Result<image::Allocation, image::Error>>,
+    },
+    LightReady {
+        url: String,
+        light: Option<Arc<Light>>,
     },
     PlaylistOptionsLoaded {
         video_id: String,

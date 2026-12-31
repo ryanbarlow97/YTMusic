@@ -1,7 +1,11 @@
 use iced::time::{Duration, Instant};
 use iced::widget::image;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+use crate::theme::{Seed, seed_from_rgba};
+use ytmusic_core::picture_base;
 
 /// Width of pre-blurred ambient backdrop textures (`128x80`, matching Electron's
 /// `256x160` 16:10 aspect ratio at half linear scale for <1ms pure-Rust blur).
@@ -14,10 +18,15 @@ const AMBIENT_COVER_ZOOM: f32 = 1.24;
 const AMBIENT_SATURATION: f32 = 1.75;
 const AMBIENT_BLUR_RADIUS: usize = 5;
 const AMBIENT_BLUR_PASSES: usize = 3;
-const MAX_AMBIENT_ENTRIES: usize = 24;
+const MAX_AMBIENT_ENTRIES: usize = 64;
+
+/// Someone who has waited this long for a picture sees it fade in.
+const WAITED: Duration = Duration::from_millis(60);
 
 /// Room for the pictures of many pages, as they were downloaded.
 const MOST_BYTES: usize = 128 << 20;
+/// And for those that can be drawn at once, on the graphics card.
+const MOST_READY: usize = 256 << 20;
 /// When a picture that could not be loaded is worth another try.
 const TRY_AGAIN: Duration = Duration::from_secs(60);
 
@@ -39,12 +48,71 @@ struct AmbientEntry {
     flow_grid: [[f32; 4]; 64],
 }
 
+impl AmbientEntry {
+    /// All 4 blurred variants and the `8x8` grid from raw RGBA8 pixels, with a single shared blur.
+    fn of_rgba(rgba: &[u8], w: u32, h: u32) -> Option<Self> {
+        let blurred = render_blurred_ambient_buf(rgba, w, h, 1.0)?;
+        let variant = |dim, fade| {
+            let (w, h) = (AMBIENT_WIDTH as usize, AMBIENT_HEIGHT as usize);
+            let pixels = pack_ambient_rgba(&blurred, w, h, dim, fade);
+            image::Handle::from_rgba(AMBIENT_WIDTH, AMBIENT_HEIGHT, pixels)
+        };
+        Some(Self {
+            room_dark: variant(ROOM_DARK_DIM, false),
+            room_light: variant(ROOM_LIGHT_DIM, false),
+            page_fade_dark: variant(PAGE_FADE_DARK_DIM, true),
+            page_fade_light: variant(PAGE_FADE_LIGHT_DIM, true),
+            flow_grid: extract_flow_grid_from_buf(&blurred),
+        })
+    }
+}
+
+/// What a sleeve gives off: the colours for what is near it, and its blurred picture.
+#[derive(Debug, Clone)]
+pub struct Light {
+    seed: Seed,
+    ambient: AmbientEntry,
+}
+
+impl Light {
+    /// Takes a few milliseconds.
+    pub fn of(picture: &[u8]) -> Option<Self> {
+        let picture = ::image::load_from_memory(picture).ok()?.to_rgba8();
+        let (width, height) = picture.dimensions();
+        Some(Self {
+            seed: seed_from_rgba(&picture, width, height),
+            ambient: AmbientEntry::of_rgba(&picture, width, height)?,
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Picture {
     handle: image::Handle,
-    bytes: usize,
+    /// Keeps it on the graphics card. Iced lets go of what the last frame did not show, and then draws
+    /// nothing for a few frames when it is back.
+    ready: Option<image::Allocation>,
+    /// When it came, if someone was waiting for it.
+    came: Option<Instant>,
     /// The higher, the later it was last shown.
     shown: Cell<u64>,
+}
+
+impl Picture {
+    fn bytes(&self) -> usize {
+        match &self.handle {
+            image::Handle::Path(..) => 0,
+            image::Handle::Bytes(_, bytes) => bytes.len(),
+            image::Handle::Rgba { pixels, .. } => pixels.len(),
+        }
+    }
+
+    fn ready_bytes(&self) -> usize {
+        self.ready.as_ref().map_or(0, |ready| {
+            let size = ready.size();
+            size.width as usize * size.height as usize * 4
+        })
+    }
 }
 
 /// In-memory artwork handle cache passed read-only into Iced `view()` functions.
@@ -53,15 +121,18 @@ struct Picture {
 #[derive(Debug, Default, Clone)]
 pub struct ImageCache {
     pictures: HashMap<String, Picture>,
-    bytes: usize,
     looks: Cell<u64>,
+    /// Where the looks of the last frame began and ended.
+    frame: Cell<(u64, u64)>,
     /// When to try again, or never for one that is gone.
     failed: HashMap<String, Option<Instant>>,
     in_flight: HashSet<String>,
-    /// What a view asked for and did not get.
-    missing: RefCell<HashSet<String>>,
-    ambient: HashMap<String, AmbientEntry>,
-    ambient_order: VecDeque<String>,
+    /// What a view asked for and did not get, or not ready, and at which look.
+    missing: RefCell<HashMap<String, u64>>,
+    /// Since when a view is waiting for what is on its way.
+    awaited: RefCell<HashMap<String, Instant>>,
+    ambient: HashMap<String, (AmbientEntry, Cell<u64>)>,
+    seeds: HashMap<String, Seed>,
 }
 
 impl ImageCache {
@@ -71,19 +142,61 @@ impl ImageCache {
 
     /// The picture to show. One that is not there gets loaded, see [`Self::wanted`].
     pub fn get(&self, url: &str) -> Option<&image::Handle> {
-        let Some(picture) = self.pictures.get(url) else {
-            if !url.is_empty() && !self.in_flight.contains(url) {
-                self.missing.borrow_mut().insert(url.to_owned());
+        let look = self.look();
+        let picture = self.pictures.get(url);
+        if picture.is_none_or(|picture| picture.ready.is_none())
+            && !url.is_empty()
+            && !self.in_flight.contains(url)
+        {
+            let mut missing = self.missing.borrow_mut();
+            if !missing.contains_key(url) {
+                missing.insert(url.to_owned(), look);
             }
-            return None;
-        };
-        picture.shown.set(self.look());
+        }
+        let picture = picture?;
+        picture.shown.set(look);
         Some(&picture.handle)
     }
 
-    /// Whether it could be shown, without asking for it.
+    /// The picture once it can be drawn at once, and when it came if someone was waiting for it.
+    pub fn get_ready(&self, url: &str) -> Option<(image::Handle, Option<Instant>)> {
+        let handle = self.get(url)?.clone();
+        let picture = self.pictures.get(url)?;
+        picture.ready.as_ref()?;
+        Some((handle, picture.came))
+    }
+
+    /// The largest other version of a picture that can be shown right now.
+    pub fn stand_in(&self, url: &str) -> Option<image::Handle> {
+        let of = picture_base(url);
+        self.pictures
+            .iter()
+            .filter(|(other, picture)| {
+                picture.ready.is_some() && *other != url && picture_base(other) == of
+            })
+            .max_by_key(|(_, picture)| picture.ready_bytes())
+            .map(|(_, picture)| picture.handle.clone())
+    }
+
+    /// Whether it could not be loaded, for now or for good.
+    pub fn has_failed(&self, url: &str) -> bool {
+        self.failed.contains_key(url)
+    }
+
+    /// The picture if it is there, without asking for it.
+    pub fn peek(&self, url: &str) -> Option<&image::Handle> {
+        self.pictures.get(url).map(|picture| &picture.handle)
+    }
+
     pub fn has(&self, url: &str) -> bool {
         self.pictures.contains_key(url)
+    }
+
+    /// Whether it can be drawn in the next frame.
+    pub fn is_ready(&self, url: &str) -> bool {
+        self.pictures
+            .get(url)
+            .is_some_and(|picture| picture.ready.is_some())
     }
 
     fn look(&self) -> u64 {
@@ -91,12 +204,18 @@ impl ImageCache {
         self.looks.get()
     }
 
-    /// What the views asked for in vain and can be loaded now, and when there will be more of it.
+    /// What the views asked for in vain and can be loaded now, the first first, and when there will be
+    /// more of it. To be called once for each frame.
     pub fn wanted(&self, now: Instant) -> (Vec<String>, Option<Instant>) {
+        let (_, end) = self.frame.get();
+        if self.looks.get() != end {
+            self.frame.set((end, self.looks.get()));
+        }
+
         let mut later: Option<Instant> = None;
         let mut urls = Vec::new();
-        self.missing.borrow_mut().retain(|url| {
-            if self.pictures.contains_key(url) || self.in_flight.contains(url) {
+        self.missing.borrow_mut().retain(|url, look| {
+            if self.is_ready(url) || self.in_flight.contains(url) {
                 return false;
             }
             match self.failed.get(url) {
@@ -106,17 +225,23 @@ impl ImageCache {
                     true
                 }
                 _ => {
-                    urls.push(url.clone());
+                    urls.push((*look, url.clone()));
                     false
                 }
             }
         });
+        urls.sort_unstable();
+        let urls: Vec<String> = urls.into_iter().map(|(_, url)| url).collect();
+        let mut awaited = self.awaited.borrow_mut();
+        for url in &urls {
+            awaited.entry(url.clone()).or_insert(now);
+        }
         (urls, later)
     }
 
     /// Whether there is nothing to do for `url` at the moment.
     pub fn has_or_pending(&self, url: &str) -> bool {
-        self.pictures.contains_key(url)
+        self.is_ready(url)
             || self.in_flight.contains(url)
             || self
                 .failed
@@ -124,6 +249,7 @@ impl ImageCache {
                 .is_some_and(|again| again.is_none_or(|again| again > Instant::now()))
     }
 
+    /// Notes that `url` is being loaded or made ready, until it is inserted or has failed.
     pub fn mark_pending(&mut self, url: String) {
         self.in_flight.insert(url);
     }
@@ -131,48 +257,89 @@ impl ImageCache {
     pub fn insert(&mut self, url: String, handle: image::Handle) {
         self.in_flight.remove(&url);
         self.failed.remove(&url);
-        let bytes = match &handle {
-            image::Handle::Path(..) => 0,
-            image::Handle::Bytes(_, bytes) => bytes.len(),
-            image::Handle::Rgba { pixels, .. } => pixels.len(),
-        };
         let picture = Picture {
             handle,
-            bytes,
+            ready: None,
+            came: None,
             shown: Cell::new(self.look()),
         };
-        self.bytes += bytes;
-        if let Some(before) = self.pictures.insert(url, picture) {
-            self.bytes -= before.bytes;
-        }
-        self.make_room(MOST_BYTES);
+        self.pictures.insert(url, picture);
+        self.make_room(MOST_BYTES, MOST_READY);
     }
 
-    /// Drops what was not shown for the longest time.
-    fn make_room(&mut self, most: usize) {
-        if self.bytes <= most {
+    /// With what keeps a picture on the graphics card, see [`iced::widget::image::allocate`], or nothing
+    /// if there was no window to draw it.
+    pub fn set_ready(&mut self, url: &str, ready: Option<image::Allocation>) {
+        self.in_flight.remove(url);
+        let awaited = self.awaited.get_mut().remove(url);
+        let Some(picture) = self.pictures.get_mut(url) else {
+            return;
+        };
+        let Some(ready) = ready.filter(|ready| ready.handle().id() == picture.handle.id()) else {
+            return;
+        };
+        let now = Instant::now();
+        picture.ready = Some(ready);
+        picture.came = awaited
+            .filter(|since| now.duration_since(*since) > WAITED)
+            .map(|_| now);
+        self.make_room(MOST_BYTES, MOST_READY);
+    }
+
+    /// Shows the picture of `from` for `to` as well, unless that has its own.
+    pub fn alias(&mut self, from: &str, to: &str) {
+        if !to.is_empty()
+            && !self.has(to)
+            && let Some(picture) = self.pictures.get(from).cloned()
+        {
+            self.pictures.insert(to.to_owned(), picture);
+        }
+    }
+
+    /// Drops what was not shown for the longest time, but never what the page needs at the moment.
+    fn make_room(&mut self, most_bytes: usize, most_ready: usize) {
+        let mut bytes: usize = self.pictures.values().map(Picture::bytes).sum();
+        let mut ready: usize = self.pictures.values().map(Picture::ready_bytes).sum();
+        if bytes <= most_bytes && ready <= most_ready {
             return;
         }
+        let (frame, _) = self.frame.get();
         let mut oldest: Vec<(u64, String)> = self
             .pictures
             .iter()
             .map(|(url, picture)| (picture.shown.get(), url.clone()))
+            .filter(|(shown, _)| *shown <= frame)
             .collect();
         oldest.sort_unstable();
         // Some more than needed, so this is not done again for every picture that comes in
+        let (bytes_goal, ready_goal) = (most_bytes / 10 * 9, most_ready / 10 * 9);
         for (_, url) in oldest {
-            if self.bytes <= most / 10 * 9 {
+            if bytes <= bytes_goal && ready <= ready_goal {
                 break;
             }
-            if let Some(picture) = self.pictures.remove(&url) {
-                self.bytes -= picture.bytes;
+            let Some(picture) = self.pictures.get_mut(&url) else {
+                continue;
+            };
+            ready -= picture.ready_bytes();
+            picture.ready = None;
+            if bytes > bytes_goal {
+                bytes -= picture.bytes();
+                self.pictures.remove(&url);
             }
+        }
+    }
+
+    /// For a new window, which has nothing on the graphics card yet.
+    pub fn forget_ready(&mut self) {
+        for picture in self.pictures.values_mut() {
+            picture.ready = None;
         }
     }
 
     /// Notes that `url` could not be loaded, and whether it ever can be.
     pub fn mark_failed(&mut self, url: String, gone: bool) {
         self.in_flight.remove(&url);
+        self.pictures.remove(&url);
         let again = (!gone).then(|| Instant::now() + TRY_AGAIN);
         self.failed.insert(url, again);
     }
@@ -182,9 +349,10 @@ impl ImageCache {
     }
 
     /// Insert a local filesystem cover art path directly (instant, zero HTTP).
-    pub fn insert_local_path(&mut self, key: String, path: &std::path::Path) {
-        if path.exists() {
-            self.insert(key, image::Handle::from_path(path));
+    pub fn insert_local_path(&mut self, key: String, path: &Path) {
+        let handle = image::Handle::from_path(path);
+        if self.peek(&key).map(image::Handle::id) != Some(handle.id()) && path.exists() {
+            self.insert(key, handle);
         }
     }
 
@@ -211,73 +379,30 @@ impl ImageCache {
     /// `ambient_dark`, `ambient_light`, `ambient_fade_dark`, `ambient_fade_light`,
     /// and the `8x8` `FlowShader` color grid under `url`.
     pub fn insert_ambient_from_bytes(&mut self, url: &str, bytes: &[u8]) {
-        if url.is_empty() || bytes.is_empty() {
-            return;
-        }
-        let Ok(decoded) = ::image::load_from_memory(bytes) else {
-            return;
-        };
-        let rgba = decoded.to_rgba8();
-        self.insert_ambient_from_rgba(url, rgba.as_raw(), rgba.width(), rgba.height());
-    }
-
-    /// Reads a local cover image file from disk and generates + caches its ambient textures
-    /// and `8x8` `FlowShader` color grid under `key`.
-    pub fn insert_ambient_from_path(&mut self, key: &str, path: &std::path::Path) {
-        if key.is_empty() || !path.is_file() {
-            return;
-        }
-        if let Ok(bytes) = std::fs::read(path) {
-            self.insert_ambient_from_bytes(key, &bytes);
+        if !url.is_empty()
+            && let Some(light) = Light::of(bytes)
+        {
+            self.insert_light(url.to_owned(), &light);
         }
     }
 
-    /// Generates and caches all 4 blurred ambient variants (`room_dark`, `room_light`,
-    /// `page_fade_dark`, `page_fade_light`) plus the `8x8` `FlowShader` sleeve grid from
-    /// raw RGBA8 pixels using a single shared 3-pass separable box blur.
+    /// Generates and caches the blurred ambient variants and the `8x8` grid from raw RGBA8 pixels.
     pub fn insert_ambient_from_rgba(&mut self, url: &str, rgba: &[u8], w: u32, h: u32) {
-        if url.is_empty() {
-            return;
+        if !url.is_empty()
+            && let Some(ambient) = AmbientEntry::of_rgba(rgba, w, h)
+        {
+            self.store_ambient_entry(url.to_owned(), ambient);
         }
-        let Some(base_blurred) = render_blurred_ambient_buf(rgba, w, h, 1.0) else {
-            return;
-        };
+    }
 
-        let dst_w = AMBIENT_WIDTH as usize;
-        let dst_h = AMBIENT_HEIGHT as usize;
+    pub fn insert_light(&mut self, url: String, light: &Light) {
+        self.seeds.insert(url.clone(), light.seed);
+        self.store_ambient_entry(url, light.ambient.clone());
+    }
 
-        let room_dark = image::Handle::from_rgba(
-            AMBIENT_WIDTH,
-            AMBIENT_HEIGHT,
-            pack_ambient_rgba(&base_blurred, dst_w, dst_h, ROOM_DARK_DIM, false),
-        );
-        let room_light = image::Handle::from_rgba(
-            AMBIENT_WIDTH,
-            AMBIENT_HEIGHT,
-            pack_ambient_rgba(&base_blurred, dst_w, dst_h, ROOM_LIGHT_DIM, false),
-        );
-        let page_fade_dark = image::Handle::from_rgba(
-            AMBIENT_WIDTH,
-            AMBIENT_HEIGHT,
-            pack_ambient_rgba(&base_blurred, dst_w, dst_h, PAGE_FADE_DARK_DIM, true),
-        );
-        let page_fade_light = image::Handle::from_rgba(
-            AMBIENT_WIDTH,
-            AMBIENT_HEIGHT,
-            pack_ambient_rgba(&base_blurred, dst_w, dst_h, PAGE_FADE_LIGHT_DIM, true),
-        );
-        let flow_grid = extract_flow_grid_from_buf(&base_blurred);
-
-        self.store_ambient_entry(
-            url.to_owned(),
-            AmbientEntry {
-                room_dark,
-                room_light,
-                page_fade_dark,
-                page_fade_light,
-                flow_grid,
-            },
-        );
+    /// The colours of a sleeve whose light is known.
+    pub fn seed(&self, url: &str) -> Option<Seed> {
+        self.seeds.get(url).copied()
     }
 
     /// Aliases an existing cached ambient entry from `from_url` onto `to_url` at zero CPU cost
@@ -286,14 +411,20 @@ impl ImageCache {
         if from_url.is_empty() || to_url.is_empty() || from_url == to_url {
             return;
         }
-        if let Some(entry) = self.ambient.get(from_url).cloned() {
+        if let Some((entry, _)) = self.ambient.get(from_url).cloned() {
             self.store_ambient_entry(to_url.to_owned(), entry);
         }
     }
 
+    fn ambient(&self, url: &str) -> Option<&AmbientEntry> {
+        let (entry, shown) = self.ambient.get(url)?;
+        shown.set(self.look());
+        Some(entry)
+    }
+
     /// Returns the full-window blurred room ambient texture (`dim = 0.66` dark, `1.0` light).
     pub fn ambient_room(&self, url: &str, dark: bool) -> Option<image::Handle> {
-        let entry = self.ambient.get(url)?;
+        let entry = self.ambient(url)?;
         Some(if dark {
             entry.room_dark.clone()
         } else {
@@ -304,7 +435,7 @@ impl ImageCache {
     /// Returns the top-of-page faded ambient wash texture (`dim = 0.62` dark, `1.0` light,
     /// with vertical alpha ramp `1.0 -> 0.55 @ 45% -> 0.0 @ 100%`).
     pub fn ambient_page_fade(&self, url: &str, dark: bool) -> Option<image::Handle> {
-        let entry = self.ambient.get(url)?;
+        let entry = self.ambient(url)?;
         Some(if dark {
             entry.page_fade_dark.clone()
         } else {
@@ -314,22 +445,21 @@ impl ImageCache {
 
     /// Returns the cached `8x8` saturated blurred sleeve color grid for `FlowShader`.
     pub fn flow_grid(&self, url: &str) -> Option<&[[f32; 4]; 64]> {
-        self.ambient.get(url).map(|entry| &entry.flow_grid)
+        self.ambient(url).map(|entry| &entry.flow_grid)
     }
 
     fn store_ambient_entry(&mut self, key: String, entry: AmbientEntry) {
-        if let Some(pos) = self.ambient_order.iter().position(|k| k == &key) {
-            self.ambient_order.remove(pos);
-        }
-        self.ambient_order.push_back(key.clone());
-        self.ambient.insert(key, entry);
-
+        self.ambient.insert(key, (entry, Cell::new(self.look())));
         while self.ambient.len() > MAX_AMBIENT_ENTRIES {
-            if let Some(oldest) = self.ambient_order.pop_front() {
-                self.ambient.remove(&oldest);
-            } else {
+            let oldest = self
+                .ambient
+                .iter()
+                .min_by_key(|(_, (_, shown))| shown.get())
+                .map(|(url, _)| url.clone());
+            let Some(oldest) = oldest else {
                 break;
-            }
+            };
+            self.ambient.remove(&oldest);
         }
     }
 }
@@ -674,33 +804,57 @@ mod tests {
         for n in 0..40 {
             images.insert(format!("{n}"), picture(1000));
         }
+        images.wanted(Instant::now());
         // The first ones are on screen
         for n in 0..10 {
             assert!(images.get(&format!("{n}")).is_some());
         }
-        images.make_room(20_000);
-        assert!(images.bytes <= 20_000);
+        images.wanted(Instant::now());
+        images.make_room(20_000, MOST_READY);
+        assert!(images.pictures.len() <= 20);
         for n in 0..10 {
             assert!(images.has(&format!("{n}")), "{n} was on screen");
         }
         assert!(!images.has("10") && images.has("39"));
+    }
 
-        images.insert("0".to_owned(), picture(500));
-        let left: usize = images.pictures.values().map(|p| p.bytes).sum();
-        assert_eq!(images.bytes, left);
+    #[test]
+    fn what_is_on_the_page_stays_even_if_it_is_too_much() {
+        let mut images = ImageCache::new();
+        let now = Instant::now();
+        images.insert("before".to_owned(), picture(1000));
+        images.wanted(now);
+        for n in 0..10 {
+            images.insert(format!("{n}"), picture(1000));
+            assert!(images.get(&format!("{n}")).is_some());
+        }
+        images.wanted(now);
+        // Another frame of the same page
+        images.wanted(now);
+        images.make_room(5000, MOST_READY);
+        assert!(!images.has("before"));
+        assert_eq!(images.pictures.len(), 10);
     }
 
     #[test]
     fn what_a_view_did_not_get_is_wanted_until_it_is_on_its_way() {
         let mut images = ImageCache::new();
         let now = Instant::now();
-        assert!(images.get("a").is_none());
-        assert!(!images.has("b"));
-        assert_eq!(images.wanted(now), (vec!["a".to_owned()], None));
+        for url in ["b", "a", "c", "a"] {
+            assert!(images.get(url).is_none());
+        }
+        assert!(images.peek("d").is_none());
+        let in_the_order_of_the_page = ["b", "a", "c"].map(str::to_owned).to_vec();
+        assert_eq!(images.wanted(now), (in_the_order_of_the_page, None));
 
         images.mark_pending("a".to_owned());
         assert!(images.get("a").is_none());
         assert_eq!(images.wanted(now), (Vec::new(), None));
+
+        // It can be shown, but iced would let go of it
+        images.insert("a".to_owned(), picture(10));
+        assert!(images.get("a").is_some() && !images.is_ready("a"));
+        assert_eq!(images.wanted(now).0, ["a"]);
     }
 
     #[test]
@@ -911,10 +1065,16 @@ mod tests {
                 .is_some()
         );
 
-        // LRU cap evicts oldest entries past MAX_AMBIENT_ENTRIES
+        // Past MAX_AMBIENT_ENTRIES, those that were not shown for longest go
         let rgba = solid_rgba(16, 16, [200, 80, 60, 255]);
         for i in 0..(MAX_AMBIENT_ENTRIES + 5) {
             cache.insert_ambient_from_rgba(&format!("https://example.test/{i}.png"), &rgba, 16, 16);
+            assert!(
+                cache
+                    .ambient_room("https://example.test/thumb.png", true)
+                    .is_some(),
+                "it lights the room all the time"
+            );
         }
         assert!(!cache.has_ambient("https://example.test/cover.png"));
         assert!(cache.has_ambient(&format!(

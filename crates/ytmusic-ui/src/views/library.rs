@@ -20,6 +20,7 @@ use crate::icons;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::views::home_browse::render_sections;
+use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::cards::{CardActions, card};
 use crate::widgets::media::{chips_bar, empty_state, skeleton_cards, skeleton_rows};
 
@@ -83,7 +84,10 @@ pub fn library_view<'a>(state: &'a UiState, active_tab: LibraryTab) -> Element<'
 
         if page.sections.is_empty() {
             if state.page_loading {
-                content = content.push(library_loading_skeleton(active_tab, p));
+                content = content.push(library_loading_skeleton(
+                    active_tab,
+                    state.skeleton_palette(),
+                ));
             } else {
                 content = content.push(tab_empty_state(active_tab, p));
             }
@@ -96,7 +100,10 @@ pub fn library_view<'a>(state: &'a UiState, active_tab: LibraryTab) -> Element<'
             content = content.push(load_more_footer(loading_more, offline, p));
         }
     } else if state.page_loading {
-        content = content.push(library_loading_skeleton(active_tab, p));
+        content = content.push(library_loading_skeleton(
+            active_tab,
+            state.skeleton_palette(),
+        ));
     } else if let Some(err) = state
         .page_error
         .as_deref()
@@ -324,25 +331,29 @@ fn render_library_content<'a>(
             let is_playing = is_current && state.is_playing();
             let is_downloaded = is_item_downloaded(state, item);
             let on_open = open_message_for_item(item, &context_items, fallback_pl, is_current);
+            let hint = on_open.hint();
             let on_play = play_action_for_item(item, &context_items, fallback_pl, is_current);
 
-            card(
-                item,
-                card_w,
-                is_current,
-                is_playing,
-                is_downloaded,
-                &state.images,
-                p,
-                CardActions {
-                    on_open,
-                    on_play,
-                    on_menu: Some(UiMessage::OpenItemContextMenu {
-                        item: item.clone(),
-                        anchor_x: 0.0,
-                        anchor_y: 0.0,
-                    }),
-                },
+            ahead(
+                card(
+                    item,
+                    card_w,
+                    is_current,
+                    is_playing,
+                    is_downloaded,
+                    &state.images,
+                    p,
+                    CardActions {
+                        on_open,
+                        on_play,
+                        on_menu: Some(UiMessage::OpenItemContextMenu {
+                            item: item.clone(),
+                            anchor_x: 0.0,
+                            anchor_y: 0.0,
+                        }),
+                    },
+                ),
+                hint,
             )
         })
         .collect();

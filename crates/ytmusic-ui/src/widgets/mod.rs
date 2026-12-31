@@ -1,3 +1,4 @@
+pub mod ahead;
 pub mod canvas;
 pub mod cards;
 pub mod clip_text;
@@ -9,4 +10,5 @@ pub mod overlays;
 pub mod page_scroll;
 pub mod picture_loader;
 pub mod shelf;
+pub mod sleeve;
 pub mod track_table;

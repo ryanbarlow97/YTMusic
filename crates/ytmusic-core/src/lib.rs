@@ -24,9 +24,9 @@ pub use lyrics::{
     place_lines, resolve_video_alignment, song_search_query,
 };
 pub use parse::{
-    ParsedQueue, best_thumbnail, kind_of_browse, parse_account_info, parse_browse_page,
-    parse_continuation, parse_playlist_options, parse_queue, parse_search_page, parse_suggestions,
-    parse_timed_lyrics,
+    ParsedQueue, best_thumbnail, kind_of_browse, light_source, parse_account_info,
+    parse_browse_page, parse_continuation, parse_playlist_options, parse_queue, parse_search_page,
+    parse_suggestions, parse_timed_lyrics, picture_base, sized_picture,
 };
 pub use player_state::{
     AbLoop, PrevAction, QueueManager, Settler, SleepMode, SleepTick, SleepTimer, clock,

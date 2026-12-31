@@ -5,7 +5,7 @@ use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::{self, image as iced_image};
 use iced::{Element, Size, Subscription, Task, Theme, clipboard, system, theme, window};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +28,7 @@ use ytmusic_integrations::{IntegrationEvent, IntegrationManager, PairingDecision
 use ytmusic_ui::overlays::lyric_card::{MAX_LYRIC_CARD_LINES, render_lyric_card_png};
 use ytmusic_ui::overlays::sound_panel::SOUND_PRESET_NAME_INPUT_ID;
 use ytmusic_ui::shell::top_bar::SEARCH_INPUT_ID;
+use ytmusic_ui::views::collection::COLLECTION_FILTER_INPUT_ID;
 use ytmusic_ui::widgets::controls::format_keybind;
 use ytmusic_ui::widgets::media::Toast;
 use ytmusic_ui::widgets::overlays::{
@@ -38,24 +39,20 @@ use ytmusic_ui::widgets::picture_loader::picture_loader;
 use ytmusic_ui::widgets::track_table::{SortDir, TrackSort};
 use ytmusic_ui::{
     ContextMenuState, HotkeySlot, MAIN_SCROLLABLE_ID, Palette, Seed, UiMessage, UiState,
-    color_to_f32, filtered_palette_commands, main_window_view, miniplayer_view,
-    seed_from_image_bytes, seed_from_rgba,
+    color_to_f32, filtered_palette_commands, main_window_view, miniplayer_view, seed_from_rgba,
 };
 
 const MAX_HISTORY_LEN: usize = 64;
-const MAX_ARTWORK_BYTES_CACHE: usize = 24;
 const GLOW_CROSSFADE_SECS: f32 = 1.4;
+/// From here on, what stands in for a page that is loading does not change any more.
+const SKELETON_SETTLED: f32 = 0.5;
 const STAGE_IDLE_TIMEOUT: Duration = Duration::from_millis(3200);
 const TOAST_LIFETIME: Duration = Duration::from_millis(4500);
 const PLAY_RECORD_THRESHOLD_SECS: f64 = 20.0;
 const INTEGRATION_PROGRESS_THROTTLE: Duration = Duration::from_secs(1);
 
-#[derive(Debug, Default)]
-struct AwaitedCover {
-    for_track: bool,
-    /// The page that wants it.
-    for_page: Option<u64>,
-}
+mod pages;
+use pages::{Pages, Tint, Visit};
 
 /// Command-line launch options parsed in `main.rs` and passed into [`YtMusicApp::boot`].
 #[derive(Debug, Clone, Default)]
@@ -91,8 +88,9 @@ pub struct YtMusicApp {
     settler: Settler,
     ab_loop: AbLoop,
     sleep: SleepTimer,
-    history_back: Vec<Route>,
-    history_fwd: Vec<Route>,
+    history_back: Vec<Visit>,
+    history_fwd: Vec<Visit>,
+    last_visit: u64,
     page_gen: u64,
     playback_gen: u64,
     counterpart_segments: HashMap<String, (String, Vec<Segment>)>,
@@ -105,14 +103,14 @@ pub struct YtMusicApp {
     stage_last_activity: Instant,
     next_toast_id: u64,
     last_anim_instant: Option<Instant>,
-    artwork_bytes_cache: HashMap<String, Vec<u8>>,
-    /// Covers that light a track or a page, but were already on their way as an ordinary picture.
-    awaited_covers: HashMap<String, AwaitedCover>,
-    page_cache_mem: HashMap<String, Page>,
-    prev_seed: Seed,
-    display_seed: Seed,
-    target_seed: Seed,
-    seed_blend: f32,
+    pages: Pages,
+    /// What gives the page its light and colours, or those that may, until all of them are known.
+    page_lights: Vec<String>,
+    is_page_lit: bool,
+    track_light: Option<String>,
+    lights_on_their_way: HashSet<String>,
+    shell_tint: Tint,
+    page_tint: Tint,
 
     // Multi-window lifecycle
     main_window: Option<window::Id>,
@@ -201,6 +199,7 @@ impl YtMusicApp {
             true,
             config.appearance.colour_from_artwork,
         );
+        ui.shell_palette = ui.palette;
 
         let main_settings = window::Settings {
             size: Size::new(main_w, main_h),
@@ -225,6 +224,7 @@ impl YtMusicApp {
             sleep: SleepTimer::new(),
             history_back: Vec::new(),
             history_fwd: Vec::new(),
+            last_visit: 0,
             page_gen: 0,
             playback_gen: 0,
             counterpart_segments: HashMap::new(),
@@ -237,13 +237,13 @@ impl YtMusicApp {
             stage_last_activity: now,
             next_toast_id: 1,
             last_anim_instant: None,
-            artwork_bytes_cache: HashMap::new(),
-            awaited_covers: HashMap::new(),
-            page_cache_mem: HashMap::new(),
-            prev_seed: Seed::DEFAULT,
-            display_seed: Seed::DEFAULT,
-            target_seed: Seed::DEFAULT,
-            seed_blend: 1.0,
+            pages: Pages::default(),
+            page_lights: Vec::new(),
+            is_page_lit: false,
+            track_light: None,
+            lights_on_their_way: HashSet::new(),
+            shell_tint: Tint::default(),
+            page_tint: Tint::default(),
             main_window: Some(main_id),
             mini_window: None,
             closing_app: false,
@@ -382,21 +382,26 @@ impl YtMusicApp {
         if self.ui.stage.open {
             return Palette::forced_dark(self.ui.track_seed).iced_theme();
         }
-        self.ui.palette.iced_theme()
+        self.ui.shell_palette.iced_theme()
     }
 
     pub fn subscription(&self) -> Subscription<AppMessage> {
-        let animate_frames = self.ui.stage.open
-            || self.ui.stage.glow_blend < 1.0
-            || self.ui.page_ambient_blend < 1.0
-            || self.ui.room_ambient_blend < 1.0
-            || self.seed_blend < 1.0
-            || (self.ui.is_playing() && self.verify_dir.is_none());
         let need_periodic_tick = self.sleep.is_active()
             || !self.ui.toasts.is_empty()
             || self.config_dirty
             || (self.ui.is_playing() && self.verify_dir.is_none());
-        subscriptions::build_subscriptions(animate_frames, need_periodic_tick)
+        subscriptions::build_subscriptions(self.is_animating(), need_periodic_tick)
+    }
+
+    fn is_animating(&self) -> bool {
+        self.ui.stage.open
+            || self.ui.stage.glow_blend < 1.0
+            || self.ui.page_ambient_blend < 1.0
+            || self.ui.room_ambient_blend < 1.0
+            || self.shell_tint.is_sliding()
+            || self.page_tint.is_sliding()
+            || (self.ui.page_loading && self.ui.page_waited < SKELETON_SETTLED)
+            || (self.ui.is_playing() && self.verify_dir.is_none())
     }
 
     pub fn view(&self, window_id: window::Id) -> Element<'_, AppMessage> {
@@ -405,7 +410,8 @@ impl YtMusicApp {
         } else {
             main_window_view(&self.ui)
         };
-        let loader = picture_loader(&self.ui.images, UiMessage::LoadPictures);
+        let pointer = (Some(window_id) == self.main_window).then_some(&self.ui.pointer);
+        let loader = picture_loader(&self.ui.images, pointer, UiMessage::LoadPictures);
         Element::from(widget::stack![view, loader]).map(AppMessage::Ui)
     }
 
@@ -508,10 +514,7 @@ impl YtMusicApp {
                 {
                     self.ui.related_loading = false;
                     if let Ok(page) = result {
-                        let mut tasks = Vec::new();
-                        self.enqueue_page_images(&page, false, &mut tasks);
                         self.ui.related_page = Some(page);
-                        return batch_tasks(tasks);
                     }
                 }
                 Task::none()
@@ -526,7 +529,7 @@ impl YtMusicApp {
                             if let Some(item) = s.item.as_ref()
                                 && let Some(url) = best_thumbnail(&item.thumbs, 72)
                             {
-                                self.enqueue_image_fetch(url.to_owned(), false, false, &mut tasks);
+                                self.enqueue_image_fetch(url.to_owned(), &mut tasks);
                             }
                         }
                         self.ui.search.suggestions = suggestions;
@@ -539,7 +542,7 @@ impl YtMusicApp {
             AppMessage::AccountLoaded(account) => {
                 let mut tasks = Vec::new();
                 if let Some(url) = account.avatar.as_deref() {
-                    self.enqueue_image_fetch(url.to_owned(), false, false, &mut tasks);
+                    self.enqueue_image_fetch(url.to_owned(), &mut tasks);
                 }
                 let signed_in = account.signed_in;
                 self.ui.account = account;
@@ -588,14 +591,15 @@ impl YtMusicApp {
                 Task::none()
             }
 
-            AppMessage::ImageFetched {
-                url,
-                bytes,
-                is_track_cover,
-                is_page_cover,
-                page_gen,
-            } => {
-                self.handle_image_fetched(url, bytes, is_track_cover, is_page_cover, page_gen);
+            AppMessage::ImageFetched { url, bytes } => self.handle_image_fetched(url, bytes),
+
+            AppMessage::PictureReady { url, ready } => {
+                self.handle_picture_ready(url, ready);
+                Task::none()
+            }
+
+            AppMessage::LightReady { url, light } => {
+                self.handle_light_ready(url, light);
                 Task::none()
             }
 
@@ -628,7 +632,7 @@ impl YtMusicApp {
                 }
                 let mut tasks = Vec::new();
                 for url in urls_to_fetch {
-                    self.enqueue_image_fetch(url, false, false, &mut tasks);
+                    self.enqueue_image_fetch(url, &mut tasks);
                 }
                 batch_tasks(tasks)
             }
@@ -682,30 +686,13 @@ impl YtMusicApp {
                 if self.ui.listening.range == range
                     && self.ui.listening.include_podcasts == include_podcasts
                 {
-                    let mut tasks = Vec::new();
-                    let top_thumb = summary
-                        .top_tracks
-                        .first()
-                        .and_then(|t| t.thumb.as_deref())
-                        .map(str::to_owned);
-                    for ranked in summary
-                        .top_tracks
-                        .iter()
-                        .chain(summary.top_artists.iter())
-                        .chain(summary.top_albums.iter())
-                    {
-                        if let Some(url) = ranked.thumb.as_deref() {
-                            let is_page_cover = top_thumb.as_deref() == Some(url);
-                            self.enqueue_image_fetch(
-                                url.to_owned(),
-                                false,
-                                is_page_cover,
-                                &mut tasks,
-                            );
-                        }
-                    }
                     self.ui.listening.summary = summary;
                     self.ui.listening.loading = false;
+                    let mut tasks = Vec::new();
+                    if self.ui.route == Route::Listening {
+                        let light = self.listening_light();
+                        self.light_page(light, &mut tasks);
+                    }
                     return batch_tasks(tasks);
                 }
                 Task::none()
@@ -867,21 +854,9 @@ impl YtMusicApp {
                 self.navigate_to(route, true)
             }
 
-            UiMessage::GoBack => {
-                if let Some(prev) = self.history_back.pop() {
-                    self.history_fwd.push(self.ui.route.clone());
-                    return self.navigate_to(prev, false);
-                }
-                Task::none()
-            }
-
-            UiMessage::GoForward => {
-                if let Some(next) = self.history_fwd.pop() {
-                    self.history_back.push(self.ui.route.clone());
-                    return self.navigate_to(next, false);
-                }
-                Task::none()
-            }
+            UiMessage::GoBack => self.go_back(),
+            UiMessage::GoForward => self.go_forward(),
+            UiMessage::Hint(route) => self.get_ahead(route),
 
             UiMessage::RefreshPage => {
                 self.ui.images.clear_failures();
@@ -891,7 +866,7 @@ impl YtMusicApp {
             UiMessage::LoadPictures(urls) => {
                 let mut tasks = Vec::new();
                 for url in urls {
-                    self.enqueue_image_fetch(url, false, false, &mut tasks);
+                    self.enqueue_image_fetch(url, &mut tasks);
                 }
                 batch_tasks(tasks)
             }
@@ -1446,6 +1421,15 @@ impl YtMusicApp {
                 Task::none()
             }
 
+            UiMessage::CollectionFilterOpened(open) => {
+                self.ui.collection.filtering = open;
+                if open {
+                    return operation::focus(widget::Id::new(COLLECTION_FILTER_INPUT_ID));
+                }
+                self.ui.collection.filter.clear();
+                Task::none()
+            }
+
             UiMessage::CollectionSortClicked(clicked) => {
                 let (sort, dir) =
                     TrackSort::next_state(self.ui.collection.sort, self.ui.collection.dir, clicked);
@@ -1989,7 +1973,7 @@ impl YtMusicApp {
                 let _ = AuthCookies::clear_keyring();
                 self.services.client.set_cookie_header(None);
                 let _ = self.services.storage.clear_page_cache();
-                self.page_cache_mem.clear();
+                self.pages.clear();
                 self.ui.account = AccountInfo::default();
                 self.ui.sidebar_library.playlists.clear();
                 self.ui.sidebar_library.albums.clear();
@@ -2071,13 +2055,8 @@ impl YtMusicApp {
             UiMessage::SelectSettingsTab(tab) => {
                 self.ui.route = Route::Settings { tab };
                 self.sync_integration_health_from_lock();
-                operation::scroll_to(
-                    widget::Id::new(MAIN_SCROLLABLE_ID),
-                    AbsoluteOffset {
-                        x: Some(0.0_f32),
-                        y: Some(0.0_f32),
-                    },
-                )
+                self.start_at_the_top();
+                Task::none()
             }
 
             UiMessage::SetAppearanceScheme(scheme) => {
@@ -2354,14 +2333,7 @@ impl YtMusicApp {
                 anchor_x,
                 anchor_y,
             } => {
-                let (ax, ay) = if anchor_x <= 0.5 && anchor_y <= 0.5 {
-                    (
-                        (self.ui.viewport_w * 0.5 - 128.0).max(16.0),
-                        (self.ui.viewport_h * 0.30).max(72.0),
-                    )
-                } else {
-                    (anchor_x, anchor_y)
-                };
+                let (ax, ay) = self.menu_place(anchor_x, anchor_y);
                 self.ui.context_menu = Some(ContextMenuState {
                     title: Some(item.title.clone()),
                     item: Some(item),
@@ -2378,14 +2350,7 @@ impl YtMusicApp {
                 anchor_x,
                 anchor_y,
             } => {
-                let (ax, ay) = if anchor_x <= 0.5 && anchor_y <= 0.5 {
-                    (
-                        (self.ui.viewport_w - 300.0).max(16.0),
-                        (self.ui.viewport_h * 0.32).max(72.0),
-                    )
-                } else {
-                    (anchor_x, anchor_y)
-                };
+                let (ax, ay) = self.menu_place(anchor_x, anchor_y);
                 let title = self
                     .ui
                     .player
@@ -2536,7 +2501,19 @@ impl YtMusicApp {
     // Window Lifecycle, Keyboard Shortcuts, Animation & Periodic Ticks
     // -----------------------------------------------------------------------
 
+    /// At the pointer, unless it has a place of its own.
+    fn menu_place(&self, x: f32, y: f32) -> (f32, f32) {
+        if x > 0.5 || y > 0.5 {
+            return (x, y);
+        }
+        let pointer = self.ui.pointer.get();
+        (pointer.x, pointer.y)
+    }
+
     fn handle_window_opened(&mut self, id: window::Id) -> Task<AppMessage> {
+        if Some(id) == self.main_window {
+            self.ui.images.forget_ready();
+        }
         if self.verify_dir.is_some() {
             if Some(id) == self.main_window && !self.verify_started {
                 self.verify_started = true;
@@ -2633,6 +2610,8 @@ impl YtMusicApp {
             } else if self.ui.stage.open {
                 self.ui.stage.open = false;
                 self.sync_audio_spectrum_and_video();
+            } else if self.ui.collection.filtering {
+                return self.handle_ui(UiMessage::CollectionFilterOpened(false));
             }
             return Task::none();
         }
@@ -2646,8 +2625,18 @@ impl YtMusicApp {
             }
         }
 
-        // 4. Ctrl/Cmd + F focuses SearchBox (when not in fullscreen Stage)
+        // 4. Ctrl/Cmd + F filters the songs of a collection, or else focuses the SearchBox
         if modifiers.command() && matches!(key.as_ref(), Key::Character("f" | "F")) {
+            let is_collection = matches!(self.ui.route, Route::Browse { .. })
+                && self
+                    .ui
+                    .current_page
+                    .as_ref()
+                    .and_then(|page| page.header.as_ref())
+                    .is_some_and(|header| header.kind.is_collection());
+            if is_collection && !self.ui.stage.open {
+                return self.handle_ui(UiMessage::CollectionFilterOpened(true));
+            }
             if !self.ui.stage.open {
                 self.ui.search.focused = true;
                 return operation::focus(widget::Id::new(SEARCH_INPUT_ID));
@@ -2734,7 +2723,6 @@ impl YtMusicApp {
             .last_anim_instant
             .map(|prev| now.saturating_duration_since(prev).as_secs_f32().min(0.1))
             .unwrap_or(1.0 / 60.0);
-        self.last_anim_instant = Some(now);
 
         self.ui.anim_time += dt;
         if self.ui.anim_time > 100_000.0 {
@@ -2760,16 +2748,9 @@ impl YtMusicApp {
             }
         }
 
-        if self.seed_blend < 1.0 {
-            self.seed_blend = (self.seed_blend + dt / 0.45_f32).min(1.0);
-            let ease = 1.0 - (1.0 - self.seed_blend).powi(3);
-            self.display_seed = Seed::lerp(self.prev_seed, self.target_seed, ease);
-            self.ui.palette = Palette::from_scheme(
-                self.display_seed,
-                self.ui.config.appearance.scheme,
-                self.ui.system_dark,
-                self.ui.config.appearance.colour_from_artwork,
-            );
+        self.step_tints(dt);
+        if self.ui.page_loading {
+            self.ui.page_waited += dt;
         }
 
         if self.ui.is_playing() && self.ui.stage.open {
@@ -2783,6 +2764,8 @@ impl YtMusicApp {
             self.ui.stage.resting = idle;
         }
 
+        // The first step after a pause is not a long one
+        self.last_anim_instant = self.is_animating().then_some(now);
         Task::none()
     }
 
@@ -2845,125 +2828,6 @@ impl YtMusicApp {
     // Navigation, Page Fetching & Image Queueing
     // -----------------------------------------------------------------------
 
-    fn navigate_to(&mut self, route: Route, push_history: bool) -> Task<AppMessage> {
-        if push_history && self.ui.route != route {
-            self.history_back.push(self.ui.route.clone());
-            if self.history_back.len() > MAX_HISTORY_LEN {
-                self.history_back.remove(0);
-            }
-            self.history_fwd.clear();
-        }
-        self.ui.can_go_back = !self.history_back.is_empty();
-        self.ui.can_go_forward = !self.history_fwd.is_empty();
-
-        self.ui.route = route.clone();
-        self.ui.collection.filter.clear();
-        self.ui.collection.sort = TrackSort::Default;
-        self.ui.collection.dir = SortDir::Asc;
-        self.ui.collection.loading_more = false;
-        self.ui.context_menu = None;
-        self.ui.search.focused = false;
-
-        if !matches!(route, Route::Browse { .. }) {
-            self.ui.page_seed = Seed::DEFAULT;
-            self.rebuild_palette();
-        }
-
-        if let Route::Search { ref query, .. } = route {
-            self.ui.search.input = query.clone();
-        }
-
-        let mut tasks = vec![operation::scroll_to(
-            widget::Id::new(MAIN_SCROLLABLE_ID),
-            AbsoluteOffset {
-                x: Some(0.0_f32),
-                y: Some(0.0_f32),
-            },
-        )];
-
-        match &route {
-            Route::Listening => {
-                self.ui.page_loading = false;
-                self.ui.page_error = None;
-                tasks.push(self.load_listening_stats());
-            }
-            Route::Downloads { .. } => {
-                self.ui.page_loading = false;
-                self.ui.page_error = None;
-                self.populate_local_download_covers();
-            }
-            Route::Settings { .. } => {
-                self.ui.page_loading = false;
-                self.ui.page_error = None;
-                self.sync_integration_health_from_lock();
-            }
-            _ => {
-                tasks.push(self.fetch_route_page(route, false));
-            }
-        }
-
-        batch_tasks(tasks)
-    }
-
-    fn refresh_current_route(&mut self, force_refresh: bool) -> Task<AppMessage> {
-        match &self.ui.route {
-            Route::Listening => self.load_listening_stats(),
-            Route::Downloads { .. } => {
-                self.ui.downloads = self.services.downloads.snapshot();
-                self.populate_local_download_covers();
-                Task::none()
-            }
-            Route::Settings { .. } => {
-                self.sync_integration_health_from_lock();
-                Task::none()
-            }
-            route => self.fetch_route_page(route.clone(), force_refresh),
-        }
-    }
-
-    fn fetch_route_page(&mut self, route: Route, force_refresh: bool) -> Task<AppMessage> {
-        self.page_gen = self.page_gen.wrapping_add(1).max(1);
-        let generation = self.page_gen;
-        self.ui.page_error = None;
-
-        // Synchronous in-memory / SQLite cache lookup eliminates 100% of skeleton flashes
-        // when switching between previously visited albums, playlists, and tabs.
-        if !force_refresh && let Some(key) = services::route_cache_key(&route) {
-            let cached_page = self.page_cache_mem.get(&key).cloned().or_else(|| {
-                let now_ms = chrono::Utc::now().timestamp_millis();
-                match self.services.storage.get_cached_page(&key) {
-                    Ok(Some((page, saved_at)))
-                        if self.services.client.is_offline()
-                            || now_ms.saturating_sub(saved_at) < 3 * 60 * 1000 =>
-                    {
-                        Some(page)
-                    }
-                    _ => None,
-                }
-            });
-            if let Some(page) = cached_page {
-                self.ui.page_loading = false;
-                return self.handle_page_loaded(generation, route, Ok(page));
-            }
-        }
-
-        self.ui.page_loading = true;
-        if !force_refresh {
-            self.ui.current_page = None;
-        }
-        let client = self.services.client.clone();
-        let storage = self.services.storage.clone();
-        let route_clone = route.clone();
-        Task::perform(
-            services::fetch_page_for_route(client, storage, route_clone, force_refresh),
-            move |result| AppMessage::PageLoaded {
-                generation,
-                route,
-                result,
-            },
-        )
-    }
-
     fn load_more_current_page(&mut self) -> Task<AppMessage> {
         if self.ui.collection.loading_more {
             return Task::none();
@@ -2989,93 +2853,6 @@ impl YtMusicApp {
         )
     }
 
-    fn handle_page_loaded(
-        &mut self,
-        generation: u64,
-        route: Route,
-        result: Result<Page, String>,
-    ) -> Task<AppMessage> {
-        if generation != self.page_gen {
-            return Task::none();
-        }
-        self.ui.page_loading = false;
-        match result {
-            Ok(page) => {
-                self.ui.page_error = None;
-                if let Some(key) = services::route_cache_key(&route) {
-                    if self.page_cache_mem.len() >= 32
-                        && !self.page_cache_mem.contains_key(&key)
-                        && let Some(evict) = self.page_cache_mem.keys().next().cloned()
-                    {
-                        self.page_cache_mem.remove(&evict);
-                    }
-                    self.page_cache_mem.insert(key, page.clone());
-                }
-                let mut tasks = Vec::new();
-                let is_browse = matches!(route, Route::Browse { .. });
-                self.enqueue_page_images(&page, is_browse, &mut tasks);
-
-                // Light Home / Explore / Charts / Moods / History top 640px wash from
-                // the page's leading artwork (matching Electron BrowseView.vue `:light`).
-                if !is_browse
-                    && page.header.is_none()
-                    && matches!(
-                        route,
-                        Route::Home
-                            | Route::Explore
-                            | Route::NewReleases
-                            | Route::Charts
-                            | Route::Moods
-                            | Route::History
-                    )
-                    && let Some(light_url) = page
-                        .sections
-                        .iter()
-                        .flat_map(|s| s.items.iter())
-                        .take(6)
-                        .find_map(|item| best_thumbnail(&item.thumbs, 320).map(str::to_owned))
-                {
-                    self.enqueue_image_fetch(light_url, false, true, &mut tasks);
-                }
-
-                // Keep sidebar library browser synced whenever Library tabs load.
-                if let Route::Library { tab } = route {
-                    match tab {
-                        ytmusic_core::LibraryTab::Playlists => {
-                            self.apply_sidebar_library_page(
-                                SidebarLibraryTab::Playlists,
-                                &page,
-                                &mut tasks,
-                            );
-                        }
-                        ytmusic_core::LibraryTab::Albums => {
-                            self.apply_sidebar_library_page(
-                                SidebarLibraryTab::Albums,
-                                &page,
-                                &mut tasks,
-                            );
-                        }
-                        ytmusic_core::LibraryTab::Artists => {
-                            self.apply_sidebar_library_page(
-                                SidebarLibraryTab::Artists,
-                                &page,
-                                &mut tasks,
-                            );
-                        }
-                        _ => {}
-                    }
-                }
-
-                self.ui.current_page = Some(page);
-                batch_tasks(tasks)
-            }
-            Err(err) => {
-                self.ui.page_error = Some(err);
-                Task::none()
-            }
-        }
-    }
-
     fn handle_more_loaded(
         &mut self,
         generation: u64,
@@ -3087,8 +2864,6 @@ impl YtMusicApp {
         self.ui.collection.loading_more = false;
         match result {
             Ok(more) => {
-                let mut tasks = Vec::new();
-                self.enqueue_page_images(&more, false, &mut tasks);
                 if let Some(page) = self.ui.current_page.as_mut() {
                     for sec in more.sections {
                         if sec.title.is_none()
@@ -3103,7 +2878,7 @@ impl YtMusicApp {
                     }
                     page.continuation = more.continuation;
                 }
-                batch_tasks(tasks)
+                Task::none()
             }
             Err(err) => {
                 self.push_error_toast(format!("Could not load more items: {err}"));
@@ -3136,161 +2911,6 @@ impl YtMusicApp {
         )
     }
 
-    fn enqueue_image_fetch(
-        &mut self,
-        url: String,
-        is_track_cover: bool,
-        is_page_cover: bool,
-        tasks: &mut Vec<Task<AppMessage>>,
-    ) {
-        let trimmed = url.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        let url = trimmed.to_owned();
-
-        // Reuse cached bytes immediately for seed & ambient extraction when switching tracks/pages.
-        // A cover that a card or a row has already loaded lights its page just the same.
-        let gives_light = is_track_cover || is_page_cover;
-        let cached_bytes = self.artwork_bytes_cache.get(&url).cloned().or_else(|| {
-            match self.ui.images.get(&url) {
-                Some(iced_image::Handle::Bytes(_, bytes)) if gives_light => Some(bytes.to_vec()),
-                _ => None,
-            }
-        });
-        if let Some(cached_bytes) = cached_bytes {
-            if (is_track_cover || is_page_cover) && !self.ui.images.has_ambient(&url) {
-                self.ui
-                    .images
-                    .insert_ambient_from_bytes(&url, &cached_bytes);
-            }
-            if is_track_cover {
-                self.set_room_ambient_url(Some(url.clone()));
-                self.apply_track_flow_grid(&url);
-            }
-            if is_page_cover {
-                self.set_page_ambient_url(Some(url.clone()));
-            }
-            if let Some(seed) = seed_from_image_bytes(&cached_bytes) {
-                if is_track_cover {
-                    self.apply_track_seed(seed);
-                }
-                if is_page_cover && matches!(self.ui.route, Route::Browse { .. }) {
-                    self.ui.page_seed = seed;
-                    self.rebuild_palette();
-                }
-            }
-        }
-
-        let is_remote = url.starts_with("http://") || url.starts_with("https://");
-        if !is_remote && (is_track_cover || is_page_cover) {
-            let local_path = Path::new(&url);
-            if local_path.is_file() {
-                if !self.ui.images.has_ambient(&url) {
-                    self.ui.images.insert_ambient_from_path(&url, local_path);
-                }
-                if is_track_cover {
-                    self.set_room_ambient_url(Some(url.clone()));
-                    self.apply_track_flow_grid(&url);
-                }
-                if is_page_cover {
-                    self.set_page_ambient_url(Some(url.clone()));
-                }
-                if let Ok(bytes) = std::fs::read(local_path)
-                    && let Some(seed) = seed_from_image_bytes(&bytes)
-                {
-                    if is_track_cover {
-                        self.apply_track_seed(seed);
-                    }
-                    if is_page_cover {
-                        self.ui.page_seed = seed;
-                        self.rebuild_palette();
-                    }
-                }
-            }
-        }
-
-        if self.ui.images.has_or_pending(&url) {
-            if gives_light && self.ui.images.get(&url).is_none() {
-                let awaited = self.awaited_covers.entry(url).or_default();
-                awaited.for_track |= is_track_cover;
-                if is_page_cover {
-                    awaited.for_page = Some(self.page_gen);
-                }
-            }
-            return;
-        }
-
-        if is_remote && self.ui.config.downloads.offline_mode {
-            self.ui.images.mark_failed(url, true);
-            return;
-        }
-
-        self.ui.images.mark_pending(url.clone());
-        let http = self.services.http.clone();
-        let page_gen = self.page_gen;
-        tasks.push(Task::perform(
-            services::fetch_picture(http, url.clone()),
-            move |bytes| AppMessage::ImageFetched {
-                url,
-                bytes,
-                is_track_cover,
-                is_page_cover,
-                page_gen,
-            },
-        ));
-    }
-
-    fn enqueue_page_images(
-        &mut self,
-        page: &Page,
-        extract_page_seed: bool,
-        tasks: &mut Vec<Task<AppMessage>>,
-    ) {
-        if let Some(header) = page.header.as_ref() {
-            let hero_min = if header.kind == ItemKind::Artist {
-                1200
-            } else {
-                400
-            };
-            let primary_url = best_thumbnail(&header.thumbs, hero_min).map(str::to_owned);
-            if let Some(url) = primary_url.clone() {
-                self.enqueue_image_fetch(url, false, extract_page_seed, tasks);
-            }
-            if let Some(url) = best_thumbnail(&header.thumbs, 400)
-                && primary_url.as_deref() != Some(url)
-            {
-                self.enqueue_image_fetch(url.to_owned(), false, false, tasks);
-            }
-            if let Some(url) = best_thumbnail(&header.by_thumbs, 180) {
-                self.enqueue_image_fetch(url.to_owned(), false, false, tasks);
-            }
-            if let Some(url) = best_thumbnail(&header.by_thumbs, 64) {
-                self.enqueue_image_fetch(url.to_owned(), false, false, tasks);
-            }
-        }
-
-        for section in &page.sections {
-            let min_size = match section.layout {
-                SectionLayout::Tracks => 120,
-                SectionLayout::Feature => 320,
-                SectionLayout::Cards | SectionLayout::Grid | SectionLayout::Moods => 200,
-                SectionLayout::Message => continue,
-            };
-            for item in &section.items {
-                if let Some(url) = best_thumbnail(&item.thumbs, min_size) {
-                    self.enqueue_image_fetch(url.to_owned(), false, false, tasks);
-                }
-                if min_size != 320
-                    && matches!(section.layout, SectionLayout::Cards | SectionLayout::Grid)
-                    && let Some(url) = best_thumbnail(&item.thumbs, 320)
-                {
-                    self.enqueue_image_fetch(url.to_owned(), false, false, tasks);
-                }
-            }
-        }
-    }
-
     fn enqueue_pin_images(&mut self, tasks: &mut Vec<Task<AppMessage>>) {
         let urls: Vec<String> = self
             .ui
@@ -3299,113 +2919,7 @@ impl YtMusicApp {
             .filter_map(|p| p.thumb.clone())
             .collect();
         for url in urls {
-            self.enqueue_image_fetch(url, false, false, tasks);
-        }
-    }
-
-    fn enqueue_track_cover_and_queue_images(&mut self, tasks: &mut Vec<Task<AppMessage>>) {
-        if let Some(track) = self.ui.player.track.clone() {
-            if let Some(local) = track.local_cover_path.as_deref().filter(|s| !s.is_empty()) {
-                self.enqueue_image_fetch(local.to_owned(), true, false, tasks);
-            }
-            if let Some(url) = best_thumbnail(&track.thumbnails, 600) {
-                self.enqueue_image_fetch(url.to_owned(), true, false, tasks);
-            } else if let Some(url) = best_thumbnail(&track.thumbnails, 320) {
-                self.enqueue_image_fetch(url.to_owned(), true, false, tasks);
-            }
-        }
-
-        let queue_urls: Vec<String> = self
-            .ui
-            .player
-            .queue
-            .iter()
-            .take(40)
-            .filter_map(|q| {
-                q.track
-                    .local_cover_path
-                    .clone()
-                    .or_else(|| best_thumbnail(&q.track.thumbnails, 120).map(str::to_owned))
-            })
-            .collect();
-        for url in queue_urls {
-            self.enqueue_image_fetch(url, false, false, tasks);
-        }
-    }
-
-    fn handle_image_fetched(
-        &mut self,
-        url: String,
-        bytes: Result<Vec<u8>, services::NoPicture>,
-        is_track_cover: bool,
-        is_page_cover: bool,
-        page_gen: u64,
-    ) {
-        let awaited = self.awaited_covers.remove(&url).unwrap_or_default();
-        let is_track_cover = is_track_cover || awaited.for_track;
-        let is_page_cover = is_page_cover || awaited.for_page.is_some();
-        let page_gen = awaited.for_page.unwrap_or(page_gen);
-
-        let bytes = match bytes {
-            Ok(bytes) => bytes,
-            Err(reason) => {
-                let gone = reason == services::NoPicture::Gone;
-                self.ui.images.mark_failed(url, gone);
-                return;
-            }
-        };
-
-        let handle = iced_image::Handle::from_bytes(bytes.clone());
-        self.ui.images.insert(url.clone(), handle.clone());
-
-        // Alias the high-res track cover handle across all thumbnail URLs of the active track
-        // so PlayerDock (160px), LyricCard (240px), Miniplayer (320px), and Stage (600px) all hit cache.
-        let matches_current_track = self.ui.player.track.as_ref().is_some_and(|t| {
-            t.local_cover_path.as_deref() == Some(url.as_str())
-                || t.thumbnails.iter().any(|th| th.url == url)
-        });
-        if matches_current_track && let Some(track) = self.ui.player.track.as_ref() {
-            for thumb in &track.thumbnails {
-                if !thumb.url.is_empty() && thumb.url != url {
-                    self.ui.images.insert(thumb.url.clone(), handle.clone());
-                }
-            }
-        }
-
-        if is_track_cover || is_page_cover {
-            if self.artwork_bytes_cache.len() >= MAX_ARTWORK_BYTES_CACHE
-                && let Some(evict) = self.artwork_bytes_cache.keys().next().cloned()
-            {
-                self.artwork_bytes_cache.remove(&evict);
-            }
-            self.artwork_bytes_cache.insert(url.clone(), bytes.clone());
-            self.ui.images.insert_ambient_from_bytes(&url, &bytes);
-            if matches_current_track && let Some(track) = self.ui.player.track.as_ref() {
-                for thumb in &track.thumbnails {
-                    if !thumb.url.is_empty() && thumb.url != url {
-                        self.ui.images.alias_ambient(&url, &thumb.url);
-                    }
-                }
-            }
-
-            if is_track_cover && matches_current_track {
-                self.set_room_ambient_url(Some(url.clone()));
-                self.apply_track_flow_grid(&url);
-            }
-            let current_page_match = is_page_cover && page_gen == self.page_gen;
-            if current_page_match {
-                self.set_page_ambient_url(Some(url.clone()));
-            }
-
-            if let Some(seed) = seed_from_image_bytes(&bytes) {
-                if is_track_cover && matches_current_track {
-                    self.apply_track_seed(seed);
-                }
-                if current_page_match && matches!(self.ui.route, Route::Browse { .. }) {
-                    self.ui.page_seed = seed;
-                    self.rebuild_palette();
-                }
-            }
+            self.enqueue_image_fetch(url, tasks);
         }
     }
 
@@ -3468,91 +2982,6 @@ impl YtMusicApp {
     // Palette & Stage Glow Helpers
     // -----------------------------------------------------------------------
 
-    fn active_seed(&self) -> Seed {
-        match &self.ui.route {
-            Route::Browse { .. } if self.ui.page_seed != Seed::DEFAULT => self.ui.page_seed,
-            _ if self.ui.track_seed != Seed::DEFAULT => self.ui.track_seed,
-            _ => self.ui.page_seed,
-        }
-    }
-
-    fn set_page_ambient_url(&mut self, next: Option<String>) {
-        if self.ui.page_ambient_url == next {
-            return;
-        }
-        if self.verify_dir.is_some() || next.is_none() {
-            self.ui.prev_page_ambient_url = None;
-            self.ui.page_ambient_url = next;
-            self.ui.page_ambient_blend = 1.0;
-            return;
-        }
-        if self.ui.page_ambient_url.is_some() {
-            self.ui.prev_page_ambient_url = self.ui.page_ambient_url.take();
-            self.ui.page_ambient_url = next;
-            self.ui.page_ambient_blend = 0.0;
-        } else {
-            self.ui.prev_page_ambient_url = None;
-            self.ui.page_ambient_url = next;
-            self.ui.page_ambient_blend = 1.0;
-        }
-    }
-
-    fn set_room_ambient_url(&mut self, next: Option<String>) {
-        if self.ui.current_ambient_url == next {
-            return;
-        }
-        if self.verify_dir.is_some() || next.is_none() {
-            self.ui.prev_room_ambient_url = None;
-            self.ui.current_ambient_url = next;
-            self.ui.room_ambient_blend = 1.0;
-            return;
-        }
-        if self.ui.current_ambient_url.is_some() {
-            self.ui.prev_room_ambient_url = self.ui.current_ambient_url.take();
-            self.ui.current_ambient_url = next;
-            self.ui.room_ambient_blend = 0.0;
-        } else {
-            self.ui.prev_room_ambient_url = None;
-            self.ui.current_ambient_url = next;
-            self.ui.room_ambient_blend = 1.0;
-        }
-    }
-
-    fn rebuild_palette(&mut self) {
-        let next = self.active_seed();
-        if self.verify_dir.is_some() {
-            self.prev_seed = next;
-            self.display_seed = next;
-            self.target_seed = next;
-            self.seed_blend = 1.0;
-            self.ui.palette = Palette::from_scheme(
-                next,
-                self.ui.config.appearance.scheme,
-                self.ui.system_dark,
-                self.ui.config.appearance.colour_from_artwork,
-            );
-            return;
-        }
-        if next != self.target_seed {
-            self.prev_seed = self.display_seed;
-            self.target_seed = next;
-            self.seed_blend = 0.0;
-        }
-        // Always re-apply immediately for scheme / colour_from_artwork toggle changes
-        // while letting seed hue/chroma smoothly glide during album/track transitions.
-        let seed_to_render = if self.seed_blend >= 1.0 {
-            next
-        } else {
-            self.display_seed
-        };
-        self.ui.palette = Palette::from_scheme(
-            seed_to_render,
-            self.ui.config.appearance.scheme,
-            self.ui.system_dark,
-            self.ui.config.appearance.colour_from_artwork,
-        );
-    }
-
     fn fetch_sidebar_library_tab(&mut self, tab: SidebarLibraryTab) -> Task<AppMessage> {
         if !self.ui.account.signed_in || self.ui.config.downloads.offline_mode {
             return Task::none();
@@ -3599,7 +3028,7 @@ impl YtMusicApp {
                     continue;
                 }
                 if let Some(url) = best_thumbnail(&item.thumbs, 120) {
-                    self.enqueue_image_fetch(url.to_owned(), false, false, tasks);
+                    self.enqueue_image_fetch(url.to_owned(), tasks);
                 }
                 items.push(item.clone());
             }
@@ -5289,6 +4718,7 @@ impl YtMusicApp {
             return Task::none();
         }
 
+        self.pages.playlist_changed(&actual_pid);
         let client = self.services.client.clone();
         Task::perform(
             async move {
@@ -5340,7 +4770,7 @@ impl YtMusicApp {
                     .client
                     .set_cookie_header(Some(cookies.raw_header));
                 let _ = self.services.storage.clear_page_cache();
-                self.page_cache_mem.clear();
+                self.pages.clear();
                 self.ui.account.signed_in = true;
                 self.ui.modal = None;
                 self.push_info_toast("Signed in to YouTube Music");
@@ -5445,26 +4875,23 @@ impl YtMusicApp {
     }
 
     fn resolve_track_artwork_bytes(&self, track: &Track) -> Option<Vec<u8>> {
-        if let Some(local) = track.local_cover_path.as_deref().filter(|s| !s.is_empty()) {
-            if let Some(bytes) = self.artwork_bytes_cache.get(local) {
-                return Some(bytes.clone());
-            }
-            if let Ok(bytes) = std::fs::read(local) {
-                return Some(bytes);
-            }
+        if let Some(local) = track.local_cover_path.as_deref().filter(|s| !s.is_empty())
+            && let Ok(bytes) = std::fs::read(local)
+        {
+            return Some(bytes);
         }
         for min_size in [600, 320, 240, 0] {
             if let Some(url) = best_thumbnail(&track.thumbnails, min_size)
-                && let Some(bytes) = self.artwork_bytes_cache.get(url)
+                && let Some(bytes) = self.picture_bytes(url)
             {
-                return Some(bytes.clone());
+                return Some(bytes);
             }
         }
         track
             .thumbnails
             .iter()
             .rev()
-            .find_map(|t| self.artwork_bytes_cache.get(&t.url).cloned())
+            .find_map(|t| self.picture_bytes(&t.url))
     }
 
     fn download_current_collection(&mut self) -> Task<AppMessage> {
