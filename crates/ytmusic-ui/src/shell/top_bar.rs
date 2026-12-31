@@ -28,6 +28,7 @@ use crate::widgets::ahead::ahead;
 use crate::widgets::controls::icon_button;
 use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::media::cover;
+use crate::widgets::menu_spot::menu_spot;
 use crate::widgets::tip::tip;
 
 /// Stable widget ID for focusing the top-bar search input via keyboard shortcuts.
@@ -445,7 +446,10 @@ fn account_control<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMe
     let menu = UiMessage::OpenMenu(MenuAbout::Account);
     let name = account.name.as_deref().unwrap_or("Account");
     let face = tip(
-        icon_button(face, 36.0, false, palette, Some(menu)),
+        menu_spot(
+            icon_button(face, 36.0, false, palette, Some(menu)),
+            &state.menu_spot,
+        ),
         name,
         palette,
     );

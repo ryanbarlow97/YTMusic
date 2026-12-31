@@ -1,3 +1,4 @@
+use crate::plays::PlayReports;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, PoisonError};
@@ -68,6 +69,7 @@ pub struct Services {
     pub paths: AppPaths,
     pub storage: Storage,
     pub client: InnertubeClient,
+    pub plays: PlayReports,
     pub stream_cache: StreamCache,
     pub downloads: DownloadManager,
     pub audio: AudioEngine,
@@ -142,6 +144,7 @@ impl Services {
             Some(paths.bin_dir()),
         );
 
+        let plays = PlayReports::new(client.clone());
         let audio = AudioEngine::new();
         let (integrations, integration_rx) = IntegrationHandle::spawn(config);
 
@@ -158,6 +161,7 @@ impl Services {
             paths,
             storage,
             client,
+            plays,
             stream_cache,
             downloads,
             audio,

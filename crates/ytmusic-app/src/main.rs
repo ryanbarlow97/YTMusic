@@ -1,6 +1,7 @@
 mod app;
 mod instance;
 mod message;
+mod plays;
 mod screen;
 mod services;
 mod subscriptions;

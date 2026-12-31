@@ -394,6 +394,8 @@ pub struct UiState {
     pub drag: Option<Drag>,
     /// Where it was last seen in the main window.
     pub pointer: Cell<Point>,
+    /// Where the menu of the button goes that was let go last.
+    pub menu_spot: Cell<Option<Point>>,
     pub modal: Option<ModalKind>,
     pub command_palette_open: bool,
     pub command_palette_query: String,
@@ -465,6 +467,7 @@ impl Default for UiState {
             menu: None,
             drag: None,
             pointer: Cell::new(Point::ORIGIN),
+            menu_spot: Cell::new(None),
             modal: None,
             command_palette_open: false,
             command_palette_query: String::new(),

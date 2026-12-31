@@ -6,6 +6,7 @@ pub mod innertube;
 pub mod lyrics;
 pub mod parse;
 pub mod player_state;
+pub mod plays;
 pub mod storage;
 pub mod streams;
 pub mod types;
@@ -35,6 +36,7 @@ pub use player_state::{
     duration_text, fold_search, is_podcast_play, is_podcast_track, normalize_playlist_id,
     parse_duration_str, parse_ytm_url, sized_thumb, track_from_item,
 };
+pub use plays::ReportedPlay;
 pub use storage::{MAX_CACHED_PAGES, Storage};
 pub use streams::{
     CacheKey, MUXED_FALLBACK_SELECTOR, StreamCache, TempCookieFile, download_managed_ytdlp,

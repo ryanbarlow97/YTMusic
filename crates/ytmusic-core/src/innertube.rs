@@ -495,14 +495,14 @@ impl InnertubeClient {
         }
     }
 
-    fn ensure_online(&self) -> CoreResult<()> {
+    pub(crate) fn ensure_online(&self) -> CoreResult<()> {
         if self.is_offline() {
             return Err(CoreError::Offline);
         }
         Ok(())
     }
 
-    fn require_signed_in(&self, action: &str) -> CoreResult<()> {
+    pub(crate) fn require_signed_in(&self, action: &str) -> CoreResult<()> {
         if !self.is_signed_in() {
             return Err(CoreError::AuthRequired(format!(
                 "sign in to YouTube Music to {action}"

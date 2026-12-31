@@ -36,6 +36,7 @@ use crate::widgets::cards::{CardActions, card};
 use crate::widgets::drag::draggable;
 use crate::widgets::media::{chips_bar, empty_state, skeleton_cards, skeleton_rows};
 use crate::widgets::smooth_scroll::smooth;
+use crate::widgets::tools::tools;
 use crate::widgets::track_table::{SortDir, TrackSort, item_matches_filter, sort_track_indices};
 
 const PAGE_PADDING: Padding = Padding {
@@ -65,7 +66,9 @@ pub fn library_view<'a>(state: &'a UiState, active_tab: LibraryTab) -> Element<'
     let mut content: Column<'a, UiMessage> = Column::new().spacing(24.0).width(Length::Fill);
 
     content = content.push(header_row(state, p));
-    content = content.push(library_tab_bar(state, active_tab, p));
+    if state.account.signed_in {
+        content = content.push(library_tools(state, active_tab, p));
+    }
 
     // Signed-out gate takes strict precedence over page errors, loading state,
     // and offline notices so signed-out users never see raw API errors.
@@ -195,78 +198,39 @@ fn new_playlist_button<'a>(p: Palette) -> Element<'a, UiMessage> {
     .into()
 }
 
-fn library_tab_bar(state: &UiState, active_tab: LibraryTab, p: Palette) -> Element<'_, UiMessage> {
-    let mut strip: Row<'_, UiMessage> = Row::with_capacity(LibraryTab::ALL.len() + 1)
-        .spacing(8.0)
-        .align_y(Alignment::Center)
-        .padding(Padding {
-            top: 2.0,
-            right: 2.0,
-            bottom: 6.0,
-            left: 2.0,
-        });
-
-    for tab in LibraryTab::ALL {
-        let selected = tab == active_tab;
-        let label = container(
-            text(tab.label())
-                .size(13.5)
-                .font(FONT_SEMIBOLD)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        )
-        .height(Length::Fill)
-        .align_y(Vertical::Center);
-
-        let pill = button(label)
-            .height(Length::Fixed(36.0))
-            .padding(Padding::from([0.0_f32, 15.0_f32]))
-            .style(theme::pill_button_style(p, selected))
-            .on_press(UiMessage::Navigate(Route::Library { tab }));
-
-        strip = strip.push(pill);
-    }
-
-    let history_btn = button(
-        container(
-            text("Listening history")
-                .size(13.5)
-                .font(FONT_SEMIBOLD)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        )
-        .height(Length::Fill)
-        .align_y(Vertical::Center),
-    )
-    .height(Length::Fixed(36.0))
-    .padding(Padding::from([0.0_f32, 14.0_f32]))
-    .style(quiet_pill_button_style(p))
-    .on_press(UiMessage::Navigate(Route::History));
-
-    strip = strip.push(container(history_btn).padding(Padding {
-        top: 0.0,
-        right: 0.0,
-        bottom: 0.0,
-        left: 2.0,
-    }));
-
-    let strip = smooth(
-        scrollable(strip)
-            .direction(scrollable::Direction::Horizontal(
-                scrollable::Scrollbar::new()
-                    .width(4.0)
-                    .scroller_width(4.0)
-                    .margin(0.0),
-            ))
-            .width(Length::Fill)
-            .style(theme::subtle_scrollable_style(p)),
-    );
-    if !state.account.signed_in {
-        return strip;
-    }
-    row![strip, library_filter(state, active_tab, p)]
-        .spacing(16.0)
-        .align_y(Alignment::Center)
+fn library_tools(state: &UiState, active_tab: LibraryTab, p: Palette) -> Element<'_, UiMessage> {
+    let label = |words: &'static str| {
+        let words = text(words)
+            .size(13.5)
+            .font(FONT_SEMIBOLD)
+            .shaping(text::Shaping::Auto)
+            .wrapping(text::Wrapping::None);
+        container(words).center_y(Length::Fill)
+    };
+    let tabs = LibraryTab::ALL.map(|tab| {
+        button(label(tab.label()))
+            .height(36.0)
+            .padding([0.0, 15.0])
+            .style(theme::pill_button_style(p, tab == active_tab))
+            .on_press(UiMessage::Navigate(Route::Library { tab }))
+            .into()
+    });
+    let hidden = scrollable::Direction::Horizontal(scrollable::Scrollbar::hidden());
+    let tabs = scrollable(Row::with_children(tabs).spacing(8.0))
+        .direction(hidden)
+        .style(theme::subtle_scrollable_style(p));
+    let history = button(label("Listening history"))
+        .height(36.0)
+        .padding([0.0, 14.0])
+        .style(quiet_pill_button_style(p))
+        .on_press(UiMessage::Navigate(Route::History));
+    let parts = vec![
+        smooth(tabs),
+        history.into(),
+        library_filter(state, active_tab, p),
+    ];
+    container(tools(parts, 10.0))
+        .padding(Padding::ZERO.bottom(4.0))
         .into()
 }
 
@@ -303,6 +267,11 @@ fn no_match(filter: &str, p: Palette) -> Element<'_, UiMessage> {
 // Library Content (Exact LibraryView.vue Card Grid & Songs Table)
 // ---------------------------------------------------------------------------
 
+/// YouTube puts a row "Shuffle all" among the songs, which is none of them.
+fn leads_somewhere(item: &Item) -> bool {
+    item.browse.is_some() || item.video_id.is_some()
+}
+
 fn render_library_content<'a>(
     state: &'a UiState,
     page: &'a Page,
@@ -312,7 +281,9 @@ fn render_library_content<'a>(
     let filter = state.collection.filter.trim();
     if active_tab == LibraryTab::Songs {
         if let [songs] = page.sections.as_slice() {
-            let shown = sort_track_indices(&songs.items, TrackSort::Default, SortDir::Asc, filter);
+            let mut shown =
+                sort_track_indices(&songs.items, TrackSort::Default, SortDir::Asc, filter);
+            shown.retain(|place| leads_somewhere(&songs.items[*place]));
             if shown.is_empty() {
                 return no_match(filter, p);
             }
@@ -346,7 +317,7 @@ fn render_library_content<'a>(
         .sections
         .iter()
         .flat_map(|sec| sec.items.iter())
-        .filter(|item| item.browse.is_some() || item.video_id.is_some())
+        .filter(|item| leads_somewhere(item))
         .filter(|item| filter.is_empty() || item_matches_filter(item, &fold_search(filter)))
         .collect();
 

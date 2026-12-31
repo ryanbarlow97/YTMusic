@@ -30,7 +30,7 @@ use ytmusic_integrations::awake::{Awake, Keep};
 use ytmusic_integrations::taskbar::Taskbar;
 use ytmusic_integrations::{IntegrationEvent, IntegrationManager, PairingDecision};
 use ytmusic_ui::commands::matching_commands;
-use ytmusic_ui::menus::{MenuState, PLAYLIST_FIELD_ID};
+use ytmusic_ui::menus::{MenuAbout, MenuState, PLAYLIST_FIELD_ID};
 use ytmusic_ui::overlays::lyric_card::{MAX_LYRIC_CARD_LINES, render_lyric_card_png};
 use ytmusic_ui::overlays::sound_panel::SOUND_PRESET_NAME_INPUT_ID;
 use ytmusic_ui::shell::suggestions::{Suggested, suggested};
@@ -2965,10 +2965,12 @@ impl YtMusicApp {
 
             // -- Overlays, Context Menu, Modals, Palette, Toasts --
             UiMessage::OpenMenu(about) => {
+                let below = self.ui.menu_spot.take();
+                let below = below.filter(|_| matches!(about, MenuAbout::Account));
                 let about = self.menu_of_selection(about);
                 self.ui.menu = Some(MenuState {
                     about,
-                    anchor: self.ui.pointer.get(),
+                    anchor: below.unwrap_or_else(|| self.ui.pointer.get()),
                     selected: None,
                     playlists: None,
                 });
@@ -3326,6 +3328,8 @@ impl YtMusicApp {
                 self.ui.selection.clear();
             } else if self.ui.collection.filtering {
                 return self.handle_ui(UiMessage::CollectionFilterOpened(false));
+            } else {
+                self.ui.collection.filter.clear();
             }
             return Task::none();
         }
@@ -4634,6 +4638,7 @@ impl YtMusicApp {
                     }
                     self.last_play_tick = Some(now);
                     self.keep_play(PLAY_RECORD_STEP_SECS);
+                    self.tell_youtube(false);
                     if self.accumulated_play_secs > 10.0 {
                         self.unplayable = 0;
                     }
@@ -4780,6 +4785,15 @@ impl YtMusicApp {
                 .min(2.0);
         }
         self.keep_play(1.0);
+        self.tell_youtube(true);
+    }
+
+    /// Has YouTube know about the play once it counts here.
+    fn tell_youtube(&self, is_over: bool) {
+        if let Some(((play, _), track)) = self.kept_play.zip(self.ui.player.track.as_ref()) {
+            let secs = self.accumulated_play_secs;
+            self.services.plays.heard(play, &track.id, secs, is_over);
+        }
     }
 
     /// Writes the play to the history once it counts, and how long it was heard every `step` seconds.
