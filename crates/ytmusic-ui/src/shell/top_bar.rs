@@ -30,6 +30,7 @@ use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::media::cover;
 use crate::widgets::scroll_bar;
 use crate::widgets::smooth_scroll::smooth;
+use crate::widgets::tip::tip;
 
 /// Stable widget ID for focusing the top-bar search input via keyboard shortcuts.
 pub const SEARCH_INPUT_ID: &str = "ytmusic-top-search-input";
@@ -160,20 +161,28 @@ pub fn search_dropdown<'a>(state: &'a UiState) -> Option<Element<'a, UiMessage>>
 // ---------------------------------------------------------------------------
 
 fn left_cluster<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {
-    let back_btn = icon_button(
-        icons::CARET_LEFT.bold().size(20.0).into(),
-        36.0,
-        false,
+    let back_btn = tip(
+        icon_button(
+            icons::CARET_LEFT.bold().size(20.0).into(),
+            36.0,
+            false,
+            palette,
+            state.can_go_back.then_some(UiMessage::GoBack),
+        ),
+        "Back (Alt+Left)",
         palette,
-        state.can_go_back.then_some(UiMessage::GoBack),
     );
 
-    let forward_btn = icon_button(
-        icons::CARET_RIGHT.bold().size(20.0).into(),
-        36.0,
-        false,
+    let forward_btn = tip(
+        icon_button(
+            icons::CARET_RIGHT.bold().size(20.0).into(),
+            36.0,
+            false,
+            palette,
+            state.can_go_forward.then_some(UiMessage::GoForward),
+        ),
+        "Forward (Alt+Right)",
         palette,
-        state.can_go_forward.then_some(UiMessage::GoForward),
     );
 
     container(
@@ -212,7 +221,11 @@ fn home_button<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessag
         .padding(0.0)
         .style(home_button_style(palette, active))
         .on_press(UiMessage::Navigate(Route::Home));
-    ahead(home, Some(UiMessage::Hint(Route::Home)))
+    tip(
+        ahead(home, Some(UiMessage::Hint(Route::Home))),
+        "Home",
+        palette,
+    )
 }
 
 fn search_box<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {
@@ -249,12 +262,16 @@ fn search_box<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage
         .height(Length::Fill);
 
     if !is_empty {
-        let clear_btn = icon_button(
-            icons::X.size(14.0).into(),
-            32.0,
-            false,
+        let clear_btn = tip(
+            icon_button(
+                icons::X.size(14.0).into(),
+                32.0,
+                false,
+                palette,
+                Some(UiMessage::SearchInputChanged(String::new())),
+            ),
+            "Clear",
             palette,
-            Some(UiMessage::SearchInputChanged(String::new())),
         );
         pill_row = pill_row.push(clear_btn);
     }
@@ -293,23 +310,31 @@ fn right_cluster<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMess
 
     if show_extra {
         let mini_active = state.miniplayer_open;
-        items.push(icon_button(
-            icons::PICTURE_IN_PICTURE.size(20.0).into(),
-            36.0,
-            mini_active,
+        items.push(tip(
+            icon_button(
+                icons::PICTURE_IN_PICTURE.size(20.0).into(),
+                36.0,
+                mini_active,
+                palette,
+                Some(UiMessage::ToggleMiniplayer),
+            ),
+            "Miniplayer",
             palette,
-            Some(UiMessage::ToggleMiniplayer),
         ));
 
         let on_settings = matches!(state.route, Route::Settings { .. });
-        items.push(icon_button(
-            icons::GEAR_SIX.size(20.0).into(),
-            36.0,
-            on_settings,
+        items.push(tip(
+            icon_button(
+                icons::GEAR_SIX.size(20.0).into(),
+                36.0,
+                on_settings,
+                palette,
+                Some(UiMessage::Navigate(Route::Settings {
+                    tab: SettingsTab::General,
+                })),
+            ),
+            "Settings",
             palette,
-            Some(UiMessage::Navigate(Route::Settings {
-                tab: SettingsTab::General,
-            })),
         ));
     }
 
@@ -671,12 +696,16 @@ fn history_row<'a>(raw_entry: &str, trimmed: &str, palette: Palette) -> Element<
     .style(transparent_row_button_style(palette))
     .on_press(UiMessage::SearchPickSuggestion(raw_entry.to_owned()));
 
-    let remove_btn = icon_button(
-        icons::X.size(12.0).into(),
-        26.0,
-        false,
+    let remove_btn = tip(
+        icon_button(
+            icons::X.size(12.0).into(),
+            26.0,
+            false,
+            palette,
+            Some(UiMessage::SearchRemoveHistory(raw_entry.to_owned())),
+        ),
+        "Remove from recent searches",
         palette,
-        Some(UiMessage::SearchRemoveHistory(raw_entry.to_owned())),
     );
 
     let inner = container(

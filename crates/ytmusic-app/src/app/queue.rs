@@ -191,7 +191,7 @@ impl YtMusicApp {
     }
 
     /// The page of an album or a playlist, if it is open or was lately.
-    fn known_list(&self, playlist_id: &str) -> Option<Page> {
+    pub(super) fn known_list(&self, playlist_id: &str) -> Option<Page> {
         let open = self.ui.current_page.as_ref();
         open.filter(|page| is_list(page, playlist_id))
             .or_else(|| self.pages.find(|page| is_list(page, playlist_id)))

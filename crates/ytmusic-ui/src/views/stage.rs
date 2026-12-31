@@ -10,7 +10,7 @@ use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, overlay, renderer
 use iced::border;
 use iced::widget::{
     MouseArea, Stack, button, column, container, mouse_area, opaque, rich_text, row, space, span,
-    stack, text,
+    stack, text, tooltip,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Event, Font, Length, Padding, Point, Rectangle,
@@ -24,6 +24,7 @@ use ytmusic_core::{
 use crate::icons::{self, Icon};
 use crate::image_cache::ImageCache;
 use crate::shaders::{FlowShader, flow_widget_with_grids};
+use crate::shell::player_dock::{play_hint, repeat_hint};
 use crate::shell::side_panel::{lyrics_pane, queue_list};
 use crate::state::{UiMessage, UiState};
 use crate::theme::{FONT_BOLD, FONT_REGULAR, FONT_SEMIBOLD, Palette};
@@ -37,6 +38,7 @@ use crate::widgets::fit_title::{fit_title, fitted_height};
 use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::pointer_moves::pointer_moves;
 use crate::widgets::sleeve::{Blank, large_sleeve, turned_sleeve};
+use crate::widgets::tip::{tip, tip_at};
 
 const TOP_BAR_HEIGHT: f32 = 56.0;
 const BOTTOM_BAR_HEIGHT: f32 = 146.0;
@@ -177,13 +179,17 @@ pub fn stage_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
 fn top_bar<'a>(state: &'a UiState, dark: Palette) -> Element<'a, UiMessage> {
     let there = state.stage.bars;
     let chrome = dim_palette(dark, there);
-    let close = stage_borderless_icon_button(
-        icons::CARET_DOWN.bold().size(22.0).into(),
-        BUTTON,
-        false,
-        chrome,
-        there,
-        Some(UiMessage::OpenStage(false)),
+    let close = tip(
+        stage_borderless_icon_button(
+            icons::CARET_DOWN.bold().size(22.0).into(),
+            BUTTON,
+            false,
+            chrome,
+            there,
+            Some(UiMessage::OpenStage(false)),
+        ),
+        "Close (Esc)",
+        dark,
     );
 
     let window_button = |icon: Icon, size: f32, message: UiMessage| {
@@ -547,9 +553,10 @@ fn bottom_bar<'a>(
 ) -> Element<'a, UiMessage> {
     let there = state.stage.bars;
     let chrome = dim_palette(dark, there);
-    let button = |icon: Icon, size: f32, on: bool, message: UiMessage| {
+    let button = |icon: Icon, size: f32, on: bool, name: &'static str, message: UiMessage| {
         let icon = icon.size(size).into();
-        stage_borderless_icon_button(icon, BUTTON, on, chrome, there, Some(message))
+        let button = stage_borderless_icon_button(icon, BUTTON, on, chrome, there, Some(message));
+        tip_at(button, name, tooltip::Position::Top, dark)
     };
 
     let seek = seek_bar(
@@ -581,26 +588,34 @@ fn bottom_bar<'a>(
             icons::SHUFFLE,
             22.0,
             state.player.shuffle,
+            "Shuffle (S)",
             UiMessage::ToggleShuffle
         ),
         button(
             icons::SKIP_BACK.fill(),
             26.0,
             false,
+            "Previous (Ctrl+Left)",
             UiMessage::PreviousTrack
         ),
-        container(dock_play_button(
-            state.is_playing(),
-            state.is_waiting(),
-            64.0,
-            chrome,
-            Some(UiMessage::TogglePlayPause),
+        container(tip_at(
+            dock_play_button(
+                state.is_playing(),
+                state.is_waiting(),
+                64.0,
+                chrome,
+                Some(UiMessage::TogglePlayPause),
+            ),
+            play_hint(state),
+            tooltip::Position::Top,
+            dark
         ))
         .padding([0.0, 6.0]),
         button(
             icons::SKIP_FORWARD.fill(),
             26.0,
             false,
+            "Next (Ctrl+Right)",
             UiMessage::NextTrack
         ),
         button(
@@ -611,6 +626,7 @@ fn bottom_bar<'a>(
             },
             22.0,
             repeat != RepeatMode::None,
+            repeat_hint(state),
             UiMessage::CycleRepeat,
         ),
     ]
@@ -622,6 +638,11 @@ fn bottom_bar<'a>(
         icons::HEART.fill_if(liked),
         24.0,
         liked,
+        if liked {
+            "Remove like (Alt+L)"
+        } else {
+            "Like (Alt+L)"
+        },
         UiMessage::ToggleLikeCurrent,
     );
     let about = container(
@@ -654,29 +675,44 @@ fn bottom_bar<'a>(
                 icons::QUEUE,
                 22.0,
                 state.stage.show_queue_drawer,
+                if state.stage.show_queue_drawer {
+                    "Hide queue"
+                } else {
+                    "Up next"
+                },
                 UiMessage::StageToggleQueueDrawer,
             ))
             .push(button(
                 icons::VINYL_RECORD,
                 22.0,
                 state.config.appearance.record,
+                if state.config.appearance.record {
+                    "Show the sleeve"
+                } else {
+                    "Put the record on"
+                },
                 UiMessage::StageToggleRecord,
             ));
     }
     let size = state.player.stream_video_quality.as_deref();
     if let Some(size) = size.filter(|_| watching && !state.player.video_sizes.is_empty()) {
-        tools = tools.push(size_button(
-            size,
-            12.0,
-            FONT_BOLD,
-            if state.stage.choosing {
-                SizeLook::On
-            } else {
-                SizeLook::Quiet
-            },
-            chrome,
-            there,
-            UiMessage::StageToggleSizes,
+        tools = tools.push(tip_at(
+            size_button(
+                size,
+                12.0,
+                FONT_BOLD,
+                if state.stage.choosing {
+                    SizeLook::On
+                } else {
+                    SizeLook::Quiet
+                },
+                chrome,
+                there,
+                UiMessage::StageToggleSizes,
+            ),
+            "Video quality",
+            tooltip::Position::Top,
+            dark,
         ));
     }
     if state.stage.has_words {
@@ -684,6 +720,11 @@ fn bottom_bar<'a>(
             icons::MICROPHONE_STAGE,
             22.0,
             words,
+            if words {
+                "Hide lyrics (L)"
+            } else {
+                "Show lyrics (L)"
+            },
             UiMessage::StageToggleLyrics,
         ));
     }
@@ -692,6 +733,11 @@ fn bottom_bar<'a>(
             icons::VIDEO_CAMERA,
             22.0,
             watching,
+            if watching {
+                "Show the sleeve"
+            } else {
+                "Watch the video"
+            },
             UiMessage::ToggleVideo,
         ));
     }
@@ -703,6 +749,11 @@ fn bottom_bar<'a>(
         },
         22.0,
         false,
+        if state.stage.full {
+            "Exit full screen (Shift+F)"
+        } else {
+            "Fill the screen (Shift+F)"
+        },
         UiMessage::StageToggleFull,
     ));
 

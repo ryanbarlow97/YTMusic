@@ -79,6 +79,22 @@ pub enum AppMessage {
         generation: u64,
         parsed: ParsedQueue,
     },
+    /// The page of an album or a playlist that is not open.
+    ListToDownload {
+        target: ytmusic_core::BrowseTarget,
+        result: Result<Page, String>,
+    },
+    /// All songs of a list, to be played next or last.
+    ListForQueue {
+        title: String,
+        next: bool,
+        items: Result<Vec<ytmusic_core::QueueItem>, String>,
+    },
+    SongInLibrary {
+        item: ytmusic_core::Item,
+        saved: bool,
+        result: Result<(), String>,
+    },
     /// More songs for the queue that has this number, and how to get those after them.
     QueueGrew {
         queue: u64,

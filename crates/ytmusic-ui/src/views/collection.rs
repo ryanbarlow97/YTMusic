@@ -25,6 +25,7 @@ use ytmusic_core::{
 };
 
 use crate::icons;
+use crate::menus::MenuAbout;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette};
 use crate::views::home_browse::{
@@ -35,6 +36,7 @@ use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::controls::{icon_button, play_disc_button};
 use crate::widgets::media::{chips_bar, cover, empty_state, fit_title};
 use crate::widgets::sleeve::{Blank, large_sleeve};
+use crate::widgets::tip::tip;
 use crate::widgets::track_table::{
     TrackRowCallbacks, TrackRowState, TrackTableConfig, skeleton_table, sort_track_indices,
     track_table,
@@ -240,11 +242,7 @@ fn loaded_collection_view<'a>(
                 move |_idx, item| track_like_message(state, item),
                 |target: &BrowseTarget| UiMessage::OpenBrowse(target.clone()),
                 |target: &BrowseTarget| UiMessage::OpenBrowse(target.clone()),
-                |_idx, item| UiMessage::OpenItemContextMenu {
-                    item: item.clone(),
-                    anchor_x: 0.0,
-                    anchor_y: 0.0,
-                },
+                |_idx, item| UiMessage::OpenMenu(MenuAbout::Item(item.clone())),
                 UiMessage::CollectionSortClicked,
             );
 
@@ -402,11 +400,10 @@ fn build_collection_header<'a>(
 
     if can_play || can_shuffle {
         action_row = action_row.push(
-            container(play_disc_button(
-                is_playing,
-                PLAY_DISC_SIZE,
+            container(tip(
+                play_disc_button(is_playing, PLAY_DISC_SIZE, palette, on_play),
+                if is_playing { "Pause" } else { "Play" },
                 palette,
-                on_play,
             ))
             .padding(Padding {
                 top: 0.0,
@@ -418,11 +415,15 @@ fn build_collection_header<'a>(
     }
 
     if can_shuffle {
-        action_row = action_row.push(big_icon_button(
-            icons::SHUFFLE.bold().at(26.0, palette.ink2).into(),
-            false,
+        action_row = action_row.push(tip(
+            big_icon_button(
+                icons::SHUFFLE.bold().at(26.0, palette.ink2).into(),
+                false,
+                palette,
+                Some(UiMessage::PlayCollection { shuffle: true }),
+            ),
+            "Shuffle",
             palette,
-            Some(UiMessage::PlayCollection { shuffle: true }),
         ));
     }
 
@@ -432,11 +433,19 @@ fn build_collection_header<'a>(
     {
         let color = if saved { palette.accent } else { palette.ink2 };
         let icon = icons::BOOKMARK_SIMPLE.fill_if(saved).at(26.0, color);
-        action_row = action_row.push(big_icon_button(
-            icon.into(),
-            saved,
+        action_row = action_row.push(tip(
+            big_icon_button(
+                icon.into(),
+                saved,
+                palette,
+                Some(UiMessage::ToggleSaveCollection),
+            ),
+            if saved {
+                "Remove from library"
+            } else {
+                "Save to library"
+            },
             palette,
-            Some(UiMessage::ToggleSaveCollection),
         ));
     }
 
@@ -451,15 +460,17 @@ fn build_collection_header<'a>(
     }
 
     if let Some(h) = header {
-        action_row = action_row.push(big_icon_button(
-            icons::DOTS_THREE.bold().at(30.0, palette.ink2).into(),
-            false,
+        action_row = action_row.push(tip(
+            big_icon_button(
+                icons::DOTS_THREE.bold().at(30.0, palette.ink2).into(),
+                false,
+                palette,
+                Some(UiMessage::OpenMenu(MenuAbout::OpenList(
+                    collection_header_item(h, browse_id, kind),
+                ))),
+            ),
+            "More",
             palette,
-            Some(UiMessage::OpenItemContextMenu {
-                item: collection_header_item(h, browse_id, kind),
-                anchor_x: 0.0,
-                anchor_y: 0.0,
-            }),
         ));
     }
 
@@ -782,12 +793,16 @@ fn build_download_action_control<'a>(
 fn track_filter(state: &UiState, palette: Palette) -> Element<'_, UiMessage> {
     let filter = state.collection.filter.as_str();
     if !state.collection.filtering && filter.is_empty() {
-        return icon_button(
-            icons::MAGNIFYING_GLASS.at(20.0, palette.ink2).into(),
-            36.0,
-            false,
+        return tip(
+            icon_button(
+                icons::MAGNIFYING_GLASS.at(20.0, palette.ink2).into(),
+                36.0,
+                false,
+                palette,
+                Some(UiMessage::CollectionFilterOpened(true)),
+            ),
+            "Filter these tracks",
             palette,
-            Some(UiMessage::CollectionFilterOpened(true)),
         );
     }
     let field = text_input("Filter these tracks", filter)

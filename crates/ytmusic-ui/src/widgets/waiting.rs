@@ -24,14 +24,37 @@ pub fn while_waiting<'a, Message: 'a>(
     Element::new(Waiting {
         mark: mark.into(),
         waiting,
+        patience: PATIENCE,
         size,
         color,
     })
 }
 
+pub fn spinner<'a, Message: 'a>(size: f32, color: Color) -> Element<'a, Message> {
+    Element::new(Waiting {
+        mark: iced::widget::space().width(size).height(size).into(),
+        waiting: true,
+        patience: Duration::ZERO,
+        size,
+        color,
+    })
+}
+
+/// Shows `content` only after a moment, so that nothing flashes up when what it stands for is there soon.
+pub fn late<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    Element::new(Late {
+        content: content.into(),
+    })
+}
+
+struct Late<'a, Message> {
+    content: Element<'a, Message>,
+}
+
 struct Waiting<'a, Message> {
     mark: Element<'a, Message>,
     waiting: bool,
+    patience: Duration,
     size: f32,
     color: Color,
 }
@@ -44,10 +67,10 @@ struct State {
 }
 
 impl State {
-    fn at(&mut self, now: Instant) {
+    fn at(&mut self, now: Instant, patience: Duration) {
         let waited = now.saturating_duration_since(*self.since.get_or_insert(now));
         self.turned = waited
-            .checked_sub(PATIENCE)
+            .checked_sub(patience)
             .map(|shown| (shown.as_secs_f32() / TURN).fract());
     }
 }
@@ -126,7 +149,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Waiting<'_, Message> {
             && self.waiting
             && layout.bounds().intersects(viewport)
         {
-            tree.state.downcast_mut::<State>().at(*now);
+            tree.state.downcast_mut::<State>().at(*now, self.patience);
             shell.request_redraw();
         }
         self.mark.as_widget_mut().update(
@@ -182,6 +205,82 @@ impl<Message> Widget<Message, Theme, Renderer> for Waiting<'_, Message> {
     }
 }
 
+const LATE: Duration = Duration::from_millis(350);
+
+#[derive(Debug, Default)]
+struct Since(Option<Instant>, bool);
+
+/// For things that are only looked at.
+impl<Message> Widget<Message, Theme, Renderer> for Late<'_, Message> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Since>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(Since::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let content = self.content.as_widget_mut();
+        content.layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        _layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _renderer: &Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        let since = tree.state.downcast_mut::<Since>();
+        if let Event::Window(window::Event::RedrawRequested(now)) = event
+            && !since.1
+        {
+            let shows = *since.0.get_or_insert(*now) + LATE;
+            since.1 = *now >= shows;
+            shell.request_redraw_at(window::RedrawRequest::At(shows));
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        if tree.state.downcast_ref::<Since>().1 {
+            let content = self.content.as_widget();
+            let tree = &tree.children[0];
+            content.draw(tree, renderer, theme, style, layout, cursor, viewport);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,10 +289,10 @@ mod tests {
     fn only_a_long_wait_shows() {
         let start = Instant::now();
         let mut state = State::default();
-        state.at(start);
-        state.at(start + Duration::from_millis(200));
+        state.at(start, PATIENCE);
+        state.at(start + Duration::from_millis(200), PATIENCE);
         assert_eq!(state.turned, None);
-        state.at(start + PATIENCE + Duration::from_millis(450));
+        state.at(start + PATIENCE + Duration::from_millis(450), PATIENCE);
         assert!((state.turned.unwrap() - 0.5).abs() < 0.01);
     }
 }

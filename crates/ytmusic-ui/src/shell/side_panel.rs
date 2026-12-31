@@ -27,6 +27,7 @@ use ytmusic_core::{
 
 use crate::icons;
 use crate::image_cache::ImageCache;
+use crate::menus::MenuAbout;
 use crate::shell::sidebar::{self, LEAST_PAGE_WIDTH};
 use crate::state::{PreviewLine, UiMessage, UiState};
 use crate::theme::{
@@ -48,7 +49,9 @@ use crate::widgets::mood_tile::mood_tile;
 use crate::widgets::playing_bars::playing_bars;
 use crate::widgets::scroll_bar;
 use crate::widgets::smooth_scroll::{pulled, smooth};
+use crate::widgets::tip::tip;
 use crate::widgets::video::video;
+use crate::widgets::waiting::late;
 
 /// Stable scrollable widget ID for the side-panel Lyrics viewport so smooth
 /// active-line auto-scroll can target it reliably.
@@ -194,11 +197,7 @@ fn lyrics_lines_view<'a>(
     }
 
     if state.lyrics.loading {
-        return if large {
-            space().into()
-        } else {
-            lyrics_loading_skeleton(palette)
-        };
+        return late(empty_lyrics_note("Looking for lyrics"));
     }
 
     let Some(lyrics) = state.lyrics.lyrics.as_ref() else {
@@ -243,18 +242,12 @@ fn lyrics_lines_view<'a>(
         });
     let mut has_banner = false;
 
-    let show_unsure_hint = has_synced
-        && (lyrics_status_caption(lyrics, state.lyrics.offset_secs).is_some()
-            || state.lyrics.lining_up);
+    let show_unsure_hint =
+        has_synced && lyrics_status_caption(lyrics, state.lyrics.offset_secs).is_some();
 
     if show_unsure_hint {
         has_banner = true;
-        top_banners = top_banners.push(lyrics_hint_banner(
-            UNSURE_LYRICS_HINT,
-            state.lyrics.lining_up,
-            large,
-            palette,
-        ));
+        top_banners = top_banners.push(lyrics_hint_banner(UNSURE_LYRICS_HINT, large, palette));
     } else if state.lyrics.card_picker_open {
         has_banner = true;
         top_banners = top_banners.push(card_picker_banner(
@@ -342,12 +335,16 @@ fn panel_header<'a>(
         tabs_row = tabs_row.push(tab_btn);
     }
 
-    let close_btn = borderless_icon_button(
-        icons::X.size(16.0).into(),
-        36.0,
-        false,
+    let close_btn = tip(
+        borderless_icon_button(
+            icons::X.size(16.0).into(),
+            36.0,
+            false,
+            palette,
+            Some(UiMessage::ToggleSidePanel),
+        ),
+        "Close",
         palette,
-        Some(UiMessage::ToggleSidePanel),
     );
 
     container(
@@ -610,29 +607,45 @@ fn playing_title_actions<'a>(
 
     if has_video_toggle {
         let showing_video = state.shows_video();
-        actions = actions.push(borderless_icon_button(
-            icons::VIDEO_CAMERA.fill_if(showing_video).size(22.0).into(),
-            36.0,
-            showing_video,
+        actions = actions.push(tip(
+            borderless_icon_button(
+                icons::VIDEO_CAMERA.fill_if(showing_video).size(22.0).into(),
+                36.0,
+                showing_video,
+                palette,
+                Some(UiMessage::ToggleVideo),
+            ),
+            if showing_video {
+                "Show the sleeve"
+            } else {
+                "Watch the video"
+            },
             palette,
-            Some(UiMessage::ToggleVideo),
         ));
     }
 
-    let heart_btn = borderless_icon_button(
-        icons::HEART.fill_if(is_liked).size(22.0).into(),
-        36.0,
-        is_liked,
+    let heart_btn = tip(
+        borderless_icon_button(
+            icons::HEART.fill_if(is_liked).size(22.0).into(),
+            36.0,
+            is_liked,
+            palette,
+            Some(UiMessage::ToggleLikeCurrent),
+        ),
+        if is_liked { "Remove like" } else { "Like" },
         palette,
-        Some(UiMessage::ToggleLikeCurrent),
     );
 
-    let menu_btn = borderless_icon_button(
-        icons::DOTS_THREE.bold().size(24.0).into(),
-        36.0,
-        false,
+    let menu_btn = tip(
+        borderless_icon_button(
+            icons::DOTS_THREE.bold().size(24.0).into(),
+            36.0,
+            false,
+            palette,
+            Some(song_menu(track)),
+        ),
+        "More",
         palette,
-        Some(song_menu(track)),
     );
 
     actions.push(heart_btn).push(menu_btn).into()
@@ -640,11 +653,7 @@ fn playing_title_actions<'a>(
 
 /// Opens the menu of a song where the pointer is.
 fn song_menu(track: &Track) -> UiMessage {
-    UiMessage::OpenItemContextMenu {
-        item: item_from_track(track),
-        anchor_x: 0.0,
-        anchor_y: 0.0,
-    }
+    UiMessage::OpenMenu(MenuAbout::Item(item_from_track(track)))
 }
 
 /// The lines being sung, on the colour of the sleeve.
@@ -912,9 +921,10 @@ pub fn queue_list<'a>(state: &'a UiState, palette: Palette, below: f32) -> Eleme
             )
         })
     };
-    let mut from = 0;
+    // What has played is not listed
+    let mut from = current_idx.unwrap_or(0);
 
-    for (idx, q_item) in queue.iter().enumerate() {
+    for (idx, q_item) in queue.iter().enumerate().skip(from) {
         let is_current = current_idx == Some(idx);
         let is_first_upcoming = current_idx.is_some_and(|cur| idx == cur + 1);
 
@@ -993,14 +1003,20 @@ fn queue_section_header<'a>(
         .width(Length::Fill)
         .push(label_col);
 
-    let head_button = |icon: icons::Icon, message| {
-        borderless_icon_button(icon.size(16.0).into(), 28.0, false, palette, Some(message))
+    let head_button = |icon: icons::Icon, name: &'static str, message| {
+        let icon = icon.size(16.0).into();
+        let button = borderless_icon_button(icon, 28.0, false, palette, Some(message));
+        tip(button, name, palette)
     };
-    let save = state
-        .account
-        .signed_in
-        .then(|| head_button(icons::PLAYLIST, UiMessage::SaveQueueAsPlaylist));
-    let clear = show_clear.then(|| head_button(icons::TRASH, UiMessage::QueueClearUpcoming));
+    let save = state.account.signed_in.then(|| {
+        head_button(
+            icons::PLAYLIST,
+            "Save queue as playlist",
+            UiMessage::SaveQueueAsPlaylist,
+        )
+    });
+    let clear =
+        show_clear.then(|| head_button(icons::TRASH, "Clear queue", UiMessage::QueueClearUpcoming));
     header_row = header_row.push(row![].push(save).push(clear).spacing(2.0));
 
     container(header_row)
@@ -1085,16 +1101,21 @@ fn queue_row<'a>(
             };
             Some(palette.ink.scale_alpha(share))
         }),
-        on_play: Some(Box::new(move || UiMessage::PlayQueueIndex(idx))),
+        on_play: Some(Box::new(move || {
+            if is_current {
+                UiMessage::Noop
+            } else {
+                UiMessage::PlayQueueIndex(idx)
+            }
+        })),
         on_menu: Some(Box::new(move || {
             if is_current || q_item.is_automix {
                 song_menu(track)
             } else {
-                UiMessage::OpenQueueContextMenu {
-                    index: idx,
-                    anchor_x: 0.0,
-                    anchor_y: 0.0,
-                }
+                UiMessage::OpenMenu(MenuAbout::Queued {
+                    place: idx,
+                    item: item_from_track(track),
+                })
             }
         })),
     };
@@ -1277,20 +1298,19 @@ fn lyrics_sync_toolbar<'a>(
     let mut bar_row = Row::new().spacing(8.0).align_y(Vertical::Center);
 
     if has_synced {
-        let offset_active = state.lyrics.offset_secs.abs() >= 0.005;
-        let offset_label = sync_pill_label(state.lyrics.offset_secs);
-        let lining_up = state.lyrics.lining_up;
-
-        let minus_btn = button(container(icons::MINUS.size(13.5)).center(Length::Fill))
-            .width(Length::Fixed(26.0))
-            .height(Length::Fixed(28.0))
-            .padding(0.0)
-            .style(sync_inner_button_style(palette, false))
-            .on_press(UiMessage::LyricsNudgeOffset(-0.25));
-
+        let shift = state.lyrics.shift();
+        let nudge = |icon: icons::Icon, by: f64, label: &'static str| {
+            let nudge = button(container(icon.bold().size(14.0)).center(Length::Fill))
+                .width(Length::Fixed(26.0))
+                .height(Length::Fixed(28.0))
+                .padding(0.0)
+                .style(sync_inner_button_style(palette, false))
+                .on_press(UiMessage::LyricsShift(by));
+            tip(nudge, label, palette)
+        };
         let readout_btn = button(
             container(
-                text(offset_label)
+                text(sync_pill_label(shift))
                     .size(12.0)
                     .font(FONT_SEMIBOLD)
                     .wrapping(text::Wrapping::None),
@@ -1300,29 +1320,19 @@ fn lyrics_sync_toolbar<'a>(
         )
         .height(Length::Fixed(28.0))
         .padding([0.0, 6.0])
-        .style(sync_inner_button_style(palette, offset_active))
-        .on_press(if offset_active {
-            UiMessage::LyricsResetOffset
+        .style(sync_inner_button_style(palette, shift != 0.0))
+        .on_press_maybe((shift != 0.0).then_some(UiMessage::LyricsResetOffset));
+        let label = if shift == 0.0 {
+            "Lyric timing offset"
         } else {
-            UiMessage::LyricsToggleLineUp
-        });
-
-        let plus_btn = button(container(icons::PLUS.size(13.5)).center(Length::Fill))
-            .width(Length::Fixed(26.0))
-            .height(Length::Fixed(28.0))
-            .padding(0.0)
-            .style(sync_inner_button_style(palette, false))
-            .on_press(UiMessage::LyricsNudgeOffset(0.25));
-
-        let line_up_btn = button(container(icons::EAR.size(13.5)).center(Length::Fill))
-            .width(Length::Fixed(26.0))
-            .height(Length::Fixed(28.0))
-            .padding(0.0)
-            .style(sync_inner_button_style(palette, lining_up))
-            .on_press(UiMessage::LyricsToggleLineUp);
+            "Click to reset lyric sync"
+        };
+        let readout = tip(readout_btn, label, palette);
+        let earlier = nudge(icons::MINUS, -0.25, "Show lyrics 0.25 s earlier");
+        let later = nudge(icons::PLUS, 0.25, "Show lyrics 0.25 s later");
 
         let sync_pill = container(
-            row![minus_btn, readout_btn, plus_btn, line_up_btn]
+            row![earlier, readout, later]
                 .spacing(1.0)
                 .align_y(Vertical::Center),
         )
@@ -1389,7 +1399,6 @@ fn synced_lyrics_list<'a>(
 
     let card_picker = state.lyrics.card_picker_open;
     let needs_line_up = lyrics.unsure && state.lyrics.offset_secs.abs() < 0.005;
-    let lining_up = state.lyrics.lining_up || needs_line_up;
     let unsure_color = palette.ink.scale_alpha(0.86);
 
     for (idx, line) in lyrics.lines.iter().enumerate() {
@@ -1403,7 +1412,7 @@ fn synced_lyrics_list<'a>(
 
         let on_click = if card_picker {
             UiMessage::LyricsToggleCardLine(idx)
-        } else if lining_up {
+        } else if needs_line_up {
             UiMessage::LyricsLineUpAt(idx)
         } else {
             UiMessage::LyricsSeekToLine(idx)
@@ -1444,11 +1453,13 @@ fn synced_lyrics_list<'a>(
                 hover_inactive_color,
                 is_active && !card_picker,
                 is_selected,
-                lining_up && !card_picker,
+                needs_line_up && !card_picker,
             ))
             .on_press(on_click);
 
-        lines_col = lines_col.push(line_btn);
+        lines_col = lines_col.push(
+            mouse_area(line_btn).on_right_press(UiMessage::OpenMenu(MenuAbout::LyricLine(idx))),
+        );
     }
 
     if let Some(attribution) = format_lyrics_source(lyrics.source.as_deref()) {
@@ -1564,7 +1575,6 @@ fn plain_lyrics_list<'a>(
 
 fn lyrics_hint_banner<'a>(
     caption: &'static str,
-    dismissible: bool,
     large: bool,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
@@ -1577,26 +1587,7 @@ fn lyrics_hint_banner<'a>(
         .wrapping(text::Wrapping::WordOrGlyph)
         .width(Length::Fill);
 
-    let content: Element<'a, UiMessage> = if dismissible {
-        row![
-            hint_text,
-            borderless_icon_button(
-                icons::X.size(13.0).into(),
-                26.0,
-                false,
-                palette,
-                Some(UiMessage::LyricsToggleLineUp),
-            ),
-        ]
-        .spacing(8.0)
-        .align_y(Vertical::Center)
-        .width(Length::Fill)
-        .into()
-    } else {
-        hint_text.into()
-    };
-
-    let mut box_el = container(content)
+    let mut box_el = container(hint_text)
         .width(Length::Fill)
         .padding([12.0, 14.0])
         .style(move |_theme: &Theme| container::Style {
@@ -1677,50 +1668,6 @@ fn card_picker_banner<'a>(
         ..container::Style::default()
     })
     .into()
-}
-
-fn lyrics_loading_skeleton<'a>(palette: Palette) -> Element<'a, UiMessage> {
-    const LINE_PORTIONS: [u16; 8] = [76, 58, 86, 48, 72, 82, 54, 66];
-
-    let mut col = Column::with_capacity(LINE_PORTIONS.len())
-        .width(Length::Fill)
-        .spacing(18.0)
-        .padding(Padding {
-            top: 16.0,
-            right: 20.0,
-            bottom: DOCK_SCROLL_CLEARANCE,
-            left: 20.0,
-        });
-
-    for (i, &portion) in LINE_PORTIONS.iter().enumerate() {
-        let fill = if i == 1 {
-            palette.ink.scale_alpha(0.16)
-        } else {
-            palette.ink.scale_alpha(0.08)
-        };
-        let bar = container(space())
-            .width(Length::FillPortion(portion))
-            .height(Length::Fixed(22.0))
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(fill)),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 8.0.into(),
-                },
-                ..container::Style::default()
-            });
-
-        let row_line =
-            row![bar, space().width(Length::FillPortion(100 - portion))].width(Length::Fill);
-
-        col = col.push(row_line);
-    }
-
-    container(col)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
 }
 
 // ---------------------------------------------------------------------------
@@ -2083,6 +2030,8 @@ fn related_tracks_list<'a>(
             row_btn.into()
         };
 
+        let menu = UiMessage::OpenMenu(MenuAbout::Item(item.clone()));
+        let row_el = mouse_area(row_el).on_right_press(menu);
         rows = rows.push(draggable(row_el, item));
     }
 
@@ -2131,7 +2080,7 @@ fn related_card<'a>(
             CardActions {
                 on_open,
                 on_play,
-                on_menu: None,
+                on_menu: Some(UiMessage::OpenMenu(MenuAbout::Item(item.clone()))),
             },
         ),
         hint,
@@ -3230,7 +3179,6 @@ mod tests {
             });
             state.lyrics.active_line = Some(1);
             state.lyrics.offset_secs = 0.5;
-            state.lyrics.lining_up = true;
 
             state.related_page = Some(Page {
                 header: None,
@@ -3271,7 +3219,6 @@ mod tests {
             }
 
             // Normal studio-borrowed synced lyrics (no top banner)
-            state.lyrics.lining_up = false;
             state.lyrics.offset_secs = 0.0;
             if let Some(lyrics) = state.lyrics.lyrics.as_mut() {
                 lyrics.borrowed = true;

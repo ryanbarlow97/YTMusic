@@ -1,6 +1,7 @@
 pub mod glow;
 pub mod icons;
 pub mod image_cache;
+pub mod menus;
 pub mod overlays;
 pub mod root;
 pub mod shaders;
@@ -18,8 +19,8 @@ pub use shaders::{
     glow_widget, synthesize_flow_grid,
 };
 pub use state::{
-    CollectionUiState, ContextMenuState, HotkeySlot, IntegrationsUiState, ListeningUiState,
-    LyricsState, SearchUiState, SoundUiState, StageState, UiMessage, UiState,
+    CollectionUiState, HotkeySlot, IntegrationsUiState, ListeningUiState, LyricsState,
+    SearchUiState, SoundUiState, StageState, UiMessage, UiState,
 };
 pub use theme::{
     Palette, Seed, Swatch, contrast_ratio, floating_dock_style, hidden_scrollable_style,

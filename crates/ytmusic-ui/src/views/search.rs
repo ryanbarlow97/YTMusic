@@ -29,6 +29,7 @@ use ytmusic_core::{
 
 use crate::glow::Made;
 use crate::icons;
+use crate::menus::MenuAbout;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{
     self, FONT_BOLD, FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, Palette, oklch_to_color,
@@ -691,11 +692,7 @@ fn build_lead_spotlight_card<'a>(
     // Actions row: white primary Play/Shuffle pill + translucent dark-glass More pill
     let context: Arc<[Item]> = [lead.clone()].into();
     let play_action = play_action_for_item(lead, &context, None, is_current);
-    let menu_msg = UiMessage::OpenItemContextMenu {
-        item: lead.clone(),
-        anchor_x: 0.0,
-        anchor_y: 0.0,
-    };
+    let menu_msg = UiMessage::OpenMenu(MenuAbout::Item(lead.clone()));
 
     let mut actions = Row::new().spacing(8.0).align_y(Vertical::Center);
 
@@ -1055,11 +1052,7 @@ fn render_search_track_table<'a>(
                 like,
                 artist: open.clone(),
                 album: open,
-                menu: Rc::new(|| UiMessage::OpenItemContextMenu {
-                    item: item.clone(),
-                    anchor_x: 0.0,
-                    anchor_y: 0.0,
-                }),
+                menu: Rc::new(|| UiMessage::OpenMenu(MenuAbout::Item(item.clone()))),
             },
         )
     });

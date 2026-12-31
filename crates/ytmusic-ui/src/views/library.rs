@@ -19,6 +19,7 @@ use ytmusic_core::{
 };
 
 use crate::icons;
+use crate::menus::MenuAbout;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, FONT_BOLD, FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::views::home_browse::{main_pane_width, page_title, render_sections};
@@ -346,11 +347,7 @@ fn render_library_content<'a>(
                     CardActions {
                         on_open,
                         on_play,
-                        on_menu: Some(UiMessage::OpenItemContextMenu {
-                            item: item.clone(),
-                            anchor_x: 0.0,
-                            anchor_y: 0.0,
-                        }),
+                        on_menu: Some(UiMessage::OpenMenu(MenuAbout::Item(item.clone()))),
                     },
                 ),
                 hint,

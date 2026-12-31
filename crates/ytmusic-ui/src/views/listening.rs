@@ -15,6 +15,7 @@ use ytmusic_core::{
 
 use crate::icons;
 use crate::image_cache::ImageCache;
+use crate::menus::MenuAbout;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{
     self, FONT_BOLD, FONT_FIGURE, FONT_HEADING, FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD,
@@ -418,11 +419,7 @@ fn track_row<'a>(
 
     let row = mouse_area(hover(content, stack![light, over]))
         .on_double_click(play)
-        .on_right_press(UiMessage::OpenItemContextMenu {
-            item: as_item(item),
-            anchor_x: 0.0,
-            anchor_y: 0.0,
-        });
+        .on_right_press(UiMessage::OpenMenu(MenuAbout::Item(as_item(item))));
     drag_source(row, Some(move || UiMessage::picked_up(&as_item(item))))
 }
 

@@ -1,4 +1,5 @@
 use crate::image_cache::ImageCache;
+use crate::menus::{MenuAbout, MenuState};
 use crate::theme::{Palette, Seed};
 use crate::widgets::ahead::Hints;
 use crate::widgets::drag::{Drag, Drags, DropTarget};
@@ -18,17 +19,6 @@ use ytmusic_core::{
     SidebarLibraryTab, StatsRange, TrayIconStyle, UpdateInfo, VideoQuality, VideoType,
     WatchEndpoint, active_line_index,
 };
-
-/// Active right-hand or global floating drawer/overlay state.
-#[derive(Debug, Clone, Default)]
-pub struct ContextMenuState {
-    pub title: Option<String>,
-    pub item: Option<Item>,
-    pub queue_index: Option<usize>,
-    pub collection_browse_id: Option<String>,
-    pub anchor_x: f32,
-    pub anchor_y: f32,
-}
 
 const LYRICS_LEAD_SECS: f64 = 0.18;
 
@@ -51,8 +41,6 @@ pub struct LyricsState {
     pub active_line: Option<usize>,
     /// Goes up each time someone reading ahead should be taken back to the line being sung.
     pub recalled: u64,
-    /// Interactive "Line up here" mode — clicking a lyric line aligns it to current position.
-    pub lining_up: bool,
     /// Lyric Card export selection mode.
     pub card_picker_open: bool,
     pub card_selected_lines: Vec<usize>,
@@ -114,6 +102,16 @@ impl LyricsState {
                 is_now: lyrics.unsure || now == Some(index),
             })
             .collect()
+    }
+
+    /// By how many seconds the lines are shown later than they are timed.
+    pub fn shift(&self) -> f64 {
+        let shift = -self.offset_secs;
+        if shift.is_finite() && shift.abs() >= 0.005 {
+            shift
+        } else {
+            0.0
+        }
     }
 
     pub fn recall(&mut self) {
@@ -365,7 +363,7 @@ pub struct UiState {
     pub window_maximized: bool,
     pub miniplayer_open: bool,
     pub miniplayer_size: (f32, f32),
-    pub context_menu: Option<ContextMenuState>,
+    pub menu: Option<MenuState>,
     pub drag: Option<Drag>,
     /// Where it was last seen in the main window.
     pub pointer: Cell<Point>,
@@ -430,7 +428,7 @@ impl Default for UiState {
             window_maximized: false,
             miniplayer_open: false,
             miniplayer_size: (320.0, 320.0),
-            context_menu: None,
+            menu: None,
             drag: None,
             pointer: Cell::new(Point::ORIGIN),
             modal: None,
@@ -720,9 +718,10 @@ pub enum UiMessage {
 
     // Lyrics & Lyric Card
     LyricsSeekToLine(usize),
-    LyricsNudgeOffset(f64),
+    /// Shows the lines so many seconds later, or earlier if it is negative.
+    LyricsShift(f64),
     LyricsResetOffset,
-    LyricsToggleLineUp,
+    LyricsCardFromLine(usize),
     LyricsLineUpAt(usize),
     LyricsToggleCardPicker,
     LyricsToggleCardLine(usize),
@@ -769,6 +768,12 @@ pub enum UiMessage {
     // Downloads & Offline Mode
     DownloadTrack(Item),
     DownloadCurrentCollection,
+    /// Of an album or a playlist that does not have to be open.
+    DownloadCollection(Item),
+    RetryDownload(String),
+    /// Shows the file in its folder.
+    RevealDownload(String),
+    ToggleSongInLibrary(Item),
     RemoveDownloadedTrack(String),
     RemoveDownloadedCollection(String),
     CancelDownloadTrack(String),
@@ -842,17 +847,20 @@ pub enum UiMessage {
     CheckForUpdatesNow,
 
     // Overlays, Context Menu, Modals, Palette, Toasts
-    OpenItemContextMenu {
-        item: Item,
-        anchor_x: f32,
-        anchor_y: f32,
+    OpenMenu(MenuAbout),
+    CloseMenu,
+    /// The menu beside the first one, with the playlists that a song can go into.
+    MenuShowPlaylists(bool),
+    MenuFilterPlaylists(String),
+    /// Chooses the row that the keyboard is at.
+    MenuPressSelected,
+    AddToPlaylist {
+        playlist_id: String,
+        title: String,
+        video_id: String,
     },
-    OpenQueueContextMenu {
-        index: usize,
-        anchor_x: f32,
-        anchor_y: f32,
-    },
-    CloseContextMenu,
+    CopyLink(String),
+    CopyLyricLine(String),
     CloseModal,
     ConfirmModal,
     ModalPlaylistTitleChanged(String),

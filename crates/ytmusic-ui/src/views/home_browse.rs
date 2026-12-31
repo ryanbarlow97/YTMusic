@@ -19,6 +19,7 @@ use ytmusic_core::{
 };
 
 use crate::icons;
+use crate::menus::MenuAbout;
 use crate::shell::{side_panel, sidebar};
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette};
@@ -2520,11 +2521,7 @@ pub(crate) fn open_message_for_item(
 }
 
 fn menu_message(item: &Item) -> UiMessage {
-    UiMessage::OpenItemContextMenu {
-        item: item.clone(),
-        anchor_x: 0.0,
-        anchor_y: 0.0,
-    }
+    UiMessage::OpenMenu(MenuAbout::Item(item.clone()))
 }
 
 pub(crate) fn main_pane_width(state: &UiState) -> f32 {

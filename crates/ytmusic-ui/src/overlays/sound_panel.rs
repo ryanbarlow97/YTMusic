@@ -31,6 +31,7 @@ use crate::widgets::controls::{icon_button, styled_slider, toggle_switch};
 use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::scroll_bar;
 use crate::widgets::smooth_scroll::smooth;
+use crate::widgets::tip::tip;
 use iced::alignment;
 use iced::mouse;
 use iced::widget::{
@@ -189,12 +190,16 @@ fn panel_header<'a>(p: Palette, is_short: bool) -> Element<'a, UiMessage> {
         .color(p.ink)
         .wrapping(text::Wrapping::None);
 
-    let close_btn = icon_button(
-        icons::X.at(16.0, p.ink2).into(),
-        32.0,
-        false,
+    let close_btn = tip(
+        icon_button(
+            icons::X.at(16.0, p.ink2).into(),
+            32.0,
+            false,
+            p,
+            Some(UiMessage::ToggleSoundPanel),
+        ),
+        "Close",
         p,
-        Some(UiMessage::ToggleSoundPanel),
     );
 
     let padding = if is_short {

@@ -27,9 +27,9 @@ use ytmusic_core::{
     parse_duration_str, parse_ytm_url, safe_filename, save_config,
 };
 use ytmusic_integrations::{IntegrationEvent, IntegrationManager, PairingDecision};
+use ytmusic_ui::menus::{MenuState, PLAYLIST_FIELD_ID};
 use ytmusic_ui::overlays::lyric_card::{MAX_LYRIC_CARD_LINES, render_lyric_card_png};
 use ytmusic_ui::overlays::sound_panel::SOUND_PRESET_NAME_INPUT_ID;
-use ytmusic_ui::shell::side_panel::item_from_track;
 use ytmusic_ui::shell::top_bar::SEARCH_INPUT_ID;
 use ytmusic_ui::shell::{side_panel, sidebar};
 use ytmusic_ui::views::collection::COLLECTION_FILTER_INPUT_ID;
@@ -43,8 +43,8 @@ use ytmusic_ui::widgets::overlays::{
 use ytmusic_ui::widgets::picture_loader::picture_loader;
 use ytmusic_ui::widgets::track_table::{SortDir, TrackSort};
 use ytmusic_ui::{
-    ContextMenuState, HotkeySlot, MAIN_SCROLLABLE_ID, Palette, Seed, UiMessage, UiState,
-    color_to_f32, filtered_palette_commands, main_window_view, miniplayer_view, seed_of,
+    HotkeySlot, MAIN_SCROLLABLE_ID, Palette, Seed, UiMessage, UiState, color_to_f32,
+    filtered_palette_commands, main_window_view, miniplayer_view, seed_of,
 };
 
 const MAX_HISTORY_LEN: usize = 64;
@@ -65,6 +65,7 @@ const INTEGRATION_PROGRESS_THROTTLE: Duration = Duration::from_secs(1);
 /// YouTube takes a moment until it lists what has just changed.
 const LISTED_AFTER: Duration = Duration::from_millis(1200);
 
+mod menus;
 mod pages;
 mod queue;
 use pages::{Pages, Tint, Visit};
@@ -95,6 +96,11 @@ enum ToastActionKind {
     Navigate(Route),
     OpenSignIn,
     AddAgain(PlaylistAddition),
+    ShiftLyricsBack {
+        video_id: String,
+        offset_secs: f64,
+        was_unsure: bool,
+    },
 }
 
 /// Native multi-window Iced 0.14 application state machine for YTMusic.
@@ -633,6 +639,41 @@ impl YtMusicApp {
                 self.handle_queue_loaded(generation, parsed)
             }
 
+            AppMessage::ListToDownload { target, result } => match result {
+                Ok(page) => self.download_page(target, page),
+                Err(reason) => {
+                    self.push_error_toast(format!("Could not download it. {reason}"));
+                    Task::none()
+                }
+            },
+
+            AppMessage::ListForQueue { title, next, items } => {
+                self.put_list_in_queue(&title, next, items)
+            }
+
+            AppMessage::SongInLibrary {
+                item,
+                saved,
+                result,
+            } => {
+                match result {
+                    Ok(()) => {
+                        let tab = ytmusic_core::LibraryTab::Songs;
+                        self.pages.forget(&Route::Library { tab });
+                        self.push_info_toast(if saved {
+                            "Saved to library"
+                        } else {
+                            "Removed from library"
+                        });
+                    }
+                    Err(reason) => {
+                        self.mark_in_library(&item, !saved);
+                        self.push_error_toast(format!("Could not update the library. {reason}"));
+                    }
+                }
+                Task::none()
+            }
+
             AppMessage::QueueGrew {
                 queue,
                 items,
@@ -698,6 +739,14 @@ impl YtMusicApp {
             }
 
             AppMessage::PlaylistOptionsLoaded { video_id, result } => {
+                let in_menu = self.ui.menu.as_mut().filter(|open| {
+                    let item = open.about.item();
+                    item.is_some_and(|item| item.video_id.as_ref() == Some(&video_id))
+                });
+                if let Some(playlists) = in_menu.and_then(|open| open.playlists.as_mut()) {
+                    playlists.options = Some(result);
+                    return operation::focus(widget::Id::new(PLAYLIST_FIELD_ID));
+                }
                 let mut urls_to_fetch = Vec::new();
                 if let Some(ModalKind::AddToPlaylist {
                     video_id: modal_vid,
@@ -1064,15 +1113,17 @@ impl YtMusicApp {
         // What someone does closes an open menu, and what happens by itself does not
         if !matches!(
             msg,
-            UiMessage::OpenItemContextMenu { .. }
-                | UiMessage::OpenQueueContextMenu { .. }
+            UiMessage::OpenMenu(_)
+                | UiMessage::MenuShowPlaylists(_)
+                | UiMessage::MenuFilterPlaylists(_)
+                | UiMessage::MenuPressSelected
                 | UiMessage::LoadPictures(_)
                 | UiMessage::NearTheEnd
                 | UiMessage::Hint(_)
                 | UiMessage::LightPage(_)
                 | UiMessage::Noop
         ) {
-            self.ui.context_menu = None;
+            self.ui.menu = None;
         }
 
         match msg {
@@ -1483,12 +1534,18 @@ impl YtMusicApp {
             }
 
             UiMessage::PlayNextItem(item) => {
-                let message = format!("Playing \"{}\" next", item.title);
+                if song_id(&item).is_none() {
+                    return self.queue_list(item, true);
+                }
+                let message = format!("Playing next: {}", item.title);
                 self.put_in_queue(&item, message, QueueManager::play_next)
             }
 
             UiMessage::AddToQueueItem(item) => {
-                let message = format!("Added \"{}\" to queue", item.title);
+                if song_id(&item).is_none() {
+                    return self.queue_list(item, false);
+                }
+                let message = format!("Added to queue: {}", item.title);
                 self.put_in_queue(&item, message, QueueManager::add_to_queue)
             }
 
@@ -1542,9 +1599,15 @@ impl YtMusicApp {
             },
 
             UiMessage::QueueClearUpcoming => {
-                self.queue.clear_upcoming();
+                if self.queue.clear_upcoming() == 0 {
+                    return Task::none();
+                }
+                // Nor does the rest of the list come
+                self.growth.queue += 1;
+                self.growth.token = None;
+                self.growth.loading = false;
                 self.sync_queue_to_ui();
-                self.push_info_toast("Cleared upcoming queue");
+                self.push_info_toast("Cleared the queue");
                 self.push_integration_snapshot()
             }
 
@@ -1767,19 +1830,15 @@ impl YtMusicApp {
                 Task::none()
             }
 
-            UiMessage::LyricsNudgeOffset(delta) => {
-                let new_offset = nudge_offset_wide(self.ui.lyrics.offset_secs, delta);
+            UiMessage::LyricsShift(later) => {
+                let new_offset = nudge_offset_wide(self.ui.lyrics.offset_secs, -later);
                 self.apply_lyrics_offset(new_offset);
                 Task::none()
             }
 
             UiMessage::LyricsResetOffset => {
                 self.apply_lyrics_offset(0.0);
-                Task::none()
-            }
-
-            UiMessage::LyricsToggleLineUp => {
-                self.ui.lyrics.lining_up = !self.ui.lyrics.lining_up;
+                self.push_info_toast("Lyric timing reset");
                 Task::none()
             }
 
@@ -1793,15 +1852,30 @@ impl YtMusicApp {
                     .map(|line| line.start_secs);
                 if let Some(start) = start_secs {
                     let new_offset = line_up_video_offset(start, self.ui.effective_position());
+                    let before = self.ui.lyrics.offset_secs;
+                    let was_unsure = self.ui.lyrics.lyrics.as_ref().is_some_and(|l| l.unsure);
                     if let Some(lyrics) = self.ui.lyrics.lyrics.as_mut() {
                         lyrics.unsure = false;
                     }
                     self.apply_lyrics_offset(new_offset);
-                    self.ui.lyrics.lining_up = false;
-                    self.push_info_toast(format!(
-                        "Lyrics lined up with the video ({new_offset:+.2}s)"
-                    ));
+                    if let Some(video_id) = self.ui.lyrics.video_id.clone() {
+                        self.push_action_toast(
+                            "Lyrics lined up with the video",
+                            "Undo",
+                            ToastActionKind::ShiftLyricsBack {
+                                video_id,
+                                offset_secs: before,
+                                was_unsure,
+                            },
+                        );
+                    }
                 }
+                Task::none()
+            }
+
+            UiMessage::LyricsCardFromLine(line) => {
+                self.ui.lyrics.card_picker_open = true;
+                self.ui.lyrics.card_selected_lines = vec![line];
                 Task::none()
             }
 
@@ -2124,6 +2198,23 @@ impl YtMusicApp {
             }
 
             UiMessage::DownloadCurrentCollection => self.download_current_collection(),
+
+            UiMessage::DownloadCollection(item) => self.download_collection(&item),
+
+            UiMessage::RetryDownload(video_id) => {
+                self.services.downloads.retry(&video_id);
+                Task::none()
+            }
+
+            UiMessage::RevealDownload(video_id) => {
+                let Some(file) = self.services.downloads.resolve_local_file(&video_id) else {
+                    self.push_error_toast("The file is not there any more.");
+                    return Task::none();
+                };
+                Task::perform(services::reveal(file), |_| AppMessage::Ui(UiMessage::Noop))
+            }
+
+            UiMessage::ToggleSongInLibrary(item) => self.toggle_song_in_library(item),
 
             UiMessage::RemoveDownloadedTrack(video_id) => {
                 let dl = self.services.downloads.clone();
@@ -2685,49 +2776,53 @@ impl YtMusicApp {
             }
 
             // -- Overlays, Context Menu, Modals, Palette, Toasts --
-            UiMessage::OpenItemContextMenu {
-                item,
-                anchor_x,
-                anchor_y,
-            } => {
-                let (ax, ay) = self.menu_place(anchor_x, anchor_y);
-                self.ui.context_menu = Some(ContextMenuState {
-                    title: Some(item.title.clone()),
-                    item: Some(item),
-                    queue_index: None,
-                    collection_browse_id: None,
-                    anchor_x: ax,
-                    anchor_y: ay,
+            UiMessage::OpenMenu(about) => {
+                self.ui.menu = Some(MenuState {
+                    about,
+                    anchor: self.ui.pointer.get(),
+                    selected: None,
+                    playlists: None,
                 });
                 Task::none()
             }
 
-            UiMessage::OpenQueueContextMenu {
-                index,
-                anchor_x,
-                anchor_y,
-            } => {
-                let (ax, ay) = self.menu_place(anchor_x, anchor_y);
-                let item = self
-                    .ui
-                    .player
-                    .queue
-                    .get(index)
-                    .map(|queued| item_from_track(&queued.track));
-                self.ui.context_menu = Some(ContextMenuState {
-                    title: item.as_ref().map(|item| item.title.clone()),
-                    item,
-                    queue_index: Some(index),
-                    collection_browse_id: None,
-                    anchor_x: ax,
-                    anchor_y: ay,
-                });
+            UiMessage::CloseMenu => Task::none(),
+
+            UiMessage::MenuShowPlaylists(show) => self.show_playlists_in_menu(show),
+
+            UiMessage::MenuFilterPlaylists(filter) => {
+                if let Some(open) = self.ui.menu.as_mut()
+                    && let Some(playlists) = open.playlists.as_mut()
+                {
+                    playlists.filter = filter;
+                    open.selected = None;
+                }
                 Task::none()
             }
 
-            UiMessage::CloseContextMenu => {
-                self.ui.context_menu = None;
-                Task::none()
+            UiMessage::MenuPressSelected => self.press_in_menu(),
+
+            UiMessage::AddToPlaylist {
+                playlist_id,
+                title,
+                video_id,
+            } => {
+                let addition = PlaylistAddition {
+                    playlist_id,
+                    title,
+                    video_id,
+                };
+                self.add_to_playlist(addition, false)
+            }
+
+            UiMessage::CopyLink(link) => {
+                self.push_info_toast("Link copied");
+                clipboard::write(link)
+            }
+
+            UiMessage::CopyLyricLine(line) => {
+                self.push_info_toast("Line copied");
+                clipboard::write(line)
             }
 
             UiMessage::CloseModal => {
@@ -2848,6 +2943,19 @@ impl YtMusicApp {
                     Some(ToastActionKind::AddAgain(addition)) => {
                         self.add_to_playlist(addition, true)
                     }
+                    Some(ToastActionKind::ShiftLyricsBack {
+                        video_id,
+                        offset_secs,
+                        was_unsure,
+                    }) => {
+                        if self.ui.lyrics.video_id.as_ref() == Some(&video_id) {
+                            if let Some(lyrics) = self.ui.lyrics.lyrics.as_mut() {
+                                lyrics.unsure = was_unsure;
+                            }
+                            self.apply_lyrics_offset(offset_secs);
+                        }
+                        Task::none()
+                    }
                     Some(ToastActionKind::OpenSignIn) => self.handle_ui(UiMessage::OpenSignInModal),
                     None => Task::none(),
                 }
@@ -2867,14 +2975,6 @@ impl YtMusicApp {
     // -----------------------------------------------------------------------
 
     /// At the pointer, unless it has a place of its own.
-    fn menu_place(&self, x: f32, y: f32) -> (f32, f32) {
-        if x > 0.5 || y > 0.5 {
-            return (x, y);
-        }
-        let pointer = self.ui.pointer.get();
-        (pointer.x, pointer.y)
-    }
-
     fn handle_window_opened(&mut self, id: window::Id) -> Task<AppMessage> {
         if Some(id) == self.main_window {
             self.ui.images.forget_ready();
@@ -2989,8 +3089,11 @@ impl YtMusicApp {
             if self.ui.drag.take().is_some() {
                 return Task::none();
             }
-            if self.ui.context_menu.is_some() {
-                self.ui.context_menu = None;
+            if let Some(open) = self.ui.menu.as_mut() {
+                // The one beside it closes first
+                if open.playlists.take().is_none() {
+                    self.ui.menu = None;
+                }
             } else if self.ui.command_palette_open {
                 self.ui.command_palette_open = false;
                 self.ui.command_palette_query.clear();
@@ -3062,6 +3165,10 @@ impl YtMusicApp {
             self.ui.command_palette_selected_id =
                 next_command_id(&cmds, self.ui.command_palette_selected_id.as_deref(), by);
             return iced::advanced::widget::operate(RevealSelectedCommand::default());
+        }
+
+        if self.ui.menu.is_some() {
+            return self.handle_menu_key(&key);
         }
 
         // 5. Ignore single-key shortcuts when a modal/palette/input overlay is active
@@ -3137,18 +3244,15 @@ impl YtMusicApp {
             Key::Character("]") => self.handle_ui(UiMessage::LoopSetB),
             Key::Character("\\") => self.handle_ui(UiMessage::LoopClear),
             Key::Character("?") => self.handle_ui(UiMessage::ToggleShortcutSheet),
-            Key::Named(arrow @ (Named::ArrowRight | Named::ArrowLeft)) => {
-                let step = if shift { 10.0 } else { 5.0 };
+            Key::Named(arrow @ (Named::ArrowRight | Named::ArrowLeft)) if shift => {
                 let step = if arrow == Named::ArrowLeft {
-                    -step
+                    -10.0
                 } else {
-                    step
+                    10.0
                 };
                 let to = self.ui.effective_position() + step;
                 self.seek_to(to.min(self.ui.player.duration_secs).max(0.0))
             }
-            Key::Named(Named::ArrowUp) => self.set_volume(louder(0.05)),
-            Key::Named(Named::ArrowDown) => self.set_volume(louder(-0.05)),
             _ => Task::none(),
         }
     }
@@ -3254,7 +3358,7 @@ impl YtMusicApp {
                 || self.ui.stage.show_queue_drawer
                 || (self.ui.stage.choosing && self.ui.stage_watching())
                 || self.ui.lyrics.card_picker_open
-                || self.ui.lyrics.lining_up
+                || self.ui.menu.is_some()
                 || self.ui.sound.open;
             if busy {
                 self.stage_last_activity = now;
@@ -4722,7 +4826,11 @@ impl YtMusicApp {
         if !self.require_signed_in_toast("rate songs") {
             return Task::none();
         }
-        self.ui.like_overrides.insert(video_id.clone(), next_status);
+        let before = self.ui.like_overrides.insert(video_id.clone(), next_status);
+        let current = self.ui.player.track.as_ref();
+        let current = current.filter(|track| track.id == video_id);
+        let before = before.or(current.map(|track| track.like_status));
+        let was_liked = before.is_none_or(|before| before == LikeStatus::Like);
         self.pages.playlist_changed("LM");
         let tab = ytmusic_core::LibraryTab::Songs;
         self.pages.forget(&Route::Library { tab });
@@ -4740,9 +4848,12 @@ impl YtMusicApp {
 
         let client = self.services.client.clone();
         let label = match next_status {
-            LikeStatus::Like => "Added to Liked songs",
-            LikeStatus::Dislike => "Disliked track",
-            LikeStatus::Indifferent | LikeStatus::Unknown => "Removed rating",
+            LikeStatus::Like => "Added to liked music",
+            LikeStatus::Dislike => "",
+            LikeStatus::Indifferent | LikeStatus::Unknown if was_liked => {
+                "Removed from liked music"
+            }
+            LikeStatus::Indifferent | LikeStatus::Unknown => "",
         };
         let msg = label.to_owned();
         Task::batch([
@@ -5147,7 +5258,7 @@ impl YtMusicApp {
                 return self.add_to_playlist(addition, false);
             }
             (DropTarget::Queue(place), None) => {
-                let message = format!("Added \"{}\" to queue", item.title);
+                let message = format!("Added to queue: {}", item.title);
                 return self.put_in_queue(&item, message, |queue, song| queue.insert(song, place));
             }
             (DropTarget::QueueEnd, None) => {
@@ -5348,16 +5459,42 @@ impl YtMusicApp {
     }
 
     fn download_current_collection(&mut self) -> Task<AppMessage> {
+        let Route::Browse { target } = self.ui.route.clone() else {
+            return Task::none();
+        };
+        match self.ui.current_page.clone() {
+            Some(page) => self.download_page(target, page),
+            None => Task::none(),
+        }
+    }
+
+    fn download_collection(&mut self, item: &Item) -> Task<AppMessage> {
+        let Some(target) = item.browse.clone() else {
+            return Task::none();
+        };
+        let route = Route::Browse {
+            target: target.clone(),
+        };
+        if self.ui.route == route {
+            return self.download_current_collection();
+        }
+        let client = self.services.client.clone();
+        let storage = self.services.storage.clone();
+        self.push_info_toast(format!("Preparing \"{}\"", item.title));
+        Task::perform(
+            services::fetch_page_for_route(client, storage, route, false),
+            move |result| AppMessage::ListToDownload {
+                target: target.clone(),
+                result,
+            },
+        )
+    }
+
+    fn download_page(&mut self, target: BrowseTarget, page: Page) -> Task<AppMessage> {
         if self.ui.config.downloads.offline_mode {
             self.push_error_toast("Turn off Offline mode to download collections.");
             return Task::none();
         }
-        let Route::Browse { target } = self.ui.route.clone() else {
-            return Task::none();
-        };
-        let Some(page) = self.ui.current_page.clone() else {
-            return Task::none();
-        };
         let Some(req) = download_request(&target, &page) else {
             self.push_error_toast("No downloadable tracks found in this collection.");
             return Task::none();

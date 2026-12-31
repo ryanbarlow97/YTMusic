@@ -26,8 +26,8 @@ use iced::advanced::widget::Id;
 use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, scroll_to};
 use iced::advanced::widget::operation::{Operation, Outcome, Scrollable};
 use iced::widget::{
-    button, center, column, container, image, mouse_area, opaque, pin, row, rule, scrollable,
-    space, stack, text, text_input,
+    button, center, column, container, image, mouse_area, opaque, row, rule, scrollable, space,
+    stack, text, text_input,
 };
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Font, Length, Padding, Rectangle,
@@ -48,264 +48,10 @@ pub const MODAL_SIGN_IN_COOKIE_INPUT_ID: &str = "ytmusic-modal-sign-in-cookie-in
 
 const MODAL_SCRIM: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.50);
 const COMMAND_PALETTE_SCRIM: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.48);
-const MENU_WIDTH: f32 = 244.0;
-const MENU_PADDING: f32 = 6.0;
-const MENU_RADIUS: f32 = 14.0;
-const MENU_VIEWPORT_MARGIN: f32 = 8.0;
 const ADD_TO_PLAYLIST_MAX_HEIGHT: f32 = 340.0;
 const COMMAND_PALETTE_MAX_HEIGHT: f32 = 428.0;
 
 const FONT_MONO_BOLD: Font = FONT_BOLD;
-
-// ---------------------------------------------------------------------------
-// 1. Context Menu
-// ---------------------------------------------------------------------------
-
-/// A single row or visual divider inside [`context_menu_overlay`].
-#[derive(Clone)]
-pub enum MenuEntry<M> {
-    Action {
-        label: String,
-        subtitle: Option<String>,
-        danger: bool,
-        checked: bool,
-        on_press: M,
-    },
-    Separator,
-}
-
-/// Renders a floating frosted-glass context menu over a full-window transparent
-/// dismiss backdrop, clamped inside `(viewport_w, viewport_h)` so it never
-/// overflows off-screen.
-#[allow(clippy::too_many_arguments)]
-pub fn context_menu_overlay<'a, M: Clone + 'a>(
-    title: Option<&'a str>,
-    entries: Vec<MenuEntry<M>>,
-    anchor_x: f32,
-    anchor_y: f32,
-    viewport_w: f32,
-    viewport_h: f32,
-    palette: Palette,
-    on_close: M,
-) -> Element<'a, M> {
-    let clean_title = title.map(str::trim).filter(|s| !s.is_empty());
-    let any_checked = entries
-        .iter()
-        .any(|entry| matches!(entry, MenuEntry::Action { checked: true, .. }));
-
-    let vw = sanitize_positive(viewport_w);
-    let vh = sanitize_positive(viewport_h);
-
-    let effective_width = if vw > MENU_VIEWPORT_MARGIN * 2.0 + 40.0 {
-        MENU_WIDTH.min(vw - MENU_VIEWPORT_MARGIN * 2.0)
-    } else {
-        MENU_WIDTH
-    };
-
-    let estimated_height = estimate_menu_height(clean_title.is_some(), &entries);
-    let max_menu_height = if vh > MENU_VIEWPORT_MARGIN * 2.0 + 40.0 {
-        (vh - MENU_VIEWPORT_MARGIN * 2.0).max(120.0)
-    } else {
-        480.0
-    };
-    let clamped_height = estimated_height.min(max_menu_height);
-
-    let (origin_x, origin_y) = clamp_menu_origin(
-        anchor_x,
-        anchor_y,
-        effective_width,
-        clamped_height,
-        vw,
-        vh,
-        MENU_VIEWPORT_MARGIN,
-    );
-
-    let mut header_items: Vec<Element<'a, M>> = Vec::new();
-    if let Some(heading) = clean_title {
-        header_items.push(
-            container(
-                text(heading)
-                    .size(11.5)
-                    .font(FONT_SEMIBOLD)
-                    .color(palette.ink3)
-                    .wrapping(text::Wrapping::WordOrGlyph),
-            )
-            .padding(Padding {
-                top: 6.0,
-                right: 10.0,
-                bottom: 6.0,
-                left: 10.0,
-            })
-            .width(Length::Fill)
-            .into(),
-        );
-        header_items.push(
-            container(divider_alpha(palette, 0.14))
-                .padding(Padding {
-                    top: 2.0,
-                    right: 4.0,
-                    bottom: 6.0,
-                    left: 4.0,
-                })
-                .into(),
-        );
-    }
-
-    let mut rows: Vec<Element<'a, M>> = Vec::with_capacity(entries.len());
-    let mut has_action = false;
-    let mut pending_separator = false;
-
-    for entry in entries {
-        match entry {
-            MenuEntry::Separator => {
-                if has_action {
-                    pending_separator = true;
-                }
-            }
-            MenuEntry::Action {
-                label,
-                subtitle,
-                danger,
-                checked,
-                on_press,
-            } => {
-                if pending_separator {
-                    rows.push(
-                        container(divider_alpha(palette, 0.14))
-                            .padding(Padding {
-                                top: 6.0,
-                                right: 4.0,
-                                bottom: 6.0,
-                                left: 4.0,
-                            })
-                            .into(),
-                    );
-                    pending_separator = false;
-                }
-                has_action = true;
-
-                let label_color = if danger { palette.danger } else { palette.ink };
-                let subtitle_color = if danger {
-                    palette.danger.scale_alpha(0.78)
-                } else {
-                    palette.ink3
-                };
-                let check_color = if danger { palette.danger } else { palette.ink2 };
-
-                let clean_subtitle = subtitle.filter(|s| !s.trim().is_empty());
-                let has_subtitle = clean_subtitle.is_some();
-
-                let mut text_col = column![
-                    text(label)
-                        .size(14.0)
-                        .font(FONT_MEDIUM)
-                        .color(label_color)
-                        .wrapping(text::Wrapping::WordOrGlyph),
-                ]
-                .spacing(2.0)
-                .width(Length::Fill);
-
-                if let Some(sub) = clean_subtitle {
-                    text_col = text_col.push(
-                        text(sub)
-                            .size(12.0)
-                            .color(subtitle_color)
-                            .wrapping(text::Wrapping::WordOrGlyph),
-                    );
-                }
-
-                let mut item_row = row![].spacing(11.0).align_y(Alignment::Center);
-                if any_checked {
-                    let check_slot: Element<'a, M> = if checked {
-                        container(icons::CHECK.bold().at(16.0, check_color))
-                            .width(Length::Fixed(16.0))
-                            .align_x(Alignment::Center)
-                            .into()
-                    } else {
-                        space().width(Length::Fixed(16.0)).into()
-                    };
-                    item_row = item_row.push(check_slot);
-                }
-                item_row = item_row.push(text_col);
-
-                let row_btn = if has_subtitle {
-                    button(item_row)
-                        .width(Length::Fill)
-                        .padding([7.0, 10.0])
-                        .style(menu_item_button_style(palette, danger))
-                        .on_press(on_press)
-                } else {
-                    button(
-                        container(item_row)
-                            .width(Length::Fill)
-                            .height(Length::Fill)
-                            .align_y(Alignment::Center),
-                    )
-                    .width(Length::Fill)
-                    .height(Length::Fixed(34.0))
-                    .padding([0.0, 10.0])
-                    .style(menu_item_button_style(palette, danger))
-                    .on_press(on_press)
-                };
-
-                rows.push(row_btn.into());
-            }
-        }
-    }
-
-    if !has_action {
-        rows.push(
-            container(text("No actions available").size(13.0).color(palette.ink3))
-                .padding([8.0, 10.0])
-                .width(Length::Fill)
-                .into(),
-        );
-    }
-
-    // The scroll bar is at the very edge of the menu
-    let entries_list = column(rows)
-        .spacing(0.0)
-        .padding(Padding::ZERO.right(MENU_PADDING))
-        .width(Length::Fill);
-    let entries_body: Element<'a, M> = if estimated_height > max_menu_height {
-        let header_h = if clean_title.is_some() { 34.0 } else { 0.0 };
-        let list_max = (max_menu_height - header_h - 14.0).max(80.0);
-        container(smooth(
-            scrollable(entries_list)
-                .width(Length::Fill)
-                .height(Length::Shrink)
-                .direction(scroll_bar::beside())
-                .style(scroll_bar::style(palette)),
-        ))
-        .max_height(list_max)
-        .width(Length::Fill)
-        .into()
-    } else {
-        entries_list.into()
-    };
-
-    let header = column(header_items)
-        .padding(Padding::ZERO.right(MENU_PADDING))
-        .width(Length::Fill);
-    let mut card_col = column![header].width(Length::Fill);
-    card_col = card_col.push(entries_body);
-
-    let menu_card = container(card_col)
-        .width(Length::Fixed(effective_width))
-        .padding(Padding::new(MENU_PADDING).right(0.0));
-    let glass = Frost::new(palette, MENU_RADIUS)
-        .tint(palette.raise, 0.82)
-        .blur(40.0, 1.6);
-    let menu_card = frosted(glass, menu_card);
-
-    let backdrop = transparent_backdrop(on_close);
-    let positioned = pin(opaque(menu_card)).x(origin_x).y(origin_y);
-
-    stack![backdrop, positioned]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
-}
 
 // ---------------------------------------------------------------------------
 // 2. Modal Dialogs
@@ -2123,7 +1869,7 @@ fn playlist_thumbnail<'a, M: 'a>(
     }
 }
 
-fn divider_alpha<'a, M: 'a>(palette: Palette, alpha: f32) -> Element<'a, M> {
+pub fn divider_alpha<'a, M: 'a>(palette: Palette, alpha: f32) -> Element<'a, M> {
     rule::horizontal(1.0)
         .style(move |_| rule::Style {
             color: palette.ink.scale_alpha(alpha),
@@ -2164,124 +1910,9 @@ fn dimmed_backdrop_color<'a, M: Clone + 'a>(color: Color, on_close: M) -> Elemen
         .into()
 }
 
-fn transparent_backdrop<'a, M: Clone + 'a>(on_close: M) -> Element<'a, M> {
-    let layer = container(space()).width(Length::Fill).height(Length::Fill);
-
-    mouse_area(layer)
-        .on_press(on_close.clone())
-        .on_right_press(on_close)
-        .interaction(mouse::Interaction::Idle)
-        .into()
-}
-
 // ---------------------------------------------------------------------------
 // 6. Pure Layout, Filtering & Selection Helpers
 // ---------------------------------------------------------------------------
-
-#[inline]
-fn sanitize_positive(value: f32) -> f32 {
-    if value.is_finite() {
-        value.max(0.0)
-    } else {
-        0.0
-    }
-}
-
-#[inline]
-fn sanitize_coord(value: f32) -> f32 {
-    if value.is_finite() { value } else { 0.0 }
-}
-
-/// Estimates the floating context menu height so vertical clamping keeps the
-/// full menu inside the viewport.
-fn estimate_menu_height<M>(has_title: bool, entries: &[MenuEntry<M>]) -> f32 {
-    let mut h = 12.0_f32; // top + bottom outer padding
-    if has_title {
-        h += 34.0;
-    }
-
-    let mut has_action = false;
-    let mut pending_separator = false;
-
-    for entry in entries {
-        match entry {
-            MenuEntry::Separator => {
-                if has_action {
-                    pending_separator = true;
-                }
-            }
-            MenuEntry::Action { subtitle, .. } => {
-                if pending_separator {
-                    h += 13.0;
-                    pending_separator = false;
-                }
-                has_action = true;
-                h += if subtitle
-                    .as_deref()
-                    .is_some_and(|sub| !sub.trim().is_empty())
-                {
-                    50.0
-                } else {
-                    34.0
-                };
-            }
-        }
-    }
-
-    if !has_action {
-        h += 34.0;
-    }
-
-    h
-}
-
-/// Computes the clamped `(x, y)` origin for a floating context menu, flipping
-/// cleanly when near the right or bottom viewport edge and never overflowing.
-fn clamp_menu_origin(
-    anchor_x: f32,
-    anchor_y: f32,
-    menu_w: f32,
-    menu_h: f32,
-    viewport_w: f32,
-    viewport_h: f32,
-    margin: f32,
-) -> (f32, f32) {
-    let ax = sanitize_coord(anchor_x);
-    let ay = sanitize_coord(anchor_y);
-    let mw = sanitize_positive(menu_w);
-    let mh = sanitize_positive(menu_h);
-    let vw = sanitize_positive(viewport_w);
-    let vh = sanitize_positive(viewport_h);
-    let pad = sanitize_positive(margin);
-
-    let x = if vw <= 1.0 {
-        ax.max(pad)
-    } else {
-        let min_x = if vw >= mw + pad * 2.0 { pad } else { 0.0 };
-        let max_x = (vw - mw - min_x).max(0.0);
-        let preferred = if ax + mw + pad > vw && ax - mw >= min_x {
-            ax - mw
-        } else {
-            ax
-        };
-        preferred.clamp(min_x, max_x)
-    };
-
-    let y = if vh <= 1.0 {
-        ay.max(pad)
-    } else {
-        let min_y = if vh >= mh + pad * 2.0 { pad } else { 0.0 };
-        let max_y = (vh - mh - min_y).max(0.0);
-        let preferred = if ay + mh + pad > vh && ay - mh >= min_y {
-            ay - mh
-        } else {
-            ay
-        };
-        preferred.clamp(min_y, max_y)
-    };
-
-    (x, y)
-}
 
 /// Filters `AddToPlaylist` options using case- and diacritic-insensitive search.
 fn filter_playlist_options<'a>(
@@ -2496,50 +2127,6 @@ fn circular_icon_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> 
             button::Status::Disabled => button::Style {
                 background: None,
                 text_color: p.ink3.scale_alpha(0.45),
-                border,
-                ..button::Style::default()
-            },
-        }
-    }
-}
-
-fn menu_item_button_style(
-    p: Palette,
-    danger: bool,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hover_bg = p.ink.scale_alpha(0.13);
-    let press_bg = p.ink.scale_alpha(0.19);
-    let fg = if danger { p.danger } else { p.ink };
-
-    move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 9.0.into(),
-        };
-
-        match status {
-            button::Status::Active => button::Style {
-                background: None,
-                text_color: fg,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Color(hover_bg)),
-                text_color: fg,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(press_bg)),
-                text_color: fg,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: None,
-                text_color: if danger { fg.scale_alpha(0.45) } else { p.ink3 },
                 border,
                 ..button::Style::default()
             },
@@ -2856,7 +2443,9 @@ fn browser_chip_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> b
     }
 }
 
-fn modal_text_input_style(p: Palette) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+pub fn modal_text_input_style(
+    p: Palette,
+) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
     let selection = p.accent.scale_alpha(0.32);
 
     move |_theme, status| {
@@ -2984,53 +2573,6 @@ mod tests {
     }
 
     #[test]
-    fn context_menu_clamping_stays_inside_viewport_bounds() {
-        // Interior click stays at anchor.
-        let (x, y) = clamp_menu_origin(400.0, 260.0, 256.0, 220.0, 1280.0, 800.0, 12.0);
-        assert_eq!((x, y), (400.0, 260.0));
-
-        // Near right & bottom edges flips left/up inside margins.
-        let (x, y) = clamp_menu_origin(1240.0, 760.0, 256.0, 220.0, 1280.0, 800.0, 12.0);
-        assert!(x >= 12.0 && x + 256.0 <= 1280.0 - 12.0);
-        assert!(y >= 12.0 && y + 220.0 <= 800.0 - 12.0);
-
-        // Negative or non-finite anchors clamp safely.
-        let (x, y) = clamp_menu_origin(-40.0, f32::NAN, 256.0, 220.0, 1280.0, 800.0, 12.0);
-        assert_eq!((x, y), (12.0, 12.0));
-
-        // Tiny viewport smaller than menu clamps cleanly to origin without negative overflow.
-        let (x, y) = clamp_menu_origin(150.0, 120.0, 256.0, 220.0, 180.0, 140.0, 12.0);
-        assert_eq!((x, y), (0.0, 0.0));
-    }
-
-    #[test]
-    fn menu_height_estimation_accounts_for_title_subtitles_and_separators() {
-        let entries = vec![
-            MenuEntry::Separator, // Leading separator ignored
-            MenuEntry::Action {
-                label: "Play next".into(),
-                subtitle: Some("Queue immediately".into()),
-                danger: false,
-                checked: false,
-                on_press: TestMsg::Action("next"),
-            },
-            MenuEntry::Separator,
-            MenuEntry::Separator, // Duplicate separator collapsed
-            MenuEntry::Action {
-                label: "Remove".into(),
-                subtitle: None,
-                danger: true,
-                checked: false,
-                on_press: TestMsg::Action("remove"),
-            },
-            MenuEntry::Separator, // Trailing separator ignored
-        ];
-        // 12 (outer) + 34 (title) + 50 (subtitle action) + 13 (one separator) + 34 (plain action)
-        assert_eq!(estimate_menu_height(true, &entries), 143.0);
-        assert_eq!(estimate_menu_height(false, &entries), 109.0);
-    }
-
-    #[test]
     fn split_shortcut_keys_handles_compound_and_literal_plus() {
         assert_eq!(split_shortcut_keys("Space"), vec!["Space"]);
         assert_eq!(split_shortcut_keys("Ctrl+K"), vec!["Ctrl", "K"]);
@@ -3147,33 +2689,6 @@ mod tests {
         let images = ImageCache::new();
         for dark in [true, false] {
             let palette = Palette::build(Seed::DEFAULT, dark);
-
-            let _menu = context_menu_overlay(
-                Some("Track actions"),
-                vec![
-                    MenuEntry::Action {
-                        label: "Play next".into(),
-                        subtitle: Some("Add to front of queue".into()),
-                        danger: false,
-                        checked: true,
-                        on_press: TestMsg::Action("next"),
-                    },
-                    MenuEntry::Separator,
-                    MenuEntry::Action {
-                        label: "Delete playlist".into(),
-                        subtitle: None,
-                        danger: true,
-                        checked: true,
-                        on_press: TestMsg::Action("delete"),
-                    },
-                ],
-                320.0,
-                240.0,
-                1280.0,
-                800.0,
-                palette,
-                TestMsg::Close,
-            );
 
             let modals = [
                 ModalKind::Confirm {
@@ -3310,15 +2825,6 @@ mod tests {
         for dark in [true, false] {
             let p = Palette::build(Seed::DEFAULT, dark);
             let iced_theme = p.iced_theme();
-
-            let menu_row = menu_item_button_style(p, false);
-            let hovered_row = menu_row(&iced_theme, button::Status::Hovered);
-            assert_eq!(hovered_row.border.width, 0.0);
-            assert_eq!(hovered_row.border.radius.top_left, 9.0);
-            assert_eq!(
-                hovered_row.background,
-                Some(Background::Color(p.ink.scale_alpha(0.13)))
-            );
 
             let modal_card = opaque_modal_card_style(p);
             assert_eq!(modal_card.background, Some(Background::Color(p.raise)));

@@ -298,7 +298,7 @@ impl YtMusicApp {
         self.ui.collection.sort = TrackSort::Default;
         self.ui.collection.dir = SortDir::Asc;
         self.ui.collection.loading_more = false;
-        self.ui.context_menu = None;
+        self.ui.menu = None;
         self.ui.search.focused = false;
         self.ui.page_error = None;
         self.ui.page_cover = None;

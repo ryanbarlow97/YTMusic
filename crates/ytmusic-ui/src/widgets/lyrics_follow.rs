@@ -46,7 +46,7 @@ impl Follow {
         Self {
             line,
             place,
-            still: state.card_picker_open || state.lining_up,
+            still: state.card_picker_open,
             lyrics: lyrics.finish(),
             recalled: state.recalled,
         }

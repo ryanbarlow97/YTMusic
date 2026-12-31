@@ -1,3 +1,4 @@
+use crate::menus::menu_layer;
 use crate::overlays::{lyric_card, sound_panel};
 use crate::shaders::{
     BackdropImage, CornerMask, GlowShader, color_to_f32, corner_mask, glow_widget,
@@ -12,8 +13,8 @@ use crate::widgets::clip_text::clip_text;
 use crate::widgets::drag::{Drag, DropTarget, drag_layer, drop_target};
 use crate::widgets::media::toast_stack;
 use crate::widgets::overlays::{
-    MenuEntry, ModalCallbacks, ModalKind, PaletteCommand, command_palette_overlay,
-    context_menu_overlay, modal_dialog_overlay, shortcut_sheet_overlay,
+    ModalCallbacks, ModalKind, PaletteCommand, command_palette_overlay, modal_dialog_overlay,
+    shortcut_sheet_overlay,
 };
 use crate::widgets::page_light::page_light;
 use crate::widgets::page_scroll::page_scroll;
@@ -23,8 +24,8 @@ use iced::alignment::Vertical;
 use iced::widget::{column, container, image, mouse_area, opaque, row, scrollable, space, stack};
 use iced::{Background, ContentFit, Element, Length, Padding, border, mouse, window};
 use ytmusic_core::{
-    AppearanceScheme, ItemKind, LibraryTab, LikeStatus, PanelTab, Route, SettingsTab,
-    best_thumbnail, kind_of_browse,
+    AppearanceScheme, ItemKind, LibraryTab, PanelTab, Route, SettingsTab, best_thumbnail,
+    kind_of_browse,
 };
 
 pub const MAIN_SCROLLABLE_ID: &str = "ytmusic-main-content-scroll";
@@ -311,21 +312,8 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         layers.push(card_modal);
     }
 
-    // Context menu
-    if let Some(menu) = state.context_menu.as_ref() {
-        let entries = build_context_menu_entries(state, menu);
-        if !entries.is_empty() {
-            layers.push(context_menu_overlay(
-                menu.title.as_deref(),
-                entries,
-                menu.anchor_x,
-                menu.anchor_y,
-                state.viewport_w,
-                state.viewport_h,
-                p,
-                UiMessage::CloseContextMenu,
-            ));
-        }
+    if let Some(open) = state.menu.as_ref() {
+        layers.extend(menu_layer(state, open, p));
     }
 
     // Modal dialogs (Confirm, Create/Rename/AddToPlaylist, SignIn, CompanionPairing)
@@ -527,253 +515,6 @@ fn active_route_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         }
         Route::Settings { tab } => settings::settings_view(state, *tab),
     }
-}
-
-fn build_context_menu_entries(
-    state: &UiState,
-    menu: &crate::state::ContextMenuState,
-) -> Vec<MenuEntry<UiMessage>> {
-    let mut entries = Vec::new();
-
-    let Some(item) = menu.item.as_ref() else {
-        return entries;
-    };
-
-    if item.kind.is_playable_track() && !item.unavailable {
-        entries.push(MenuEntry::Action {
-            label: "Play next".into(),
-            subtitle: None,
-            danger: false,
-            checked: false,
-            on_press: UiMessage::PlayNextItem(item.clone()),
-        });
-        entries.push(MenuEntry::Action {
-            label: "Add to queue".into(),
-            subtitle: None,
-            danger: false,
-            checked: false,
-            on_press: UiMessage::AddToQueueItem(item.clone()),
-        });
-        if let Some(radio) = item.radio.clone().or_else(|| {
-            item.video_id
-                .clone()
-                .map(|vid| ytmusic_core::WatchEndpoint {
-                    video_id: Some(vid.clone()),
-                    playlist_id: Some(format!("RDAMVM{vid}")),
-                    params: Some("wAEB".into()),
-                    index: None,
-                })
-        }) {
-            entries.push(MenuEntry::Action {
-                label: "Start radio".into(),
-                subtitle: None,
-                danger: false,
-                checked: false,
-                on_press: UiMessage::StartRadio(radio),
-            });
-        }
-
-        if let Some(vid) = item.video_id.as_ref() {
-            entries.push(MenuEntry::Separator);
-            let liked =
-                state.effective_like(vid, item.like_status.unwrap_or_default()) == LikeStatus::Like;
-            entries.push(MenuEntry::Action {
-                label: if liked {
-                    "Remove from Liked songs".into()
-                } else {
-                    "Like song".into()
-                },
-                subtitle: None,
-                danger: false,
-                checked: liked,
-                on_press: UiMessage::ToggleLikeVideo(
-                    vid.clone(),
-                    if liked {
-                        LikeStatus::Indifferent
-                    } else {
-                        LikeStatus::Like
-                    },
-                ),
-            });
-            if state.account.signed_in {
-                entries.push(MenuEntry::Action {
-                    label: "Add to playlist…".into(),
-                    subtitle: None,
-                    danger: false,
-                    checked: false,
-                    on_press: UiMessage::OpenAddToPlaylistModal {
-                        video_id: vid.clone(),
-                        title: item.title.clone(),
-                    },
-                });
-            }
-            if state.is_track_downloaded(vid) {
-                entries.push(MenuEntry::Action {
-                    label: "Remove download".into(),
-                    subtitle: None,
-                    danger: true,
-                    checked: false,
-                    on_press: UiMessage::RemoveDownloadedTrack(vid.clone()),
-                });
-            } else {
-                entries.push(MenuEntry::Action {
-                    label: "Download for offline".into(),
-                    subtitle: None,
-                    danger: false,
-                    checked: false,
-                    on_press: UiMessage::DownloadTrack(item.clone()),
-                });
-            }
-            if let Some(set_id) = item.set_video_id.as_ref()
-                && state
-                    .current_page
-                    .as_ref()
-                    .and_then(|pg| pg.header.as_ref())
-                    .is_some_and(|h| h.editable)
-            {
-                entries.push(MenuEntry::Action {
-                    label: "Remove from this playlist".into(),
-                    subtitle: None,
-                    danger: true,
-                    checked: false,
-                    on_press: UiMessage::RemoveFromCurrentPlaylist {
-                        video_id: vid.clone(),
-                        set_video_id: set_id.clone(),
-                    },
-                });
-            }
-        }
-    }
-
-    if let Some(artist) = item.artists.iter().find_map(|a| a.browse.clone()) {
-        entries.push(MenuEntry::Separator);
-        entries.push(MenuEntry::Action {
-            label: "Go to artist".into(),
-            subtitle: item.artists.first().map(|a| a.text.clone()),
-            danger: false,
-            checked: false,
-            on_press: UiMessage::OpenBrowse(artist),
-        });
-    }
-    if let Some(album) = item.album.as_ref().and_then(|a| a.browse.clone()) {
-        entries.push(MenuEntry::Action {
-            label: "Go to album".into(),
-            subtitle: item.album.as_ref().map(|a| a.text.clone()),
-            danger: false,
-            checked: false,
-            on_press: UiMessage::OpenBrowse(album),
-        });
-    }
-    if let Some(browse) = item.browse.as_ref() {
-        let pinned = state.is_pinned(&browse.id);
-        entries.push(MenuEntry::Action {
-            label: if pinned {
-                "Unpin from sidebar".into()
-            } else {
-                "Pin to sidebar".into()
-            },
-            subtitle: None,
-            danger: false,
-            checked: pinned,
-            on_press: UiMessage::TogglePinItem(item.clone()),
-        });
-    }
-
-    if let Some(url) = share_url_for_item(item) {
-        entries.push(MenuEntry::Separator);
-        entries.push(MenuEntry::Action {
-            label: "Copy link".into(),
-            subtitle: None,
-            danger: false,
-            checked: false,
-            on_press: UiMessage::CopyText(url),
-        });
-    }
-
-    if let Some(place) = menu.queue_index {
-        let next = state.player.current_index.map_or(0, |current| current + 1);
-        entries.push(MenuEntry::Separator);
-        if place > next {
-            entries.push(MenuEntry::Action {
-                label: "Move to top of queue".into(),
-                subtitle: None,
-                danger: false,
-                checked: false,
-                on_press: UiMessage::QueueMoveItem {
-                    from: place,
-                    to: next,
-                },
-            });
-        }
-        entries.push(MenuEntry::Action {
-            label: "Remove from queue".into(),
-            subtitle: None,
-            danger: false,
-            checked: false,
-            on_press: UiMessage::QueueRemoveIndex(place),
-        });
-    }
-
-    // For the playlist that is open, if it is one's own
-    if let Route::Browse { target } = &state.route
-        && item
-            .browse
-            .as_ref()
-            .is_some_and(|browse| browse.id == target.id)
-        && let Some(header) = state
-            .current_page
-            .as_ref()
-            .and_then(|page| page.header.as_ref())
-        && header.editable
-        && header.kind == ItemKind::Playlist
-    {
-        let playlist_id = header
-            .playlist_id
-            .as_deref()
-            .filter(|id| !id.trim().is_empty())
-            .unwrap_or_else(|| ytmusic_core::normalize_playlist_id(&target.id))
-            .to_owned();
-        entries.push(MenuEntry::Separator);
-        entries.push(MenuEntry::Action {
-            label: "Edit details".into(),
-            subtitle: None,
-            danger: false,
-            checked: false,
-            on_press: UiMessage::OpenRenamePlaylistModal {
-                playlist_id: playlist_id.clone(),
-                title: header.title.clone(),
-                description: header.description.clone().unwrap_or_default(),
-            },
-        });
-        entries.push(MenuEntry::Action {
-            label: "Delete playlist".into(),
-            subtitle: None,
-            danger: true,
-            checked: false,
-            on_press: UiMessage::RequestDeletePlaylist {
-                playlist_id,
-                title: header.title.clone(),
-            },
-        });
-    }
-
-    entries
-}
-
-fn share_url_for_item(item: &ytmusic_core::Item) -> Option<String> {
-    if let Some(vid) = item.video_id.as_deref() {
-        return Some(format!("https://music.youtube.com/watch?v={vid}"));
-    }
-    if let Some(pid) = item.playlist_id.as_deref() {
-        return Some(format!("https://music.youtube.com/playlist?list={pid}"));
-    }
-    if let Some(browse) = item.browse.as_ref() {
-        if browse.id.starts_with("UC") {
-            return Some(format!("https://music.youtube.com/channel/{}", browse.id));
-        }
-        return Some(format!("https://music.youtube.com/browse/{}", browse.id));
-    }
-    None
 }
 
 /// Builds and filters Command Palette entries using stable command IDs so live

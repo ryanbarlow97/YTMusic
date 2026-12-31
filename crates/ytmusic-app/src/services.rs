@@ -495,6 +495,50 @@ pub async fn fetch_more_songs(
     }
 }
 
+/// Every song of an album or a playlist, given its page or the id of that.
+pub async fn fetch_list_for_queue(
+    client: InnertubeClient,
+    storage: Storage,
+    known: Option<Page>,
+    route: Route,
+) -> Result<Vec<ytmusic_core::QueueItem>, String> {
+    let page = match known {
+        Some(page) => page,
+        None => fetch_page_for_route(client.clone(), storage, route, false).await?,
+    };
+    let (page, _) = fetch_whole_list(client, page).await;
+    let songs = page.tracks().iter();
+    Ok(songs
+        .filter_map(ytmusic_core::QueueManager::queue_item_from_item)
+        .collect())
+}
+
+/// Opens the folder of a file with the file marked, or at least the folder.
+pub async fn reveal(file: PathBuf) {
+    let marked = tokio::process::Command::new("dbus-send")
+        .args([
+            "--session",
+            "--print-reply",
+            "--dest=org.freedesktop.FileManager1",
+            "/org/freedesktop/FileManager1",
+            "org.freedesktop.FileManager1.ShowItems",
+        ])
+        .arg(format!(
+            "array:string:{}",
+            // Commas would part it
+            url::Url::from_file_path(&file)
+                .map_or_else(|()| String::new(), |url| url.as_str().replace(',', "%2C"))
+        ))
+        .arg("string:")
+        .output()
+        .await;
+    if !marked.is_ok_and(|answer| answer.status.success())
+        && let Some(folder) = file.parent()
+    {
+        let _ = open::that(folder);
+    }
+}
+
 /// Waits up to ten minutes if there is no connection. Returns whether there is one.
 pub async fn wait_for_youtube(client: &InnertubeClient) -> bool {
     for attempt in 0..150 {

@@ -1,0 +1,700 @@
+//! What is in the menus, as in Electron's `itemMenu`.
+
+use iced::widget::text_input;
+use iced::{Element, Point, Size, widget};
+use ytmusic_core::{
+    CollectionDownloadState, DownloadJobStatus, Item, ItemKind, LikeStatus, PlaylistOption,
+    WatchEndpoint, collection_progress, fold_search, normalize_playlist_id,
+};
+
+use crate::icons;
+use crate::state::{UiMessage, UiState};
+use crate::theme::Palette;
+use crate::widgets::menu::{Beside, Card, MenuEntry, compact, menu, wait};
+use crate::widgets::overlays::modal_text_input_style;
+
+pub const PLAYLIST_FIELD_ID: &str = "ytmusic-menu-playlist";
+/// From so many playlists on there is a field to find one.
+const MANY: usize = 10;
+
+type Entry = MenuEntry<UiMessage>;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MenuAbout {
+    Item(Item),
+    /// A song of the queue, and where it is in there.
+    Queued {
+        place: usize,
+        item: Item,
+    },
+    /// The album or the playlist that is open.
+    OpenList(Item),
+    LyricLine(usize),
+}
+
+impl MenuAbout {
+    pub fn item(&self) -> Option<&Item> {
+        match self {
+            Self::Item(item) | Self::Queued { item, .. } | Self::OpenList(item) => Some(item),
+            Self::LyricLine(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MenuState {
+    pub about: MenuAbout,
+    pub anchor: Point,
+    /// The row that the keyboard is at, in the playlists if those are open.
+    pub selected: Option<usize>,
+    pub playlists: Option<MenuPlaylists>,
+}
+
+/// The menu to put a song into a playlist.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MenuPlaylists {
+    pub filter: String,
+    /// None until they are there.
+    pub options: Option<Result<Vec<PlaylistOption>, String>>,
+}
+
+pub fn menu_layer<'a>(
+    state: &'a UiState,
+    open: &'a MenuState,
+    palette: Palette,
+) -> Option<Element<'a, UiMessage>> {
+    let entries = entries(state, &open.about);
+    if entries.is_empty() {
+        return None;
+    }
+    let beside = open.playlists.as_ref().map(|playlists| {
+        let many = matches!(&playlists.options, Some(Ok(options)) if options.len() > MANY);
+        let field = many.then(|| {
+            let field = text_input("Find a playlist", &playlists.filter)
+                .id(widget::Id::new(PLAYLIST_FIELD_ID))
+                .on_input(UiMessage::MenuFilterPlaylists)
+                .on_submit(UiMessage::MenuPressSelected)
+                .size(14.0)
+                .padding([6.0, 12.0])
+                .width(196.0)
+                .style(modal_text_input_style(palette));
+            let field = widget::container(field).padding(iced::Padding::ZERO.bottom(6.0));
+            (field.into(), 38.0)
+        });
+        let waiting = playlists.options.is_none();
+        let above = if waiting {
+            Some((wait("Loading playlists", palette), 34.0))
+        } else {
+            field
+        };
+        Beside {
+            card: Card {
+                entries: playlist_entries(state, open),
+                selected: open.selected,
+                above,
+            },
+            on_leave: UiMessage::MenuShowPlaylists(false),
+        }
+    });
+    let card = Card {
+        entries,
+        selected: open.selected.filter(|_| open.playlists.is_none()),
+        above: None,
+    };
+    let window = Size::new(state.viewport_w, state.viewport_h);
+    let on_close = UiMessage::CloseMenu;
+    Some(menu(card, beside, open.anchor, window, palette, on_close))
+}
+
+/// The rows that the keyboard goes through.
+pub fn rows_for_keys(state: &UiState, open: &MenuState) -> Vec<Entry> {
+    if open.playlists.is_some() {
+        playlist_entries(state, open)
+    } else {
+        entries(state, &open.about)
+    }
+}
+
+pub fn entries(state: &UiState, about: &MenuAbout) -> Vec<Entry> {
+    match about {
+        MenuAbout::Item(item) => of_item(state, item),
+        MenuAbout::Queued { place, item } => of_queued(state, *place, item),
+        MenuAbout::OpenList(item) => of_open_list(state, item),
+        MenuAbout::LyricLine(line) => of_lyric_line(state, *line),
+    }
+}
+
+fn playlist_entries(state: &UiState, open: &MenuState) -> Vec<Entry> {
+    let video_id = open.about.item().and_then(|item| item.video_id.clone());
+    let (Some(playlists), Some(video_id)) = (&open.playlists, video_id) else {
+        return Vec::new();
+    };
+    if !state.account.signed_in {
+        let label = "Sign in to use playlists";
+        return vec![MenuEntry::new(None, label, UiMessage::OpenSignInModal)];
+    }
+    let options = match &playlists.options {
+        None => return Vec::new(),
+        Some(Err(_)) => return vec![MenuEntry::note(None, "Could not load this list")],
+        Some(Ok(options)) => options,
+    };
+    let wanted = fold_search(playlists.filter.trim());
+    let listed = options
+        .iter()
+        .filter(|option| fold_search(&option.title).contains(&wanted));
+    let listed = listed.map(|option| {
+        if option.contains {
+            return MenuEntry::note(icons::CHECK, &option.title);
+        }
+        let add = UiMessage::AddToPlaylist {
+            playlist_id: option.id.clone(),
+            title: option.title.clone(),
+            video_id: video_id.clone(),
+        };
+        MenuEntry::new(None, &option.title, add)
+    });
+    if !wanted.is_empty() {
+        let mut found: Vec<Entry> = listed.collect();
+        if found.is_empty() {
+            found.push(MenuEntry::note(None, "No matching playlists"));
+        }
+        return found;
+    }
+    let new = UiMessage::OpenCreatePlaylistModal(vec![video_id.clone()]);
+    let first = [
+        MenuEntry::new(icons::PLUS, "New playlist", new),
+        MenuEntry::Divider,
+    ];
+    compact(first.into_iter().chain(listed))
+}
+
+fn of_item(state: &UiState, item: &Item) -> Vec<Entry> {
+    let id = item.video_id.as_deref().filter(|id| !id.is_empty());
+    let browse = item.browse.as_ref().filter(|browse| !browse.id.is_empty());
+    let mut entries = Vec::new();
+
+    if item.play.is_some() || id.is_some() {
+        let play = match item.play.clone().filter(|_| id.is_none()) {
+            Some(play) => UiMessage::PlayWatchEndpoint(play),
+            None => UiMessage::PlayItem {
+                item: item.clone(),
+                context_items: Vec::new().into(),
+                playlist_id: None,
+            },
+        };
+        entries.push(MenuEntry::new(icons::PLAY, "Play", play));
+    }
+    if let Some(shuffle) = item.shuffle.clone() {
+        let shuffle = UiMessage::PlayWatchEndpoint(shuffle);
+        entries.push(MenuEntry::new(icons::SHUFFLE, "Shuffle", shuffle));
+    }
+    if (id.is_some() || item.playlist_id.is_some()) && item.kind != ItemKind::Artist {
+        entries.extend(to_queue(item));
+    }
+    let radio = item.radio.clone().or_else(|| radio_of(id?));
+    if let Some(radio) = radio {
+        let radio = UiMessage::StartRadio(radio);
+        entries.push(MenuEntry::new(icons::BROADCAST, "Start radio", radio));
+    }
+    entries.push(MenuEntry::Divider);
+
+    if let Some(id) = id {
+        entries.extend(of_song(state, item, id));
+    } else if let Some(browse) = browse.filter(|_| item.kind.is_collection()) {
+        entries.extend(of_download(state, item, &browse.id));
+    }
+    entries.push(MenuEntry::Divider);
+
+    let linked: Vec<_> = item
+        .artists
+        .iter()
+        .filter_map(|artist| Some((artist.text.as_str(), artist.browse.clone()?)))
+        .collect();
+    let only_one = linked.len() == 1;
+    for (name, target) in linked {
+        let label = if only_one || name.is_empty() {
+            "Go to artist".to_owned()
+        } else {
+            format!("Go to {name}")
+        };
+        let open = UiMessage::OpenBrowse(target);
+        entries.push(MenuEntry::new(icons::USER, label, open));
+    }
+    if let Some(album) = item.album.as_ref().and_then(|album| album.browse.clone()) {
+        let open = UiMessage::OpenBrowse(album);
+        entries.push(MenuEntry::new(icons::DISC, "Go to album", open));
+    }
+    if let Some(browse) = browse.filter(|_| id.is_none()) {
+        let open = UiMessage::OpenBrowse(browse.clone());
+        entries.push(MenuEntry::new(icons::ARROW_SQUARE_OUT, "Open", open));
+        if item.kind.is_collection() || item.kind == ItemKind::Artist {
+            entries.push(pin(state, item, &browse.id));
+        }
+    }
+    if let Some(link) = link_to(item) {
+        let copy = UiMessage::CopyLink(link);
+        entries.push(MenuEntry::new(icons::LINK_SIMPLE, "Copy link", copy));
+    }
+
+    // Only one's own begin with PL, and the liked songs cannot be deleted
+    if item.kind == ItemKind::Playlist
+        && state.account.signed_in
+        && let Some(browse) = browse.filter(|browse| browse.id.starts_with("VLPL"))
+        && is_ones_own(state, &browse.id)
+    {
+        entries.push(MenuEntry::Divider);
+        entries.push(delete(normalize_playlist_id(&browse.id), &item.title));
+    }
+    compact(entries)
+}
+
+/// The library lists playlists of others too.
+fn is_ones_own(state: &UiState, browse_id: &str) -> bool {
+    let library = state.sidebar_library.playlists.iter();
+    let mut listed = library.filter(|item| {
+        let browse = item.browse.as_ref();
+        browse.is_some_and(|browse| browse.id == browse_id)
+    });
+    let own_name = state.account.name.as_deref().unwrap_or_default().trim();
+    let by_me = |item: &Item| {
+        let by = item.artists.iter().chain(&item.details);
+        by.map(|link| link.text.trim()).any(|by| by == own_name)
+    };
+    listed.any(|item| own_name.is_empty() || item.artists.is_empty() || by_me(item))
+}
+
+fn to_queue(item: &Item) -> [Entry; 2] {
+    let next = UiMessage::PlayNextItem(item.clone());
+    let last = UiMessage::AddToQueueItem(item.clone());
+    [
+        MenuEntry::new(icons::LIST_PLUS, "Play next", next),
+        MenuEntry::new(icons::QUEUE, "Add to queue", last),
+    ]
+}
+
+fn radio_of(video_id: &str) -> Option<WatchEndpoint> {
+    Some(WatchEndpoint {
+        video_id: Some(video_id.to_owned()),
+        playlist_id: Some(format!("RDAMVM{video_id}")),
+        params: Some("wAEB".to_owned()),
+        index: None,
+    })
+}
+
+fn of_song(state: &UiState, item: &Item, id: &str) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    let rated = state.effective_like(id, item.like_status.unwrap_or_default());
+    let rate = |wanted: LikeStatus| {
+        let next = if rated == wanted {
+            LikeStatus::Indifferent
+        } else {
+            wanted
+        };
+        UiMessage::ToggleLikeVideo(id.to_owned(), next)
+    };
+    let label = |is_on, on: &'static str, off: &'static str| if is_on { on } else { off };
+    entries.push(MenuEntry::new(
+        icons::HEART,
+        label(rated == LikeStatus::Like, "Remove like", "Like"),
+        rate(LikeStatus::Like),
+    ));
+    entries.push(MenuEntry::new(
+        icons::THUMBS_DOWN,
+        label(rated == LikeStatus::Dislike, "Remove dislike", "Dislike"),
+        rate(LikeStatus::Dislike),
+    ));
+    let playlists = UiMessage::MenuShowPlaylists(true);
+    entries.push(MenuEntry::new(icons::PLAYLIST, "Add to playlist", playlists).leading_on());
+
+    let job = state.downloads.jobs.iter().find(|job| job.video_id == id);
+    let id = || id.to_owned();
+    if state.is_track_downloaded(&id()) {
+        let reveal = UiMessage::RevealDownload(id());
+        let remove = UiMessage::RemoveDownloadedTrack(id());
+        entries.extend([
+            MenuEntry::new(icons::FOLDER_OPEN, "Reveal downloaded file", reveal),
+            MenuEntry::new(icons::TRASH, "Remove download", remove),
+        ]);
+    } else {
+        entries.push(match job {
+            None => MenuEntry::new(
+                icons::ARROW_CIRCLE_DOWN,
+                "Download",
+                UiMessage::DownloadTrack(item.clone()),
+            ),
+            Some(job) if job.status == DownloadJobStatus::Failed => MenuEntry::new(
+                icons::ARROW_CLOCKWISE,
+                "Retry download",
+                UiMessage::RetryDownload(id()),
+            ),
+            Some(job) => MenuEntry::new(
+                icons::X_CIRCLE,
+                format!("Cancel download ({}%)", job.progress.min(100)),
+                UiMessage::CancelDownloadTrack(id()),
+            ),
+        });
+    }
+
+    if item.library_tokens.is_some() {
+        let saved = item.in_library == Some(true);
+        let save = UiMessage::ToggleSongInLibrary(item.clone());
+        let label = label(saved, "Remove from library", "Save to library");
+        entries.push(MenuEntry::new(icons::BOOKMARK_SIMPLE, label, save));
+    }
+    let page = state.current_page.as_ref();
+    let can_edit = page
+        .and_then(|page| page.header.as_ref())
+        .is_some_and(|header| header.editable);
+    if let Some(set_video_id) = item.set_video_id.clone().filter(|_| can_edit) {
+        let remove = UiMessage::RemoveFromCurrentPlaylist {
+            video_id: id(),
+            set_video_id,
+        };
+        let label = "Remove from this playlist";
+        entries.push(MenuEntry::new(icons::TRASH, label, remove));
+    }
+    entries
+}
+
+/// `id` is that of the page of an album or a playlist.
+fn of_download(state: &UiState, item: &Item, id: &str) -> Vec<Entry> {
+    let progress = collection_progress(&state.downloads, id, &[]);
+    let is_there = state.downloads.collections.contains_key(id);
+    let download = || UiMessage::DownloadCollection(item.clone());
+    let remove = || {
+        let remove = UiMessage::RemoveDownloadedCollection(id.to_owned());
+        MenuEntry::new(icons::TRASH, "Remove download", remove)
+    };
+    match progress.state {
+        CollectionDownloadState::Downloading => vec![MenuEntry::new(
+            icons::X_CIRCLE,
+            format!("Cancel download ({}%)", progress.percent.min(100)),
+            UiMessage::CancelDownloadCollection(id.to_owned()),
+        )],
+        CollectionDownloadState::Done => vec![remove()],
+        CollectionDownloadState::Partial if is_there => vec![
+            MenuEntry::new(icons::ARROW_CIRCLE_DOWN, "Finish download", download()),
+            remove(),
+        ],
+        _ => {
+            let kind = match item.kind {
+                ItemKind::Album => "album",
+                ItemKind::Podcast => "podcast",
+                _ => "playlist",
+            };
+            let label = format!("Download {kind}");
+            vec![MenuEntry::new(icons::ARROW_CIRCLE_DOWN, label, download())]
+        }
+    }
+}
+
+fn pin(state: &UiState, item: &Item, browse_id: &str) -> Entry {
+    let label = if state.is_pinned(browse_id) {
+        "Unpin from sidebar"
+    } else {
+        "Pin to sidebar"
+    };
+    let pin = UiMessage::TogglePinItem(item.clone());
+    MenuEntry::new(icons::PUSH_PIN, label, pin)
+}
+
+fn delete(playlist_id: &str, title: &str) -> Entry {
+    let delete = UiMessage::RequestDeletePlaylist {
+        playlist_id: playlist_id.to_owned(),
+        title: title.to_owned(),
+    };
+    MenuEntry::new(icons::TRASH, "Delete playlist", delete).danger()
+}
+
+fn of_queued(state: &UiState, place: usize, item: &Item) -> Vec<Entry> {
+    let mut entries = of_item(state, item);
+    let next = state.player.current_index.map_or(0, |current| current + 1);
+    entries.push(MenuEntry::Divider);
+    if place > next {
+        let up = UiMessage::QueueMoveItem {
+            from: place,
+            to: next,
+        };
+        entries.push(MenuEntry::new(icons::CARET_UP, "Move to top of queue", up));
+    }
+    let remove = UiMessage::QueueRemoveIndex(place);
+    entries.push(MenuEntry::new(icons::X, "Remove from queue", remove));
+    entries
+}
+
+fn of_open_list(state: &UiState, item: &Item) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    entries.extend(to_queue(item));
+    if let Some(radio) = item.radio.clone() {
+        let radio = UiMessage::StartRadio(radio);
+        entries.push(MenuEntry::new(icons::BROADCAST, "Start radio", radio));
+    }
+    if let Some(link) = link_to(item) {
+        let copy = UiMessage::CopyLink(link);
+        entries.push(MenuEntry::new(icons::LINK_SIMPLE, "Copy link", copy));
+    }
+    if let Some(browse) = item.browse.as_ref() {
+        entries.push(pin(state, item, &browse.id));
+        entries.extend(of_download(state, item, &browse.id));
+    }
+    let page = state.current_page.as_ref();
+    let header = page.and_then(|page| page.header.as_ref());
+    if let Some(header) = header.filter(|header| header.editable)
+        && header.kind == ItemKind::Playlist
+        && let Some(id) = header.playlist_id.as_deref().filter(|id| !id.is_empty())
+    {
+        let edit = UiMessage::OpenRenamePlaylistModal {
+            playlist_id: id.to_owned(),
+            title: header.title.clone(),
+            description: header.description.clone().unwrap_or_default(),
+        };
+        entries.extend([
+            MenuEntry::Divider,
+            MenuEntry::new(icons::PENCIL_SIMPLE, "Edit details", edit),
+            delete(id, &header.title),
+        ]);
+    }
+    compact(entries)
+}
+
+fn of_lyric_line(state: &UiState, place: usize) -> Vec<Entry> {
+    let lyrics = state.lyrics.lyrics.as_ref();
+    let Some(line) = lyrics.and_then(|lyrics| lyrics.lines.get(place)) else {
+        return Vec::new();
+    };
+    if line.text.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut entries = Vec::new();
+    if lyrics.is_some_and(|lyrics| lyrics.borrowed) {
+        let heard = UiMessage::LyricsLineUpAt(place);
+        entries.push(MenuEntry::new(icons::EAR, "I hear this line now", heard));
+    }
+    entries.extend([
+        MenuEntry::new(
+            icons::MINUS,
+            "Shift lyrics earlier (−0.25 s)",
+            UiMessage::LyricsShift(-0.25),
+        ),
+        MenuEntry::new(
+            icons::PLUS,
+            "Shift lyrics later (+0.25 s)",
+            UiMessage::LyricsShift(0.25),
+        ),
+    ]);
+    if state.lyrics.shift() != 0.0 {
+        let reset = UiMessage::LyricsResetOffset;
+        entries.push(MenuEntry::new(None, "Reset lyric timing", reset));
+    }
+    entries.extend([
+        MenuEntry::Divider,
+        MenuEntry::new(
+            icons::QUOTES,
+            "Make a card from this line",
+            UiMessage::LyricsCardFromLine(place),
+        ),
+        MenuEntry::new(
+            icons::COPY_SIMPLE,
+            "Copy this line",
+            UiMessage::CopyLyricLine(line.text.clone()),
+        ),
+    ]);
+    entries
+}
+
+fn link_to(item: &Item) -> Option<String> {
+    let id = |id: &Option<String>| id.clone().filter(|id| !id.is_empty());
+    let path = if let Some(id) = id(&item.video_id) {
+        format!("watch?v={id}")
+    } else {
+        let browse = item.browse.as_ref().map(|browse| browse.id.as_str());
+        let list = id(&item.playlist_id);
+        match (item.kind, browse) {
+            (ItemKind::Artist, Some(id)) => format!("channel/{id}"),
+            (ItemKind::Album, Some(id)) => format!("browse/{id}"),
+            (_, browse) => {
+                let list = list.or_else(|| Some(normalize_playlist_id(browse?).to_owned()))?;
+                format!("playlist?list={list}")
+            }
+        }
+    };
+    Some(format!("https://music.youtube.com/{path}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ytmusic_core::{BrowseTarget, DownloadJob, Link};
+
+    fn item(kind: ItemKind) -> Item {
+        let link = |text: &str, id: &str| Link {
+            text: text.to_owned(),
+            browse: Some(BrowseTarget {
+                id: id.to_owned(),
+                params: None,
+                kind: None,
+            }),
+        };
+        let is_song = kind == ItemKind::Song;
+        let browse_id = if kind == ItemKind::Album {
+            "MPREb_1"
+        } else {
+            "VLPL1"
+        };
+        Item {
+            key: "key".to_owned(),
+            kind,
+            title: "Title".to_owned(),
+            artists: vec![link("One", "UC1"), link("Two", "UC2")],
+            album: is_song.then(|| link("Album", "MPREb_2")),
+            details: Vec::new(),
+            thumbs: Vec::new(),
+            duration: None,
+            plays: None,
+            explicit: false,
+            unavailable: false,
+            video_id: is_song.then(|| "song".to_owned()),
+            playlist_id: (!is_song).then(|| "PL1".to_owned()),
+            set_video_id: None,
+            play: (!is_song).then(|| radio_of("song").unwrap()),
+            shuffle: (!is_song).then(|| radio_of("song").unwrap()),
+            radio: None,
+            browse: (!is_song).then(|| link("", browse_id).browse.unwrap()),
+            like_status: None,
+            in_library: None,
+            library_tokens: None,
+            colour: None,
+        }
+    }
+
+    fn labels(entries: &[Entry]) -> Vec<&str> {
+        let label = |entry: &'_ Entry| entry.row().map_or("-", |_| "");
+        let _ = label;
+        entries
+            .iter()
+            .map(|entry| entry.row().map_or("-", |row| row.label.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn songs_and_albums_have_the_menus_of_electron() {
+        let mut state = UiState::default();
+        let song = item(ItemKind::Song);
+        let about = MenuAbout::Item(song.clone());
+        assert_eq!(
+            labels(&entries(&state, &about)),
+            [
+                "Play",
+                "Play next",
+                "Add to queue",
+                "Start radio",
+                "-",
+                "Like",
+                "Dislike",
+                "Add to playlist",
+                "Download",
+                "-",
+                "Go to One",
+                "Go to Two",
+                "Go to album",
+                "Copy link",
+            ]
+        );
+        state.downloads.jobs.push(DownloadJob {
+            video_id: "song".to_owned(),
+            title: String::new(),
+            artist: String::new(),
+            thumb_url: None,
+            collection_id: None,
+            owners: Vec::new(),
+            status: DownloadJobStatus::Downloading,
+            progress: 40,
+            speed: None,
+            error: None,
+        });
+        let listed = entries(&state, &about);
+        assert!(labels(&listed).contains(&"Cancel download (40%)"));
+
+        let album = MenuAbout::Item(item(ItemKind::Album));
+        assert_eq!(
+            labels(&entries(&state, &album)),
+            [
+                "Play",
+                "Shuffle",
+                "Play next",
+                "Add to queue",
+                "-",
+                "Download album",
+                "-",
+                "Go to One",
+                "Go to Two",
+                "Open",
+                "Pin to sidebar",
+                "Copy link",
+            ]
+        );
+    }
+
+    #[test]
+    fn only_ones_own_playlists_can_be_deleted() {
+        let mut state = UiState::default();
+        state.account.signed_in = true;
+        state.account.name = Some("Me".to_owned());
+        let mut mine = item(ItemKind::Playlist);
+        let can_delete = |state: &UiState, item: &Item| {
+            let listed = entries(state, &MenuAbout::Item(item.clone()));
+            labels(&listed).contains(&"Delete playlist")
+        };
+        assert!(!can_delete(&state, &mine));
+        state.sidebar_library.playlists = vec![mine.clone()];
+        assert!(!can_delete(&state, &mine));
+        mine.artists[0].text = "Me".to_owned();
+        state.sidebar_library.playlists = vec![mine.clone()];
+        assert!(can_delete(&state, &mine));
+    }
+
+    #[test]
+    fn links_lead_to_what_was_clicked() {
+        let to = |kind| link_to(&item(kind)).unwrap();
+        assert_eq!(to(ItemKind::Song), "https://music.youtube.com/watch?v=song");
+        assert_eq!(
+            to(ItemKind::Album),
+            "https://music.youtube.com/browse/MPREb_1"
+        );
+        assert_eq!(
+            to(ItemKind::Playlist),
+            "https://music.youtube.com/playlist?list=PL1"
+        );
+    }
+
+    #[test]
+    fn playlists_can_be_found_and_not_chosen_twice() {
+        let mut state = UiState::default();
+        let option = |title: &str, contains| PlaylistOption {
+            id: title.to_owned(),
+            title: title.to_owned(),
+            thumbs: Vec::new(),
+            contains,
+        };
+        let mut open = MenuState {
+            about: MenuAbout::Item(item(ItemKind::Song)),
+            anchor: Point::ORIGIN,
+            selected: None,
+            playlists: Some(MenuPlaylists {
+                filter: String::new(),
+                options: Some(Ok(vec![option("Café", true), option("Gym", false)])),
+            }),
+        };
+        let listed = playlist_entries(&state, &open);
+        assert_eq!(labels(&listed), ["Sign in to use playlists"]);
+        state.account.signed_in = true;
+        let listed = playlist_entries(&state, &open);
+        assert_eq!(labels(&listed), ["New playlist", "-", "Café", "Gym"]);
+        assert!(listed[2].row().unwrap().on_press.is_none());
+        open.playlists.as_mut().unwrap().filter = "cafe".to_owned();
+        assert_eq!(labels(&playlist_entries(&state, &open)), ["Café"]);
+        open.playlists.as_mut().unwrap().filter = "x".to_owned();
+        let listed = playlist_entries(&state, &open);
+        assert_eq!(labels(&listed), ["No matching playlists"]);
+    }
+}

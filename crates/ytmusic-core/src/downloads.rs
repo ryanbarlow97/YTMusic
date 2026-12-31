@@ -1172,12 +1172,21 @@ impl DownloadManager {
 
     /// Re-queues all failed jobs and starts downloading if not paused.
     pub fn retry_failed(&self) {
+        self.retry_those(|_| true);
+    }
+
+    /// The same for one song.
+    pub fn retry(&self, video_id: &str) {
+        self.retry_those(|id| id == video_id);
+    }
+
+    fn retry_those(&self, is_meant: impl Fn(&str) -> bool) {
         let mut any_retried = false;
 
         {
             let mut state = self.lock_state();
             for job in &mut state.jobs {
-                if job.status == DownloadJobStatus::Failed {
+                if job.status == DownloadJobStatus::Failed && is_meant(&job.request.video_id) {
                     job.status = DownloadJobStatus::Queued;
                     job.progress = 0;
                     job.speed = None;

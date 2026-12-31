@@ -79,9 +79,13 @@ fn filter_keyboard_event(
         key,
         modified_key,
         modifiers,
+        repeat,
         ..
     }) = event
     {
+        if repeat && !goes_on_when_held(&key, modifiers) {
+            return None;
+        }
         // Marks are where the keyboard has them, on some only with shift
         let is_mark = matches!(
             modified_key.as_ref(),
@@ -92,6 +96,18 @@ fn filter_keyboard_event(
     }
 
     None
+}
+
+/// Steps through a menu, the volume and a song, and nothing else.
+fn goes_on_when_held(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> bool {
+    use keyboard::key::Named;
+    match key {
+        keyboard::Key::Named(Named::ArrowUp | Named::ArrowDown) => true,
+        keyboard::Key::Named(Named::ArrowLeft | Named::ArrowRight) => {
+            modifiers.shift() && !modifiers.command() && !modifiers.alt()
+        }
+        _ => false,
+    }
 }
 
 fn audio_event_stream(_: &StreamKey) -> Pin<Box<dyn Stream<Item = AppMessage> + Send>> {

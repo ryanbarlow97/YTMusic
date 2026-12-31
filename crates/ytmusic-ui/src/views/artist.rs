@@ -20,6 +20,7 @@ use crate::views::home_browse::{
 use crate::widgets::controls::play_disc_button;
 use crate::widgets::fit_title::fit_title;
 use crate::widgets::media::{chips_bar, empty_state, skeleton_cards, skeleton_rows};
+use crate::widgets::tip::tip;
 
 /// How far the photo reaches below the name, as a share of the space above.
 const PHOTO_REACH: f32 = 1.18;
@@ -420,21 +421,29 @@ fn artist_action_bar<'a>(
         || header
             .and_then(|h| h.channel.as_ref())
             .is_some_and(|ch| state.is_pinned(&ch.id));
-    action_row = action_row.push(ghost_icon_button(
-        icons::PUSH_PIN
-            .fill_if(is_pinned)
-            .at(
-                20.0,
-                if is_pinned {
-                    palette.accent
-                } else {
-                    palette.ink2
-                },
-            )
-            .into(),
-        is_pinned,
+    action_row = action_row.push(tip(
+        ghost_icon_button(
+            icons::PUSH_PIN
+                .fill_if(is_pinned)
+                .at(
+                    20.0,
+                    if is_pinned {
+                        palette.accent
+                    } else {
+                        palette.ink2
+                    },
+                )
+                .into(),
+            is_pinned,
+            palette,
+            UiMessage::TogglePinCurrentHeader,
+        ),
+        if is_pinned {
+            "Unpin from sidebar"
+        } else {
+            "Pin to sidebar"
+        },
         palette,
-        UiMessage::TogglePinCurrentHeader,
     ));
 
     // 36×36 circular ghost icon button for Copy link (`ArtistView.vue`)
@@ -442,13 +451,17 @@ fn artist_action_bar<'a>(
         .and_then(|h| h.channel.as_ref())
         .map(|c| c.id.as_str())
         .unwrap_or(browse_id);
-    action_row = action_row.push(ghost_icon_button(
-        icons::LINK_SIMPLE.at(18.0, palette.ink2).into(),
-        false,
+    action_row = action_row.push(tip(
+        ghost_icon_button(
+            icons::LINK_SIMPLE.at(18.0, palette.ink2).into(),
+            false,
+            palette,
+            UiMessage::CopyText(format!(
+                "https://music.youtube.com/channel/{share_channel_id}"
+            )),
+        ),
+        "Copy link",
         palette,
-        UiMessage::CopyText(format!(
-            "https://music.youtube.com/channel/{share_channel_id}"
-        )),
     ));
 
     container(action_row.wrap().vertical_spacing(10.0))

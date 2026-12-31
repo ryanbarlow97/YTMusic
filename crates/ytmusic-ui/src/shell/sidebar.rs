@@ -11,7 +11,6 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use iced::alignment::{Horizontal, Vertical};
-use iced::time::Duration;
 use iced::widget::{
     Column, Row, button, column, container, hover, mouse_area, opaque, row, rule, scrollable,
     space, stack, text, text_input, tooltip,
@@ -28,6 +27,7 @@ use ytmusic_core::{
 
 use crate::icons::{self, Icon};
 use crate::image_cache::ImageCache;
+use crate::menus::MenuAbout;
 use crate::shell::player_dock::PLAYER_DOCK_HEIGHT;
 use crate::shell::side_panel;
 use crate::state::{UiMessage, UiState};
@@ -38,6 +38,7 @@ use crate::widgets::drag::{Drag, DropTarget, drop_target};
 use crate::widgets::media::dim_cover;
 use crate::widgets::scroll_bar;
 use crate::widgets::smooth_scroll::{pulled, smooth};
+use crate::widgets::tip::tip_at;
 
 /// Fixed width in logical pixels of the collapsed/slim navigation rail.
 pub const SIDEBAR_SLIM_WIDTH: f32 = 76.0;
@@ -73,8 +74,6 @@ const FADED: f32 = 0.4;
 /// Below the last item, so that it can come out from behind the player and the collapse button
 /// (`calc(var(--dock) + 72px)`).
 const LIST_TAIL: f32 = 152.0;
-
-const TOOLTIP_DELAY_MS: u64 = 260;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CollapseVisibility {
@@ -457,7 +456,7 @@ fn signed_in_section_slim<'a>(
     }
 
     let drag = state.drag.as_ref();
-    let new_playlist_btn = with_tooltip(
+    let new_playlist_btn = tip_at(
         drop_target(
             small_icon_button(
                 icons::PLUS.size(16.0).into(),
@@ -468,8 +467,7 @@ fn signed_in_section_slim<'a>(
             ),
             drag,
             DropTarget::NewPlaylist,
-        )
-        .into(),
+        ),
         "New playlist",
         tooltip::Position::Right,
         palette,
@@ -574,7 +572,7 @@ fn signed_in_header<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiM
         .align_y(Vertical::Center)
         .clip(true);
 
-    let filter_btn = with_tooltip(
+    let filter_btn = tip_at(
         small_icon_button(
             icons::FUNNEL_SIMPLE.size(16.0).into(),
             icon,
@@ -587,7 +585,7 @@ fn signed_in_header<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiM
         palette,
     );
 
-    let new_playlist_btn = with_tooltip(
+    let new_playlist_btn = tip_at(
         small_icon_button(
             icons::PLUS.size(16.0).into(),
             icon,
@@ -629,7 +627,7 @@ fn sidebar_filter_box<'a>(state: &'a UiState, palette: Palette) -> Element<'a, U
         .style(sidebar_filter_input_style(palette))
         .on_input(UiMessage::SidebarFilterChanged);
 
-    let close_btn = with_tooltip(
+    let close_btn = tip_at(
         small_icon_button(
             icons::X.size(14.0).into(),
             32.0,
@@ -1119,11 +1117,7 @@ fn sidebar_entry_row_expanded<'a>(
         .on_press(open)
         .style(dropped_item_style(palette, data.active, drop.surface));
 
-    let menu_msg = UiMessage::OpenItemContextMenu {
-        item: data.menu_item,
-        anchor_x: 0.0,
-        anchor_y: 0.0,
-    };
+    let menu_msg = UiMessage::OpenMenu(MenuAbout::Item(data.menu_item));
 
     drop_target(
         ahead(mouse_area(row_btn).on_right_press(menu_msg), hint),
@@ -1151,11 +1145,7 @@ fn sidebar_entry_tile_slim<'a>(
         .on_press(open)
         .style(dropped_item_style(drop.words, data.active, drop.surface));
 
-    let menu_msg = UiMessage::OpenItemContextMenu {
-        item: data.menu_item,
-        anchor_x: 0.0,
-        anchor_y: 0.0,
-    };
+    let menu_msg = UiMessage::OpenMenu(MenuAbout::Item(data.menu_item));
 
     let interactive = drop_target(
         ahead(mouse_area(tile).on_right_press(menu_msg), hint),
@@ -1163,8 +1153,8 @@ fn sidebar_entry_tile_slim<'a>(
         drop.target,
     );
 
-    with_tooltip(
-        interactive.into(),
+    tip_at(
+        interactive,
         entry_tooltip_label(data.title, &data.subtitle),
         tooltip::Position::Right,
         palette,
@@ -1230,14 +1220,13 @@ fn floating_collapse_control<'a>(slim: bool, palette: Palette) -> Element<'a, Ui
         "Show covers only"
     };
 
-    let collapse_btn = with_tooltip(
+    let collapse_btn = tip_at(
         button(container(icons::SIDEBAR_SIMPLE.size(18.0)).center(Length::Fill))
             .width(Length::Fixed(36.0))
             .height(Length::Fixed(36.0))
             .padding(0.0)
             .on_press(UiMessage::ToggleSidebarSlim)
-            .style(floating_collapse_style(palette))
-            .into(),
+            .style(floating_collapse_style(palette)),
         collapse_tip,
         if slim {
             tooltip::Position::Right
@@ -1301,7 +1290,7 @@ fn nav_item<'a>(spec: NavItemSpec<'a>, slim: bool, palette: Palette) -> Element<
             .style(nav_pill_style(palette, spec.active));
 
         let tip_label = spec.tooltip_override.unwrap_or(Cow::Borrowed(spec.label));
-        return with_tooltip(
+        return tip_at(
             ahead(btn, hint),
             tip_label,
             tooltip::Position::Right,
@@ -1570,35 +1559,6 @@ fn sidebar_filter_input_style(
     }
 }
 
-fn with_tooltip<'a>(
-    content: Element<'a, UiMessage>,
-    label: impl Into<Cow<'a, str>>,
-    position: tooltip::Position,
-    palette: Palette,
-) -> Element<'a, UiMessage> {
-    let label = label.into();
-    if label.is_empty() {
-        return content;
-    }
-
-    let tip = container(
-        text(label)
-            .size(12.0)
-            .font(FONT_MEDIUM)
-            .color(palette.ink)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
-    )
-    .padding(Padding::from([5.0_f32, 10.0_f32]));
-
-    tooltip(content, tip, position)
-        .gap(8.0)
-        .padding(0.0)
-        .delay(Duration::from_millis(TOOLTIP_DELAY_MS))
-        .style(move |_theme: &Theme| tooltip_box_style(palette))
-        .into()
-}
-
 fn nav_icon_color(active: bool, palette: Palette) -> Color {
     if active { palette.ink } else { palette.ink2 }
 }
@@ -1831,28 +1791,6 @@ fn primary_pill_style(palette: Palette) -> impl Fn(&Theme, button::Status) -> bu
                 ..button::Style::default()
             },
         }
-    }
-}
-
-fn tooltip_box_style(palette: Palette) -> container::Style {
-    container::Style {
-        text_color: Some(palette.ink),
-        background: Some(Background::Color(if palette.dark {
-            palette.raise2
-        } else {
-            palette.surface
-        })),
-        border: Border {
-            color: palette.border_strong,
-            width: 1.0,
-            radius: 8.0.into(),
-        },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, if palette.dark { 0.40 } else { 0.14 }),
-            offset: Vector::new(0.0, 4.0),
-            blur_radius: 12.0,
-        },
-        ..container::Style::default()
     }
 }
 

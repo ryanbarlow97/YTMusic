@@ -21,18 +21,21 @@
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, button, canvas, container, hover, mouse_area, opaque, space, stack, text,
+    Column, Row, button, canvas, container, hover, mouse_area, opaque, space, stack, text, tooltip,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Event, Length, Padding, Pixels, Point,
     Rectangle, Renderer, Size, Theme, border, mouse, touch,
 };
+use std::borrow::Cow;
 use ytmusic_core::{
     BrowseTarget, ItemKind, LikeStatus, PanelTab, RepeatMode, Track, best_thumbnail, clock,
 };
 
 use crate::icons::{self, Icon};
 use crate::image_cache::ImageCache;
+use crate::menus::MenuAbout;
+use crate::shell::side_panel::item_from_track;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette};
 use crate::widgets::ahead::{Hints, ahead};
@@ -42,6 +45,7 @@ use crate::widgets::controls::{
 };
 use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::media::cover;
+use crate::widgets::tip::tip_at;
 
 /// Fixed height of the floating detached player dock pill in logical pixels.
 pub const PLAYER_DOCK_HEIGHT: f32 = 80.0;
@@ -353,16 +357,31 @@ fn build_left_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<'
                 .padding(Padding::ZERO)
                 .style(cover_button_style(palette))
                 .on_press(UiMessage::OpenStage(true));
+            let cover_btn = tip_at(
+                cover_btn,
+                "Open the full screen player (F)",
+                tooltip::Position::Top,
+                palette,
+            );
 
             let meta = build_track_metadata(track, state.player.is_local, text_budget, palette);
 
             let is_liked = state.effective_like(&track.id, track.like_status) == LikeStatus::Like;
-            let heart_btn = icon_button(
-                dock_icon(icons::HEART.fill_if(is_liked), 20.0),
-                btn_size,
-                is_liked,
+            let heart_btn = tip_at(
+                icon_button(
+                    dock_icon(icons::HEART.fill_if(is_liked), 20.0),
+                    btn_size,
+                    is_liked,
+                    palette,
+                    Some(UiMessage::ToggleLikeCurrent),
+                ),
+                if is_liked {
+                    "Remove like (Alt+L)"
+                } else {
+                    "Like (Alt+L)"
+                },
+                tooltip::Position::Top,
                 palette,
-                Some(UiMessage::ToggleLikeCurrent),
             );
 
             let mut actions = Row::new()
@@ -371,15 +390,20 @@ fn build_left_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<'
                 .push(heart_btn);
 
             if metrics.show_add_playlist {
-                let add_btn = icon_button(
-                    dock_icon(icons::PLUS_CIRCLE, 20.0),
-                    btn_size,
-                    false,
+                let add_btn = tip_at(
+                    icon_button(
+                        dock_icon(icons::PLUS_CIRCLE, 20.0),
+                        btn_size,
+                        false,
+                        palette,
+                        Some(UiMessage::OpenAddToPlaylistModal {
+                            video_id: track.id.clone(),
+                            title: track.title.clone(),
+                        }),
+                    ),
+                    "Add to playlist",
+                    tooltip::Position::Top,
                     palette,
-                    Some(UiMessage::OpenAddToPlaylistModal {
-                        video_id: track.id.clone(),
-                        title: track.title.clone(),
-                    }),
                 );
                 actions = actions.push(add_btn);
             }
@@ -429,12 +453,18 @@ fn build_left_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<'
         }
     };
 
-    container(left_content)
+    let left = container(left_content)
         .width(Length::Fill)
         .height(Length::Fill)
         .align_x(Horizontal::Left)
         .align_y(Vertical::Center)
-        .clip(true)
+        .clip(true);
+    let Some(track) = state.player.track.as_ref() else {
+        return left.into();
+    };
+    let menu = MenuAbout::Item(item_from_track(track));
+    mouse_area(left)
+        .on_right_press(UiMessage::OpenMenu(menu))
         .into()
 }
 
@@ -561,37 +591,57 @@ fn build_center_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element
     };
 
     let shuffle_active = state.player.shuffle;
-    let shuffle_btn = icon_button(
-        dock_icon(icons::SHUFFLE.bold(), 18.0),
-        transport_btn_size,
-        shuffle_active,
+    let shuffle_btn = tip_at(
+        icon_button(
+            dock_icon(icons::SHUFFLE.bold(), 18.0),
+            transport_btn_size,
+            shuffle_active,
+            palette,
+            has_track.then_some(UiMessage::ToggleShuffle),
+        ),
+        "Shuffle (S)",
+        tooltip::Position::Top,
         palette,
-        has_track.then_some(UiMessage::ToggleShuffle),
     );
 
-    let prev_btn = icon_button(
-        icons::SKIP_BACK.fill().at(20.0, skip_color).into(),
-        transport_btn_size,
-        false,
+    let prev_btn = tip_at(
+        icon_button(
+            icons::SKIP_BACK.fill().at(20.0, skip_color).into(),
+            transport_btn_size,
+            false,
+            palette,
+            has_track.then_some(UiMessage::PreviousTrack),
+        ),
+        "Previous (Ctrl+Left)",
+        tooltip::Position::Top,
         palette,
-        has_track.then_some(UiMessage::PreviousTrack),
     );
 
-    let play_btn = container(dock_play_button(
-        state.is_playing(),
-        state.is_waiting(),
-        PLAY_DISC_DIAMETER,
+    let play_btn = container(tip_at(
+        dock_play_button(
+            state.is_playing(),
+            state.is_waiting(),
+            PLAY_DISC_DIAMETER,
+            palette,
+            has_track.then_some(UiMessage::TogglePlayPause),
+        ),
+        play_hint(state),
+        tooltip::Position::Top,
         palette,
-        has_track.then_some(UiMessage::TogglePlayPause),
     ))
     .padding(Padding::from([0.0_f32, 4.0_f32]));
 
-    let next_btn = icon_button(
-        icons::SKIP_FORWARD.fill().at(20.0, skip_color).into(),
-        transport_btn_size,
-        false,
+    let next_btn = tip_at(
+        icon_button(
+            icons::SKIP_FORWARD.fill().at(20.0, skip_color).into(),
+            transport_btn_size,
+            false,
+            palette,
+            has_track.then_some(UiMessage::NextTrack),
+        ),
+        "Next (Ctrl+Right)",
+        tooltip::Position::Top,
         palette,
-        has_track.then_some(UiMessage::NextTrack),
     );
 
     let repeat_active = state.player.repeat != RepeatMode::None;
@@ -600,12 +650,17 @@ fn build_center_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element
     } else {
         dock_icon(icons::REPEAT.bold(), 18.0)
     };
-    let repeat_btn = icon_button(
-        repeat_icon,
-        transport_btn_size,
-        repeat_active,
+    let repeat_btn = tip_at(
+        icon_button(
+            repeat_icon,
+            transport_btn_size,
+            repeat_active,
+            palette,
+            has_track.then_some(UiMessage::CycleRepeat),
+        ),
+        repeat_hint(state),
+        tooltip::Position::Top,
         palette,
-        has_track.then_some(UiMessage::CycleRepeat),
     );
 
     let mut transport_row = Row::new()
@@ -747,12 +802,17 @@ fn build_right_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<
     } else {
         UiMessage::SelectPanelTab(PanelTab::Lyrics)
     };
-    let lyrics_btn = icon_button(
-        dock_icon(icons::MICROPHONE_STAGE, icon_size),
-        btn_size,
-        lyrics_active,
+    let lyrics_btn = tip_at(
+        icon_button(
+            dock_icon(icons::MICROPHONE_STAGE, icon_size),
+            btn_size,
+            lyrics_active,
+            palette,
+            Some(lyrics_msg),
+        ),
+        "Lyrics (L)",
+        tooltip::Position::Top,
         palette,
-        Some(lyrics_msg),
     );
 
     let queue_active =
@@ -762,12 +822,17 @@ fn build_right_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<
     } else {
         UiMessage::SelectPanelTab(PanelTab::Queue)
     };
-    let queue_btn = icon_button(
-        dock_icon(icons::QUEUE, icon_size),
-        btn_size,
-        queue_active,
+    let queue_btn = tip_at(
+        icon_button(
+            dock_icon(icons::QUEUE, icon_size),
+            btn_size,
+            queue_active,
+            palette,
+            Some(queue_msg),
+        ),
+        "Up next (Q)",
+        tooltip::Position::Top,
         palette,
-        Some(queue_msg),
     );
 
     let side_panel_active = state.config.appearance.panel_open
@@ -780,12 +845,17 @@ fn build_right_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<
     } else {
         UiMessage::SelectPanelTab(PanelTab::Playing)
     };
-    let side_panel_btn = icon_button(
-        dock_icon(icons::SIDEBAR_SIMPLE_MIRRORED, icon_size),
-        btn_size,
-        side_panel_active,
+    let side_panel_btn = tip_at(
+        icon_button(
+            dock_icon(icons::SIDEBAR_SIMPLE_MIRRORED, icon_size),
+            btn_size,
+            side_panel_active,
+            palette,
+            Some(side_panel_msg),
+        ),
+        "Now playing (P)",
+        tooltip::Position::Top,
         palette,
-        Some(side_panel_msg),
     );
 
     let sound_active = is_sound_button_active(state);
@@ -825,14 +895,30 @@ fn build_right_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<
         )
     };
 
+    let sound_btn = tip_at(
+        sound_btn,
+        sound_hint(state),
+        tooltip::Position::Top,
+        palette,
+    );
+
     let effective_vol = effective_volume(state);
     let volume_control: Element<'a, UiMessage> = if metrics.inline_volume {
-        let mute_btn = icon_button(
-            volume_icon(effective_vol, state.player.muted, icon_size),
-            btn_size,
-            false,
+        let mute_btn = tip_at(
+            icon_button(
+                volume_icon(effective_vol, state.player.muted, icon_size),
+                btn_size,
+                false,
+                palette,
+                Some(UiMessage::ToggleMute),
+            ),
+            if state.player.muted {
+                "Unmute (M)"
+            } else {
+                "Mute (M)"
+            },
+            tooltip::Position::Top,
             palette,
-            Some(UiMessage::ToggleMute),
         );
 
         // The knob needs room past the ends of the track
@@ -864,12 +950,17 @@ fn build_right_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<
     };
 
     let stage_active = state.stage.open;
-    let stage_btn = icon_button(
-        dock_icon(icons::ARROWS_OUT_SIMPLE, icon_size),
-        btn_size,
-        stage_active,
+    let stage_btn = tip_at(
+        icon_button(
+            dock_icon(icons::ARROWS_OUT_SIMPLE, icon_size),
+            btn_size,
+            stage_active,
+            palette,
+            has_track.then_some(UiMessage::OpenStage(true)),
+        ),
+        "Full screen player (F)",
+        tooltip::Position::Top,
         palette,
-        has_track.then_some(UiMessage::OpenStage(true)),
     );
 
     let mut utility_row = Row::new().spacing(2.0).align_y(Vertical::Center);
@@ -1270,6 +1361,46 @@ fn volume_icon<'a>(effective_vol: f32, muted: bool, size: f32) -> Element<'a, Ui
         dock_icon(icons::SPEAKER_LOW, size)
     } else {
         dock_icon(icons::SPEAKER_HIGH, size)
+    }
+}
+
+pub(crate) fn play_hint(state: &UiState) -> &'static str {
+    if state.is_playing() {
+        "Pause (Space)"
+    } else {
+        "Play (Space)"
+    }
+}
+
+pub(crate) fn repeat_hint(state: &UiState) -> &'static str {
+    match state.player.repeat {
+        RepeatMode::All => "Repeating the queue (R)",
+        RepeatMode::One => "Repeating this track (R)",
+        RepeatMode::None => "Repeat (R)",
+    }
+}
+
+/// Says what is on, if anything is.
+fn sound_hint(state: &UiState) -> Cow<'static, str> {
+    let mut on = Vec::new();
+    if state.sound.sleep_end_of_track {
+        on.push("Stops after this track".to_owned());
+    } else if let Some(left) = state.sound.sleep_label.as_deref() {
+        on.push(format!("Stops in {left}"));
+    }
+    if is_speed_modified(state) {
+        on.push(format!(
+            "{} speed",
+            format_speed_tag(state.config.sound.speed)
+        ));
+    }
+    if state.sound.loop_a.is_some() || state.sound.loop_b.is_some() {
+        on.push("A–B loop active".to_owned());
+    }
+    if on.is_empty() {
+        Cow::Borrowed("Sound, speed and sleep timer (E)")
+    } else {
+        Cow::Owned(format!("Sound (E). {}", on.join(", ")))
     }
 }
 

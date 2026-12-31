@@ -26,6 +26,7 @@ use ytmusic_core::{
 
 use crate::icons;
 use crate::image_cache::ImageCache;
+use crate::menus::MenuAbout;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::views::home_browse::{main_pane_width, page_title};
@@ -1370,10 +1371,8 @@ fn downloaded_track_row<'a>(
                 }
             }
         })),
-        on_menu: Some(Box::new(move || UiMessage::OpenItemContextMenu {
-            item: menu_item.clone(),
-            anchor_x: 0.0,
-            anchor_y: 0.0,
+        on_menu: Some(Box::new(move || {
+            UiMessage::OpenMenu(MenuAbout::Item(menu_item.clone()))
         })),
     };
     let row = hover_row(frame, move |hovered| {
@@ -1533,11 +1532,7 @@ fn build_downloaded_track_row_content<'a>(
             36.0,
             false,
             p,
-            Some(UiMessage::OpenItemContextMenu {
-                item: menu_item.clone(),
-                anchor_x: 0.0,
-                anchor_y: 0.0,
-            }),
+            Some(UiMessage::OpenMenu(MenuAbout::Item(menu_item.clone()))),
         )
     } else {
         Space::new()
