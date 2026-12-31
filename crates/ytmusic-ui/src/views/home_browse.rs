@@ -1788,7 +1788,7 @@ fn feature_card_width(state: &UiState) -> f32 {
     fitting_width(inner_pane_width(state), fit, FEATURE_GAP)
 }
 
-fn render_tracks_section<'a>(
+pub(crate) fn render_tracks_section<'a>(
     state: &'a UiState,
     section: &'a Section,
     p: Palette,
@@ -1812,7 +1812,12 @@ pub(crate) fn render_track_table<'a>(
     let config = TrackTableConfig::fitting(items.iter(), inner_pane_width(state) + ROW_REACH * 2.0);
 
     let context_items = playable_context(items);
-    let fallback_pl = page_header_playlist_id(state.current_page.as_ref());
+    // Under a playlist these are other songs than its own
+    let page = state.current_page.as_ref().filter(|page| {
+        let header = page.header.as_ref();
+        header.is_none_or(|header| !header.kind.is_collection())
+    });
+    let fallback_pl = page_header_playlist_id(page);
 
     let callbacks = TrackRowCallbacks::new(
         move |_idx, item| {

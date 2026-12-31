@@ -167,29 +167,77 @@ impl Page {
         of_section.or_else(|| Some((None, self.continuation.clone()?)))
     }
 
-    /// The songs of an album or a playlist, as far as they are loaded.
-    pub fn tracks(&self) -> impl Iterator<Item = &Item> {
+    /// Where the songs of an album or a playlist are. Any list after it is something else, like the songs that
+    /// YouTube suggests for a playlist of one's own.
+    fn list(&self) -> Option<usize> {
         self.sections
             .iter()
-            .filter(|section| section.layout == SectionLayout::Tracks)
-            .flat_map(|section| &section.items)
+            .position(|section| section.layout == SectionLayout::Tracks)
+    }
+
+    /// The songs of an album or a playlist, as far as they are loaded.
+    pub fn tracks(&self) -> &[Item] {
+        self.list().map_or(&[], |list| &self.sections[list].items)
     }
 
     /// Like [`Self::more`], for the songs only.
     pub fn more_tracks(&self) -> Option<(Option<usize>, String)> {
-        self.more().filter(|(section, _)| {
-            section
-                .and_then(|place| self.sections.get(place))
-                .is_some_and(|section| section.layout == SectionLayout::Tracks)
-        })
+        self.more()
+            .filter(|(section, _)| section.is_some() && *section == self.list())
+    }
+
+    /// Takes the header and the songs of a playlist from `fresh`, and leaves what follows them alone. Without all
+    /// of its songs only the header is new.
+    pub fn renew(&mut self, mut fresh: Self) {
+        let place = self.list();
+        let (Some(place), Some(new)) = (place, fresh.list()) else {
+            *self = fresh;
+            return;
+        };
+        self.header = fresh.header;
+        let new = fresh.sections.swap_remove(new);
+        if new.continuation.is_some() {
+            return;
+        }
+        // A suggestion that was taken is none any more
+        let is_new = |item: &Item| {
+            let mut songs = new.items.iter();
+            item.video_id.is_some() && songs.any(|song| song.video_id == item.video_id)
+        };
+        for section in &mut self.sections[place + 1..] {
+            if section.layout == SectionLayout::Tracks {
+                section.items.retain(|item| !is_new(item));
+            }
+        }
+        self.sections[place] = new;
     }
 
     /// Adds what came for [`Self::more`], and notes how it goes on. An empty answer is the end.
     pub fn add(&mut self, section: Option<usize>, more: Page) {
         let Some(place) = section else {
             self.continuation = more.continuation.filter(|_| !more.sections.is_empty());
+            let header = self.header.as_ref();
+            let is_collection = header.is_some_and(|header| header.kind.is_collection());
+            // What comes to a playlist without songs are not its songs
+            let is_empty_list = is_collection
+                && self.sections.is_empty()
+                && more.sections.iter().any(|new| new.title.is_some());
+            if is_empty_list {
+                self.sections.push(Section {
+                    key: "shelf:none".to_owned(),
+                    title: None,
+                    strapline: None,
+                    text: None,
+                    layout: SectionLayout::Tracks,
+                    items: Vec::new(),
+                    more: None,
+                    continuation: None,
+                });
+            }
             for mut new in more.sections {
-                if new.continuation == self.continuation {
+                // Songs that are suggested go on with others in their place, for ever
+                let is_suggested = is_collection && new.title.is_some();
+                if new.continuation == self.continuation || is_suggested {
                     new.continuation = None;
                 }
                 match self.sections.last_mut() {

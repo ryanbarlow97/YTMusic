@@ -1,4 +1,4 @@
-use crate::message::AppMessage;
+use crate::message::{AppMessage, PlaylistAddition};
 use crate::services::{self, Services};
 use crate::subscriptions;
 use iced::keyboard::{Key, Modifiers, key::Named};
@@ -88,6 +88,7 @@ enum PendingConfirm {
 enum ToastActionKind {
     Navigate(Route),
     OpenSignIn,
+    AddAgain(PlaylistAddition),
 }
 
 /// Native multi-window Iced 0.14 application state machine for YTMusic.
@@ -699,6 +700,42 @@ impl YtMusicApp {
                 batch_tasks(tasks)
             }
 
+            AppMessage::AddedToPlaylist { addition, added } => {
+                let title = addition.title.clone();
+                match added {
+                    Ok(true) => {
+                        self.pages.playlist_changed(&addition.playlist_id);
+                        self.push_info_toast(format!("Added to {title}"));
+                        return playlists_change_soon(Some(addition.playlist_id));
+                    }
+                    Ok(false) => self.push_action_toast(
+                        format!("Already in {title}"),
+                        "Add anyway",
+                        ToastActionKind::AddAgain(addition),
+                    ),
+                    Err(reason) => {
+                        self.push_error_toast(format!("Could not add to {title}. {reason}"));
+                    }
+                }
+                Task::none()
+            }
+
+            AppMessage::PlaylistRenewed { route, result } => self.playlist_renewed(route, result),
+
+            AppMessage::PlaylistsChanged(changed) => {
+                let tab = ytmusic_core::LibraryTab::Playlists;
+                self.pages.forget(&Route::Library { tab });
+                let mut tasks =
+                    vec![self.fetch_sidebar_library_tab(SidebarLibraryTab::Playlists, true)];
+                if self.ui.route == (Route::Library { tab }) {
+                    tasks.push(self.refresh_current_route(true));
+                }
+                if let Some(id) = changed {
+                    tasks.push(self.renew_playlist(&id));
+                }
+                batch_tasks(tasks)
+            }
+
             AppMessage::PlaylistCreated(result) => {
                 match result {
                     Ok((id, title)) => {
@@ -715,14 +752,7 @@ impl YtMusicApp {
                             "Open",
                             ToastActionKind::Navigate(Route::Browse { target }),
                         );
-                        // YouTube takes a moment to list it
-                        return Task::perform(
-                            tokio::time::sleep(Duration::from_millis(1200)),
-                            |()| AppMessage::MutationFinished {
-                                result: Ok(String::new()),
-                                refresh_page: true,
-                            },
-                        );
+                        return playlists_change_soon(None);
                     }
                     Err(reason) => {
                         if let Some(ModalKind::CreatePlaylist { busy, error, .. }) =
@@ -758,7 +788,8 @@ impl YtMusicApp {
                         if refresh_page {
                             let mut tasks = vec![self.refresh_current_route(true)];
                             if self.ui.account.signed_in {
-                                tasks.push(self.fetch_all_sidebar_library());
+                                let tab = SidebarLibraryTab::Playlists;
+                                tasks.push(self.fetch_sidebar_library_tab(tab, true));
                             }
                             return batch_tasks(tasks);
                         }
@@ -1012,16 +1043,17 @@ impl YtMusicApp {
                     && self.ui.sidebar_library.active_items().is_empty()
                     && !self.ui.sidebar_library.loading
                 {
-                    return self.fetch_sidebar_library_tab(tab);
+                    return self.fetch_sidebar_library_tab(tab, false);
                 }
                 Task::none()
             }
 
             UiMessage::SidebarToggleFilter => {
                 self.ui.sidebar_library.filtering = !self.ui.sidebar_library.filtering;
-                if !self.ui.sidebar_library.filtering {
-                    self.ui.sidebar_library.filter.clear();
+                if self.ui.sidebar_library.filtering {
+                    return operation::focus(widget::Id::new(sidebar::SIDEBAR_FILTER_INPUT_ID));
                 }
+                self.ui.sidebar_library.filter.clear();
                 Task::none()
             }
 
@@ -2690,6 +2722,9 @@ impl YtMusicApp {
                 self.remove_toast(id);
                 match action {
                     Some(ToastActionKind::Navigate(route)) => self.navigate_to(route, true),
+                    Some(ToastActionKind::AddAgain(addition)) => {
+                        self.add_to_playlist(addition, true)
+                    }
                     Some(ToastActionKind::OpenSignIn) => self.handle_ui(UiMessage::OpenSignInModal),
                     None => Task::none(),
                 }
@@ -3279,7 +3314,12 @@ impl YtMusicApp {
     // Palette & Stage Glow Helpers
     // -----------------------------------------------------------------------
 
-    fn fetch_sidebar_library_tab(&mut self, tab: SidebarLibraryTab) -> Task<AppMessage> {
+    /// `anew` for when a copy from the last minutes would not do.
+    fn fetch_sidebar_library_tab(
+        &mut self,
+        tab: SidebarLibraryTab,
+        anew: bool,
+    ) -> Task<AppMessage> {
         if !self.ui.account.signed_in || self.ui.config.downloads.offline_mode {
             return Task::none();
         }
@@ -3292,7 +3332,7 @@ impl YtMusicApp {
             SidebarLibraryTab::Artists => ytmusic_core::LibraryTab::Artists,
         };
         Task::perform(
-            services::fetch_page_for_route(client, storage, Route::Library { tab: lib_tab }, false),
+            services::fetch_page_for_route(client, storage, Route::Library { tab: lib_tab }, anew),
             move |result| AppMessage::SidebarLibraryLoaded { tab, result },
         )
     }
@@ -3302,9 +3342,9 @@ impl YtMusicApp {
             return Task::none();
         }
         Task::batch([
-            self.fetch_sidebar_library_tab(SidebarLibraryTab::Playlists),
-            self.fetch_sidebar_library_tab(SidebarLibraryTab::Albums),
-            self.fetch_sidebar_library_tab(SidebarLibraryTab::Artists),
+            self.fetch_sidebar_library_tab(SidebarLibraryTab::Playlists, false),
+            self.fetch_sidebar_library_tab(SidebarLibraryTab::Albums, false),
+            self.fetch_sidebar_library_tab(SidebarLibraryTab::Artists, false),
         ])
     }
 
@@ -4797,6 +4837,9 @@ impl YtMusicApp {
             return Task::none();
         }
         self.ui.like_overrides.insert(video_id.clone(), next_status);
+        self.pages.playlist_changed("LM");
+        let tab = ytmusic_core::LibraryTab::Songs;
+        self.pages.forget(&Route::Library { tab });
         if let Some(track) = self.ui.player.track.as_mut()
             && track.id == video_id
         {
@@ -5191,29 +5234,26 @@ impl YtMusicApp {
             return Task::none();
         }
 
-        self.add_to_playlist(actual_pid, title, actual_vid)
+        let addition = PlaylistAddition {
+            playlist_id: actual_pid,
+            title,
+            video_id: actual_vid,
+        };
+        self.add_to_playlist(addition, false)
     }
 
-    fn add_to_playlist(
-        &mut self,
-        playlist_id: String,
-        title: String,
-        video_id: String,
-    ) -> Task<AppMessage> {
-        self.pages.playlist_changed(&playlist_id);
+    fn add_to_playlist(&mut self, addition: PlaylistAddition, twice: bool) -> Task<AppMessage> {
+        self.pages.playlist_changed(&addition.playlist_id);
         let client = self.services.client.clone();
         Task::perform(
             async move {
-                client
-                    .add_to_playlist(&playlist_id, &[video_id])
-                    .await
-                    .map(|()| format!("Added to {title}"))
-                    .map_err(|reason| format!("Could not add to {title}. {reason}"))
+                let songs = [addition.video_id.clone()];
+                let added = client
+                    .add_to_playlist(&addition.playlist_id, &songs, twice)
+                    .await;
+                (addition, added.map_err(|reason| reason.to_string()))
             },
-            |result| AppMessage::MutationFinished {
-                result,
-                refresh_page: false,
-            },
+            |(addition, added)| AppMessage::AddedToPlaylist { addition, added },
         )
     }
 
@@ -5231,7 +5271,21 @@ impl YtMusicApp {
                 if !self.require_signed_in_toast("add songs to playlists") {
                     return Task::none();
                 }
-                return self.add_to_playlist(id, title, video_id);
+                // Songs get in there by being liked
+                if id == "LM" {
+                    let listed = item.like_status.unwrap_or(LikeStatus::Unknown);
+                    if self.ui.effective_like(&video_id, listed) == LikeStatus::Like {
+                        self.push_info_toast(format!("Already in {title}"));
+                        return Task::none();
+                    }
+                    return self.rate_video(video_id, LikeStatus::Like);
+                }
+                let addition = PlaylistAddition {
+                    playlist_id: id,
+                    title,
+                    video_id,
+                };
+                return self.add_to_playlist(addition, false);
             }
             (DropTarget::Queue(place), None) => {
                 let message = format!("Added \"{}\" to queue", item.title);
@@ -6239,6 +6293,13 @@ fn batch_tasks(mut tasks: Vec<Task<AppMessage>>) -> Task<AppMessage> {
     }
 }
 
+/// Once YouTube lists what has just changed, which takes it a moment.
+fn playlists_change_soon(changed: Option<String>) -> Task<AppMessage> {
+    Task::perform(tokio::time::sleep(Duration::from_millis(1200)), move |()| {
+        AppMessage::PlaylistsChanged(changed.clone())
+    })
+}
+
 fn schedule_verify_step(step: usize, delay_ms: u64) -> Task<AppMessage> {
     Task::perform(
         async move {
@@ -6300,6 +6361,7 @@ fn current_entropy_seed() -> u64 {
 fn download_request(target: &BrowseTarget, page: &Page) -> Option<DownloadCollectionRequest> {
     let tracks: Vec<DownloadTrackRequest> = page
         .tracks()
+        .iter()
         .filter_map(download_track_request_from_item)
         .collect();
     if tracks.is_empty() {

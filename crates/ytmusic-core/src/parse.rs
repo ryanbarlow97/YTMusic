@@ -3983,6 +3983,87 @@ mod tests {
     }
 
     #[test]
+    fn what_youtube_suggests_is_not_in_the_playlist() {
+        let list = |title: Option<&str>, ids: &[&str]| {
+            let rows: Vec<Value> = ids
+                .iter()
+                .map(|id| {
+                    json!({ "musicResponsiveListItemRenderer": {
+                        "playlistItemData": { "videoId": id },
+                        "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": {
+                            "text": { "runs": [{ "text": id }] }
+                        } }]
+                    } })
+                })
+                .collect();
+            let title = title.map(|title| json!({ "runs": [{ "text": title }] }));
+            parse_continuation(
+                &json!({ "continuationContents": { "sectionListContinuation": {
+                "contents": [{ "musicShelfRenderer": { "title": title, "contents": rows } }]
+            } } }),
+            )
+        };
+        let titles = |page: &Page| -> Vec<Option<String>> {
+            page.sections
+                .iter()
+                .map(|section| section.title.clone())
+                .collect()
+        };
+        let suggestions = || list(Some("Suggestions"), &["x", "y", "z"]);
+
+        let own = |sections| Page {
+            header: Some(Header {
+                kind: ItemKind::Playlist,
+                title: "Empty".to_owned(),
+                subtitle: None,
+                description: None,
+                by: Vec::new(),
+                by_thumbs: Vec::new(),
+                facts: Vec::new(),
+                thumbs: Vec::new(),
+                playlist_id: None,
+                play: None,
+                shuffle: None,
+                radio: None,
+                editable: true,
+                saved: None,
+                channel: None,
+            }),
+            chips: Vec::new(),
+            sections,
+            continuation: Some("more".to_owned()),
+        };
+        let mut page = own(list(None, &["a", "b"]).sections);
+        page.add(None, suggestions());
+        assert_eq!(titles(&page), [None, Some("Suggestions".to_owned())]);
+        assert_eq!(page.tracks().len(), 2);
+        assert_eq!(page.more_tracks(), None);
+        // They could be asked for again and again
+        assert_eq!(page.more(), None);
+
+        // One of them is put in
+        page.renew(own(list(None, &["a", "b", "y"]).sections));
+        let ids = |items: &[Item]| -> Vec<String> {
+            let ids = items.iter().filter_map(|item| item.video_id.clone());
+            ids.collect()
+        };
+        assert_eq!(ids(page.tracks()), ["a", "b", "y"]);
+        assert_eq!(ids(&page.sections[1].items), ["x", "z"]);
+        assert_eq!(page.more(), None);
+
+        // The part of a long list that is there stays as it is
+        let mut part = own(list(None, &["a"]).sections);
+        part.sections[0].continuation = Some("rest".to_owned());
+        page.renew(part);
+        assert_eq!(page.tracks().len(), 3);
+
+        let mut page = own(Vec::new());
+        page.add(None, suggestions());
+        assert_eq!(titles(&page), [None, Some("Suggestions".to_owned())]);
+        assert!(page.tracks().is_empty());
+    }
+
+    #[test]
     fn rows_of_a_carousel_are_songs_only_if_most_can_be_played() {
         let row = |n: usize, video: bool| {
             let target = if video {

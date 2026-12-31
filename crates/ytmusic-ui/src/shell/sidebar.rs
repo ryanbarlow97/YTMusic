@@ -59,7 +59,7 @@ const ITEM_ROW_HEIGHT: f32 = 64.0;
 const ITEM_COVER_SIZE: f32 = 48.0;
 const ITEM_COVER_RADIUS: f32 = 8.0;
 
-const SIDEBAR_FILTER_INPUT_ID: &str = "ytmusic-sidebar-library-filter";
+pub const SIDEBAR_FILTER_INPUT_ID: &str = "ytmusic-sidebar-library-filter";
 
 /// Bottom offset of the `36px` circular collapse toggle (`calc(var(--dock) + 22px)`).
 const FLOATING_COLLAPSE_BOTTOM: f32 = 102.0;

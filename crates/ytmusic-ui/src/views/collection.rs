@@ -8,12 +8,11 @@
 //! zero border), unified sortable `TrackTable`, continuation pagination,
 //! related shelves (`52px` top margin), and generous `132px` bottom clearance.
 
-use std::rc::Rc;
 use std::sync::Arc;
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, Space, button, column, container, row, scrollable, space, text, text_input,
+    Column, Row, button, column, container, row, scrollable, space, text, text_input,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Size, Theme, Vector,
@@ -30,16 +29,15 @@ use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette};
 use crate::views::home_browse::{
     calm_section_title_and_strap, inner_pane_width, is_wide_video_items, main_pane_width,
-    page_pad_x, render_cards_shelf_items, shelf_header,
+    page_pad_x, render_cards_shelf_items, render_tracks_section, shelf_header,
 };
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::controls::{icon_button, play_disc_button};
 use crate::widgets::media::{chips_bar, cover, empty_state, fit_title};
 use crate::widgets::sleeve::{Blank, large_sleeve};
 use crate::widgets::track_table::{
-    TrackRowActions, TrackRowCallbacks, TrackRowState, TrackTableConfig, skeleton_table,
-    sort_track_indices, track_number, track_row, track_rows, track_table, track_table_header,
-    want_covers,
+    TrackRowCallbacks, TrackRowState, TrackTableConfig, skeleton_table, sort_track_indices,
+    track_table,
 };
 
 /// Stable widget ID for focusing the collection's local track filter input.
@@ -107,12 +105,9 @@ fn loaded_collection_view<'a>(
     let header = page.header.as_ref();
     let kind = resolve_collection_kind(header, browse_id);
 
-    let (track_sections, extra_sections) = partition_sections(&page.sections);
-
-    let mut all_track_refs: Vec<&'a Item> = Vec::new();
-    for section in &track_sections {
-        all_track_refs.extend(section.items.iter());
-    }
+    let (list, extra_sections) = partition_sections(&page.sections);
+    let tracks: &'a [Item] = list.map_or(&[], |list| &list.items);
+    let all_track_refs: Vec<&'a Item> = tracks.iter().collect();
 
     if header.is_none() && all_track_refs.is_empty() && extra_sections.is_empty() {
         let retry_btn = button(
@@ -161,24 +156,13 @@ fn loaded_collection_view<'a>(
     let header_is_playing = state.is_playing() && is_current_collection;
 
     // Precompute filtered/sorted track indices.
-    let context_items: Arc<[Item]> = all_track_refs.iter().map(|item| (*item).clone()).collect();
-    let indices = if all_track_refs.is_empty() {
-        Vec::new()
-    } else if track_sections.len() == 1 {
-        sort_track_indices(
-            track_sections[0].items.as_slice(),
-            state.collection.sort,
-            state.collection.dir,
-            &state.collection.filter,
-        )
-    } else {
-        sort_track_indices(
-            &context_items,
-            state.collection.sort,
-            state.collection.dir,
-            &state.collection.filter,
-        )
-    };
+    let context_items: Arc<[Item]> = tracks.into();
+    let indices = sort_track_indices(
+        tracks,
+        state.collection.sort,
+        state.collection.dir,
+        &state.collection.filter,
+    );
 
     let mut content = Column::new().spacing(0.0).width(Length::Fill);
 
@@ -225,10 +209,8 @@ fn loaded_collection_view<'a>(
     }
 
     // 3. Unified Sortable TrackTable + Continuation Pagination
-    let has_continuation = page.continuation.is_some()
-        || track_sections
-            .iter()
-            .any(|section| section.continuation.is_some());
+    let has_continuation = list.map_or(&page.continuation, |list| &list.continuation);
+    let has_continuation = has_continuation.is_some();
 
     if !all_track_refs.is_empty() {
         let fitting =
@@ -247,8 +229,7 @@ fn loaded_collection_view<'a>(
 
         if indices.is_empty() {
             tracks_col = tracks_col.push(empty_filter_results(&state.collection.filter, palette));
-        } else if track_sections.len() == 1 {
-            let primary_items = track_sections[0].items.as_slice();
+        } else {
             let play_context = context_items;
             let play_pid = playlist_id_owned;
 
@@ -268,23 +249,13 @@ fn loaded_collection_view<'a>(
             );
 
             tracks_col = tracks_col.push(track_table(
-                primary_items,
+                tracks,
                 Some(&indices),
                 table_config,
                 &state.images,
                 palette,
                 move |_idx, item| build_row_state(state, item),
                 callbacks,
-            ));
-        } else {
-            tracks_col = tracks_col.push(build_multi_section_track_table(
-                state,
-                &all_track_refs,
-                &indices,
-                &context_items,
-                playlist_id_owned.as_deref(),
-                table_config,
-                palette,
             ));
         }
 
@@ -297,7 +268,7 @@ fn loaded_collection_view<'a>(
         if has_continuation {
             content = content.push(load_more_button(state.collection.loading_more, palette));
         }
-        if extra_sections.is_empty() {
+        if extra_sections.is_empty() || list.is_some() {
             let editable = header.is_some_and(|h| h.editable);
             content = content.push(empty_tracks_placeholder(kind, editable, palette));
         }
@@ -842,65 +813,6 @@ fn track_filter(state: &UiState, palette: Palette) -> Element<'_, UiMessage> {
 // Multi-Section Track Table Fallback & Continuation
 // ---------------------------------------------------------------------------
 
-#[allow(clippy::too_many_arguments)]
-fn build_multi_section_track_table<'a>(
-    state: &'a UiState,
-    track_refs: &[&'a Item],
-    indices: &[usize],
-    context_items: &Arc<[Item]>,
-    playlist_id: Option<&str>,
-    config: TrackTableConfig,
-    palette: Palette,
-) -> Element<'a, UiMessage> {
-    let mut rows = Column::new().width(Length::Fill);
-
-    rows = rows.push(track_table_header(
-        config,
-        palette,
-        UiMessage::CollectionSortClicked,
-    ));
-    rows = rows.push(Space::new().height(Length::Fixed(4.0)));
-
-    let shown: Vec<(usize, &'a Item)> = indices
-        .iter()
-        .filter_map(|&index| Some((index, *track_refs.get(index)?)))
-        .collect();
-    want_covers(shown.iter().map(|(_, item)| *item), config, &state.images);
-    let context_items = Arc::clone(context_items);
-    let playlist_id = playlist_id.map(str::to_owned);
-    rows = rows.push(track_rows(shown.len(), &state.images, move |place| {
-        let (orig_idx, item) = shown[place];
-
-        let row_state = build_row_state(state, item);
-        let opts = row_state.into_options(track_number(place, orig_idx, config), config);
-
-        let context_items = Arc::clone(&context_items);
-        let playlist_id = playlist_id.clone();
-        let open = Rc::new(|target: &BrowseTarget| UiMessage::OpenBrowse(target.clone()));
-        track_row(
-            item,
-            opts,
-            &state.images,
-            palette,
-            TrackRowActions {
-                play: Box::new(move || {
-                    track_play_message(state, item, &context_items, playlist_id.as_deref())
-                }),
-                like: track_like_message(state, item),
-                artist: open.clone(),
-                album: open,
-                menu: Rc::new(|| UiMessage::OpenItemContextMenu {
-                    item: item.clone(),
-                    anchor_x: 0.0,
-                    anchor_y: 0.0,
-                }),
-            },
-        )
-    }));
-
-    rows.into()
-}
-
 fn load_more_button<'a>(loading_more: bool, palette: Palette) -> Element<'a, UiMessage> {
     let label = if loading_more {
         "Loading more tracks…"
@@ -1008,6 +920,9 @@ fn build_extra_section<'a>(
     section: &'a Section,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
+    if section.layout == SectionLayout::Tracks {
+        return render_tracks_section(state, section, palette);
+    }
     let mut col = Column::new().spacing(12.0).width(Length::Fill);
 
     let (title, strap) = calm_section_title_and_strap(section);
@@ -1279,26 +1194,21 @@ fn truncate_description(input: &str, max_chars: usize) -> String {
     out
 }
 
-fn partition_sections(sections: &[Section]) -> (Vec<&Section>, Vec<&Section>) {
-    let mut track_sections = Vec::new();
-    let mut extra_sections = Vec::new();
-
-    for section in sections {
-        if section.layout == SectionLayout::Tracks {
-            if !section.items.is_empty() {
-                track_sections.push(section);
-            }
-        } else if !section.items.is_empty()
-            || section
-                .text
-                .as_deref()
-                .is_some_and(|t| !t.trim().is_empty())
-        {
-            extra_sections.push(section);
-        }
-    }
-
-    (track_sections, extra_sections)
+/// The songs of the collection, and what else is on its page.
+fn partition_sections(sections: &[Section]) -> (Option<&Section>, Vec<&Section>) {
+    let list = sections
+        .iter()
+        .position(|section| section.layout == SectionLayout::Tracks);
+    let others = sections
+        .iter()
+        .enumerate()
+        .filter(|(place, _)| Some(*place) != list)
+        .map(|(_, section)| section)
+        .filter(|section| {
+            let has_text = |text: &str| !text.trim().is_empty();
+            !section.items.is_empty() || section.text.as_deref().is_some_and(has_text)
+        });
+    (list.map(|list| &sections[list]), others.collect())
 }
 
 fn resolve_collection_kind(header: Option<&Header>, browse_id: &str) -> ItemKind {

@@ -907,21 +907,32 @@ impl InnertubeClient {
     }
 
     /// Appends one or more tracks to a user playlist via `browse/edit_playlist`. Requires sign-in.
-    pub async fn add_to_playlist(&self, playlist_id: &str, video_ids: &[String]) -> CoreResult<()> {
+    /// Returns whether they were added. Songs that are there already are left out, unless they may be in it
+    /// `twice`.
+    pub async fn add_to_playlist(
+        &self,
+        playlist_id: &str,
+        video_ids: &[String],
+        twice: bool,
+    ) -> CoreResult<bool> {
         self.ensure_online()?;
         self.require_signed_in("edit playlists")?;
         if video_ids.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
 
         let actions: Vec<Value> = video_ids
             .iter()
             .map(|vid| {
-                json!({
+                let mut action = json!({
                     "action": "ACTION_ADD_VIDEO",
                     "addedVideoId": vid,
-                    "dedupeOption": "DEDUPE_OPTION_SKIP",
-                })
+                });
+                // This skips the check, and not the song
+                if twice {
+                    action["dedupeOption"] = json!("DEDUPE_OPTION_SKIP");
+                }
+                action
             })
             .collect();
 
@@ -937,10 +948,12 @@ impl InnertubeClient {
             )
             .await?;
         match resp.get("status").and_then(Value::as_str) {
+            // It offers to add it anyway, with the option from above
+            Some("STATUS_FAILED") if resp.to_string().contains("DEDUPE_OPTION_SKIP") => Ok(false),
             Some(status) if status != "STATUS_SUCCEEDED" => {
-                Err(CoreError::Other("It may already be in there".to_owned()))
+                Err(CoreError::Other("YouTube did not accept it".to_owned()))
             }
-            _ => Ok(()),
+            _ => Ok(true),
         }
     }
 
@@ -1472,7 +1485,7 @@ mod tests {
         ));
         assert!(matches!(
             client
-                .add_to_playlist("PL123", &["dQw4w9WgXcQ".into()])
+                .add_to_playlist("PL123", &["dQw4w9WgXcQ".into()], false)
                 .await,
             Err(CoreError::Offline)
         ));
@@ -1529,7 +1542,7 @@ mod tests {
             Err(CoreError::AuthRequired(_))
         ));
         assert!(matches!(
-            client.add_to_playlist("PL1", &["vid1".into()]).await,
+            client.add_to_playlist("PL1", &["vid1".into()], false).await,
             Err(CoreError::AuthRequired(_))
         ));
         assert!(matches!(
@@ -1709,7 +1722,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn songs_are_added_to_playlists_as_in_electron() {
+    async fn songs_are_added_to_playlists_once() {
         let songs = ["songA".to_string(), "songB".to_string()];
         let answer = |body: &str| spawn_mock_server(0, 200, body.to_string());
         let client = |url| {
@@ -1717,28 +1730,32 @@ mod tests {
         };
 
         let (url, _, recorded) = answer(r#"{"status":"STATUS_SUCCEEDED"}"#).await;
-        client(url).add_to_playlist("VLPL1", &songs).await.unwrap();
+        let api = client(url);
+        assert!(api.add_to_playlist("VLPL1", &songs, false).await.unwrap());
+        assert!(api.add_to_playlist("VLPL1", &songs, true).await.unwrap());
         {
             let calls = recorded.lock().unwrap();
             assert!(calls[0].0.contains("/browse/edit_playlist?"));
-            let sent: Value = serde_json::from_str(&calls[0].2).unwrap();
-            assert_eq!(sent["playlistId"], "PL1");
-            let add = |id| {
-                json!({
-                    "action": "ACTION_ADD_VIDEO",
-                    "addedVideoId": id,
-                    "dedupeOption": "DEDUPE_OPTION_SKIP",
-                })
-            };
-            assert_eq!(sent["actions"], json!([add("songA"), add("songB")]));
+            let sent = |call: usize| serde_json::from_str::<Value>(&calls[call].2).unwrap();
+            assert_eq!(sent(0)["playlistId"], "PL1");
+            let add = |id| json!({ "action": "ACTION_ADD_VIDEO", "addedVideoId": id });
+            assert_eq!(sent(0)["actions"], json!([add("songA"), add("songB")]));
+            let option = &sent(1)["actions"][0]["dedupeOption"];
+            assert_eq!(option, "DEDUPE_OPTION_SKIP");
         }
 
+        // What YouTube answered to a second time on 31 December 2026, in short
+        let (url, ..) = answer(
+            r#"{"status":"STATUS_FAILED","actions":[{"playlistEditEndpoint":{"actions":[
+                {"action":"ACTION_ADD_VIDEO","dedupeOption":"DEDUPE_OPTION_SKIP"}]}}]}"#,
+        )
+        .await;
+        let added = client(url).add_to_playlist("PL1", &songs, false).await;
+        assert!(!added.unwrap());
+
         let (url, ..) = answer(r#"{"status":"STATUS_FAILED"}"#).await;
-        let reason = client(url).add_to_playlist("PL1", &songs).await;
-        assert_eq!(
-            reason.unwrap_err().to_string(),
-            "It may already be in there"
-        );
+        let reason = client(url).add_to_playlist("PL1", &songs, false).await;
+        assert_eq!(reason.unwrap_err().to_string(), "YouTube did not accept it");
 
         let (url, _, recorded) = answer(r#"{"playlistId":"PLnew"}"#).await;
         let client = client(url);

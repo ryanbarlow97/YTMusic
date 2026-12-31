@@ -15,6 +15,14 @@ use ytmusic_integrations::IntegrationEvent;
 use ytmusic_ui::UiMessage;
 use ytmusic_ui::image_cache::Light;
 
+/// A song that goes into a playlist, with the name of that one.
+#[derive(Debug, Clone)]
+pub struct PlaylistAddition {
+    pub playlist_id: String,
+    pub title: String,
+    pub video_id: String,
+}
+
 /// Top-level Iced application message combining UI actions, OS/window events,
 /// async backend results, and live audio/integration streams.
 #[derive(Debug, Clone)]
@@ -104,6 +112,18 @@ pub enum AppMessage {
     PlaylistOptionsLoaded {
         video_id: String,
         result: Result<Vec<PlaylistOption>, String>,
+    },
+    /// Whether it was, or is there already.
+    AddedToPlaylist {
+        addition: PlaylistAddition,
+        added: Result<bool, String>,
+    },
+    /// One of them, or which there are.
+    PlaylistsChanged(Option<String>),
+    /// What the open playlist is like now.
+    PlaylistRenewed {
+        route: Route,
+        result: Result<Page, String>,
     },
     /// The id and the name of a new playlist.
     PlaylistCreated(Result<(String, String), String>),

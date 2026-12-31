@@ -59,7 +59,12 @@ impl Pages {
             params: None,
             kind: None,
         };
-        if let Some(key) = services::route_cache_key(&Route::Browse { target }) {
+        self.forget(&Route::Browse { target });
+    }
+
+    /// The next time it comes from YouTube.
+    pub(super) fn forget(&mut self, route: &Route) {
+        if let Some(key) = services::route_cache_key(route) {
             self.kept.remove(&key);
             self.changed.insert(key);
         }
@@ -491,6 +496,59 @@ impl YtMusicApp {
             }
             _ => Task::none(),
         }
+    }
+
+    /// Gets the songs of a playlist again if it is open.
+    pub(super) fn renew_playlist(&self, id: &str) -> Task<AppMessage> {
+        let route = self.ui.route.clone();
+        let is_open = matches!(&route, Route::Browse { target }
+            if normalize_playlist_id(&target.id) == normalize_playlist_id(id));
+        let Some(page) = self.ui.current_page.as_ref().filter(|_| is_open) else {
+            return Task::none();
+        };
+        let had_all = page.more_tracks().is_none();
+        let client = self.services.client.clone();
+        let storage = self.services.storage.clone();
+        let fresh = services::fetch_page_for_route(client.clone(), storage, route.clone(), true);
+        Task::perform(
+            async move {
+                let fresh = fresh.await?;
+                if !had_all {
+                    return Ok(fresh);
+                }
+                let (fresh, error) = services::fetch_whole_list(client, fresh).await;
+                error.map_or(Ok(fresh), Err)
+            },
+            move |result| AppMessage::PlaylistRenewed {
+                route: route.clone(),
+                result,
+            },
+        )
+    }
+
+    pub(super) fn playlist_renewed(
+        &mut self,
+        route: Route,
+        result: Result<Page, String>,
+    ) -> Task<AppMessage> {
+        if self.ui.route != route {
+            return Task::none();
+        }
+        let fresh = match result {
+            Ok(fresh) => fresh,
+            Err(error) => {
+                tracing::warn!("The open playlist could not be renewed: {error}");
+                return Task::none();
+            }
+        };
+        let Some(mut page) = self.ui.current_page.take() else {
+            return Task::none();
+        };
+        page.renew(fresh);
+        let mut tasks = Vec::new();
+        self.light_page(light_sources(&route, &page), &mut tasks);
+        tasks.push(self.show_page(page, &route));
+        batch_tasks(tasks)
     }
 
     fn show_page(&mut self, page: Page, route: &Route) -> Task<AppMessage> {
