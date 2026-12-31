@@ -27,6 +27,7 @@ use ytmusic_core::{
     parse_duration_str, parse_ytm_url, safe_filename, save_config,
 };
 use ytmusic_integrations::awake::{Awake, Keep};
+use ytmusic_integrations::taskbar::Taskbar;
 use ytmusic_integrations::{IntegrationEvent, IntegrationManager, PairingDecision};
 use ytmusic_ui::commands::matching_commands;
 use ytmusic_ui::menus::{MenuState, PLAYLIST_FIELD_ID};
@@ -36,6 +37,7 @@ use ytmusic_ui::shell::suggestions::{Suggested, suggested};
 use ytmusic_ui::shell::top_bar::SEARCH_INPUT_ID;
 use ytmusic_ui::shell::{side_panel, sidebar};
 use ytmusic_ui::views::collection::COLLECTION_FILTER_INPUT_ID;
+use ytmusic_ui::views::downloads::format_bytes;
 use ytmusic_ui::widgets::controls::format_keybind;
 use ytmusic_ui::widgets::drag::{Drag, DropTarget, song_id};
 use ytmusic_ui::widgets::overlays::{
@@ -93,6 +95,7 @@ enum PendingConfirm {
         playlist_id: String,
         title: String,
     },
+    ClearDownloads,
     RemoveDownloadedCollection {
         collection_id: String,
         title: String,
@@ -188,6 +191,7 @@ pub struct YtMusicApp {
     toast_actions: HashMap<u64, ToastActionKind>,
     toast_deadlines: HashMap<u64, Instant>,
     awake: Awake,
+    taskbar: Taskbar,
     left_popovers: Option<Instant>,
     looks_for_youtube: bool,
     /// Songs whose lyrics were looked up before they are played.
@@ -325,6 +329,7 @@ impl YtMusicApp {
             toast_actions: HashMap::new(),
             toast_deadlines: HashMap::new(),
             awake: Awake::new(),
+            taskbar: Taskbar::new(),
             left_popovers: None,
             looks_for_youtube: false,
             lyrics_ahead: HashSet::new(),
@@ -453,6 +458,23 @@ impl YtMusicApp {
         self.ui.shell_palette.iced_theme()
     }
 
+    /// Everything in the main window is as large as the settings say.
+    pub fn scale_factor(&self, window_id: window::Id) -> f32 {
+        if Some(window_id) == self.mini_window {
+            return 1.0;
+        }
+        f32::from(self.ui.config.appearance.zoom.clamp(50, 200)) / 100.0
+    }
+
+    /// How far the song is, for the taskbar.
+    fn shown_progress(&self) -> Option<f64> {
+        let player = &self.ui.player;
+        let is_wanted = self.ui.config.playback.progress_in_taskbar && self.verify_dir.is_none();
+        let track = player.track.as_ref().filter(|_| is_wanted)?;
+        let is_known = !track.is_live && player.duration_secs > 0.0;
+        is_known.then_some(player.position_secs / player.duration_secs)
+    }
+
     pub fn subscription(&self) -> Subscription<AppMessage> {
         let need_periodic_tick = self.sleep.is_active()
             || !self.ui.toasts.is_empty()
@@ -495,6 +517,7 @@ impl YtMusicApp {
             true => Keep::Computer,
             false => Keep::Nothing,
         });
+        self.taskbar.show(self.shown_progress());
         task
     }
 
@@ -2687,12 +2710,59 @@ impl YtMusicApp {
                 self.apply_integrations_config()
             }
 
-            UiMessage::ToggleShowVideoByDefault(on) => {
-                self.ui.config.playback.show_video_by_default = on;
+            UiMessage::SetZoom(percent) => {
+                self.ui.config.appearance.zoom = percent.clamp(50, 200);
                 self.persist_config();
-                self.sync_audio_spectrum_and_video();
-                self.fetch_video_if_missing()
+                // The same window has room for more or less now
+                let Some(id) = self.main_window else {
+                    return Task::none();
+                };
+                window::size(id).map(move |size| AppMessage::WindowResized(id, size))
             }
+
+            UiMessage::ToggleProgressInTaskbar(on) => {
+                self.ui.config.playback.progress_in_taskbar = on;
+                self.persist_config();
+                Task::none()
+            }
+
+            UiMessage::SetLastFmPercent(percent) => {
+                self.ui.config.integrations.lastfm_percent = percent.clamp(50, 95);
+                self.persist_config();
+                self.apply_integrations_config()
+            }
+
+            UiMessage::DiscordTryAgain => {
+                let off = self.handle_ui(UiMessage::ToggleDiscordPresence(false));
+                let on = self.handle_ui(UiMessage::ToggleDiscordPresence(true));
+                off.chain(on)
+            }
+
+            UiMessage::AskClearDownloads => {
+                let count = self.ui.downloads.tracks.len();
+                let tracks = if count == 1 { "track" } else { "tracks" };
+                let size = format_bytes(self.ui.downloads.total_bytes);
+                self.pending_confirm = Some(PendingConfirm::ClearDownloads);
+                self.ui.modal = Some(ModalKind::Confirm {
+                    title: "Clear all downloads?".to_owned(),
+                    body: format!(
+                        "Deletes {count} downloaded {tracks} ({size}) from this computer."
+                    ),
+                    confirm_label: "Clear all".to_owned(),
+                    danger: true,
+                });
+                Task::none()
+            }
+
+            UiMessage::LookForDownloadHelper => {
+                let downloads = self.services.downloads.clone();
+                let look = async move {
+                    downloads.detect_engine().await;
+                };
+                Task::perform(look, |()| AppMessage::Ui(UiMessage::Noop))
+            }
+
+            UiMessage::ReloadPlayer => self.reload_player(),
 
             UiMessage::ToggleMediaControls(on) => {
                 self.ui.config.integrations.media_controls = on;
@@ -2702,12 +2772,6 @@ impl YtMusicApp {
 
             UiMessage::ToggleDiscordPresence(on) => {
                 self.ui.config.integrations.discord_presence = on;
-                self.persist_config();
-                self.apply_integrations_config()
-            }
-
-            UiMessage::ToggleDiscordButtons(on) => {
-                self.ui.config.integrations.discord_show_buttons = on;
                 self.persist_config();
                 self.apply_integrations_config()
             }
@@ -2797,17 +2861,6 @@ impl YtMusicApp {
                 self.apply_integrations_config()
             }
 
-            UiMessage::CompanionPortChanged(raw) => {
-                if let Ok(port) = raw.trim().parse::<u16>()
-                    && port > 0
-                {
-                    self.ui.config.integrations.companion_port = port;
-                    self.persist_config();
-                    return self.apply_integrations_config();
-                }
-                Task::none()
-            }
-
             UiMessage::CompanionRevokeApp(app_id) => {
                 self.services.integrations.revoke_companion_app(&app_id);
                 self.ui.integrations.companion_apps = self
@@ -2860,12 +2913,6 @@ impl YtMusicApp {
                 set_hotkey_slot(&mut self.ui.config.hotkeys, slot, None);
                 self.persist_config();
                 self.apply_integrations_config()
-            }
-
-            UiMessage::ToggleCheckUpdates(on) => {
-                self.ui.config.integrations.check_for_updates = on;
-                self.persist_config();
-                Task::none()
             }
 
             UiMessage::CheckForUpdatesNow => {
@@ -5282,6 +5329,17 @@ impl YtMusicApp {
                 ));
                 batch_tasks(tasks)
             }
+            PendingConfirm::ClearDownloads => {
+                self.growing_downloads.clear();
+                let downloads = self.services.downloads.clone();
+                let clear = async move { downloads.remove_everything().await };
+                Task::perform(clear, |result| AppMessage::MutationFinished {
+                    result: result
+                        .map(|()| "Cleared all downloads".to_owned())
+                        .map_err(|why| format!("Could not clear the downloads: {why}")),
+                    refresh_page: false,
+                })
+            }
             PendingConfirm::RemoveDownloadedCollection {
                 collection_id,
                 title,
@@ -6607,6 +6665,8 @@ fn set_hotkey_slot(
         HotkeySlot::Mute => hotkeys.mute = value,
         HotkeySlot::Like => hotkeys.like = value,
         HotkeySlot::Dislike => hotkeys.dislike = value,
+        HotkeySlot::Shuffle => hotkeys.shuffle = value,
+        HotkeySlot::Repeat => hotkeys.repeat = value,
     }
 }
 

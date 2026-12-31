@@ -1397,6 +1397,26 @@ impl DownloadManager {
         Ok(true)
     }
 
+    /// Deletes all there is, and gives up what is on its way.
+    pub async fn remove_everything(&self) -> CoreResult<()> {
+        let collections: Vec<String> = {
+            let state = self.lock_state();
+            state.collections.keys().cloned().collect()
+        };
+        for id in collections {
+            self.remove_collection(&id).await?;
+        }
+        let tracks: Vec<String> = {
+            let state = self.lock_state();
+            let waiting = state.jobs.iter().map(|job| &job.request.video_id);
+            state.tracks.keys().chain(waiting).cloned().collect()
+        };
+        for id in tracks {
+            self.remove_track(&id).await?;
+        }
+        Ok(())
+    }
+
     /// Removes a single track completely: cancels any active/queued job, deletes its audio
     /// and cover files from disk, strips it from all collections, and prunes any ghost
     /// collections that now have 0 downloaded tracks and 0 active jobs.

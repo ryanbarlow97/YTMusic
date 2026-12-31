@@ -353,12 +353,13 @@ pub fn effective_duration_secs(track: &Track, snapshot_duration_secs: f64) -> f6
 }
 
 /// Computes the minimum actual playback time (in seconds) required before scrobbling:
-/// `min(duration / 2, 240)`.
-pub fn scrobble_threshold_secs(duration_secs: f64) -> f64 {
+/// so many percent of the track, and never more than 240.
+pub fn scrobble_threshold_secs(duration_secs: f64, percent: u8) -> f64 {
     if !duration_secs.is_finite() || duration_secs <= 0.0 {
         return MAX_SCROBBLE_THRESHOLD_SECS;
     }
-    (duration_secs / 2.0).min(MAX_SCROBBLE_THRESHOLD_SECS)
+    let share = f64::from(percent.clamp(50, 100)) / 100.0;
+    (duration_secs * share).min(MAX_SCROBBLE_THRESHOLD_SECS)
 }
 
 /// Returns `true` when `track` obeys all Last.fm scrobbling invariants:
@@ -488,7 +489,7 @@ impl ActiveTrackState {
         }
     }
 
-    fn maybe_emit_scrobble(&mut self, fallback_unix: i64) -> Option<PendingScrobble> {
+    fn maybe_emit_scrobble(&mut self, fallback_unix: i64, percent: u8) -> Option<PendingScrobble> {
         if self.scrobbled {
             return None;
         }
@@ -496,7 +497,7 @@ impl ActiveTrackState {
         if self.duration_secs < f64::from(MIN_SCROBBLE_DURATION_SECS) {
             return None;
         }
-        let threshold = scrobble_threshold_secs(self.duration_secs);
+        let threshold = scrobble_threshold_secs(self.duration_secs, percent);
         if self.accumulated_play_secs >= threshold {
             self.scrobbled = true;
             Some(PendingScrobble {
@@ -546,7 +547,7 @@ fn is_same_track_restart(snapshot: &PlayerSnapshot, session: &ActiveTrackState) 
 
     let curr_pos = sanitize_position(snapshot.position_secs);
     let prev_pos = session.last_position_secs;
-    let threshold = scrobble_threshold_secs(session.duration_secs);
+    let threshold = scrobble_threshold_secs(session.duration_secs, 50);
     let near_end = (session.duration_secs - 5.0).max(REPEAT_RESTART_MIN_REWIND_SECS);
     let progressed_enough = session.scrobbled || prev_pos >= threshold || prev_pos >= near_end;
 
@@ -619,6 +620,7 @@ pub struct LastFmScrobbler {
     client: reqwest::Client,
     api_base_url: String,
     enabled: bool,
+    percent: u8,
     credentials: Option<(String, String)>,
     session_key: Option<String>,
     session_invalid: bool,
@@ -643,6 +645,7 @@ impl LastFmScrobbler {
             client,
             api_base_url: LASTFM_API_URL.to_owned(),
             enabled: settings.lastfm_enabled,
+            percent: settings.lastfm_percent,
             credentials,
             session_key,
             session_invalid: false,
@@ -673,6 +676,7 @@ impl LastFmScrobbler {
             client,
             api_base_url: api_base_url.into(),
             enabled: settings.lastfm_enabled,
+            percent: settings.lastfm_percent,
             credentials: resolve_credentials(settings),
             session_key: non_empty_trimmed(session_key.as_deref()),
             session_invalid: false,
@@ -686,6 +690,7 @@ impl LastFmScrobbler {
     /// Applies updated [`IntegrationsSettings`], reloading credentials and session key if needed.
     pub fn configure(&mut self, settings: &IntegrationsSettings) {
         self.enabled = settings.lastfm_enabled;
+        self.percent = settings.lastfm_percent;
         self.credentials = resolve_credentials(settings);
 
         if self.enabled {
@@ -794,7 +799,7 @@ impl LastFmScrobbler {
         let Some(track) = snapshot.track.as_ref() else {
             if let Some(mut outgoing) = self.active.take() {
                 outgoing.accumulate_playing_elapsed(now);
-                actions.scrobble = outgoing.maybe_emit_scrobble(now_unix);
+                actions.scrobble = outgoing.maybe_emit_scrobble(now_unix, self.percent);
             }
             return actions;
         };
@@ -802,7 +807,7 @@ impl LastFmScrobbler {
         if snapshot.state == PlaybackState::Stopped {
             if let Some(mut outgoing) = self.active.take() {
                 outgoing.accumulate_playing_elapsed(now);
-                actions.scrobble = outgoing.maybe_emit_scrobble(now_unix);
+                actions.scrobble = outgoing.maybe_emit_scrobble(now_unix, self.percent);
             }
             return actions;
         }
@@ -818,7 +823,7 @@ impl LastFmScrobbler {
         if should_reset {
             if let Some(mut outgoing) = self.active.take() {
                 outgoing.accumulate_playing_elapsed(now);
-                actions.scrobble = outgoing.maybe_emit_scrobble(now_unix);
+                actions.scrobble = outgoing.maybe_emit_scrobble(now_unix, self.percent);
             }
             self.active = Some(ActiveTrackState::new(track, snapshot));
         }
@@ -847,7 +852,7 @@ impl LastFmScrobbler {
                 }
 
                 if actions.scrobble.is_none() {
-                    actions.scrobble = session.maybe_emit_scrobble(now_unix);
+                    actions.scrobble = session.maybe_emit_scrobble(now_unix, self.percent);
                 }
             }
             PlaybackState::Paused | PlaybackState::Buffering | PlaybackState::Loading => {
@@ -855,7 +860,7 @@ impl LastFmScrobbler {
                 session.accumulate_playing_elapsed(now);
                 session.last_playing_at = None;
                 if actions.scrobble.is_none() {
-                    actions.scrobble = session.maybe_emit_scrobble(now_unix);
+                    actions.scrobble = session.maybe_emit_scrobble(now_unix, self.percent);
                 }
             }
             PlaybackState::Stopped => {}
@@ -1393,12 +1398,13 @@ mod tests {
 
     #[test]
     fn scrobble_threshold_uses_min_of_half_duration_and_240_seconds() {
-        assert!((scrobble_threshold_secs(30.0) - 15.0).abs() < f64::EPSILON);
-        assert!((scrobble_threshold_secs(180.0) - 90.0).abs() < f64::EPSILON);
-        assert!((scrobble_threshold_secs(215.0) - 107.5).abs() < f64::EPSILON);
-        assert!((scrobble_threshold_secs(480.0) - 240.0).abs() < f64::EPSILON);
-        assert!((scrobble_threshold_secs(600.0) - 240.0).abs() < f64::EPSILON);
-        assert!((scrobble_threshold_secs(1800.0) - 240.0).abs() < f64::EPSILON);
+        assert!((scrobble_threshold_secs(30.0, 50) - 15.0).abs() < f64::EPSILON);
+        assert!((scrobble_threshold_secs(180.0, 50) - 90.0).abs() < f64::EPSILON);
+        assert!((scrobble_threshold_secs(215.0, 50) - 107.5).abs() < f64::EPSILON);
+        assert!((scrobble_threshold_secs(200.0, 95) - 190.0).abs() < 1e-9);
+        assert!((scrobble_threshold_secs(480.0, 50) - 240.0).abs() < f64::EPSILON);
+        assert!((scrobble_threshold_secs(600.0, 50) - 240.0).abs() < f64::EPSILON);
+        assert!((scrobble_threshold_secs(1800.0, 50) - 240.0).abs() < f64::EPSILON);
     }
 
     #[test]

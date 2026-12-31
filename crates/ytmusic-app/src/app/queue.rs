@@ -544,6 +544,19 @@ impl YtMusicApp {
         Task::batch([look, looking, self.push_integration_snapshot()])
     }
 
+    /// Finds the sound of the song anew and goes on where it was.
+    pub(super) fn reload_player(&mut self) -> Task<AppMessage> {
+        if self.ui.player.track.is_none() {
+            self.push_info_toast("Nothing is playing");
+            return Task::none();
+        }
+        if self.ui.player.is_local {
+            return self.seek_to(self.ui.player.position_secs);
+        }
+        self.sound_repairs = 0;
+        self.sound_trouble("It is to be loaded again".to_owned())
+    }
+
     /// Says so above the page if there is no connection, and goes on once there is one.
     pub(super) fn look_for_youtube(&mut self) -> Task<AppMessage> {
         if self.looks_for_youtube || self.ui.config.downloads.offline_mode {

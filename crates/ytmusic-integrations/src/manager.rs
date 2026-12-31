@@ -109,7 +109,9 @@ impl IntegrationManager {
             || config.hotkeys.volume_down.is_some()
             || config.hotkeys.mute.is_some()
             || config.hotkeys.like.is_some()
-            || config.hotkeys.dislike.is_some();
+            || config.hotkeys.dislike.is_some()
+            || config.hotkeys.shuffle.is_some()
+            || config.hotkeys.repeat.is_some();
 
         if any_hotkey {
             if self.hotkeys.is_none() {

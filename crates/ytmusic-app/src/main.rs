@@ -116,6 +116,7 @@ fn main() -> iced::Result {
     .title(YtMusicApp::title)
     .subscription(YtMusicApp::subscription)
     .theme(YtMusicApp::theme)
+    .scale_factor(YtMusicApp::scale_factor)
     .default_font(ytmusic_ui::theme::SANS)
     .antialiasing(true);
     FONTS

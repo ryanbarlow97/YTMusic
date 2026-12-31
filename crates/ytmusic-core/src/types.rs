@@ -631,6 +631,9 @@ pub enum TrayIconStyle {
 pub struct AppearanceSettings {
     pub scheme: AppearanceScheme,
     pub colour_from_artwork: bool,
+    /// How large everything is, in percent.
+    #[serde(default = "full_size")]
+    pub zoom: u16,
     pub tray_icon_style: TrayIconStyle,
     pub sidebar_width: f32,
     pub sidebar_slim: bool,
@@ -651,11 +654,16 @@ pub struct AppearanceSettings {
     pub podcasts_counted: bool,
 }
 
+fn full_size() -> u16 {
+    100
+}
+
 impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             scheme: AppearanceScheme::Dark,
             colour_from_artwork: true,
+            zoom: full_size(),
             tray_icon_style: TrayIconStyle::Auto,
             sidebar_width: 280.0,
             sidebar_slim: false,
@@ -714,10 +722,17 @@ pub struct IntegrationsSettings {
     pub lastfm_api_key: Option<String>,
     pub lastfm_api_secret: Option<String>,
     pub lastfm_username: Option<String>,
+    /// How much of a track has to play before it counts.
+    #[serde(default = "half")]
+    pub lastfm_percent: u8,
     pub companion_server: bool,
     pub companion_allow_pairing: bool,
     pub companion_port: u16,
     pub check_for_updates: bool,
+}
+
+fn half() -> u8 {
+    50
 }
 
 impl Default for IntegrationsSettings {
@@ -730,6 +745,7 @@ impl Default for IntegrationsSettings {
             lastfm_api_key: None,
             lastfm_api_secret: None,
             lastfm_username: None,
+            lastfm_percent: half(),
             companion_server: false,
             companion_allow_pairing: false,
             companion_port: 9863,
@@ -748,6 +764,10 @@ pub struct HotkeysSettings {
     pub mute: Option<String>,
     pub like: Option<String>,
     pub dislike: Option<String>,
+    #[serde(default)]
+    pub shuffle: Option<String>,
+    #[serde(default)]
+    pub repeat: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

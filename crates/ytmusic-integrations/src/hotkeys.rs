@@ -78,7 +78,7 @@ impl HotkeyBridge {
             }
         }
 
-        let desired: [(&str, Option<&str>, IntegrationEvent); 8] = [
+        let desired: [(&str, Option<&str>, IntegrationEvent); 10] = [
             (
                 "Play/Pause",
                 settings.play_pause.as_deref(),
@@ -114,6 +114,16 @@ impl HotkeyBridge {
                 "Dislike",
                 settings.dislike.as_deref(),
                 IntegrationEvent::ToggleDislike,
+            ),
+            (
+                "Shuffle",
+                settings.shuffle.as_deref(),
+                IntegrationEvent::ToggleShuffle,
+            ),
+            (
+                "Repeat",
+                settings.repeat.as_deref(),
+                IntegrationEvent::CycleRepeat,
             ),
         ];
 

@@ -938,7 +938,7 @@ fn format_codec_name(raw: &str) -> &str {
     }
 }
 
-fn sound_quality_subtitle(state: &UiState) -> String {
+pub(crate) fn sound_quality_subtitle(state: &UiState) -> String {
     let codec = state
         .player
         .stream_codec

@@ -115,3 +115,54 @@ fn follow(changes: &std::sync::mpsc::Receiver<Keep>) {
 fn follow(changes: &std::sync::mpsc::Receiver<Keep>) {
     while changes.recv().is_ok() {}
 }
+
+/// Needs a bus of its own: `dbus-run-session -- cargo test -p ytmusic-integrations -- --ignored desktop`
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use zbus::blocking::{Connection, MessageIterator};
+
+    #[test]
+    #[ignore = "needs a session bus"]
+    fn the_desktop_is_asked_and_told_when_it_is_over() {
+        let desktop = Connection::session().expect("a bus");
+        for name in [
+            "org.freedesktop.PowerManagement.Inhibit",
+            "org.freedesktop.ScreenSaver",
+        ] {
+            desktop.request_name(name).expect("its name");
+        }
+        let mut asked = MessageIterator::from(&desktop);
+        let mut next = |answer: u32| loop {
+            let message = asked.next().expect("a call").expect("a whole one");
+            let head = message.header();
+            let (Some(place), Some(what)) = (head.interface(), head.member()) else {
+                continue;
+            };
+            if !matches!(what.as_str(), "Inhibit" | "UnInhibit") {
+                continue;
+            }
+            let asks = format!("{} {what}", place.as_str());
+            if what.as_str() == "Inhibit" {
+                desktop.reply(&head, &answer).expect("to answer");
+            } else {
+                let number: u32 = message.body().deserialize().expect("the number");
+                desktop.reply(&head, &()).expect("to answer");
+                return format!("{asks} {number}");
+            }
+            return asks;
+        };
+
+        let mut awake = Awake::new();
+        awake.keep(Keep::Computer);
+        assert_eq!(next(7), "org.freedesktop.PowerManagement.Inhibit Inhibit");
+        awake.keep(Keep::Screen);
+        assert_eq!(
+            next(0),
+            "org.freedesktop.PowerManagement.Inhibit UnInhibit 7"
+        );
+        assert_eq!(next(8), "org.freedesktop.ScreenSaver Inhibit");
+        awake.keep(Keep::Nothing);
+        assert_eq!(next(0), "org.freedesktop.ScreenSaver UnInhibit 8");
+    }
+}

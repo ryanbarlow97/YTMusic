@@ -29,7 +29,7 @@
 //!   optical play alignment, `--press` disabled disc) using [`solid_play_glyph`]
 //!   and [`solid_pause_glyph`] for transport docks, stage controls, and
 //!   miniplayer.
-//! - [`keybind_chip`] & [`format_keybind`]: Settings shortcut row matching
+//! - [`keybind_field`] & [`format_keybind`]: Settings shortcut row matching
 //!   `KeybindInput.vue` (borderless `10px`-radius `palette.ink @ 0.09` field with
 //!   split `<kbd>` keycap pills, `palette.accent` tint + `2px` outline while
 //!   recording, and aligned `36px` clear icon button).
@@ -44,7 +44,7 @@ use iced::border;
 use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::mouse;
 use iced::touch;
-use iced::widget::{Row, button, canvas, container, slider, space, text};
+use iced::widget::{Row, button, canvas, container, slider, text};
 use iced::{
     Alignment, Background, Border, Color, Element, Event, Length, Padding, Pixels, Point,
     Rectangle, Renderer, Shadow, Size, Theme, Vector,
@@ -79,7 +79,7 @@ const DEFAULT_SEEK_BAR_HEIGHT: f32 = 20.0;
 /// clips at `0%` or `100%`.
 pub const SEEK_TRACK_INSET: f32 = 7.0;
 
-/// Default dimensions for [`keybind_chip`] field matching `KeybindInput.vue`
+/// Default dimensions for [`keybind_field`] field matching `KeybindInput.vue`
 /// and `tokens.css` `.field`.
 const KEYBIND_FIELD_WIDTH: f32 = 216.0;
 const KEYBIND_FIELD_HEIGHT: f32 = 38.0;
@@ -662,6 +662,7 @@ pub struct SeekBar<'a, M> {
     on_scrub: Box<dyn Fn(f64) -> M + 'a>,
     on_commit: Box<dyn Fn(f64) -> M + 'a>,
     on_hover: Option<fn(Option<f64>) -> M>,
+    label: Box<dyn Fn(f64) -> String + 'a>,
 }
 
 impl<'a, M> SeekBar<'a, M> {
@@ -676,7 +677,15 @@ impl<'a, M> SeekBar<'a, M> {
             on_scrub: Box::new(on_scrub),
             on_commit: Box::new(on_commit),
             on_hover: None,
+            label: Box::new(clock),
         }
+    }
+
+    /// What the bubble over the bar says, for one that is not about time.
+    #[must_use]
+    pub fn label(mut self, label: impl Fn(f64) -> String + 'a) -> Self {
+        self.label = Box::new(label);
+        self
     }
 
     /// Says which second the pointer is at.
@@ -925,7 +934,7 @@ impl<M> canvas::Program<M> for SeekBar<'_, M> {
             };
             preview_ratio.map(|ratio| {
                 let anchor_x = track_left + (ratio as f32) * track_width;
-                let label = clock(ratio_to_secs(ratio, self.props.duration_secs));
+                let label = (self.label)(ratio_to_secs(ratio, self.props.duration_secs));
                 let rect = tooltip_layout(anchor_x, track_cy, bounds, &label);
                 (label, rect)
             })
@@ -1828,13 +1837,8 @@ fn mix_color(a: Color, b: Color, t: f32) -> Color {
 // 7. keybind_chip & format_keybind
 // ---------------------------------------------------------------------------
 
-/// Clean Settings shortcut row matching `KeybindInput.vue`: action label on the
-/// left, borderless `10px`-radius `palette.ink @ 0.09` shortcut field on the
-/// right with split `<kbd>` keycap pills (or `"Press shortcut…"` with an accent
-/// tint + `2px` accent outline while `recording`), plus an aligned `36px` clear
-/// icon button disabled whenever no binding is set.
-pub fn keybind_chip<'a, M: Clone + 'a>(
-    label: &'a str,
+/// The keys that do something, and a click away others. The one beside it takes them away.
+pub fn keybind_field<'a, M: Clone + 'a>(
     binding: Option<&'a str>,
     recording: bool,
     palette: Palette,
@@ -1909,19 +1913,11 @@ pub fn keybind_chip<'a, M: Clone + 'a>(
         has_binding.then_some(on_clear),
     );
 
-    let right_controls = Row::new()
+    Row::new()
         .spacing(4.0)
         .align_y(Alignment::Center)
         .push(badge)
-        .push(clear_btn);
-
-    Row::new()
-        .spacing(12.0)
-        .width(Length::Fill)
-        .align_y(Alignment::Center)
-        .push(text(label).size(14.5).font(FONT_MEDIUM).color(palette.ink))
-        .push(space::horizontal())
-        .push(right_controls)
+        .push(clear_btn)
         .into()
 }
 
@@ -2656,16 +2652,9 @@ mod tests {
             let _pb2: Element<'_, Msg> = play_disc_button(true, 40.0, p, None);
             let _dpb1: Element<'_, Msg> = dock_play_button(false, false, 40.0, p, Some(Msg::Press));
             let _dpb2: Element<'_, Msg> = dock_play_button(true, true, 40.0, p, None);
-            let _kb1: Element<'_, Msg> = keybind_chip(
-                "Play / Pause",
-                Some("Ctrl+Alt+P"),
-                false,
-                p,
-                Msg::Record,
-                Msg::Clear,
-            );
-            let _kb2: Element<'_, Msg> =
-                keybind_chip("Next Track", None, true, p, Msg::Record, Msg::Clear);
+            let _kb1: Element<'_, Msg> =
+                keybind_field(Some("Ctrl+Alt+P"), false, p, Msg::Record, Msg::Clear);
+            let _kb2: Element<'_, Msg> = keybind_field(None, true, p, Msg::Record, Msg::Clear);
         }
     }
 

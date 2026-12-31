@@ -7,6 +7,7 @@ pub mod lastfm;
 pub mod manager;
 pub mod media_controls;
 pub mod notifications;
+pub mod taskbar;
 pub mod tray;
 pub mod types;
 pub mod updates;

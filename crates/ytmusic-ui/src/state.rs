@@ -274,30 +274,36 @@ pub enum HotkeySlot {
     Mute,
     Like,
     Dislike,
+    Shuffle,
+    Repeat,
 }
 
 impl HotkeySlot {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::PlayPause,
         Self::Next,
         Self::Previous,
+        Self::Like,
+        Self::Dislike,
         Self::VolumeUp,
         Self::VolumeDown,
         Self::Mute,
-        Self::Like,
-        Self::Dislike,
+        Self::Shuffle,
+        Self::Repeat,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::PlayPause => "Play / Pause",
+            Self::PlayPause => "Play or pause",
             Self::Next => "Next track",
             Self::Previous => "Previous track",
             Self::VolumeUp => "Volume up",
             Self::VolumeDown => "Volume down",
-            Self::Mute => "Mute / Unmute",
-            Self::Like => "Like track",
-            Self::Dislike => "Dislike track",
+            Self::Mute => "Mute",
+            Self::Like => "Like",
+            Self::Dislike => "Dislike",
+            Self::Shuffle => "Shuffle",
+            Self::Repeat => "Repeat",
         }
     }
 }
@@ -860,10 +866,9 @@ pub enum UiMessage {
     ToggleHideToTray(bool),
     ToggleStartOnBoot(bool),
     ToggleNotifyOnTrackChange(bool),
-    ToggleShowVideoByDefault(bool),
     ToggleMediaControls(bool),
     ToggleDiscordPresence(bool),
-    ToggleDiscordButtons(bool),
+    DiscordTryAgain,
     ToggleLastFm(bool),
     LastFmApiKeyChanged(String),
     LastFmApiSecretChanged(String),
@@ -872,7 +877,6 @@ pub enum UiMessage {
     LastFmDisconnect,
     ToggleCompanionServer(bool),
     ToggleCompanionAllowPairing(bool),
-    CompanionPortChanged(String),
     CompanionRevokeApp(String),
     CompanionRespondPairing {
         code: String,
@@ -880,7 +884,12 @@ pub enum UiMessage {
     },
     StartRecordHotkey(HotkeySlot),
     ClearHotkey(HotkeySlot),
-    ToggleCheckUpdates(bool),
+    SetZoom(u16),
+    SetLastFmPercent(u8),
+    ToggleProgressInTaskbar(bool),
+    AskClearDownloads,
+    LookForDownloadHelper,
+    ReloadPlayer,
     CheckForUpdatesNow,
 
     // Overlays, Context Menu, Modals, Palette, Toasts

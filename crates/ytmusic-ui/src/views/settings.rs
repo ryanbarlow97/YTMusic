@@ -1,44 +1,36 @@
-//! Settings view (`views/settings.rs`) for `ytmusic-ui`.
-//!
-//! Renders an airy, single-column left-aligned open canvas (`max_width: 780px`)
-//! matching Electron's `SettingsView.vue` + `SettingRow.vue`: `34px` ExtraBold
-//! `"Settings"`, 7 horizontal underline tabs (`General`, `Look`, `Playback`,
-//! `Downloads`, `Connections`, `Global shortcuts`, `About`) with a `2px` accent
-//! bar riding flush on a `1px` `ink @ 0.14` full-width rule, completely open
-//! borderless `SettingRow` rows with generous vertical breathing room and zero
-//! horizontal lines between rows, sleek pill-in-pill segmented controls, and
-//! `132px` bottom clearance above `PlayerDock`.
+//! The settings, as in Electron's `SettingsView.vue`: one row for each, under tabs.
+
+use std::borrow::Cow;
+use std::fmt;
 
 use iced::alignment::Vertical;
+use iced::overlay;
 use iced::widget::{
-    Column, Row, button, column, container, image, row, rule, scrollable, space, stack, text,
-    text_input,
+    button, column, container, pick_list, row, rule, scrollable, space, stack, text, text_input,
 };
-use iced::{
-    Alignment, Background, Border, Color, ContentFit, Element, Font, Length, Padding, Theme, border,
-};
+use iced::{Alignment, Border, Color, Element, Length, Padding, Shadow, Theme, Vector, border};
 use ytmusic_core::{
     AppearanceScheme, AudioQuality, DownloadQuality, EngineStatus, HotkeysSettings, SettingsTab,
-    TrayIconStyle, UpdateInfo, VideoQuality,
+    TrayIconStyle, VideoQuality,
 };
 
 use crate::icons;
+use crate::overlays::sound_panel::sound_quality_subtitle;
 use crate::state::{HotkeySlot, UiMessage, UiState};
-use crate::theme::{self, FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
-use crate::views::home_browse::page_title;
-use crate::widgets::controls::{keybind_chip, segmented_buttons, toggle_switch};
+use crate::theme::{self, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
+use crate::views::downloads::format_bytes;
+use crate::views::home_browse::{main_pane_width, page_pad_x, page_title};
+use crate::widgets::controls::{
+    SEEK_TRACK_INSET, SeekBar, SeekBarProps, icon_button, keybind_field, toggle_switch,
+};
+use crate::widgets::scroll_bar;
+use crate::widgets::smooth_scroll::smooth;
+use crate::widgets::tip::tip;
 
 const REPO_URL: &str = "https://github.com/ryanbarlow97/YTMusic";
 const FALLBACK_RELEASE_URL: &str = "https://github.com/ryanbarlow97/YTMusic/releases/latest";
 
-const PAGE_PADDING: Padding = Padding {
-    top: 28.0,
-    right: 32.0,
-    bottom: 132.0,
-    left: 32.0,
-};
-
-const SETTINGS_TABS: [(SettingsTab, &str); 7] = [
+const TABS: [(SettingsTab, &str); 7] = [
     (SettingsTab::General, "General"),
     (SettingsTab::Look, "Look"),
     (SettingsTab::Playback, "Playback"),
@@ -48,2015 +40,777 @@ const SETTINGS_TABS: [(SettingsTab, &str); 7] = [
     (SettingsTab::About, "About"),
 ];
 
-const VIDEO_QUALITIES: [VideoQuality; 12] = [
-    VideoQuality::Auto,
-    VideoQuality::P4320,
-    VideoQuality::P2880,
-    VideoQuality::P2160,
-    VideoQuality::P1440,
-    VideoQuality::P1080,
-    VideoQuality::P720,
-    VideoQuality::P480,
-    VideoQuality::P360,
-    VideoQuality::P240,
-    VideoQuality::P144,
-    VideoQuality::Fitting,
-];
+type Rows<'a> = Vec<Element<'a, UiMessage>>;
 
-/// Renders the Settings view for the selected `active_tab`.
-pub fn settings_view<'a>(state: &'a UiState, active_tab: SettingsTab) -> Element<'a, UiMessage> {
+pub fn settings_view(state: &UiState, tab: SettingsTab) -> Element<'_, UiMessage> {
     let p = state.palette;
-
-    let heading = page_title(state, "Settings");
-
-    let tabs = settings_tab_bar(active_tab, state.viewport_w, p);
-
-    let tab_body: Element<'a, UiMessage> = match active_tab {
-        SettingsTab::General => general_tab(state, p),
-        SettingsTab::Look => look_tab(state, p),
-        SettingsTab::Playback => playback_tab(state, p),
-        SettingsTab::Downloads => downloads_tab(state, p),
-        SettingsTab::Integrations => integrations_tab(state, p),
-        SettingsTab::Shortcuts => shortcuts_tab(state, p),
-        SettingsTab::About => about_tab(state, p),
+    let rows = match tab {
+        SettingsTab::General => general(state, p),
+        SettingsTab::Look => look(state, p),
+        SettingsTab::Playback => playback(state, p),
+        SettingsTab::Downloads => downloads(state, p),
+        SettingsTab::Integrations => connections(state, p),
+        SettingsTab::Shortcuts => shortcuts(state, p),
+        SettingsTab::About => about(state, p),
     };
-
-    let page = Column::new()
-        .spacing(20.0)
-        .width(Length::Fill)
-        .max_width(780.0)
-        .push(heading)
-        .push(tabs)
-        .push(tab_body);
-
-    let padded = container(page).width(Length::Fill).padding(PAGE_PADDING);
-
-    scrollable(padded)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new()
-                .width(6.0)
-                .margin(2.0)
-                .scroller_width(6.0),
-        ))
-        .style(theme::subtle_scrollable_style(p))
-        .into()
+    let page = column![
+        page_title(state, "Settings"),
+        tabs(tab, main_pane_width(state) <= 680.0, p),
+        column(rows),
+    ];
+    let pad = page_pad_x(state);
+    let page = container(page.spacing(18.0).width(Length::Fill))
+        .max_width(860.0)
+        .padding(Padding::from([28.0, pad]).bottom(172.0));
+    smooth(
+        scrollable(container(page).width(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .direction(scroll_bar::over())
+            .style(scroll_bar::style(p)),
+    )
 }
 
-// ---------------------------------------------------------------------------
-// Underline Tab Bar (15px SemiBold + 2px Accent Bar Flush on 1px ink@0.14 Rule)
-// ---------------------------------------------------------------------------
-
-fn settings_tab_bar<'a>(
-    active_tab: SettingsTab,
-    viewport_w: f32,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    const TAB_BAR_HEIGHT: f32 = 40.0;
-
-    let tab_spacing = if viewport_w >= 760.0 { 20.0 } else { 14.0 };
-    let mut tabs_row = Row::new()
-        .spacing(tab_spacing)
-        .align_y(Vertical::Bottom)
-        .width(Length::Fill)
-        .height(Length::Fixed(TAB_BAR_HEIGHT));
-
-    for (tab, label_text) in SETTINGS_TABS {
-        let active = tab == active_tab;
-        let label = container(
-            text(label_text)
-                .size(15.0)
-                .font(FONT_SEMIBOLD)
-                .wrapping(text::Wrapping::None),
-        )
-        .height(Length::Fixed(TAB_BAR_HEIGHT))
-        .align_y(Vertical::Center)
-        .padding(Padding {
-            top: 0.0,
-            right: 0.0,
-            bottom: 3.0,
-            left: 0.0,
-        });
-
-        let tab_content: Element<'a, UiMessage> = if active {
-            let accent_bar = container(space())
-                .width(Length::Fill)
-                .height(Length::Fixed(2.0))
-                .style(move |_theme: &Theme| container::Style {
-                    background: Some(Background::Color(p.accent)),
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: 1.0.into(),
-                    },
-                    ..container::Style::default()
-                });
-
-            let bottom_indicator = container(accent_bar)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_y(Vertical::Bottom);
-
-            stack![label, bottom_indicator].into()
+/// Words with a line below them, or pills where there is little room.
+fn tabs<'a>(current: SettingsTab, is_narrow: bool, p: Palette) -> Element<'a, UiMessage> {
+    let tab = |(tab, name): (SettingsTab, &'static str)| -> Element<'a, UiMessage> {
+        let is_here = tab == current;
+        let (size, height, side) = if is_narrow {
+            (13.5, 32.0, 13.0)
         } else {
-            label.into()
+            (15.0, 41.0, 0.0)
         };
-
-        let tab_btn = button(tab_content)
-            .height(Length::Fixed(TAB_BAR_HEIGHT))
-            .padding(0.0)
-            .style(underline_tab_style(p, active))
-            .on_press(UiMessage::SelectSettingsTab(tab));
-
-        tabs_row = tabs_row.push(tab_btn);
-    }
-
-    let bottom_rule = container(
-        rule::horizontal(1.0).style(move |_theme: &Theme| rule::Style {
+        let words = text(name)
+            .size(size)
+            .font(FONT_SEMIBOLD)
+            .wrapping(text::Wrapping::None);
+        let line = (is_here && !is_narrow).then(|| {
+            let line = container(space()).width(Length::Fill).height(2.0);
+            let line = line.style(move |_| container::background(p.accent));
+            container(line).align_bottom(Length::Fill)
+        });
+        let content = stack![container(words).center_y(Length::Fill)].push(line);
+        button(content)
+            .height(height)
+            .padding([0.0, side])
+            .style(move |_, status| {
+                let is_over = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                let (background, colour) = match (is_narrow, is_here) {
+                    (true, true) => (Some(p.ink), p.well),
+                    (true, false) => {
+                        let shade = if is_over { 0.15 } else { 0.09 };
+                        let colour = if is_over { p.ink } else { p.ink2 };
+                        (Some(p.ink.scale_alpha(shade)), colour)
+                    }
+                    (false, _) if is_here || is_over => (None, p.ink),
+                    (false, _) => (None, p.ink2),
+                };
+                button::Style {
+                    background: background.map(Into::into),
+                    text_color: colour,
+                    border: border::rounded(if is_narrow { 16.0 } else { 0.0 }),
+                    ..button::Style::default()
+                }
+            })
+            .on_press(UiMessage::SelectSettingsTab(tab))
+            .into()
+    };
+    let below = || {
+        rule::horizontal(1.0).style(move |_: &Theme| rule::Style {
             color: p.ink.scale_alpha(0.14),
             radius: 0.0.into(),
             fill_mode: rule::FillMode::Full,
             snap: true,
-        }),
-    )
-    .width(Length::Fill)
-    .height(Length::Fixed(TAB_BAR_HEIGHT))
-    .align_y(Vertical::Bottom);
-
-    stack![bottom_rule, tabs_row]
-        .width(Length::Fill)
-        .height(Length::Fixed(TAB_BAR_HEIGHT))
+        })
+    };
+    let all = row(TABS.map(tab));
+    if is_narrow {
+        let all = all.spacing(8.0).wrap().vertical_spacing(8.0);
+        return column![all, below()].spacing(14.0).into();
+    }
+    let line = container(below()).align_bottom(Length::Fill);
+    container(stack![line, all.spacing(20.0)])
+        .height(41.0)
         .into()
 }
 
 // ---------------------------------------------------------------------------
-// 1. General Tab (Clean Open List Matching `elec_04_settings.png`)
+// The tabs
 // ---------------------------------------------------------------------------
 
-fn general_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let rows = Column::new()
-        .spacing(2.0)
-        .width(Length::Fill)
-        .push(setting_row(
-            "Keep playing in the tray when closed",
-            "",
-            toggle_switch(
-                state.config.playback.hide_to_tray_on_close,
-                false,
-                p,
-                UiMessage::ToggleHideToTray,
-            ),
-            false,
+fn general(state: &UiState, p: Palette) -> Rows<'_> {
+    let now = &state.config.playback;
+    let tray = state.integrations.tray_err.as_ref();
+    vec![
+        setting(
             p,
-        ))
-        .push(setting_row(
+            "Keep playing in the tray when closed",
+            tray.map_or("", |_| "This desktop has no tray to keep it in."),
+            toggle(p, now.hide_to_tray_on_close, UiMessage::ToggleHideToTray),
+        ),
+        setting(
+            p,
             "Show a notification when the track changes",
             "",
-            toggle_switch(
-                state.config.playback.notify_on_track_change,
-                false,
+            toggle(
                 p,
+                now.notify_on_track_change,
                 UiMessage::ToggleNotifyOnTrackChange,
             ),
-            false,
+        ),
+        setting(
             p,
-        ))
-        .push(setting_row(
             "Start when you log in",
             "",
-            toggle_switch(
-                state.config.playback.start_on_boot,
-                false,
-                p,
-                UiMessage::ToggleStartOnBoot,
-            ),
-            false,
-            p,
-        ));
-
-    column![rows, account_section(state, p)]
-        .spacing(0.0)
-        .width(Length::Fill)
-        .into()
+            toggle(p, now.start_on_boot, UiMessage::ToggleStartOnBoot),
+        ),
+    ]
 }
 
-// ---------------------------------------------------------------------------
-// 2. Look Tab
-// ---------------------------------------------------------------------------
-
-fn look_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let scheme = state.config.appearance.scheme;
-    let scheme_control = segmented_buttons(
-        vec![
-            (
-                row![
-                    icons::MOON.at(
-                        13.0,
-                        if scheme == AppearanceScheme::Dark {
-                            p.well
-                        } else {
-                            p.ink2
-                        },
-                    ),
-                    text("Dark")
-                        .size(13.0)
-                        .font(if scheme == AppearanceScheme::Dark {
-                            FONT_SEMIBOLD
-                        } else {
-                            FONT_MEDIUM
-                        })
-                        .wrapping(text::Wrapping::None),
-                ]
-                .spacing(6.0)
-                .align_y(Alignment::Center)
-                .into(),
-                scheme == AppearanceScheme::Dark,
-                UiMessage::SetAppearanceScheme(AppearanceScheme::Dark),
-            ),
-            (
-                row![
-                    icons::SUN.at(
-                        13.0,
-                        if scheme == AppearanceScheme::Light {
-                            p.well
-                        } else {
-                            p.ink2
-                        },
-                    ),
-                    text("Light")
-                        .size(13.0)
-                        .font(if scheme == AppearanceScheme::Light {
-                            FONT_SEMIBOLD
-                        } else {
-                            FONT_MEDIUM
-                        })
-                        .wrapping(text::Wrapping::None),
-                ]
-                .spacing(6.0)
-                .align_y(Alignment::Center)
-                .into(),
-                scheme == AppearanceScheme::Light,
-                UiMessage::SetAppearanceScheme(AppearanceScheme::Light),
-            ),
-            (
-                row![
-                    icons::MONITOR.at(
-                        13.0,
-                        if scheme == AppearanceScheme::System {
-                            p.well
-                        } else {
-                            p.ink2
-                        },
-                    ),
-                    text("System")
-                        .size(13.0)
-                        .font(if scheme == AppearanceScheme::System {
-                            FONT_SEMIBOLD
-                        } else {
-                            FONT_MEDIUM
-                        })
-                        .wrapping(text::Wrapping::None),
-                ]
-                .spacing(6.0)
-                .align_y(Alignment::Center)
-                .into(),
-                scheme == AppearanceScheme::System,
-                UiMessage::SetAppearanceScheme(AppearanceScheme::System),
-            ),
-        ],
-        p,
-    );
-
-    let tray_style = state.config.appearance.tray_icon_style;
-    let tray_control = segmented_buttons(
-        vec![
-            (
-                text("Auto")
-                    .size(13.0)
-                    .font(if tray_style == TrayIconStyle::Auto {
-                        FONT_SEMIBOLD
-                    } else {
-                        FONT_MEDIUM
-                    })
-                    .wrapping(text::Wrapping::None)
-                    .into(),
-                tray_style == TrayIconStyle::Auto,
-                UiMessage::SetTrayIconStyle(TrayIconStyle::Auto),
-            ),
-            (
-                text("White")
-                    .size(13.0)
-                    .font(if tray_style == TrayIconStyle::White {
-                        FONT_SEMIBOLD
-                    } else {
-                        FONT_MEDIUM
-                    })
-                    .wrapping(text::Wrapping::None)
-                    .into(),
-                tray_style == TrayIconStyle::White,
-                UiMessage::SetTrayIconStyle(TrayIconStyle::White),
-            ),
-            (
-                text("Black")
-                    .size(13.0)
-                    .font(if tray_style == TrayIconStyle::Black {
-                        FONT_SEMIBOLD
-                    } else {
-                        FONT_MEDIUM
-                    })
-                    .wrapping(text::Wrapping::None)
-                    .into(),
-                tray_style == TrayIconStyle::Black,
-                UiMessage::SetTrayIconStyle(TrayIconStyle::Black),
-            ),
-        ],
-        p,
-    );
-
-    let tray_note = state
-        .integrations
-        .tray_err
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|err| inline_note(err, false, p));
-
-    Column::new()
-        .spacing(2.0)
-        .width(Length::Fill)
-        .push(setting_row(
-            "Appearance",
-            "Choose a dark, light, or system-matched theme.",
-            scheme_control,
-            false,
+fn look(state: &UiState, p: Palette) -> Rows<'_> {
+    let now = &state.config.appearance;
+    let zoom = f64::from(now.zoom);
+    let mut rows = vec![
+        setting(
             p,
-        ))
-        .push(setting_row(
-            "Colour from artwork",
-            "Subtly tint the interface using colours from the current album cover.",
-            toggle_switch(
-                state.config.appearance.colour_from_artwork,
-                false,
+            "Theme",
+            "",
+            choice(
                 p,
+                now.scheme,
+                &[
+                    (AppearanceScheme::Dark, "Dark"),
+                    (AppearanceScheme::Light, "Light"),
+                    (AppearanceScheme::System, "Same as the system"),
+                ],
+                UiMessage::SetAppearanceScheme,
+            ),
+        ),
+        setting(
+            p,
+            "Colour the window from the sleeve",
+            "The window takes its colours from whatever is playing. Off keeps one calm palette.",
+            toggle(
+                p,
+                now.colour_from_artwork,
                 UiMessage::ToggleColourFromArtwork,
             ),
-            false,
+        ),
+        setting(
             p,
-        ))
-        .push(setting_row_with_notes(
-            "Tray icon style",
-            "Pick an icon colour that stands out against your taskbar or menu bar.",
-            tray_note,
-            tray_control,
-            false,
-            p,
-        ))
-        .push(setting_row(
-            "Compact sidebar",
-            "Keep the sidebar collapsed to navigation icons for extra room.",
-            toggle_switch(state.config.appearance.sidebar_slim, false, p, |_| {
-                UiMessage::ToggleSidebarSlim
+            "Size of everything",
+            "",
+            range(p, zoom, [50.0, 200.0], 10.0, |to| {
+                UiMessage::SetZoom(to as u16)
             }),
-            false,
-            p,
-        ))
-        .into()
-}
-
-/// Clean borderless Account row rendered directly on the open canvas (zero grey box).
-fn account_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let avatar_bg = p.ink.scale_alpha(0.08);
-    let avatar: Element<'a, UiMessage> = if let Some(handle) = state
-        .account
-        .avatar
-        .as_deref()
-        .filter(|u| !u.is_empty())
-        .and_then(|u| state.images.get(u))
-        .cloned()
-    {
-        let img = image(handle)
-            .width(Length::Fixed(44.0))
-            .height(Length::Fixed(44.0))
-            .content_fit(ContentFit::Cover)
-            .border_radius(border::radius(22.0));
-
-        container(img)
-            .width(Length::Fixed(44.0))
-            .height(Length::Fixed(44.0))
-            .clip(true)
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(avatar_bg)),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 22.0.into(),
-                },
-                ..container::Style::default()
-            })
-            .into()
-    } else {
-        container(icons::USER.at(
-            20.0,
-            if state.account.signed_in {
-                p.accent
-            } else {
-                p.ink3
-            },
-        ))
-        .width(Length::Fixed(44.0))
-        .height(Length::Fixed(44.0))
-        .center(Length::Fixed(44.0))
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(avatar_bg)),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 22.0.into(),
-            },
-            ..container::Style::default()
-        })
-        .into()
-    };
-
-    let content: Element<'a, UiMessage> = if state.account.signed_in {
-        let display_name = state
-            .account
-            .name
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("YouTube Music Account");
-
-        let mut name_row = Row::new().spacing(8.0).align_y(Alignment::Center).push(
-            text(display_name)
-                .size(15.0)
-                .font(FONT_SEMIBOLD)
-                .color(p.ink)
-                .shaping(text::Shaping::Auto),
-        );
-
-        if state.account.premium {
-            name_row = name_row.push(
-                container(
-                    text("Premium")
-                        .size(11.0)
-                        .font(FONT_BOLD)
-                        .color(p.accent)
-                        .wrapping(text::Wrapping::None),
-                )
-                .padding([2.0, 8.0])
-                .style(move |_theme: &Theme| container::Style {
-                    background: Some(Background::Color(p.accent.scale_alpha(0.14))),
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: 999.0.into(),
-                    },
-                    ..container::Style::default()
-                }),
-            );
-        }
-
-        let subtitle = state
-            .account
-            .handle
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("Signed in to YouTube Music");
-
-        let info_col = column![
-            name_row,
-            text(subtitle)
-                .size(13.0)
-                .color(p.ink2)
-                .shaping(text::Shaping::Auto),
-        ]
-        .spacing(3.0)
-        .width(Length::Fill);
-
-        let sign_out_btn = button(
-            container(
-                row![
-                    icons::SIGN_OUT.at(14.0, p.ink),
-                    text("Sign out")
-                        .size(13.5)
-                        .font(FONT_SEMIBOLD)
-                        .wrapping(text::Wrapping::None),
-                ]
-                .spacing(7.0)
-                .align_y(Alignment::Center),
-            )
-            .height(Length::Fill)
-            .align_y(Vertical::Center),
-        )
-        .height(Length::Fixed(36.0))
-        .padding([0.0, 16.0])
-        .style(theme::secondary_button_style(p))
-        .on_press(UiMessage::SignOut);
-
-        row![avatar, info_col, sign_out_btn]
-            .spacing(14.0)
-            .align_y(Alignment::Center)
-            .width(Length::Fill)
-            .into()
-    } else {
-        let info_col = column![
-            text("Sign in to YouTube Music")
-                .size(15.0)
-                .font(FONT_SEMIBOLD)
-                .color(p.ink),
-            text("Sync your library, playlists, likes, and personalized recommendations.")
-                .size(13.0)
-                .color(p.ink2)
-                .wrapping(text::Wrapping::WordOrGlyph),
-        ]
-        .spacing(3.0)
-        .width(Length::Fill);
-
-        let sign_in_btn = button(
-            container(
-                row![
-                    icons::SIGN_IN.at(14.0, p.well),
-                    text("Sign in")
-                        .size(13.5)
-                        .font(FONT_SEMIBOLD)
-                        .wrapping(text::Wrapping::None),
-                ]
-                .spacing(7.0)
-                .align_y(Alignment::Center),
-            )
-            .height(Length::Fill)
-            .align_y(Vertical::Center),
-        )
-        .height(Length::Fixed(36.0))
-        .padding([0.0, 18.0])
-        .style(theme::primary_button_style(p))
-        .on_press(UiMessage::OpenSignInModal);
-
-        row![avatar, info_col, sign_in_btn]
-            .spacing(14.0)
-            .align_y(Alignment::Center)
-            .width(Length::Fill)
-            .into()
-    };
-
-    column![
-        container(section_divider(p)).padding(Padding {
-            top: 14.0,
-            right: 0.0,
-            bottom: 10.0,
-            left: 0.0,
-        }),
-        container(content).width(Length::Fill).padding(Padding {
-            top: 12.0,
-            right: 0.0,
-            bottom: 12.0,
-            left: 0.0,
-        }),
-    ]
-    .spacing(0.0)
-    .width(Length::Fill)
-    .into()
-}
-
-// ---------------------------------------------------------------------------
-// 2. Playback Tab
-// ---------------------------------------------------------------------------
-
-fn playback_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let audio_q = state.config.quality.audio;
-    let audio_control = segmented_buttons(
-        vec![
-            (
-                text("Low")
-                    .size(13.0)
-                    .font(if audio_q == AudioQuality::Low {
-                        FONT_SEMIBOLD
-                    } else {
-                        FONT_MEDIUM
-                    })
-                    .wrapping(text::Wrapping::None)
-                    .into(),
-                audio_q == AudioQuality::Low,
-                UiMessage::SetAudioQuality(AudioQuality::Low),
-            ),
-            (
-                text("Normal")
-                    .size(13.0)
-                    .font(if audio_q == AudioQuality::Normal {
-                        FONT_SEMIBOLD
-                    } else {
-                        FONT_MEDIUM
-                    })
-                    .wrapping(text::Wrapping::None)
-                    .into(),
-                audio_q == AudioQuality::Normal,
-                UiMessage::SetAudioQuality(AudioQuality::Normal),
-            ),
-            (
-                text("High")
-                    .size(13.0)
-                    .font(if audio_q == AudioQuality::High {
-                        FONT_SEMIBOLD
-                    } else {
-                        FONT_MEDIUM
-                    })
-                    .wrapping(text::Wrapping::None)
-                    .into(),
-                audio_q == AudioQuality::High,
-                UiMessage::SetAudioQuality(AudioQuality::High),
-            ),
-        ],
-        p,
-    );
-
-    let mut video_pills = Row::new().spacing(6.0).align_y(Alignment::Center);
-    for quality in VIDEO_QUALITIES {
-        let active = state.config.quality.video == quality;
-        let pill = button(
-            container(
-                text(quality.label())
-                    .size(12.5)
-                    .font(if active { FONT_SEMIBOLD } else { FONT_MEDIUM })
-                    .wrapping(text::Wrapping::None),
-            )
-            .height(Length::Fill)
-            .align_y(Vertical::Center),
-        )
-        .height(Length::Fixed(30.0))
-        .padding([0.0, 12.0])
-        .style(theme::pill_button_style(p, active))
-        .on_press(UiMessage::SetVideoQuality(quality));
-        video_pills = video_pills.push(pill);
-    }
-
-    let video_quality_block = container(
-        column![
-            text("Video quality")
-                .size(14.5)
-                .font(FONT_MEDIUM)
-                .line_height(1.3)
-                .color(p.ink),
-            text("Videos that were not made in this size are shown in the best one they have.")
-                .size(13.0)
-                .line_height(1.42)
-                .color(p.ink2)
-                .wrapping(text::Wrapping::WordOrGlyph),
-            container(video_pills.width(Length::Fill).wrap().vertical_spacing(6.0)).padding(
-                Padding {
-                    top: 6.0,
-                    right: 0.0,
-                    bottom: 0.0,
-                    left: 0.0,
-                },
-            ),
-        ]
-        .spacing(4.0)
-        .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding([14.0, 0.0]);
-
-    let quality_section = settings_section(
-        "Audio & video",
-        vec![
-            setting_row(
-                "Audio quality",
-                "Higher quality sounds richer and uses slightly more bandwidth.",
-                audio_control,
-                false,
-                p,
-            ),
-            video_quality_block.into(),
-            setting_row(
-                "Show music videos by default",
-                "Display video automatically when playing tracks that have a music video.",
-                toggle_switch(
-                    state.config.playback.show_video_by_default,
-                    false,
-                    p,
-                    UiMessage::ToggleShowVideoByDefault,
-                ),
-                false,
-                p,
-            ),
-        ],
-        4.0,
-        p,
-    );
-
-    let resume_enabled = state.config.playback.continue_where_left_off;
-    let resume_section = settings_section(
-        "Session & startup",
-        vec![
-            setting_row(
-                "Continue where you left off",
-                "Restore your last track and queue the next time you open YTMusic.",
-                toggle_switch(
-                    resume_enabled,
-                    false,
-                    p,
-                    UiMessage::ToggleContinueWhereLeftOff,
-                ),
-                false,
-                p,
-            ),
-            setting_row(
-                "Start paused on launch",
-                "Load your previous track ready to play instead of starting audio right away.",
-                toggle_switch(
-                    state.config.playback.continue_paused,
-                    !resume_enabled,
-                    p,
-                    UiMessage::ToggleContinuePaused,
-                ),
-                !resume_enabled,
-                p,
-            ),
-        ],
-        28.0,
-        p,
-    );
-
-    column![quality_section, resume_section]
-        .spacing(0.0)
-        .width(Length::Fill)
-        .into()
-}
-
-// ---------------------------------------------------------------------------
-// 3. Downloads Tab
-// ---------------------------------------------------------------------------
-
-fn downloads_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let dl_q = state.config.downloads.quality;
-    let quality_control = segmented_buttons(
-        vec![
-            (
-                text("Best")
-                    .size(13.0)
-                    .font(if dl_q == DownloadQuality::Best {
-                        FONT_SEMIBOLD
-                    } else {
-                        FONT_MEDIUM
-                    })
-                    .wrapping(text::Wrapping::None)
-                    .into(),
-                dl_q == DownloadQuality::Best,
-                UiMessage::SetDownloadQuality(DownloadQuality::Best),
-            ),
-            (
-                text("High")
-                    .size(13.0)
-                    .font(if dl_q == DownloadQuality::High {
-                        FONT_SEMIBOLD
-                    } else {
-                        FONT_MEDIUM
-                    })
-                    .wrapping(text::Wrapping::None)
-                    .into(),
-                dl_q == DownloadQuality::High,
-                UiMessage::SetDownloadQuality(DownloadQuality::High),
-            ),
-            (
-                text("Normal")
-                    .size(13.0)
-                    .font(if dl_q == DownloadQuality::Normal {
-                        FONT_SEMIBOLD
-                    } else {
-                        FONT_MEDIUM
-                    })
-                    .wrapping(text::Wrapping::None)
-                    .into(),
-                dl_q == DownloadQuality::Normal,
-                UiMessage::SetDownloadQuality(DownloadQuality::Normal),
-            ),
-        ],
-        p,
-    );
-
-    let offline_section = settings_section(
-        "Offline listening",
-        vec![
-            setting_row(
-                "Offline mode",
-                "Disconnect from streaming and play only tracks saved on this device.",
-                toggle_switch(
-                    state.config.downloads.offline_mode,
-                    false,
-                    p,
-                    UiMessage::ToggleOfflineMode,
-                ),
-                false,
-                p,
-            ),
-            setting_row(
-                "Prefer downloaded audio",
-                "Use your local downloaded file automatically whenever a track is saved.",
-                toggle_switch(
-                    state.config.downloads.prefer_downloaded,
-                    false,
-                    p,
-                    UiMessage::TogglePreferDownloaded,
-                ),
-                false,
-                p,
-            ),
-            setting_row(
-                "Download quality",
-                "Audio quality used when saving tracks for offline playback.",
-                quality_control,
-                false,
-                p,
-            ),
-        ],
-        4.0,
-        p,
-    );
-
-    let folder_path = state
-        .config
-        .downloads
-        .directory
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            (!state.downloads.directory.trim().is_empty())
-                .then_some(state.downloads.directory.as_str())
-        })
-        .unwrap_or("Default downloads folder");
-
-    let path_note = text(folder_path)
-        .size(12.5)
-        .font(Font::MONOSPACE)
-        .color(p.ink3)
-        .shaping(text::Shaping::Auto)
-        .wrapping(text::Wrapping::WordOrGlyph)
-        .into();
-
-    let change_folder_btn = button(
-        container(
-            text("Choose folder")
-                .size(13.0)
-                .font(FONT_SEMIBOLD)
-                .wrapping(text::Wrapping::None),
-        )
-        .height(Length::Fill)
-        .align_y(Vertical::Center),
-    )
-    .height(Length::Fixed(36.0))
-    .padding([0.0, 15.0])
-    .style(theme::secondary_button_style(p))
-    .on_press(UiMessage::ChooseDownloadsFolder);
-
-    let open_folder_btn = button(
-        container(
-            row![
-                icons::FOLDER_OPEN.at(14.0, p.ink2),
-                text("Open folder")
-                    .size(13.0)
-                    .font(FONT_SEMIBOLD)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(7.0)
-            .align_y(Alignment::Center),
-        )
-        .height(Length::Fill)
-        .align_y(Vertical::Center),
-    )
-    .height(Length::Fixed(36.0))
-    .padding([0.0, 14.0])
-    .style(quiet_pill_button_style(p))
-    .on_press(UiMessage::OpenDownloadsFolder);
-
-    let folder_row = setting_row_with_notes(
-        "Downloads folder",
-        "Where offline audio files and album covers are stored.",
-        Some(path_note),
-        row![change_folder_btn, open_folder_btn]
-            .spacing(8.0)
-            .align_y(Alignment::Center)
-            .into(),
-        false,
-        p,
-    );
-
-    let engine_row = download_engine_block(state, p);
-
-    let storage_section = settings_section(
-        "Storage & download engine",
-        vec![folder_row, engine_row],
-        28.0,
-        p,
-    );
-
-    column![offline_section, storage_section]
-        .spacing(0.0)
-        .width(Length::Fill)
-        .into()
-}
-
-fn download_engine_block<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let (badge_icon, badge_label, badge_color, note): (
-        Element<'a, UiMessage>,
-        String,
-        Color,
-        Option<&'static str>,
-    ) = match state.downloads.engine_status {
-        EngineStatus::Ready => {
-            let label = match state
-                .downloads
-                .engine_version
-                .as_deref()
-                .filter(|v| !v.trim().is_empty())
-            {
-                Some(ver) => format!("Ready · {ver}"),
-                None => "Ready".to_owned(),
-            };
-            (
-                icons::CHECK_CIRCLE.fill().at(15.0, p.success).into(),
-                label,
-                p.success,
-                None,
-            )
-        }
-        EngineStatus::Updating => (
-            icons::ARROW_CLOCKWISE.bold().at(14.0, p.accent).into(),
-            "Updating…".to_owned(),
-            p.accent,
-            Some("Checking for the latest fallback download engine."),
-        ),
-        EngineStatus::Missing => (
-            icons::WARNING_CIRCLE.fill().at(15.0, p.danger).into(),
-            "Not installed".to_owned(),
-            p.danger,
-            Some(
-                "Direct streaming and downloads work automatically for most tracks. Installing yt-dlp adds fallback support for restricted streams.",
-            ),
-        ),
-    };
-
-    let status_pill = container(
-        row![
-            badge_icon,
-            text(badge_label)
-                .size(12.5)
-                .font(FONT_SEMIBOLD)
-                .color(badge_color)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(6.0)
-        .align_y(Alignment::Center),
-    )
-    .padding([6.0, 12.0])
-    .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(badge_color.scale_alpha(if p.dark {
-            0.14
-        } else {
-            0.10
-        }))),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 999.0.into(),
-        },
-        ..container::Style::default()
-    });
-
-    let note_el = note.map(|hint| {
-        text(hint)
-            .size(12.5)
-            .line_height(1.4)
-            .color(p.ink3)
-            .wrapping(text::Wrapping::WordOrGlyph)
-            .into()
-    });
-
-    setting_row_with_notes(
-        "Download engine",
-        "Status of the optional fallback helper for saving tracks.",
-        note_el,
-        status_pill.into(),
-        false,
-        p,
-    )
-}
-
-// ---------------------------------------------------------------------------
-// 4. Integrations Tab
-// ---------------------------------------------------------------------------
-
-fn integrations_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let media_note = state
-        .integrations
-        .media_controls_err
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|err| inline_note(err, false, p));
-
-    let media_section = settings_section(
-        "Desktop media controls",
-        vec![setting_row_with_notes(
-            "System media controls",
-            "Show the current track and respond to media keys in your desktop environment.",
-            media_note,
-            toggle_switch(
-                state.config.integrations.media_controls,
-                false,
-                p,
-                UiMessage::ToggleMediaControls,
-            ),
-            false,
-            p,
-        )],
-        4.0,
-        p,
-    );
-
-    let discord_on = state.config.integrations.discord_presence;
-    let discord_note = state
-        .integrations
-        .discord_err
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|err| inline_note(err, true, p));
-
-    let discord_section = settings_section(
-        "Discord",
-        vec![
-            setting_row_with_notes(
-                "Discord Rich Presence",
-                "Share what you're listening to on your Discord profile.",
-                discord_note,
-                toggle_switch(discord_on, false, p, UiMessage::ToggleDiscordPresence),
-                false,
-                p,
-            ),
-            setting_row(
-                "Show link button",
-                "Include a button in your Discord status so friends can open the song.",
-                toggle_switch(
-                    state.config.integrations.discord_show_buttons,
-                    !discord_on,
-                    p,
-                    UiMessage::ToggleDiscordButtons,
-                ),
-                !discord_on,
-                p,
-            ),
-        ],
-        28.0,
-        p,
-    );
-
-    let lastfm_sec = lastfm_section(state, p);
-    let companion_sec = companion_section(state, p);
-
-    column![media_section, discord_section, lastfm_sec, companion_sec]
-        .spacing(0.0)
-        .width(Length::Fill)
-        .into()
-}
-
-fn lastfm_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let username = state
-        .config
-        .integrations
-        .lastfm_username
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let connected = state.integrations.lastfm_connected || username.is_some();
-
-    let lastfm_note = state
-        .integrations
-        .lastfm_err
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|err| inline_note(err, true, p));
-
-    let mut rows: Vec<Element<'a, UiMessage>> = vec![setting_row_with_notes(
-        "Scrobble to Last.fm",
-        "Send your plays and Now Playing updates to your Last.fm profile.",
-        lastfm_note,
-        toggle_switch(
-            state.config.integrations.lastfm_enabled,
-            false,
-            p,
-            UiMessage::ToggleLastFm,
-        ),
-        false,
-        p,
-    )];
-
-    let connection_row: Element<'a, UiMessage> = if connected {
-        let connected_label = match username {
-            Some(user) => format!("Connected as {user}"),
-            None => "Connected to Last.fm".to_owned(),
-        };
-        let disconnect_btn = button(
-            container(
-                text("Disconnect")
-                    .size(13.0)
-                    .font(FONT_SEMIBOLD)
-                    .color(p.danger)
-                    .wrapping(text::Wrapping::None),
-            )
-            .height(Length::Fill)
-            .align_y(Vertical::Center),
-        )
-        .height(Length::Fixed(34.0))
-        .padding([0.0, 14.0])
-        .style(subtle_danger_button_style(p))
-        .on_press(UiMessage::LastFmDisconnect);
-
-        container(
-            row![
-                icons::CHECK_CIRCLE.fill().at(16.0, p.success),
-                text(connected_label)
-                    .size(14.5)
-                    .font(FONT_MEDIUM)
-                    .color(p.ink)
-                    .shaping(text::Shaping::Auto),
-                space::horizontal(),
-                disconnect_btn,
-            ]
-            .spacing(10.0)
-            .align_y(Alignment::Center)
-            .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .padding([14.0, 0.0])
-        .into()
-    } else if state.integrations.lastfm_auth_pending {
-        let finish_btn = button(
-            container(
-                text("Complete connection")
-                    .size(13.0)
-                    .font(FONT_SEMIBOLD)
-                    .wrapping(text::Wrapping::None),
-            )
-            .height(Length::Fill)
-            .align_y(Vertical::Center),
-        )
-        .height(Length::Fixed(36.0))
-        .padding([0.0, 16.0])
-        .style(theme::primary_button_style(p))
-        .on_press(UiMessage::LastFmFinishAuth);
-
-        let restart_btn = button(
-            container(
-                text("Open again")
-                    .size(13.0)
-                    .font(FONT_SEMIBOLD)
-                    .wrapping(text::Wrapping::None),
-            )
-            .height(Length::Fill)
-            .align_y(Vertical::Center),
-        )
-        .height(Length::Fixed(36.0))
-        .padding([0.0, 14.0])
-        .style(quiet_pill_button_style(p))
-        .on_press(UiMessage::LastFmStartAuth);
-
-        setting_row(
-            "Finish connecting",
-            "Approve access in your browser, then select Complete connection.",
-            row![finish_btn, restart_btn]
-                .spacing(8.0)
-                .align_y(Alignment::Center)
-                .into(),
-            false,
-            p,
-        )
-    } else {
-        let connect_btn = button(
-            container(
-                row![
-                    icons::ARROW_SQUARE_OUT.at(14.0, p.well),
-                    text("Connect Last.fm")
-                        .size(13.5)
-                        .font(FONT_SEMIBOLD)
-                        .wrapping(text::Wrapping::None),
-                ]
-                .spacing(7.0)
-                .align_y(Alignment::Center),
-            )
-            .height(Length::Fill)
-            .align_y(Vertical::Center),
-        )
-        .height(Length::Fixed(36.0))
-        .padding([0.0, 16.0])
-        .style(theme::primary_button_style(p))
-        .on_press(UiMessage::LastFmStartAuth);
-
-        setting_row(
-            "Not connected yet",
-            "Link your Last.fm account in your browser to start scrobbling.",
-            connect_btn.into(),
-            false,
-            p,
-        )
-    };
-    rows.push(connection_row);
-
-    let api_key_val = state
-        .config
-        .integrations
-        .lastfm_api_key
-        .as_deref()
-        .unwrap_or("");
-    let api_secret_val = state
-        .config
-        .integrations
-        .lastfm_api_secret
-        .as_deref()
-        .unwrap_or("");
-
-    let creds_block = container(
-        column![
-            text("Custom API credentials (optional)")
-                .size(14.5)
-                .font(FONT_MEDIUM)
-                .line_height(1.3)
-                .color(p.ink),
-            text(
-                "Leave blank to use default credentials, or supply your own Last.fm API key and secret."
-            )
-            .size(13.0)
-            .line_height(1.42)
-            .color(p.ink2)
-            .wrapping(text::Wrapping::WordOrGlyph),
-            container(
-                row![
-                    column![
-                        text("API key").size(12.5).font(FONT_MEDIUM).color(p.ink2),
-                        text_input("Optional API key", api_key_val)
-                            .padding([9.0, 14.0])
-                            .size(13.0)
-                            .font(Font::MONOSPACE)
-                            .style(borderless_field_style(p))
-                            .on_input(UiMessage::LastFmApiKeyChanged),
-                    ]
-                    .spacing(6.0)
-                    .width(Length::FillPortion(1)),
-                    column![
-                        text("API secret").size(12.5).font(FONT_MEDIUM).color(p.ink2),
-                        text_input("Optional API secret", api_secret_val)
-                            .padding([9.0, 14.0])
-                            .size(13.0)
-                            .font(Font::MONOSPACE)
-                            .secure(true)
-                            .style(borderless_field_style(p))
-                            .on_input(UiMessage::LastFmApiSecretChanged),
-                    ]
-                    .spacing(6.0)
-                    .width(Length::FillPortion(1)),
-                ]
-                .spacing(12.0)
-                .width(Length::Fill),
-            )
-            .padding(Padding {
-                top: 6.0,
-                right: 0.0,
-                bottom: 0.0,
-                left: 0.0,
-            }),
-        ]
-        .spacing(4.0)
-        .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding([14.0, 0.0]);
-
-    rows.push(creds_block.into());
-
-    settings_section("Last.fm", rows, 28.0, p)
-}
-
-fn companion_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let companion_on = state.config.integrations.companion_server;
-    let port_text = state.config.integrations.companion_port.to_string();
-
-    let port_input = text_input("9863", &port_text)
-        .width(Length::Fixed(104.0))
-        .padding([8.0, 12.0])
-        .size(13.5)
-        .font(Font::MONOSPACE)
-        .style(borderless_field_style(p))
-        .on_input(UiMessage::CompanionPortChanged);
-
-    let companion_note = state
-        .integrations
-        .companion_err
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|err| inline_note(err, true, p));
-
-    let mut rows: Vec<Element<'a, UiMessage>> = vec![
-        setting_row_with_notes(
-            "Companion remote API",
-            "Let trusted companion apps on your local network control playback.",
-            companion_note,
-            toggle_switch(companion_on, false, p, UiMessage::ToggleCompanionServer),
-            false,
-            p,
-        ),
-        setting_row(
-            "Allow new pairings",
-            "Ask for your approval when a new remote app requests access.",
-            toggle_switch(
-                state.config.integrations.companion_allow_pairing,
-                !companion_on,
-                p,
-                UiMessage::ToggleCompanionAllowPairing,
-            ),
-            !companion_on,
-            p,
-        ),
-        setting_row(
-            "Server port",
-            "Local port used by the companion server (default 9863).",
-            port_input.into(),
-            false,
-            p,
         ),
     ];
-
-    if !state.integrations.companion_apps.is_empty() {
-        for (app_id, app_name, app_version) in &state.integrations.companion_apps {
-            let sub = if app_version.trim().is_empty() {
-                "Authorized companion app".to_owned()
-            } else {
-                format!("Version {}", app_version.trim())
-            };
-
-            let revoke_btn = button(
-                container(
-                    text("Revoke")
-                        .size(12.5)
-                        .font(FONT_SEMIBOLD)
-                        .color(p.danger)
-                        .wrapping(text::Wrapping::None),
-                )
-                .height(Length::Fill)
-                .align_y(Vertical::Center),
-            )
-            .height(Length::Fixed(32.0))
-            .padding([0.0, 12.0])
-            .style(subtle_danger_button_style(p))
-            .on_press(UiMessage::CompanionRevokeApp(app_id.clone()));
-
-            let app_row = container(
-                row![
-                    column![
-                        text(app_name.as_str())
-                            .size(14.5)
-                            .font(FONT_MEDIUM)
-                            .color(p.ink)
-                            .shaping(text::Shaping::Auto),
-                        text(sub)
-                            .size(13.0)
-                            .color(p.ink2)
-                            .shaping(text::Shaping::Auto),
-                    ]
-                    .spacing(3.0)
-                    .width(Length::Fill),
-                    revoke_btn,
-                ]
-                .spacing(20.0)
-                .align_y(Alignment::Center)
-                .width(Length::Fill),
-            )
-            .padding([14.0, 0.0])
-            .width(Length::Fill);
-
-            rows.push(app_row.into());
-        }
-    } else if companion_on {
-        rows.push(
-            container(
-                text("No remote apps have been authorized yet.")
-                    .size(13.0)
-                    .color(p.ink3),
-            )
-            .width(Length::Fill)
-            .padding([12.0, 0.0])
-            .into(),
-        );
+    if cfg!(target_os = "linux") {
+        let styles = [
+            (TrayIconStyle::Auto, "Automatic"),
+            (TrayIconStyle::White, "White"),
+            (TrayIconStyle::Black, "Black"),
+        ];
+        let style = choice(p, now.tray_icon_style, &styles, UiMessage::SetTrayIconStyle);
+        rows.push(setting(p, "Tray icon", "", style));
     }
-
-    settings_section("Companion remote", rows, 28.0, p)
+    rows
 }
 
-// ---------------------------------------------------------------------------
-// 5. Shortcuts Tab
-// ---------------------------------------------------------------------------
-
-fn shortcuts_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let mut header_notes = Column::new().spacing(10.0).width(Length::Fill).push(
-        container(
-            text("These work while other apps are in front. Click a shortcut to record a new key combination.")
-                .size(13.5)
-                .line_height(1.45)
-                .color(p.ink2)
-                .wrapping(text::Wrapping::WordOrGlyph),
-        )
-        .width(Length::Fill)
-        .padding(Padding {
-            top: 4.0,
-            right: 0.0,
-            bottom: 4.0,
-            left: 0.0,
-        }),
-    );
-
-    if let Some(err) = state
-        .integrations
-        .hotkeys_err
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
-        header_notes = header_notes.push(status_callout(err, false, p));
-    } else if is_wayland_session() {
-        header_notes = header_notes.push(status_callout(
-            "Global shortcuts are not supported directly on Wayland sessions. Use your desktop environment's media key settings, or use the in-app shortcuts below.",
-            false,
+fn playback(state: &UiState, p: Palette) -> Rows<'_> {
+    let now = &state.config.playback;
+    let mut rows = vec![
+        setting(
             p,
+            "Video quality",
+            "Videos that were not made in this size are shown in the best one they have.",
+            choice(
+                p,
+                state.config.quality.video,
+                &[
+                    (VideoQuality::Auto, "Highest"),
+                    (VideoQuality::P2160, "2160p"),
+                    (VideoQuality::P1440, "1440p"),
+                    (VideoQuality::P1080, "1080p"),
+                    (VideoQuality::P720, "720p"),
+                    (VideoQuality::P480, "480p"),
+                    (VideoQuality::P360, "360p"),
+                    (VideoQuality::Fitting, "Automatic"),
+                ],
+                UiMessage::SetVideoQuality,
+            ),
+        ),
+        setting(
+            p,
+            "Sound quality",
+            sound_quality_subtitle(state),
+            choice(
+                p,
+                state.config.quality.audio,
+                &[
+                    (AudioQuality::High, "High"),
+                    (AudioQuality::Normal, "Normal"),
+                    (AudioQuality::Low, "Low"),
+                ],
+                UiMessage::SetAudioQuality,
+            ),
+        ),
+        setting(
+            p,
+            "Pick up where you left off",
+            "",
+            toggle(
+                p,
+                now.continue_where_left_off,
+                UiMessage::ToggleContinueWhereLeftOff,
+            ),
+        ),
+    ];
+    if now.continue_where_left_off {
+        rows.push(setting(
+            p,
+            "Start paused",
+            "The last track is loaded but stays paused until you press play.",
+            toggle(p, now.continue_paused, UiMessage::ToggleContinuePaused),
         ));
     }
+    rows.push(setting(
+        p,
+        "Finer control at low volume",
+        "The volume slider follows how loudness is heard, so quiet settings are easier to reach.",
+        toggle(
+            p,
+            state.config.sound.ratio_volume,
+            UiMessage::ToggleRatioVolume,
+        ),
+    ));
+    if cfg!(target_os = "linux") {
+        rows.push(setting(
+            p,
+            "Show track progress on the taskbar",
+            "",
+            toggle(
+                p,
+                now.progress_in_taskbar,
+                UiMessage::ToggleProgressInTaskbar,
+            ),
+        ));
+    }
+    rows
+}
 
-    if state.integrations.recording_hotkey.is_some() {
-        header_notes = header_notes.push(
-            container(
-                row![
-                    icons::KEYBOARD.at(15.0, p.accent),
-                    text("Recording shortcut — press your desired key combination, or press Esc to cancel.")
-                        .size(13.0)
-                        .color(p.accent)
-                        .wrapping(text::Wrapping::WordOrGlyph),
-                ]
-                .spacing(10.0)
-                .align_y(Alignment::Center),
-            )
-            .padding([10.0, 14.0])
-            .width(Length::Fill)
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(p.accent.scale_alpha(if p.dark {
-                    0.12
+fn downloads(state: &UiState, p: Palette) -> Rows<'_> {
+    let now = &state.config.downloads;
+    let kept = &state.downloads;
+    let chosen = now.directory.as_deref();
+    let folder = [chosen, Some(&kept.directory)]
+        .into_iter()
+        .flatten()
+        .find(|folder| !folder.trim().is_empty());
+    let folder = folder.map(|folder| faint(p, folder));
+    let folders = row![
+        action(p, "Choose folder", UiMessage::ChooseDownloadsFolder),
+        action(p, "Open folder", UiMessage::OpenDownloadsFolder),
+    ];
+
+    let count = kept.tracks.len();
+    let storage = match count {
+        0 => "No tracks downloaded yet.".to_owned(),
+        1 => format!("1 track taking {}.", format_bytes(kept.total_bytes)),
+        _ => format!("{count} tracks taking {}.", format_bytes(kept.total_bytes)),
+    };
+    let clear = (count > 0).then_some(UiMessage::AskClearDownloads);
+
+    let is_looking = kept.engine_status == EngineStatus::Updating;
+    let helper = match (kept.engine_status, kept.engine_version.as_deref()) {
+        (EngineStatus::Updating, _) => "Looking for yt-dlp…".to_owned(),
+        (EngineStatus::Ready, Some(version)) => format!("Ready, with yt-dlp {version}."),
+        (EngineStatus::Ready, None) => "Ready, with yt-dlp.".to_owned(),
+        (EngineStatus::Missing, _) => {
+            "Ready. The few songs that need yt-dlp as well can be saved once it is installed."
+                .to_owned()
+        }
+    };
+    let look = (!is_looking).then_some(UiMessage::LookForDownloadHelper);
+
+    vec![
+        setting(
+            p,
+            "Offline mode",
+            "Plays only from your local downloads without streaming from YouTube Music.",
+            toggle(p, now.offline_mode, UiMessage::ToggleOfflineMode),
+        ),
+        setting(
+            p,
+            "Play downloaded audio when online",
+            "Starts downloaded songs, albums and playlists from this computer for instant playback.",
+            toggle(p, now.prefer_downloaded, UiMessage::TogglePreferDownloaded),
+        ),
+        setting(
+            p,
+            "Download audio quality",
+            "Applies to newly downloaded tracks.",
+            choice(
+                p,
+                now.quality,
+                &[
+                    (DownloadQuality::Best, "Best available"),
+                    (DownloadQuality::High, "High (up to 160 kbps)"),
+                    (DownloadQuality::Normal, "Normal (up to 128 kbps)"),
+                ],
+                UiMessage::SetDownloadQuality,
+            ),
+        ),
+        setting_with(
+            p,
+            "Downloads folder",
+            "Where audio files and offline artwork are stored.",
+            folder,
+            folders.spacing(8.0),
+        ),
+        setting(
+            p,
+            "Storage used",
+            storage,
+            action_if(p, "Clear all downloads", clear),
+        ),
+        setting(
+            p,
+            "Offline download support",
+            helper,
+            action_if(
+                p,
+                if is_looking {
+                    "Looking…"
                 } else {
-                    0.08
-                }))),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 10.0.into(),
+                    "Look again"
                 },
-                ..container::Style::default()
-            }),
-        );
+                look,
+            ),
+        ),
+    ]
+}
+
+fn connections(state: &UiState, p: Palette) -> Rows<'_> {
+    let now = &state.config.integrations;
+    let health = &state.integrations;
+
+    let failed = |reason: &Option<String>| {
+        let reason = reason.as_deref().map(str::trim).unwrap_or_default();
+        !reason.is_empty()
+    };
+    let is_cut_off = now.discord_presence && failed(&health.discord_err);
+    let again = is_cut_off.then(|| action(p, "Try again", UiMessage::DiscordTryAgain));
+    let presence = toggle(p, now.discord_presence, UiMessage::ToggleDiscordPresence);
+    let discord = setting_with(
+        p,
+        "Discord",
+        "Shows what you listen to on your Discord profile.",
+        is_cut_off.then(|| warning(p, "Couldn’t connect to Discord.")),
+        row![]
+            .push(again)
+            .push(presence)
+            .spacing(8.0)
+            .align_y(Alignment::Center),
+    );
+    let mut rows = vec![discord];
+    rows.extend(lastfm(state, p));
+    rows.push(setting_with(
+        p,
+        "Companion server",
+        "Lets apps on your network, such as a Stream Deck, control playback.",
+        health.companion_err.as_deref().map(|why| warning(p, why)),
+        toggle(p, now.companion_server, UiMessage::ToggleCompanionServer),
+    ));
+    if now.companion_server {
+        rows.push(setting(
+            p,
+            "Accept new companions",
+            "You are asked about each of them.",
+            toggle(
+                p,
+                now.companion_allow_pairing,
+                UiMessage::ToggleCompanionAllowPairing,
+            ),
+        ));
+        rows.extend(health.companion_apps.iter().map(|(id, name, version)| {
+            let bin = icons::TRASH.at(18.0, p.ink2).into();
+            let forget = UiMessage::CompanionRevokeApp(id.clone());
+            let forget = icon_button(bin, 36.0, false, p, Some(forget));
+            let forget = tip(forget, format!("Remove {name}"), p);
+            setting(p, name.as_str(), format!("Version {version}"), forget)
+        }));
+    }
+    let media = health.media_controls_err.as_deref();
+    rows.push(setting_with(
+        p,
+        "Media controls",
+        "Gives your desktop's media panel the sleeve and position, and lets media keys work.",
+        media.map(|why| warning(p, why)),
+        toggle(p, now.media_controls, UiMessage::ToggleMediaControls),
+    ));
+    rows
+}
+
+fn lastfm(state: &UiState, p: Palette) -> Rows<'_> {
+    let now = &state.config.integrations;
+    let health = &state.integrations;
+    let mut rows = vec![setting_with(
+        p,
+        "Last.fm",
+        "Adds what you play to your Last.fm history.",
+        health.lastfm_err.as_deref().map(|why| warning(p, why)),
+        toggle(p, now.lastfm_enabled, UiMessage::ToggleLastFm),
+    )];
+    if !now.lastfm_enabled {
+        return rows;
     }
 
-    let mut shortcut_rows: Vec<Element<'a, UiMessage>> = Vec::with_capacity(HotkeySlot::ALL.len());
-    for slot in HotkeySlot::ALL {
-        let binding = hotkey_binding(&state.config.hotkeys, slot);
-        let recording = state.integrations.recording_hotkey == Some(slot);
-        let chip_row = container(keybind_chip(
-            slot.label(),
-            binding,
-            recording,
+    let named = now.lastfm_username.as_deref().map(str::trim);
+    let named = named.filter(|name| !name.is_empty());
+    if health.lastfm_connected || named.is_some() {
+        let name = named.map_or_else(
+            || Cow::from("Connected to Last.fm"),
+            |name| format!("Connected to Last.fm as {name}").into(),
+        );
+        let leave = action(p, "Sign out", UiMessage::LastFmDisconnect);
+        rows.push(setting(p, name, "", leave));
+    } else {
+        let known = |part: &Option<String>| part.clone().unwrap_or_default();
+        let field = |hint, value: String, on_input: fn(String) -> UiMessage| {
+            text_input(hint, &value)
+                .width(168.0)
+                .size(14.0)
+                .line_height(text::LineHeight::Relative(1.4))
+                .padding([9.2, 14.0])
+                .style(move |_, _| field_style(p))
+                .on_input(on_input)
+        };
+        let key = known(&now.lastfm_api_key);
+        let secret = known(&now.lastfm_api_secret);
+        let fields = row![
+            field("API key", key, UiMessage::LastFmApiKeyChanged),
+            field("Shared secret", secret, UiMessage::LastFmApiSecretChanged).secure(true),
+        ];
+        rows.push(setting(
+            p,
+            "Your Last.fm API account",
+            "Free to make at last.fm/api. It gives you both of these.",
+            fields.spacing(8.0),
+        ));
+        rows.push(if health.lastfm_auth_pending {
+            setting(
+                p,
+                "Finish connecting",
+                "Allow access in your browser, then come back and press Finish.",
+                row![
+                    action(p, "Open again", UiMessage::LastFmStartAuth),
+                    main_action(p, "Finish", UiMessage::LastFmFinishAuth),
+                ]
+                .spacing(8.0),
+            )
+        } else {
+            setting(
+                p,
+                "Not connected yet",
+                "Last.fm asks for your permission in the browser.",
+                main_action(p, "Connect", UiMessage::LastFmStartAuth),
+            )
+        });
+    }
+    let after = f64::from(now.lastfm_percent);
+    rows.push(setting(
+        p,
+        "Count a track after",
+        "How much of it has to play before it is added.",
+        range(p, after, [50.0, 95.0], 5.0, |to| {
+            UiMessage::SetLastFmPercent(to as u8)
+        }),
+    ));
+    rows
+}
+
+fn shortcuts(state: &UiState, p: Palette) -> Rows<'_> {
+    let health = &state.integrations;
+    let lead = if state.is_wayland {
+        "Wayland does not let apps see keys while others are in front. Your desktop's own media keys work without any of these."
+    } else {
+        "These work while other apps are in front. Click a field and press the keys you want."
+    };
+    let lead = container(about_text(p, lead)).padding(Padding::from([8.0, 0.0]).bottom(10.0));
+    let mut rows = vec![lead.into()];
+    if let Some(why) = health.hotkeys_err.as_deref().filter(|_| !state.is_wayland) {
+        rows.push(warning(p, why));
+    }
+    rows.extend(HotkeySlot::ALL.map(|slot| {
+        let field = keybind_field(
+            hotkey_binding(&state.config.hotkeys, slot),
+            health.recording_hotkey == Some(slot),
             p,
             UiMessage::StartRecordHotkey(slot),
             UiMessage::ClearHotkey(slot),
-        ))
-        .width(Length::Fill)
-        .padding([14.0, 0.0]);
-        shortcut_rows.push(chip_row.into());
-    }
-
-    let global_section = column![
-        header_notes,
-        settings_section("Global shortcuts", shortcut_rows, 16.0, p),
-    ]
-    .spacing(0.0)
-    .width(Length::Fill);
-
-    let open_sheet_btn = button(
-        container(
-            row![
-                icons::KEYBOARD.at(14.0, p.ink),
-                text("Open keyboard shortcuts")
-                    .size(13.0)
-                    .font(FONT_SEMIBOLD)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(7.0)
-            .align_y(Alignment::Center),
-        )
-        .height(Length::Fill)
-        .align_y(Vertical::Center),
-    )
-    .height(Length::Fixed(36.0))
-    .padding([0.0, 15.0])
-    .style(theme::secondary_button_style(p))
-    .on_press(UiMessage::ToggleShortcutSheet);
-
-    let in_app_section = settings_section(
-        "In-app shortcuts",
-        vec![setting_row(
-            "Keyboard shortcut reference",
-            "Browse all built-in playback, queue, and navigation shortcuts.",
-            open_sheet_btn.into(),
-            false,
-            p,
-        )],
-        28.0,
-        p,
-    );
-
-    column![global_section, in_app_section]
-        .spacing(0.0)
-        .width(Length::Fill)
-        .into()
+        );
+        setting(p, slot.label(), "", field)
+    }));
+    rows
 }
 
 fn hotkey_binding(hotkeys: &HotkeysSettings, slot: HotkeySlot) -> Option<&str> {
     match slot {
-        HotkeySlot::PlayPause => hotkeys.play_pause.as_deref(),
-        HotkeySlot::Next => hotkeys.next.as_deref(),
-        HotkeySlot::Previous => hotkeys.previous.as_deref(),
-        HotkeySlot::VolumeUp => hotkeys.volume_up.as_deref(),
-        HotkeySlot::VolumeDown => hotkeys.volume_down.as_deref(),
-        HotkeySlot::Mute => hotkeys.mute.as_deref(),
-        HotkeySlot::Like => hotkeys.like.as_deref(),
-        HotkeySlot::Dislike => hotkeys.dislike.as_deref(),
+        HotkeySlot::PlayPause => &hotkeys.play_pause,
+        HotkeySlot::Next => &hotkeys.next,
+        HotkeySlot::Previous => &hotkeys.previous,
+        HotkeySlot::VolumeUp => &hotkeys.volume_up,
+        HotkeySlot::VolumeDown => &hotkeys.volume_down,
+        HotkeySlot::Mute => &hotkeys.mute,
+        HotkeySlot::Like => &hotkeys.like,
+        HotkeySlot::Dislike => &hotkeys.dislike,
+        HotkeySlot::Shuffle => &hotkeys.shuffle,
+        HotkeySlot::Repeat => &hotkeys.repeat,
     }
+    .as_deref()
 }
 
-// ---------------------------------------------------------------------------
-// 6. About Tab
-// ---------------------------------------------------------------------------
-
-fn about_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let app_badge = container(icons::MUSIC_NOTES.at(22.0, p.on_accent))
-        .width(Length::Fixed(46.0))
-        .height(Length::Fixed(46.0))
-        .center(Length::Fixed(46.0))
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(p.accent)),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 12.0.into(),
-            },
-            ..container::Style::default()
-        });
-
-    let version_pill = container(
-        text(format!("v{}", env!("CARGO_PKG_VERSION")))
-            .size(12.0)
-            .font(Font::MONOSPACE)
-            .color(p.ink2)
-            .wrapping(text::Wrapping::None),
-    )
-    .padding([2.0, 9.0])
-    .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(p.ink.scale_alpha(0.08))),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 999.0.into(),
-        },
-        ..container::Style::default()
-    });
-
-    let repo_btn = button(
-        container(
-            row![
-                icons::ARROW_SQUARE_OUT.at(14.0, p.ink),
-                text("GitHub repository")
-                    .size(13.0)
-                    .font(FONT_SEMIBOLD)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(7.0)
-            .align_y(Alignment::Center),
-        )
-        .height(Length::Fill)
-        .align_y(Vertical::Center),
-    )
-    .height(Length::Fixed(36.0))
-    .padding([0.0, 15.0])
-    .style(theme::secondary_button_style(p))
-    .on_press(UiMessage::OpenUrlExternal(REPO_URL.to_owned()));
-
-    let identity_row = column![
-        container(
-            row![
-                app_badge,
-                column![
-                    row![
-                        text("YTMusic").size(20.0).font(FONT_BOLD).color(p.ink),
-                        version_pill,
-                    ]
-                    .spacing(10.0)
-                    .align_y(Alignment::Center),
-                    text("A fast, native YouTube Music desktop player · MIT License")
-                        .size(13.0)
-                        .color(p.ink2),
-                ]
-                .spacing(3.0)
-                .width(Length::Fill),
-                repo_btn,
-            ]
-            .spacing(14.0)
-            .align_y(Alignment::Center)
-            .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .padding(Padding {
-            top: 8.0,
-            right: 0.0,
-            bottom: 18.0,
-            left: 0.0,
-        }),
-        section_divider(p),
-    ]
-    .spacing(0.0)
-    .width(Length::Fill);
-
-    let checking = state.integrations.update_checking;
-    let check_now_btn = button(
-        container(
-            row![
-                icons::ARROW_CLOCKWISE
-                    .bold()
-                    .at(13.5, if checking { p.ink3 } else { p.ink }),
-                text(if checking { "Checking…" } else { "Check now" })
-                    .size(13.0)
-                    .font(FONT_SEMIBOLD)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(7.0)
-            .align_y(Alignment::Center),
-        )
-        .height(Length::Fill)
-        .align_y(Vertical::Center),
-    )
-    .height(Length::Fixed(36.0))
-    .padding([0.0, 15.0])
-    .style(theme::secondary_button_style(p))
-    .on_press_maybe((!checking).then_some(UiMessage::CheckForUpdatesNow));
-
-    let status_subtitle: String = if checking {
-        "Checking GitHub Releases for a newer version…".to_owned()
-    } else if let Some(info) = state.integrations.update_info.as_ref() {
-        format!("Version {} is available to download.", info.version)
-    } else if let Some(status) = state
-        .integrations
-        .update_status
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
-        status.to_owned()
+fn about(state: &UiState, p: Palette) -> Rows<'_> {
+    let health = &state.integrations;
+    let is_checking = health.update_checking;
+    let found = health.update_info.as_ref();
+    let updates: Cow<'_, str> = if is_checking {
+        "Checking for updates…".into()
+    } else if let Some(update) = found {
+        format!("Version {} is out.", update.version).into()
     } else {
-        "Check GitHub Releases for new versions of YTMusic.".to_owned()
+        health.update_status.as_deref().unwrap_or_default().into()
     };
-
-    let check_row = container(
-        row![
-            column![
-                text("Software updates")
-                    .size(14.5)
-                    .font(FONT_MEDIUM)
-                    .line_height(1.3)
-                    .color(p.ink),
-                text(status_subtitle)
-                    .size(13.0)
-                    .line_height(1.42)
-                    .color(if state.integrations.update_info.is_some() {
-                        p.accent
-                    } else {
-                        p.ink2
-                    })
-                    .wrapping(text::Wrapping::WordOrGlyph),
-            ]
-            .spacing(4.0)
-            .width(Length::Fill),
-            check_now_btn,
-        ]
-        .spacing(28.0)
-        .align_y(Alignment::Center)
-        .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding([14.0, 0.0]);
-
-    let mut update_rows: Vec<Element<'a, UiMessage>> = vec![
-        setting_row(
-            "Check for updates automatically",
-            "Look for new releases in the background when you open YTMusic.",
-            toggle_switch(
-                state.config.integrations.check_for_updates,
-                false,
-                p,
-                UiMessage::ToggleCheckUpdates,
-            ),
-            false,
-            p,
-        ),
-        check_row.into(),
-    ];
-
-    if let Some(info) = state.integrations.update_info.as_ref() {
-        update_rows.push(update_info_panel(info, p));
-    }
-
-    let updates_section = settings_section("Updates", update_rows, 24.0, p);
-
-    column![identity_row, updates_section]
-        .spacing(0.0)
-        .width(Length::Fill)
-        .into()
-}
-
-fn update_info_panel<'a>(info: &'a UpdateInfo, p: Palette) -> Element<'a, UiMessage> {
-    let release_title = if info.name.trim().is_empty() {
-        format!("YTMusic {}", info.version)
-    } else {
-        sanitize_plain_notes(&info.name)
-    };
-    let clean_notes = sanitize_plain_notes(&info.notes);
-    let release_url = safe_release_url(&info.url);
-
-    let version_tag = container(
-        text(info.version.as_str())
-            .size(11.5)
-            .font(Font::MONOSPACE)
-            .color(p.accent)
-            .wrapping(text::Wrapping::None),
-    )
-    .padding([3.0, 9.0])
-    .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(p.accent.scale_alpha(0.14))),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 999.0.into(),
-        },
-        ..container::Style::default()
-    });
-
-    let open_release_btn = button(
-        container(
-            row![
-                icons::ARROW_SQUARE_OUT.at(14.0, p.well),
-                text("Open release page")
-                    .size(13.0)
-                    .font(FONT_SEMIBOLD)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(7.0)
-            .align_y(Alignment::Center),
-        )
-        .height(Length::Fill)
-        .align_y(Vertical::Center),
-    )
-    .height(Length::Fixed(36.0))
-    .padding([0.0, 16.0])
-    .style(theme::primary_button_style(p))
-    .on_press(UiMessage::OpenUrlExternal(release_url));
-
-    let mut body = Column::new().spacing(10.0).width(Length::Fill).push(
-        row![
-            text(release_title)
-                .size(15.0)
-                .font(FONT_SEMIBOLD)
-                .color(p.ink)
-                .shaping(text::Shaping::Auto),
-            version_tag,
-            space::horizontal(),
-            open_release_btn,
-        ]
-        .spacing(10.0)
-        .align_y(Alignment::Center)
-        .width(Length::Fill),
-    );
-
-    if !clean_notes.is_empty() {
-        body = body.push(
-            text(clean_notes)
-                .size(13.0)
-                .line_height(1.45)
-                .color(p.ink2)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::WordOrGlyph),
-        );
-    }
-
-    container(body)
-        .width(Length::Fill)
-        .padding([14.0, 16.0])
-        .style(move |_theme: &Theme| container::Style {
-            text_color: Some(p.ink),
-            background: Some(Background::Color(p.ink.scale_alpha(if p.dark {
-                0.045
-            } else {
-                0.04
-            }))),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 14.0.into(),
-            },
-            ..container::Style::default()
-        })
-        .into()
-}
-
-// ---------------------------------------------------------------------------
-// Open Borderless Section, SettingRow & Pill Segmented Primitives
-// ---------------------------------------------------------------------------
-
-fn section_divider<'a>(p: Palette) -> Element<'a, UiMessage> {
-    rule::horizontal(1.0)
-        .style(move |_theme: &Theme| rule::Style {
-            color: p.ink.scale_alpha(0.08),
-            radius: 0.0.into(),
-            fill_mode: rule::FillMode::Full,
-            snap: true,
-        })
-        .into()
-}
-
-fn settings_section<'a>(
-    title: &'static str,
-    rows: Vec<Element<'a, UiMessage>>,
-    top_spacing: f32,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    let mut col = Column::new().spacing(2.0).width(Length::Fill).push(
-        container(text(title).size(16.0).font(FONT_BOLD).color(p.ink)).padding(Padding {
-            top: top_spacing,
-            right: 0.0,
-            bottom: 6.0,
-            left: 0.0,
-        }),
-    );
-
-    for row_el in rows {
-        col = col.push(row_el);
-    }
-
-    col.into()
-}
-
-fn setting_row<'a>(
-    title: &'static str,
-    description: &'static str,
-    control: Element<'a, UiMessage>,
-    disabled: bool,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    setting_row_with_notes(title, description, None, control, disabled, p)
-}
-
-fn setting_row_with_notes<'a>(
-    title: &'static str,
-    description: &'static str,
-    notes: Option<Element<'a, UiMessage>>,
-    control: Element<'a, UiMessage>,
-    disabled: bool,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    let title_color = if disabled { p.ink3 } else { p.ink };
-    let desc_color = if disabled { p.ink3 } else { p.ink2 };
-    let has_description = !description.is_empty();
-    let has_notes = notes.is_some();
-
-    let mut label_col = Column::new().spacing(4.0).width(Length::Fill).push(
-        text(title)
-            .size(15.0)
-            .font(FONT_MEDIUM)
-            .line_height(1.3)
-            .color(title_color),
-    );
-
-    if has_description {
-        label_col = label_col.push(
-            text(description)
-                .size(13.0)
-                .line_height(1.42)
-                .color(desc_color)
-                .wrapping(text::Wrapping::WordOrGlyph),
-        );
-    }
-
-    if let Some(note_el) = notes {
-        label_col = label_col.push(container(note_el).padding(Padding {
-            top: 2.0,
-            right: 0.0,
-            bottom: 0.0,
-            left: 0.0,
-        }));
-    }
-
-    let pad_y = if has_description || has_notes {
-        15.0
-    } else {
-        17.0
-    };
-
-    container(
-        row![label_col, control]
-            .spacing(28.0)
-            .align_y(Alignment::Center)
-            .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding([pad_y, 0.0])
-    .into()
-}
-
-fn inline_note<'a>(message: &'a str, is_error: bool, p: Palette) -> Element<'a, UiMessage> {
-    let tone = if is_error { p.danger } else { p.ink2 };
-    let icon = if is_error {
-        icons::WARNING_CIRCLE.fill().at(14.0, p.danger)
-    } else {
-        icons::INFO.at(14.0, p.ink2)
-    };
-
-    row![
-        icon,
-        text(message)
-            .size(12.5)
-            .line_height(1.4)
-            .color(tone)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::WordOrGlyph),
-    ]
-    .spacing(6.0)
-    .align_y(Vertical::Center)
-    .into()
-}
-
-fn status_callout<'a>(message: &'a str, is_error: bool, p: Palette) -> Element<'a, UiMessage> {
-    let tone = if is_error { p.danger } else { p.ink2 };
-    let bg = if is_error {
-        p.danger.scale_alpha(if p.dark { 0.10 } else { 0.07 })
-    } else {
-        p.ink.scale_alpha(0.05)
-    };
-    let icon = if is_error {
-        icons::WARNING_CIRCLE.fill().at(15.0, p.danger)
-    } else {
-        icons::INFO.at(15.0, p.ink2)
-    };
-
-    container(
-        row![
-            icon,
-            text(message)
-                .size(13.0)
-                .line_height(1.4)
-                .color(tone)
-                .width(Length::Fill)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::WordOrGlyph),
-        ]
-        .spacing(10.0)
-        .align_y(Vertical::Center),
-    )
-    .padding([10.0, 14.0])
-    .width(Length::Fill)
-    .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(bg)),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 10.0.into(),
-        },
-        ..container::Style::default()
-    })
-    .into()
-}
-
-fn is_wayland_session() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
-            return true;
+    let get = match found {
+        Some(update) => {
+            let page = UiMessage::OpenUrlExternal(safe_release_url(&update.url));
+            main_action(p, "Open its page", page)
         }
-        std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v.eq_ignore_ascii_case("wayland"))
+        None if is_checking => action_if(p, "Checking…", None),
+        None => action(p, "Check for updates", UiMessage::CheckForUpdatesNow),
+    };
+    let news = found.map(|update| sanitize_plain_notes(&update.notes));
+    let news = news.filter(|news| !news.is_empty());
+    let project = UiMessage::OpenUrlExternal(REPO_URL.to_owned());
+    vec![
+        setting(
+            p,
+            "YTMusic",
+            concat!("Version ", env!("CARGO_PKG_VERSION")),
+            space(),
+        ),
+        setting_with(p, "Updates", updates, news.map(|news| faint(p, news)), get),
+        setting(
+            p,
+            "Something not working?",
+            "Reloading playback fixes most playback issues.",
+            row![
+                action(p, "Reload player", UiMessage::ReloadPlayer),
+                action(p, "Project on GitHub", project),
+            ]
+            .spacing(8.0),
+        ),
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// What the rows are made of
+// ---------------------------------------------------------------------------
+
+fn setting<'a>(
+    p: Palette,
+    name: impl Into<Cow<'a, str>>,
+    about: impl Into<Cow<'a, str>>,
+    control: impl Into<Element<'a, UiMessage>>,
+) -> Element<'a, UiMessage> {
+    setting_with(p, name, about, None, control)
+}
+
+/// A setting with something else below what it is about.
+fn setting_with<'a>(
+    p: Palette,
+    name: impl Into<Cow<'a, str>>,
+    about: impl Into<Cow<'a, str>>,
+    notes: Option<Element<'a, UiMessage>>,
+    control: impl Into<Element<'a, UiMessage>>,
+) -> Element<'a, UiMessage> {
+    let name = text(name.into())
+        .size(15.0)
+        .line_height(1.4)
+        .font(FONT_MEDIUM)
+        .color(p.ink);
+    let about = about.into();
+    let about = (!about.trim().is_empty()).then(|| about_text(p, about));
+    let words = column![name].push(about).push(notes).spacing(2.0);
+    let line = row![words.width(Length::Fill), control.into()]
+        .spacing(28.0)
+        .align_y(Alignment::Center);
+    // At least 60 px high
+    let least = space().width(0.0).height(38.0);
+    container(row![least, line].align_y(Alignment::Center))
+        .width(Length::Fill)
+        .padding([11.0, 0.0])
+        .into()
+}
+
+fn about_text<'a>(p: Palette, about: impl Into<Cow<'a, str>>) -> Element<'a, UiMessage> {
+    let about = text(about.into()).size(14.0).line_height(1.4).color(p.ink2);
+    container(about).max_width(550.0).into()
+}
+
+fn faint<'a>(p: Palette, note: impl Into<Cow<'a, str>>) -> Element<'a, UiMessage> {
+    text(note.into())
+        .size(14.0)
+        .line_height(1.4)
+        .color(p.ink3)
+        .wrapping(text::Wrapping::WordOrGlyph)
+        .into()
+}
+
+fn warning(p: Palette, why: &str) -> Element<'_, UiMessage> {
+    let words = text(why).size(14.0).line_height(1.4).color(p.danger);
+    row![icons::WARNING_CIRCLE.at(16.0, p.danger), words]
+        .spacing(6.0)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn toggle<'a>(
+    p: Palette,
+    is_on: bool,
+    on_change: impl Fn(bool) -> UiMessage + 'a,
+) -> Element<'a, UiMessage> {
+    toggle_switch(is_on, false, p, on_change)
+}
+
+fn action<'a>(p: Palette, name: &'a str, press: UiMessage) -> Element<'a, UiMessage> {
+    action_if(p, name, Some(press))
+}
+
+fn action_if<'a>(p: Palette, name: &'a str, press: Option<UiMessage>) -> Element<'a, UiMessage> {
+    labelled(name)
+        .style(theme::secondary_button_style(p))
+        .on_press_maybe(press)
+        .into()
+}
+
+fn main_action<'a>(p: Palette, name: &'a str, press: UiMessage) -> Element<'a, UiMessage> {
+    labelled(name)
+        .style(theme::primary_button_style(p))
+        .on_press(press)
+        .into()
+}
+
+fn labelled(name: &str) -> button::Button<'_, UiMessage> {
+    let name = text(name)
+        .size(14.0)
+        .font(FONT_SEMIBOLD)
+        .wrapping(text::Wrapping::None);
+    let name = container(name)
+        .height(Length::Fill)
+        .align_y(Vertical::Center);
+    button(name).height(38.0).padding([0.0, 18.0])
+}
+
+/// One of the things that can be picked from a list.
+#[derive(Clone, PartialEq)]
+struct Choice<T> {
+    value: T,
+    name: &'static str,
+}
+
+impl<T> fmt::Display for Choice<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name)
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        false
+}
+
+fn choice<'a, T: Copy + PartialEq + 'static>(
+    p: Palette,
+    now: T,
+    all: &[(T, &'static str)],
+    on_pick: fn(T) -> UiMessage,
+) -> Element<'a, UiMessage> {
+    let all = all.iter().map(|&(value, name)| Choice { value, name });
+    let all: Vec<_> = all.collect();
+    let now = all.iter().find(|choice| choice.value == now).cloned();
+    pick_list(all, now, move |choice| on_pick(choice.value))
+        .text_size(14.0)
+        .text_line_height(1.4)
+        .padding([9.2, 14.0])
+        .style(move |_, status| {
+            let is_over = !matches!(status, pick_list::Status::Active);
+            let field = field_style(p);
+            pick_list::Style {
+                text_color: p.ink,
+                placeholder_color: p.ink3,
+                handle_color: p.ink2,
+                background: if is_over {
+                    p.ink.scale_alpha(0.13).into()
+                } else {
+                    field.background
+                },
+                border: field.border,
+            }
+        })
+        .menu_style(move |_| overlay::menu::Style {
+            background: p.raise.into(),
+            border: border::rounded(10.0)
+                .color(p.ink.scale_alpha(0.10))
+                .width(1.0),
+            text_color: p.ink,
+            selected_text_color: p.ink,
+            selected_background: p.ink.scale_alpha(0.12).into(),
+            shadow: Shadow {
+                color: Color::BLACK.scale_alpha(if p.dark { 0.5 } else { 0.2 }),
+                offset: Vector::new(0.0, 12.0),
+                blur_radius: 32.0,
+            },
+        })
+        .into()
+}
+
+fn field_style(p: Palette) -> text_input::Style {
+    text_input::Style {
+        background: p.ink.scale_alpha(0.09).into(),
+        border: Border::default().rounded(10.0),
+        icon: p.ink2,
+        placeholder: p.ink3,
+        value: p.ink,
+        selection: p.accent.scale_alpha(0.4),
     }
+}
+
+/// A slider in steps of so many percent, which only says where it went once it is let go of.
+fn range<'a>(
+    p: Palette,
+    now: f64,
+    [least, most]: [f64; 2],
+    step: f64,
+    on_change: impl Fn(f64) -> UiMessage + 'a,
+) -> Element<'a, UiMessage> {
+    let props = SeekBarProps {
+        position_secs: now - least,
+        duration_secs: most - least,
+        disabled: false,
+        loop_a: None,
+        loop_b: None,
+        show_hover_time: true,
+        height: 20.0,
+        palette: p,
+    };
+    let stepped = move |at: f64| ((at + least) / step).round() * step;
+    let bar = SeekBar::new(props, |_| UiMessage::Noop, move |at| on_change(stepped(at)))
+        .label(move |at| format!("{:.0}%", stepped(at)));
+    let number = text(format!("{now:.0}%")).size(14.0).color(p.ink);
+    let number = container(number).width(44.0).align_right(44.0);
+    row![
+        container(bar.view()).width(200.0 + 2.0 * SEEK_TRACK_INSET),
+        number
+    ]
+    .align_y(Alignment::Center)
+    .into()
 }
 
 /// Strips any residual HTML tags and decodes common entities so release notes
@@ -2118,166 +872,11 @@ fn safe_release_url(raw: &str) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Component Styles (100% Borderless)
-// ---------------------------------------------------------------------------
-
-fn underline_tab_style(
-    p: Palette,
-    active: bool,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let border = Border {
-        color: Color::TRANSPARENT,
-        width: 0.0,
-        radius: 0.0.into(),
-    };
-
-    move |_theme, status| {
-        let text_color = if active {
-            p.ink
-        } else {
-            match status {
-                button::Status::Hovered | button::Status::Pressed => p.ink,
-                button::Status::Disabled => p.ink3,
-                button::Status::Active => p.ink2,
-            }
-        };
-
-        button::Style {
-            background: None,
-            text_color,
-            border,
-            ..button::Style::default()
-        }
-    }
-}
-
-fn quiet_pill_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hover_bg = p.ink.scale_alpha(0.09);
-    let press_bg = p.ink.scale_alpha(0.15);
-    let border = Border {
-        color: Color::TRANSPARENT,
-        width: 0.0,
-        radius: 999.0.into(),
-    };
-
-    move |_theme, status| match status {
-        button::Status::Active => button::Style {
-            background: None,
-            text_color: p.ink2,
-            border,
-            ..button::Style::default()
-        },
-        button::Status::Hovered => button::Style {
-            background: Some(Background::Color(hover_bg)),
-            text_color: p.ink,
-            border,
-            ..button::Style::default()
-        },
-        button::Status::Pressed => button::Style {
-            background: Some(Background::Color(press_bg)),
-            text_color: p.ink,
-            border,
-            ..button::Style::default()
-        },
-        button::Status::Disabled => button::Style {
-            background: None,
-            text_color: p.ink3.scale_alpha(0.45),
-            border,
-            ..button::Style::default()
-        },
-    }
-}
-
-fn subtle_danger_button_style(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let rest_bg = p.danger.scale_alpha(if p.dark { 0.12 } else { 0.08 });
-    let hover_bg = p.danger.scale_alpha(if p.dark { 0.20 } else { 0.14 });
-    let press_bg = p.danger.scale_alpha(if p.dark { 0.28 } else { 0.20 });
-    let border = Border {
-        color: Color::TRANSPARENT,
-        width: 0.0,
-        radius: 999.0.into(),
-    };
-
-    move |_theme, status| match status {
-        button::Status::Active => button::Style {
-            background: Some(Background::Color(rest_bg)),
-            text_color: p.danger,
-            border,
-            ..button::Style::default()
-        },
-        button::Status::Hovered => button::Style {
-            background: Some(Background::Color(hover_bg)),
-            text_color: p.danger,
-            border,
-            ..button::Style::default()
-        },
-        button::Status::Pressed => button::Style {
-            background: Some(Background::Color(press_bg)),
-            text_color: p.danger,
-            border,
-            ..button::Style::default()
-        },
-        button::Status::Disabled => button::Style {
-            background: None,
-            text_color: p.danger.scale_alpha(0.42),
-            border,
-            ..button::Style::default()
-        },
-    }
-}
-
-fn borderless_field_style(p: Palette) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
-    let selection = p.accent.scale_alpha(0.32);
-    let rest_bg = p.ink.scale_alpha(0.09);
-    let hover_bg = p.ink.scale_alpha(0.13);
-    let focus_bg = p.ink.scale_alpha(0.14);
-
-    move |_theme, status| {
-        let base_border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 10.0.into(),
-        };
-
-        let active = text_input::Style {
-            background: Background::Color(rest_bg),
-            border: base_border,
-            icon: p.ink3,
-            placeholder: p.ink3,
-            value: p.ink,
-            selection,
-        };
-
-        match status {
-            text_input::Status::Active => active,
-            text_input::Status::Hovered => text_input::Style {
-                background: Background::Color(hover_bg),
-                ..active
-            },
-            text_input::Status::Focused { .. } => text_input::Style {
-                background: Background::Color(focus_bg),
-                border: Border {
-                    color: p.accent,
-                    width: 1.5,
-                    radius: 10.0.into(),
-                },
-                ..active
-            },
-            text_input::Status::Disabled => text_input::Style {
-                background: Background::Color(p.ink.scale_alpha(0.05)),
-                value: p.ink3,
-                placeholder: p.ink3.scale_alpha(0.65),
-                ..active
-            },
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::theme::Seed;
+    use ytmusic_core::UpdateInfo;
 
     #[test]
     fn release_notes_and_url_sanitization_work() {
@@ -2300,32 +899,18 @@ mod tests {
     }
 
     #[test]
-    fn settings_tabs_match_electron_order_and_labels() {
-        assert_eq!(
-            SETTINGS_TABS,
-            [
-                (SettingsTab::General, "General"),
-                (SettingsTab::Look, "Look"),
-                (SettingsTab::Playback, "Playback"),
-                (SettingsTab::Downloads, "Downloads"),
-                (SettingsTab::Integrations, "Connections"),
-                (SettingsTab::Shortcuts, "Global shortcuts"),
-                (SettingsTab::About, "About"),
-            ]
-        );
-    }
-
-    #[test]
-    fn settings_view_builds_for_every_tab() {
+    fn every_tab_builds_in_every_state() {
         for dark in [true, false] {
             let mut state = UiState {
                 palette: Palette::build(Seed::DEFAULT, dark),
                 ..UiState::default()
             };
-            state.account.signed_in = true;
-            state.account.name = Some("Listener".to_owned());
-            state.account.premium = true;
+            for tab in SettingsTab::ALL {
+                let _ = settings_view(&state, tab);
+            }
+            state.viewport_w = 600.0;
             state.config.integrations.companion_server = true;
+            state.config.integrations.lastfm_enabled = true;
             state.integrations.companion_apps = vec![(
                 "remote-1".to_owned(),
                 "Desktop Remote".to_owned(),
@@ -2335,13 +920,9 @@ mod tests {
             state.integrations.update_info = Some(UpdateInfo {
                 version: "0.2.0".to_owned(),
                 name: "YTMusic 0.2.0".to_owned(),
-                notes: "- Better performance\n- Bug fixes".to_owned(),
-                url: "https://github.com/ryanbarlow97/YTMusic/releases/tag/v0.2.0".to_owned(),
+                notes: "- Better performance".to_owned(),
+                url: format!("{REPO_URL}/releases/tag/v0.2.0"),
             });
-
-            for (tab, _) in SETTINGS_TABS {
-                let _ = settings_view(&state, tab);
-            }
             for tab in SettingsTab::ALL {
                 let _ = settings_view(&state, tab);
             }
