@@ -214,7 +214,7 @@ impl Storage {
         let today = now_dt.date_naive();
         let window = compute_range_window(range, today);
 
-        let (has_any_plays, has_podcasts, rows) = {
+        let (has_any_plays, has_podcasts, hidden_podcasts, earlier_seconds, rows) = {
             let conn = self.lock()?;
 
             let has_any_plays: bool =
@@ -222,29 +222,45 @@ impl Storage {
                     r.get::<_, i64>(0)
                 })? != 0;
 
-            let has_podcasts: bool = match window.bounds() {
-                Some((start_ms, end_ms)) => {
-                    conn.query_row(
-                        "SELECT EXISTS(
-                            SELECT 1 FROM plays
-                            WHERE is_podcast = 1 AND at_ms >= ?1 AND at_ms < ?2
-                            LIMIT 1
-                         )",
-                        params![start_ms, end_ms],
+            let has_podcasts: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM plays WHERE is_podcast = 1 LIMIT 1)",
+                [],
+                |r| r.get::<_, i64>(0),
+            )? != 0;
+
+            let (start_ms, end_ms) = window.bounds().unwrap_or((i64::MIN, i64::MAX));
+            let hidden_podcasts: u64 = if include_podcasts {
+                0
+            } else {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM plays
+                     WHERE is_podcast = 1 AND at_ms >= ?1 AND at_ms < ?2",
+                    params![start_ms, end_ms],
+                    |r| r.get::<_, i64>(0),
+                )?
+                .unsigned_abs()
+            };
+
+            let earlier_seconds: u64 = match window.bounds_before() {
+                Some((start_ms, end_ms)) => conn
+                    .query_row(
+                        "SELECT COALESCE(SUM(seconds), 0) FROM plays
+                         WHERE at_ms >= ?1 AND at_ms < ?2 AND (?3 OR is_podcast = 0)",
+                        params![start_ms, end_ms, include_podcasts],
                         |r| r.get::<_, i64>(0),
-                    )? != 0
-                }
-                None => {
-                    conn.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM plays WHERE is_podcast = 1 LIMIT 1)",
-                        [],
-                        |r| r.get::<_, i64>(0),
-                    )? != 0
-                }
+                    )?
+                    .unsigned_abs(),
+                None => 0,
             };
 
             let rows = load_play_rows(&conn, window.bounds(), include_podcasts)?;
-            (has_any_plays, has_podcasts, rows)
+            (
+                has_any_plays,
+                has_podcasts,
+                hidden_podcasts,
+                earlier_seconds,
+                rows,
+            )
         };
 
         let mut total_seconds: u64 = 0;
@@ -337,6 +353,7 @@ impl Storage {
                 .into_iter()
                 .map(|(video_id, acc)| (acc.last_at_ms, acc.into_ranked(video_id)))
                 .collect(),
+            |item| (u64::from(item.plays), item.seconds),
             TOP_RANKED_LIMIT,
         );
 
@@ -345,6 +362,7 @@ impl Storage {
                 .into_iter()
                 .map(|(key, acc)| (acc.last_at_ms, acc.into_ranked(key)))
                 .collect(),
+            |item| (item.seconds, u64::from(item.plays)),
             TOP_RANKED_LIMIT,
         );
 
@@ -353,6 +371,7 @@ impl Storage {
                 .into_iter()
                 .map(|(key, acc)| (acc.last_at_ms, acc.into_ranked(key)))
                 .collect(),
+            |item| (item.seconds, u64::from(item.plays)),
             TOP_RANKED_LIMIT,
         );
 
@@ -363,6 +382,8 @@ impl Storage {
             unique_artists,
             has_any_plays,
             has_podcasts,
+            hidden_podcasts,
+            earlier_seconds,
             bars,
             hour_bars,
             top_tracks,
@@ -1164,6 +1185,22 @@ impl RangeWindow {
             Self::AllTime => None,
         }
     }
+
+    /// The stretch of the same length right before this one.
+    fn bounds_before(self) -> Option<(i64, i64)> {
+        match self {
+            Self::Daily {
+                start_ms, end_ms, ..
+            } => Some((2 * start_ms - end_ms, start_ms)),
+            Self::Monthly {
+                start_ym,
+                months,
+                start_ms,
+                ..
+            } => Some((ym_start_utc_ms(start_ym - months as i32), start_ms)),
+            Self::AllTime => None,
+        }
+    }
 }
 
 fn load_play_rows(
@@ -1215,12 +1252,12 @@ fn load_play_rows(
 
     let mut parsed = Vec::with_capacity(raw_rows.len());
     for raw in raw_rows {
-        let artists: Vec<Link> = serde_json::from_str(&raw.artists_json)?;
+        // A play still counts when its artists or its album cannot be read
+        let artists: Vec<Link> = serde_json::from_str(&raw.artists_json).unwrap_or_default();
         let album: Option<Link> = raw
             .album_json
             .as_deref()
-            .map(serde_json::from_str)
-            .transpose()?;
+            .and_then(|album| serde_json::from_str(album).ok());
         parsed.push(LoadedPlayRow {
             at_ms: raw.at_ms,
             video_id: raw.video_id,
@@ -1301,19 +1338,10 @@ fn build_bars(
                 let key = date.format("%Y-%m-%d").to_string();
                 let label = match range {
                     StatsRange::Week => date.format("%a").to_string(),
-                    _ => {
-                        if i == 0 || date.day() == 1 {
-                            date.format("%b %-d").to_string()
-                        } else {
-                            date.format("%-d").to_string()
-                        }
-                    }
+                    _ if i % 5 == 4 => date.format("%-d").to_string(),
+                    _ => String::new(),
                 };
-                let tooltip = format!(
-                    "{} · {}",
-                    date.format("%a, %b %-d, %Y"),
-                    format_duration_short(seconds)
-                );
+                let tooltip = date.format("%A %-d %B").to_string();
                 bars.push(BarPoint {
                     key,
                     label,
@@ -1333,12 +1361,7 @@ fn build_bars(
                 let seconds = bucket_seconds.get(&(i as i64)).copied().unwrap_or(0);
                 let key = format!("{year:04}-{month:02}");
                 let label = short_month_name(month).to_string();
-                let tooltip = format!(
-                    "{} {} · {}",
-                    full_month_name(month),
-                    year,
-                    format_duration_short(seconds)
-                );
+                let tooltip = format!("{} {year}", full_month_name(month));
                 bars.push(BarPoint {
                     key,
                     label,
@@ -1368,12 +1391,7 @@ fn build_bars(
                 } else {
                     short_month_name(month).to_string()
                 };
-                let tooltip = format!(
-                    "{} {} · {}",
-                    full_month_name(month),
-                    year,
-                    format_duration_short(seconds)
-                );
+                let tooltip = format!("{} {year}", full_month_name(month));
                 bars.push(BarPoint {
                     key,
                     label,
@@ -1612,11 +1630,15 @@ impl AlbumAccumulator {
     }
 }
 
-fn rank_and_take(mut items: Vec<(i64, RankedItem)>, limit: usize) -> Vec<RankedItem> {
+/// The highest `score` first, then whatever was played last.
+fn rank_and_take(
+    mut items: Vec<(i64, RankedItem)>,
+    score: impl Fn(&RankedItem) -> (u64, u64),
+    limit: usize,
+) -> Vec<RankedItem> {
     items.sort_by(|(a_recency, a), (b_recency, b)| {
-        b.seconds
-            .cmp(&a.seconds)
-            .then_with(|| b.plays.cmp(&a.plays))
+        score(b)
+            .cmp(&score(a))
             .then_with(|| b_recency.cmp(a_recency))
             .then_with(|| a.key.cmp(&b.key))
     });
@@ -1729,24 +1751,6 @@ fn full_month_name(month: u32) -> &'static str {
         11 => "November",
         12 => "December",
         _ => "",
-    }
-}
-
-fn format_duration_short(seconds: u64) -> String {
-    if seconds == 0 {
-        "0m".into()
-    } else if seconds < 60 {
-        format!("{seconds}s")
-    } else if seconds < 3600 {
-        format!("{}m", seconds / 60)
-    } else {
-        let hours = seconds / 3600;
-        let minutes = (seconds % 3600) / 60;
-        if minutes == 0 {
-            format!("{hours}h")
-        } else {
-            format!("{hours}h {minutes}m")
-        }
     }
 }
 
@@ -2139,7 +2143,7 @@ mod tests {
         assert!(summary.has_any_plays);
         assert!(!summary.has_podcasts);
 
-        // Top tracks ranked by total seconds (v3: 360s, v1: 300s, v2: 240s)
+        // v3 and v1 have two plays each, and v3 has more time (v3: 360s, v1: 300s, v2: 240s)
         assert_eq!(summary.top_tracks.len(), 3);
         assert_eq!(summary.top_tracks[0].key, "v3");
         assert_eq!(summary.top_tracks[0].seconds, 360);
@@ -2191,6 +2195,91 @@ mod tests {
             all.hour_bars.iter().map(|b| b.seconds).sum::<u64>(),
             all.total_seconds
         );
+    }
+
+    #[test]
+    fn play_counts_even_if_its_artists_cannot_be_read() {
+        let storage = Storage::open_in_memory().expect("open in-memory db");
+        let now_ms = utc_ms(2026, 6, 15, 12, 0, 0, 0);
+        let play = make_play(now_ms, "v", "Track", ("a", "Band"), None, 90, false);
+        storage.record_play(&play).unwrap();
+        storage
+            .lock()
+            .unwrap()
+            .execute("UPDATE plays SET artists = 'nonsense', album = '{}'", [])
+            .unwrap();
+        let summary = storage
+            .listening_summary(StatsRange::Week, false, now_ms)
+            .unwrap();
+        assert_eq!((summary.total_plays, summary.unique_artists), (1, 0));
+    }
+
+    #[test]
+    fn tracks_go_by_plays_and_artists_by_time() {
+        let storage = Storage::open_in_memory().expect("open in-memory db");
+        let now_ms = utc_ms(2026, 6, 15, 12, 0, 0, 0);
+        for (hour, id, artist, seconds) in [
+            (1, "often", ("a", "Short"), 60),
+            (2, "often", ("a", "Short"), 60),
+            (3, "once", ("b", "Long"), 900),
+        ] {
+            let at = utc_ms(2026, 6, 15, hour, 0, 0, 0);
+            storage
+                .record_play(&make_play(at, id, id, artist, None, seconds, false))
+                .unwrap();
+        }
+        let summary = storage
+            .listening_summary(StatsRange::Week, false, now_ms)
+            .unwrap();
+        assert_eq!(summary.top_tracks[0].key, "often");
+        assert_eq!(summary.top_artists[0].title, "Long");
+    }
+
+    #[test]
+    fn stretch_before_is_compared_with_and_bars_are_named_once() {
+        let storage = Storage::open_in_memory().expect("open in-memory db");
+        let now_ms = utc_ms(2026, 6, 15, 12, 0, 0, 0);
+        // The week goes from 9 to 15 June, the one before it from the 2nd
+        for (day, seconds, podcast) in [
+            (1, 1000, false),
+            (2, 100, false),
+            (8, 200, false),
+            (8, 700, true),
+            (9, 50, false),
+        ] {
+            let at = utc_ms(2026, 6, day, 12, 0, 0, 0);
+            storage
+                .record_play(&make_play(
+                    at,
+                    "v",
+                    "Track",
+                    ("a", "Band"),
+                    None,
+                    seconds,
+                    podcast,
+                ))
+                .unwrap();
+        }
+        let week = |podcasts| {
+            storage
+                .listening_summary(StatsRange::Week, podcasts, now_ms)
+                .unwrap()
+        };
+        assert_eq!(week(false).total_seconds, 50);
+        assert_eq!(week(false).earlier_seconds, 300);
+        assert_eq!(week(true).earlier_seconds, 1000);
+        assert_eq!(week(false).bars[0].tooltip, "Tuesday 9 June");
+
+        let month = storage
+            .listening_summary(StatsRange::Month, false, now_ms)
+            .unwrap();
+        let labels: Vec<&str> = month.bars.iter().map(|b| b.label.as_str()).collect();
+        assert_eq!(labels[4], "21");
+        assert_eq!(labels.iter().filter(|label| !label.is_empty()).count(), 6);
+        let year = storage
+            .listening_summary(StatsRange::Year, false, now_ms)
+            .unwrap();
+        assert_eq!(year.bars[11].tooltip, "June 2026");
     }
 
     #[test]
@@ -2271,6 +2360,9 @@ mod tests {
             with_pods.hour_bars.iter().map(|b| b.seconds).sum::<u64>(),
             1110
         );
+
+        assert_eq!(without_pods.hidden_podcasts, 1);
+        assert_eq!(with_pods.hidden_podcasts, 0);
 
         // If only podcasts exist in range and include_podcasts == false, has_any_plays & has_podcasts remain true.
         let pod_only_db = Storage::open_in_memory().unwrap();

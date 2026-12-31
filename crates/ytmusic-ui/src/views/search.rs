@@ -13,9 +13,7 @@
 use std::collections::HashSet;
 
 use iced::alignment::{self, Vertical};
-use iced::widget::{
-    Column, Row, Space, button, container, mouse_area, row, scrollable, space, text,
-};
+use iced::widget::{Column, Row, button, container, mouse_area, row, scrollable, space, text};
 use iced::{
     Alignment, Background, Border, Color, Element, Gradient, Length, Padding, Radians, Shadow,
     Theme, Vector, gradient,
@@ -31,14 +29,12 @@ use crate::theme::{
     self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette, oklch_to_color,
 };
 use crate::views::home_browse::{
-    is_item_current, is_wide_video_item_refs, item_video_id, main_pane_width,
-    open_message_for_item, page_pad_x, play_action_for_item, render_cards_grid_refs,
-    render_cards_shelf_refs, shelf_header,
+    ROW_REACH, inner_pane_width, is_item_current, is_wide_video_item_refs, item_video_id,
+    main_pane_width, open_message_for_item, page_pad_x, play_action_for_item, reach_out,
+    render_cards_grid_refs, render_cards_shelf_refs, shelf_header,
 };
 use crate::widgets::media::{cover, empty_state, fit_title, skeleton_cards, skeleton_rows};
-use crate::widgets::track_table::{
-    SortDir, TrackRowState, TrackSort, TrackTableConfig, track_row, track_table_header,
-};
+use crate::widgets::track_table::{TrackRowState, TrackTableConfig, track_row};
 
 const PAGE_PAD_TOP: f32 = 24.0;
 const PAGE_PAD_BOTTOM: f32 = 132.0;
@@ -464,14 +460,22 @@ fn render_everything_results<'a>(
     let groups = partition_everything(page);
     let song_chip = find_chip_matching(&page.chips, &["songs"]);
     let mut blocks = Column::new().spacing(0.0).width(Length::Fill);
+    let width = inner_pane_width(state);
+    let beside = main_pane_width(state) > 760.0;
 
     // 1. `.best`: Top Result Spotlight Card + Top 6 Songs side-by-side (`margin-bottom: 44px`).
     if groups.lead.is_some() || !groups.songs.is_empty() {
         let best_section: Element<'a, UiMessage> = match (groups.lead, groups.songs.is_empty()) {
             (Some(lead), false) => {
                 let lead_card = build_lead_spotlight_card(state, lead, p);
-                let songs_block = build_best_songs_block(state, &groups.songs, song_chip, p);
-                if main_pane_width(state) > 760.0 {
+                let songs_width = if beside {
+                    (width - 28.0) * 3.0 / 5.0
+                } else {
+                    width
+                };
+                let songs_block =
+                    build_best_songs_block(state, &groups.songs, song_chip, songs_width, p);
+                if beside {
                     Row::new()
                         .spacing(28.0)
                         .align_y(Vertical::Top)
@@ -492,7 +496,7 @@ fn render_everything_results<'a>(
                 .width(Length::Fill)
                 .max_width(520.0)
                 .into(),
-            (None, false) => build_best_songs_block(state, &groups.songs, song_chip, p),
+            (None, false) => build_best_songs_block(state, &groups.songs, song_chip, width, p),
             (None, true) => space().height(Length::Fixed(0.0)).into(),
         };
 
@@ -882,12 +886,13 @@ fn build_best_songs_block<'a>(
     state: &'a UiState,
     songs: &[&'a Item],
     song_chip: Option<&'a Chip>,
+    width: f32,
     p: Palette,
 ) -> Element<'a, UiMessage> {
     let on_more = song_chip.map(|chip| UiMessage::SelectChip(chip.browse.clone()));
     let heading = shelf_header("Songs", None, Some("Show all"), on_more, p);
     let shown = &songs[..songs.len().min(MAX_BEST_SONGS)];
-    let table = render_search_track_table(state, shown, false);
+    let table = render_search_track_table(state, shown, width);
 
     Column::new()
         .spacing(6.0)
@@ -931,37 +936,20 @@ fn render_filtered_results<'a>(
     });
 
     if all_tracks {
-        render_search_track_table(state, &items, true)
+        render_search_track_table(state, &items, inner_pane_width(state))
     } else {
         let wide = is_wide_video_item_refs(&items);
         render_cards_grid_refs(state, &items, wide, p)
     }
 }
 
-/// Renders track rows from borrowed `&[&'a Item]` without allocating a temporary
-/// owning slice, matching `TrackTable.vue` (`art: true`, `numbered: false`).
 fn render_search_track_table<'a>(
     state: &'a UiState,
     items: &[&'a Item],
-    show_header: bool,
+    width: f32,
 ) -> Element<'a, UiMessage> {
     let palette = state.palette;
-    let show_album = items
-        .iter()
-        .any(|i| i.album.as_ref().is_some_and(|a| !a.text.trim().is_empty()));
-    let show_plays = items
-        .iter()
-        .any(|i| i.plays.as_deref().is_some_and(|s| !s.trim().is_empty()));
-
-    let config = TrackTableConfig {
-        numbered: false,
-        show_cover: true,
-        show_album,
-        show_plays,
-        sortable: false,
-        sort: TrackSort::Default,
-        dir: SortDir::Asc,
-    };
+    let config = TrackTableConfig::fitting(items.iter().copied(), width + ROW_REACH * 2.0);
 
     let context_items: Vec<Item> = items
         .iter()
@@ -973,16 +961,7 @@ fn render_search_track_table<'a>(
         .width(Length::Fill)
         .spacing(0.0);
 
-    if show_header {
-        rows = rows.push(track_table_header(
-            config,
-            palette,
-            UiMessage::CollectionSortClicked,
-        ));
-        rows = rows.push(Space::new().height(Length::Fixed(4.0)));
-    }
-
-    for &item in items {
+    for (place, &item) in items.iter().enumerate() {
         let vid = item_video_id(item);
         let is_current = vid.is_some_and(|id| state.is_track_current(id));
         let is_downloaded = vid.is_some_and(|id| state.is_track_downloaded(id));
@@ -1002,7 +981,7 @@ fn render_search_track_table<'a>(
             is_selected: false,
             phase: state.anim_time,
         };
-        let opts = row_state.into_options(None, config);
+        let opts = row_state.into_options(place + 1, config);
 
         let play_msg = if is_current {
             UiMessage::TogglePlayPause
@@ -1048,7 +1027,7 @@ fn render_search_track_table<'a>(
         ));
     }
 
-    rows.into()
+    reach_out(rows)
 }
 
 fn render_message_sections<'a>(messages: &[&'a Section], p: Palette) -> Element<'a, UiMessage> {

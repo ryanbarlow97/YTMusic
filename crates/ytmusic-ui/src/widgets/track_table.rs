@@ -25,6 +25,7 @@ use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::theme::{FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::widgets::media::{cover, playing_bars};
+use crate::widgets::one_line::one_line;
 
 // ---------------------------------------------------------------------------
 // Shared Column Geometry (Header <-> Row Alignment Contract)
@@ -49,12 +50,16 @@ const END_COL_GAP: f32 = 2.0;
 const COL_INDEX_W: f32 = 36.0;
 const COL_TITLE_PORTION: u16 = 5;
 const COL_ALBUM_PORTION: u16 = 3;
-const COL_PLAYS_W: f32 = 96.0;
+const COL_PLAYS_LEAST_W: f32 = 96.0;
 const COL_DURATION_W: f32 = 52.0;
 const ACTION_BTN_SIZE: f32 = 36.0;
 
-const COVER_SIZE: f32 = 42.0;
-const COVER_RADIUS: f32 = 6.0;
+const COVER_SIZE: f32 = 44.0;
+const COVER_RADIUS: f32 = 7.0;
+
+/// Narrower tables leave out the album, and then the plays.
+const ALBUM_FROM_W: f32 = 700.0;
+const PLAYS_FROM_W: f32 = 440.0;
 
 // ---------------------------------------------------------------------------
 // Sorting & Filtering Model
@@ -86,8 +91,8 @@ impl TrackSort {
 
     /// Computes the next `(sort, dir)` state when a user clicks a column header.
     ///
-    /// Clicking the active column toggles ascending/descending order; clicking
-    /// a different column activates it in ascending order.
+    /// The first click sorts by a column, the second turns the order around and
+    /// the third goes back to the order of the list.
     #[must_use]
     pub const fn next_state(current: Self, current_dir: SortDir, clicked: Self) -> (Self, SortDir) {
         if matches!(
@@ -98,7 +103,10 @@ impl TrackSort {
                 | (Self::Album, Self::Album)
                 | (Self::Duration, Self::Duration)
         ) {
-            (current, current_dir.toggle())
+            match current_dir {
+                SortDir::Asc => (current, SortDir::Desc),
+                SortDir::Desc => (Self::Default, SortDir::Asc),
+            }
         } else {
             (clicked, SortDir::Asc)
         }
@@ -300,12 +308,9 @@ fn cmp_optional_key<T: Ord>(a: Option<T>, b: Option<T>, dir: SortDir) -> Orderin
 /// Presentation and live status options for a single track row.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrackRowOptions {
-    /// 1-based track number when numbered.
-    pub index: Option<usize>,
-    /// False on Album tracklists, true on Playlists / Search / Downloads.
-    pub show_cover: bool,
-    pub show_album: bool,
-    pub show_plays: bool,
+    /// The number in the first column.
+    pub index: usize,
+    pub columns: TrackTableConfig,
     pub is_current: bool,
     pub is_playing: bool,
     pub is_downloaded: bool,
@@ -320,10 +325,8 @@ pub struct TrackRowOptions {
 impl Default for TrackRowOptions {
     fn default() -> Self {
         Self {
-            index: None,
-            show_cover: true,
-            show_album: true,
-            show_plays: false,
+            index: 1,
+            columns: TrackTableConfig::default(),
             is_current: false,
             is_playing: false,
             is_downloaded: false,
@@ -350,18 +353,12 @@ pub struct TrackRowState {
 }
 
 impl TrackRowState {
-    /// Combines this per-row state with table-wide column config and optional 1-based track index.
+    /// Combines this per-row state with the columns of the table and the number of the row.
     #[must_use]
-    pub const fn into_options(
-        self,
-        index: Option<usize>,
-        config: TrackTableConfig,
-    ) -> TrackRowOptions {
+    pub const fn into_options(self, index: usize, columns: TrackTableConfig) -> TrackRowOptions {
         TrackRowOptions {
             index,
-            show_cover: config.show_cover,
-            show_album: config.show_album,
-            show_plays: config.show_plays,
+            columns,
             is_current: self.is_current,
             is_playing: self.is_playing,
             is_downloaded: self.is_downloaded,
@@ -375,12 +372,14 @@ impl TrackRowState {
 }
 
 /// Column layout and sort configuration shared between [`track_table_header`] and [`track_table`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrackTableConfig {
-    pub numbered: bool,
+    /// Albums leave it out.
     pub show_cover: bool,
     pub show_album: bool,
     pub show_plays: bool,
+    pub show_time: bool,
+    pub plays_width: f32,
     pub sortable: bool,
     pub sort: TrackSort,
     pub dir: SortDir,
@@ -389,14 +388,59 @@ pub struct TrackTableConfig {
 impl Default for TrackTableConfig {
     fn default() -> Self {
         Self {
-            numbered: true,
             show_cover: true,
             show_album: true,
             show_plays: false,
+            show_time: true,
+            plays_width: COL_PLAYS_LEAST_W,
             sortable: false,
             sort: TrackSort::Default,
             dir: SortDir::Asc,
         }
+    }
+}
+
+impl TrackTableConfig {
+    /// The columns that these songs fill, and that a table this wide has space for.
+    pub fn fitting<'i>(items: impl Iterator<Item = &'i Item> + Clone, width: f32) -> Self {
+        let filled = |text: Option<&str>| text.is_some_and(|text| !text.trim().is_empty());
+        let any = |has: fn(&Item) -> Option<&str>| items.clone().any(|item| filled(has(item)));
+        let show_album = width > ALBUM_FROM_W
+            && any(|item| item.album.as_ref().map(|album| album.text.as_str()));
+        let show_plays = width > PLAYS_FROM_W && any(|item| item.plays.as_deref());
+        let columns = Self {
+            show_album,
+            show_plays,
+            show_time: any(|item| item.duration.as_deref()),
+            ..Self::default()
+        };
+
+        // The rest is shared 5 to 3 to 1 by the title, the album and the plays
+        let mut parts = f32::from(COL_TITLE_PORTION) + 1.0;
+        let mut taken = ROW_PADDING.x() + COL_INDEX_W + columns.end_width() + COL_GAP * 3.0;
+        if show_album {
+            parts += f32::from(COL_ALBUM_PORTION);
+            taken += COL_GAP;
+        }
+        let share = if width > ALBUM_FROM_W {
+            (width - taken) / parts
+        } else {
+            0.0
+        };
+        Self {
+            plays_width: share.max(COL_PLAYS_LEAST_W),
+            ..columns
+        }
+    }
+
+    /// The like button, the length and the menu button.
+    fn end_width(&self) -> f32 {
+        let time = if self.show_time {
+            COL_DURATION_W + END_COL_GAP
+        } else {
+            0.0
+        };
+        ACTION_BTN_SIZE * 2.0 + END_COL_GAP + time
     }
 }
 
@@ -476,7 +520,7 @@ pub fn track_table_header<'a, M: Clone + 'a>(
     build_table_header(config, palette, &on_sort)
 }
 
-/// Renders a unified track table with aligned column headers followed by all visible track rows.
+/// Renders a unified track table, with column headers if it can be sorted.
 ///
 /// When `indices` is `Some(slice)`, rows are rendered in that exact index order
 /// (for views that pre-filter via [`sort_track_indices`]). When `indices` is `None`,
@@ -503,17 +547,18 @@ pub fn track_table<'a, M: Clone + 'a>(
         .width(Length::Fill)
         .spacing(0.0);
 
-    rows = rows.push(build_table_header(config, palette, &*callbacks.on_sort));
-    rows = rows.push(Space::new().height(Length::Fixed(4.0)));
+    if config.sortable {
+        rows = rows.push(build_table_header(config, palette, &*callbacks.on_sort));
+        rows = rows.push(Space::new().height(Length::Fixed(4.0)));
+    }
 
-    for &orig_idx in visible {
+    for (place, &orig_idx) in visible.iter().enumerate() {
         let Some(item) = items.get(orig_idx) else {
             continue;
         };
 
         let state = row_state(orig_idx, item);
-        let track_num = config.numbered.then_some(orig_idx + 1);
-        let opts = state.into_options(track_num, config);
+        let opts = state.into_options(track_number(place, orig_idx, config), config);
 
         let play_msg = (callbacks.on_play)(orig_idx, item);
         let like_msg = (callbacks.on_toggle_like)(orig_idx, item);
@@ -535,6 +580,16 @@ pub fn track_table<'a, M: Clone + 'a>(
     rows.into()
 }
 
+/// The tracks of an album keep their numbers when they are sorted.
+#[must_use]
+pub const fn track_number(place: usize, index: usize, config: TrackTableConfig) -> usize {
+    if config.show_cover {
+        place + 1
+    } else {
+        index + 1
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Internal Header & Row Builders
 // ---------------------------------------------------------------------------
@@ -551,47 +606,15 @@ fn build_table_header<'a, M: Clone + 'a>(
         .width(Length::Fill)
         .height(Length::Fixed(TRACK_HEADER_HEIGHT));
 
-    // 1. Optional '#' index column
-    if config.numbered {
-        let is_default_desc =
-            config.sortable && config.sort == TrackSort::Default && config.dir == SortDir::Desc;
-        let index_cell: Element<'a, M> = if config.sortable {
-            let mut inner = Row::new().spacing(3.0).align_y(Vertical::Center);
-            inner = inner.push(
-                text("#")
-                    .size(12.0)
-                    .font(FONT_MEDIUM)
-                    .wrapping(text::Wrapping::None),
-            );
-            if is_default_desc {
-                inner = inner.push(lc::icon_chevron_down().size(11.0));
-            }
-            let btn = button(
-                container(inner)
-                    .height(Length::Fill)
-                    .align_x(Horizontal::Center)
-                    .align_y(Vertical::Center),
-            )
-            .height(Length::Fill)
-            .padding(Padding::ZERO)
-            .style(header_sort_button_style(palette, is_default_desc))
-            .on_press(on_sort(TrackSort::Default));
-            container(btn)
-                .width(Length::Fixed(COL_INDEX_W))
-                .height(Length::Fill)
-                .align_x(Horizontal::Center)
-                .align_y(Vertical::Center)
-                .into()
-        } else {
-            container(header_label("#", palette.ink3))
-                .width(Length::Fixed(COL_INDEX_W))
-                .height(Length::Fill)
-                .align_x(Horizontal::Center)
-                .align_y(Vertical::Center)
-                .into()
-        };
-        header_row = header_row.push(index_cell);
-    }
+    // 1. Number column
+    header_row = header_row.push(
+        container(header_label(
+            if config.show_cover { "" } else { "#" },
+            palette.ink2,
+        ))
+        .width(Length::Fixed(COL_INDEX_W))
+        .align_x(Horizontal::Center),
+    );
 
     // 2. Title column
     let title_cell: Element<'a, M> = if config.sortable {
@@ -612,7 +635,7 @@ fn build_table_header<'a, M: Clone + 'a>(
             .clip(true)
             .into()
     } else {
-        container(header_label("Title", palette.ink3))
+        container(header_label("Title", palette.ink2))
             .width(Length::FillPortion(COL_TITLE_PORTION))
             .height(Length::Fill)
             .align_x(Horizontal::Left)
@@ -642,7 +665,7 @@ fn build_table_header<'a, M: Clone + 'a>(
                 .clip(true)
                 .into()
         } else {
-            container(header_label("Album", palette.ink3))
+            container(header_label("Album", palette.ink2))
                 .width(Length::FillPortion(COL_ALBUM_PORTION))
                 .height(Length::Fill)
                 .align_x(Horizontal::Left)
@@ -655,8 +678,8 @@ fn build_table_header<'a, M: Clone + 'a>(
 
     // 4. Optional Plays column
     if config.show_plays {
-        let plays_cell = container(header_label("Plays", palette.ink3))
-            .width(Length::Fixed(COL_PLAYS_W))
+        let plays_cell = container(header_label("Plays", palette.ink2))
+            .width(Length::Fixed(config.plays_width))
             .height(Length::Fill)
             .align_x(Horizontal::Right)
             .align_y(Vertical::Center)
@@ -664,49 +687,38 @@ fn build_table_header<'a, M: Clone + 'a>(
         header_row = header_row.push(plays_cell);
     }
 
-    // 5. End cluster: Length right-aligned over duration + trailing menu spacer
-    let length_header_w = ACTION_BTN_SIZE + END_COL_GAP + COL_DURATION_W;
-    let duration_cell: Element<'a, M> = if config.sortable {
-        let btn = sort_header_button(
-            "Length",
-            TrackSort::Duration,
-            config.sort,
-            config.dir,
-            true,
-            palette,
-            on_sort,
-        );
-        container(btn)
-            .width(Length::Fixed(length_header_w))
+    // 5. The length above the lengths, with nothing above the buttons
+    let end: Element<'a, M> = if config.show_time {
+        let label = if config.sortable {
+            sort_header_button(
+                "Length",
+                TrackSort::Duration,
+                config.sort,
+                config.dir,
+                true,
+                palette,
+                on_sort,
+            )
+        } else {
+            header_label("Length", palette.ink2).into()
+        };
+        container(label)
             .height(Length::Fill)
             .align_x(Horizontal::Right)
             .align_y(Vertical::Center)
-            .clip(true)
             .into()
     } else {
-        container(header_label("Length", palette.ink3))
-            .width(Length::Fixed(length_header_w))
-            .height(Length::Fill)
-            .align_x(Horizontal::Right)
-            .align_y(Vertical::Center)
-            .clip(true)
-            .into()
+        Space::new().into()
     };
-
-    let end_cluster = Row::new()
-        .spacing(END_COL_GAP)
-        .align_y(Vertical::Center)
-        .height(Length::Fill)
-        .push(duration_cell)
-        .push(
-            Space::new()
-                .width(Length::Fixed(ACTION_BTN_SIZE))
-                .height(Length::Fixed(1.0)),
-        );
-    header_row = header_row.push(end_cluster);
+    header_row = header_row.push(
+        container(end)
+            .width(Length::Fixed(config.end_width()))
+            .align_x(Horizontal::Right)
+            .padding(Padding::ZERO.right(ACTION_BTN_SIZE + END_COL_GAP)),
+    );
 
     let hairline = rule::horizontal(1.0).style(move |_theme: &Theme| rule::Style {
-        color: palette.ink.scale_alpha(0.10),
+        color: palette.ink.scale_alpha(0.12),
         radius: 0.0.into(),
         fill_mode: rule::FillMode::Full,
         snap: true,
@@ -721,8 +733,7 @@ fn build_table_header<'a, M: Clone + 'a>(
 
 fn header_label<'a>(label: &'a str, color: Color) -> text::Text<'a, Theme, iced::Renderer> {
     text(label)
-        .size(12.0)
-        .font(FONT_MEDIUM)
+        .size(13.0)
         .color(color)
         .wrapping(text::Wrapping::None)
 }
@@ -739,10 +750,7 @@ fn sort_header_button<'a, M: Clone + 'a>(
     let is_active = active_sort == column;
 
     let mut content = Row::new().spacing(5.0).align_y(Vertical::Center);
-    let label_el = text(label)
-        .size(12.0)
-        .font(FONT_MEDIUM)
-        .wrapping(text::Wrapping::None);
+    let label_el = text(label).size(13.0).wrapping(text::Wrapping::None);
 
     if is_active && caret_leading {
         let chevron = match active_dir {
@@ -813,7 +821,6 @@ fn build_track_row<'a, M: Clone + 'a>(
         hovered,
         height: TRACK_ROW_HEIGHT,
         palette,
-        is_current: opts.is_current,
         is_selected: opts.is_selected,
         unavailable: item.unavailable,
         on_play: (!item.unavailable).then_some(on_play),
@@ -840,39 +847,37 @@ fn build_row_content<'a, M: Clone + 'a>(
         .width(Length::Fill)
         .height(Length::Fixed(TRACK_ROW_HEIGHT));
 
-    // 1. Optional '#' index / playing_bars / hover play-pause slot
-    if let Some(track_num) = opts.index {
-        let leading: Element<'a, M> = if show_hover && !item.unavailable {
-            if opts.is_current && opts.is_playing {
-                icons::pause(16.0, palette.ink).into()
-            } else {
-                icons::play_optical(16.0, palette.ink)
-            }
-        } else if opts.is_current {
-            playing_bars(opts.phase, opts.is_playing, palette.accent, 14.0)
+    // 1. Number, or what a click does, or that it is playing
+    let leading: Element<'a, M> = if show_hover && !item.unavailable {
+        if opts.is_current && opts.is_playing {
+            icons::pause(16.0, palette.ink).into()
         } else {
-            let num_color = if item.unavailable {
-                palette.ink3.scale_alpha(0.45)
-            } else {
-                palette.ink3
-            };
-            text(track_num.to_string())
-                .size(14.5)
-                .color(num_color)
-                .wrapping(text::Wrapping::None)
-                .into()
+            icons::play_optical(16.0, palette.ink)
+        }
+    } else if opts.is_current {
+        playing_bars(opts.phase, opts.is_playing, palette.accent, 14.0)
+    } else {
+        let num_color = if item.unavailable {
+            palette.ink3.scale_alpha(0.45)
+        } else {
+            palette.ink3
         };
+        text(opts.index.to_string())
+            .size(15.0)
+            .color(num_color)
+            .wrapping(text::Wrapping::None)
+            .into()
+    };
 
-        row = row.push(
-            container(leading)
-                .width(Length::Fixed(COL_INDEX_W))
-                .height(Length::Fixed(COL_INDEX_W))
-                .align_x(Horizontal::Center)
-                .align_y(Vertical::Center),
-        );
-    }
+    row = row.push(
+        container(leading)
+            .width(Length::Fixed(COL_INDEX_W))
+            .height(Length::Fixed(COL_INDEX_W))
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center),
+    );
 
-    // 2. Title column (optional 42x42 6px-radius cover + title/badges + clickable artist links)
+    // 2. Title column (cover, title and artists)
     let mut title_col = Row::new()
         .spacing(12.0)
         .align_y(Vertical::Center)
@@ -880,33 +885,29 @@ fn build_row_content<'a, M: Clone + 'a>(
         .height(Length::Fill)
         .clip(true);
 
-    if opts.show_cover {
-        title_col = title_col.push(build_cover_slot(item, opts, images, palette, show_hover));
+    if opts.columns.show_cover {
+        title_col = title_col.push(build_cover_slot(item, images, palette));
     }
 
     title_col = title_col.push(build_title_and_artists(item, opts, palette, on_artist));
     row = row.push(title_col);
 
     // 3. Optional clickable Album column
-    if opts.show_album {
+    if opts.columns.show_album {
         row = row.push(build_album_cell(item, palette, on_album));
     }
 
     // 4. Optional Plays column
-    if opts.show_plays {
+    if opts.columns.show_plays {
         let plays_color = if item.unavailable {
             palette.ink2.scale_alpha(0.45)
         } else {
             palette.ink2
         };
-        let plays_text = text(item.plays.as_deref().unwrap_or(""))
-            .size(13.0)
-            .color(plays_color)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None);
+        let plays_text = one_line(item.plays.as_deref().unwrap_or("")).color(plays_color);
         row = row.push(
             container(plays_text)
-                .width(Length::Fixed(COL_PLAYS_W))
+                .width(Length::Fixed(opts.columns.plays_width))
                 .height(Length::Fill)
                 .align_x(Horizontal::Right)
                 .align_y(Vertical::Center)
@@ -921,7 +922,7 @@ fn build_row_content<'a, M: Clone + 'a>(
         palette.ink2
     };
     let dur_text = text(item.duration.as_deref().unwrap_or(""))
-        .size(13.0)
+        .size(14.0)
         .color(dur_color)
         .wrapping(text::Wrapping::None);
     let duration_cell = container(dur_text)
@@ -942,7 +943,7 @@ fn build_row_content<'a, M: Clone + 'a>(
             on_toggle_like,
             show_hover,
         ))
-        .push(duration_cell)
+        .push(opts.columns.show_time.then_some(duration_cell))
         .push(build_menu_cell(palette, on_menu, show_hover));
 
     row = row.push(end_cluster);
@@ -952,10 +953,8 @@ fn build_row_content<'a, M: Clone + 'a>(
 
 fn build_cover_slot<'a, M: 'a>(
     item: &'a Item,
-    opts: TrackRowOptions,
     images: &'a ImageCache,
     palette: Palette,
-    show_hover: bool,
 ) -> Element<'a, M> {
     let thumb_url = best_thumbnail(&item.thumbs, 120);
     let base_cover: Element<'a, M> =
@@ -982,55 +981,7 @@ fn build_cover_slot<'a, M: 'a>(
             .into();
     }
 
-    // When the row is unnumbered, the cover hosts the hover play/pause overlay
-    // and resting playing_bars indicator so there is immediate playback feedback.
-    if opts.index.is_none() {
-        if show_hover {
-            let overlay_icon: Element<'a, M> = if opts.is_current && opts.is_playing {
-                icons::pause(18.0, Color::WHITE).into()
-            } else {
-                icons::play_optical(18.0, Color::WHITE)
-            };
-            let scrim = cover_scrim(overlay_icon, 0.55);
-            return Stack::new()
-                .width(Length::Fixed(COVER_SIZE))
-                .height(Length::Fixed(COVER_SIZE))
-                .push(base_cover)
-                .push(scrim)
-                .into();
-        }
-        if opts.is_current {
-            let bars: Element<'a, M> =
-                playing_bars(opts.phase, opts.is_playing, palette.accent, 14.0);
-            let scrim = cover_scrim(bars, 0.55);
-            return Stack::new()
-                .width(Length::Fixed(COVER_SIZE))
-                .height(Length::Fixed(COVER_SIZE))
-                .push(base_cover)
-                .push(scrim)
-                .into();
-        }
-    }
-
     base_cover
-}
-
-fn cover_scrim<'a, M: 'a>(content: Element<'a, M>, alpha: f32) -> Element<'a, M> {
-    container(content)
-        .width(Length::Fixed(COVER_SIZE))
-        .height(Length::Fixed(COVER_SIZE))
-        .align_x(Horizontal::Center)
-        .align_y(Vertical::Center)
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, alpha))),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: COVER_RADIUS.into(),
-            },
-            ..container::Style::default()
-        })
-        .into()
 }
 
 fn build_title_and_artists<'a, M: Clone + 'a>(
@@ -1049,7 +1000,7 @@ fn build_title_and_artists<'a, M: Clone + 'a>(
 
     let has_artists = !item.artists.is_empty();
 
-    // Line 1: 14.5px Semibold track title (+ trailing downloading indicator, and inline
+    // Line 1: track title (+ trailing downloading indicator, and inline
     // downloaded/E badges when no artist subtitle line is rendered).
     let mut title_line = Row::new()
         .spacing(6.0)
@@ -1057,12 +1008,10 @@ fn build_title_and_artists<'a, M: Clone + 'a>(
         .width(Length::Fill)
         .clip(true);
 
-    let title_text = text(&item.title)
-        .size(14.5)
+    let title_text = one_line(&item.title)
+        .size(15.0)
         .font(FONT_SEMIBOLD)
-        .color(title_color)
-        .shaping(text::Shaping::Auto)
-        .wrapping(text::Wrapping::None);
+        .color(title_color);
 
     title_line = title_line.push(
         container(title_text)
@@ -1085,12 +1034,11 @@ fn build_title_and_artists<'a, M: Clone + 'a>(
     }
 
     let mut stack_col = Column::new()
-        .spacing(2.0)
         .width(Length::Fill)
         .clip(true)
         .push(title_line);
 
-    // Line 2: Optional download badge + explicit badge + 13px ink2 clickable artist links
+    // Line 2: badges and links to the artists
     if has_artists {
         let mut sub_line = Row::new()
             .spacing(5.0)
@@ -1115,35 +1063,19 @@ fn build_title_and_artists<'a, M: Clone + 'a>(
         let mut artists_row = Row::new().spacing(0.0).align_y(Vertical::Center);
         for (idx, artist) in item.artists.iter().enumerate() {
             if idx > 0 {
-                artists_row = artists_row.push(
-                    text(", ")
-                        .size(13.0)
-                        .color(artist_base_color)
-                        .wrapping(text::Wrapping::None),
-                );
+                artists_row = artists_row.push(one_line(", ").color(artist_base_color));
             }
 
             if !item.unavailable
                 && let Some(target) = artist.browse.as_ref()
             {
-                let link_btn = button(
-                    text(&artist.text)
-                        .size(13.0)
-                        .shaping(text::Shaping::Auto)
-                        .wrapping(text::Wrapping::None),
-                )
-                .padding(Padding::ZERO)
-                .style(inline_link_button_style(palette))
-                .on_press(on_artist(target));
+                let link_btn = button(one_line(&artist.text))
+                    .padding(Padding::ZERO)
+                    .style(inline_link_button_style(palette))
+                    .on_press(on_artist(target));
                 artists_row = artists_row.push(link_btn);
             } else {
-                artists_row = artists_row.push(
-                    text(&artist.text)
-                        .size(13.0)
-                        .color(artist_base_color)
-                        .shaping(text::Shaping::Auto)
-                        .wrapping(text::Wrapping::None),
-                );
+                artists_row = artists_row.push(one_line(&artist.text).color(artist_base_color));
             }
         }
 
@@ -1253,28 +1185,18 @@ fn build_album_cell<'a, M: Clone + 'a>(
             if !item.unavailable
                 && let Some(target) = album.browse.as_ref()
             {
-                button(
-                    text(&album.text)
-                        .size(13.0)
-                        .shaping(text::Shaping::Auto)
-                        .wrapping(text::Wrapping::None),
-                )
-                .padding(Padding::ZERO)
-                .style(inline_link_button_style(palette))
-                .on_press(on_album(target))
-                .into()
+                button(one_line(&album.text))
+                    .padding(Padding::ZERO)
+                    .style(inline_link_button_style(palette))
+                    .on_press(on_album(target))
+                    .into()
             } else {
                 let color = if item.unavailable {
                     palette.ink2.scale_alpha(0.45)
                 } else {
                     palette.ink2
                 };
-                text(&album.text)
-                    .size(13.0)
-                    .color(color)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None)
-                    .into()
+                one_line(&album.text).color(color).into()
             }
         }
         _ => Space::new()
@@ -1415,7 +1337,6 @@ struct TrackRowFrame<'a, M> {
     hovered: Element<'a, M>,
     height: f32,
     palette: Palette,
-    is_current: bool,
     is_selected: bool,
     unavailable: bool,
     on_play: Option<M>,
@@ -1694,7 +1615,6 @@ where
 
         if let Some(bg) = row_surface_color(
             self.palette,
-            self.is_current,
             self.is_selected,
             self.unavailable,
             is_hovered,
@@ -1776,7 +1696,6 @@ where
 
 fn row_surface_color(
     palette: Palette,
-    is_current: bool,
     is_selected: bool,
     unavailable: bool,
     is_hovered: bool,
@@ -1796,8 +1715,6 @@ fn row_surface_color(
         Some(palette.ink.scale_alpha(0.15))
     } else if is_hovered {
         Some(palette.ink.scale_alpha(0.09))
-    } else if is_current {
-        Some(palette.ink.scale_alpha(0.07))
     } else {
         None
     }
@@ -1919,7 +1836,7 @@ fn header_sort_button_style(
             width: 0.0,
             radius: 0.0.into(),
         };
-        let rest_text = if active { p.ink } else { p.ink3 };
+        let rest_text = if active { p.ink } else { p.ink2 };
 
         match status {
             button::Status::Active => button::Style {
@@ -2120,9 +2037,36 @@ mod tests {
             (TrackSort::Title, SortDir::Desc)
         );
         assert_eq!(
+            TrackSort::next_state(TrackSort::Title, SortDir::Desc, TrackSort::Title),
+            (TrackSort::Default, SortDir::Asc)
+        );
+        assert_eq!(
             TrackSort::next_state(TrackSort::Title, SortDir::Desc, TrackSort::Duration),
             (TrackSort::Duration, SortDir::Asc)
         );
+    }
+
+    #[test]
+    fn narrow_tables_leave_out_the_album_and_then_the_plays() {
+        let mut items = sample_tracks();
+        let shown = |items: &[Item], width: f32| {
+            let columns = TrackTableConfig::fitting(items.iter(), width);
+            (columns.show_album, columns.show_plays, columns.show_time)
+        };
+        assert_eq!(shown(&items, 1000.0), (true, false, true));
+        for item in &mut items {
+            item.plays = Some("4.4B plays".to_owned());
+            item.duration = None;
+        }
+        assert_eq!(shown(&items, 1000.0), (true, true, false));
+        assert_eq!(shown(&items, 700.0), (false, true, false));
+        assert_eq!(shown(&items, 440.0), (false, false, false));
+
+        // 20 of padding, 36 and 74 at the ends and four gaps leave 1314 for nine parts
+        let wide = TrackTableConfig::fitting(items.iter(), 1500.0);
+        assert!((wide.plays_width - 146.0).abs() < 0.1);
+        let narrow = TrackTableConfig::fitting(items.iter(), 800.0);
+        assert!((narrow.plays_width - COL_PLAYS_LEAST_W).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -2133,28 +2077,23 @@ mod tests {
         assert!((TRACK_HEADER_HEIGHT - 36.0).abs() < f32::EPSILON);
 
         // Resting row is completely transparent
-        assert!(row_surface_color(palette, false, false, false, false, false).is_none());
-
-        // Active current row at rest uses subtle 7% ink tint
-        let current =
-            row_surface_color(palette, true, false, false, false, false).expect("current row tint");
-        assert!((current.a - 0.07).abs() < 1e-4);
+        assert!(row_surface_color(palette, false, false, false, false).is_none());
 
         // Hovered row uses 9% ink tint
         let hovered =
-            row_surface_color(palette, false, false, false, true, false).expect("hovered row tint");
+            row_surface_color(palette, false, false, true, false).expect("hovered row tint");
         assert!((hovered.a - 0.09).abs() < 1e-4);
 
         // Selected or pressed row uses 15% ink tint
-        let selected = row_surface_color(palette, false, true, false, false, false)
-            .expect("selected row tint");
+        let selected =
+            row_surface_color(palette, true, false, false, false).expect("selected row tint");
         assert!((selected.a - 0.15).abs() < 1e-4);
 
         let pressed =
-            row_surface_color(palette, false, false, false, true, true).expect("pressed row tint");
+            row_surface_color(palette, false, false, true, true).expect("pressed row tint");
         assert!((pressed.a - 0.15).abs() < 1e-4);
 
         // Unavailable resting row stays transparent
-        assert!(row_surface_color(palette, false, false, true, false, false).is_none());
+        assert!(row_surface_color(palette, false, true, false, false).is_none());
     }
 }

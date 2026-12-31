@@ -405,6 +405,7 @@ pub enum UiMessage {
     GoForward,
     RefreshPage,
     LoadMorePage,
+    LoadPictures(Vec<String>),
     ToggleSidebarSlim,
     SidebarSetTab(SidebarLibraryTab),
     SidebarToggleFilter,

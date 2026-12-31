@@ -21,6 +21,7 @@ use ytmusic_core::{
 };
 
 use crate::icons;
+use crate::shell::{side_panel, sidebar};
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette, oklch_to_color};
 use crate::widgets::cards::{
@@ -29,8 +30,9 @@ use crate::widgets::cards::{
 };
 use crate::widgets::controls::play_disc_button;
 use crate::widgets::media::{chips_bar, empty_state, skeleton_cards, skeleton_rows};
+use crate::widgets::one_line::one_line;
 use crate::widgets::track_table::{
-    SortDir, TrackRowCallbacks, TrackRowState, TrackSort, TrackTableConfig, track_table,
+    TrackRowCallbacks, TrackRowState, TrackTableConfig, track_table,
 };
 
 const PAGE_PAD_X: f32 = 32.0;
@@ -38,9 +40,8 @@ const PAGE_PAD_TOP: f32 = 28.0;
 const PAGE_PAD_BOTTOM: f32 = 132.0;
 
 const DEFAULT_VIEWPORT_WIDTH: f32 = 1380.0;
-const DEFAULT_SIDEBAR_WIDTH: f32 = 248.0;
-const SLIM_SIDEBAR_WIDTH: f32 = 72.0;
-const DEFAULT_PANEL_WIDTH: f32 = 344.0;
+/// Between two panes, and between the outer ones and the window.
+const PANE_GAP: f32 = 10.0;
 
 const SECTION_GAP: f32 = 46.0;
 const SHELF_SCROLL_STEP: f32 = 420.0;
@@ -54,13 +55,15 @@ const HOME_TILE_RADIUS: f32 = 12.0;
 const HOME_TILE_PLAY_DIAMETER: f32 = 38.0;
 const HOME_TILE_ROWS: usize = 3;
 
-const CARD_WIDTH: f32 = 168.0;
-const CARD_MAX_WIDTH: f32 = 182.0;
-const WIDE_CARD_MIN_WIDTH: f32 = 216.0;
-const WIDE_CARD_MAX_WIDTH: f32 = 248.0;
+/// What a shelf keeps free at both ends together.
+const SHELF_PAD: f32 = 8.0;
+/// How far a row of cards reaches out in Electron, where it starts with their covers.
+pub(crate) const ROW_REACH: f32 = 10.0;
+const CARD_BLEED: f32 = 24.0;
 const FEATURE_GAP: f32 = 18.0;
+const CARD_SPACING: f32 = 2.0;
+const WIDE_CARD_SPACING: f32 = 4.0;
 const GRID_SPACING: f32 = 12.0;
-const GRID_COL_STRIDE: f32 = 188.0;
 const TILE_SPACING: f32 = 12.0;
 
 /// Unified browse view for `Home`, `Explore`, `NewReleases`, `Charts`, `Moods`,
@@ -1557,7 +1560,7 @@ fn render_history_sections<'a>(
         }
 
         if !section.items.is_empty() {
-            day_col = day_col.push(render_track_table(state, &section.items, false));
+            day_col = day_col.push(render_track_table(state, &section.items));
         } else if let Some(msg) = section
             .text
             .as_deref()
@@ -1726,13 +1729,11 @@ fn build_home_tile<'a>(
     };
 
     let title_row = container(
-        text(item.title.as_str())
+        one_line(item.title.as_str())
             .size(15.0)
             .font(theme::FONT_SEMIBOLD)
             .line_height(1.22_f32)
-            .color(title_color)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
+            .color(title_color),
     )
     .width(Length::Fill)
     .height(Length::Fixed(21.0))
@@ -1746,12 +1747,10 @@ fn build_home_tile<'a>(
         p.ink2
     };
     let subtitle_row = container(
-        text(subtitle_str)
+        one_line(subtitle_str)
             .size(13.0)
             .line_height(1.22_f32)
-            .color(subtitle_color)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
+            .color(subtitle_color),
     )
     .width(Length::Fill)
     .height(Length::Fixed(18.0))
@@ -1906,7 +1905,7 @@ fn feature_shelf_fit(state: &UiState) -> usize {
         6
     } else if w >= 1400.0 {
         5
-    } else if w >= 1040.0 {
+    } else if w >= 860.0 {
         4
     } else if w >= 600.0 {
         3
@@ -1916,11 +1915,8 @@ fn feature_shelf_fit(state: &UiState) -> usize {
 }
 
 fn feature_card_width(state: &UiState) -> f32 {
-    let fit = feature_shelf_fit(state);
-    let inner_w = inner_pane_width(state);
-    ((inner_w - FEATURE_GAP * (fit as f32 - 1.0)) / fit as f32)
-        .floor()
-        .clamp(220.0, 270.0)
+    let space = inner_pane_width(state) - SHELF_PAD;
+    fitting_width(space, feature_shelf_fit(state) as f32, FEATURE_GAP)
 }
 
 fn render_tracks_section<'a>(
@@ -1928,32 +1924,23 @@ fn render_tracks_section<'a>(
     section: &'a Section,
     p: Palette,
 ) -> Element<'a, UiMessage> {
-    let numbered = matches!(state.route, Route::Charts);
-    let table = render_track_table(state, &section.items, numbered);
+    let table = render_track_table(state, &section.items);
     wrap_with_section_header(section, table, p)
+}
+
+/// Lets rows reach out of the page's padding, so that what is in them lines up with the headings.
+pub(crate) fn reach_out<'a>(rows: impl Into<Element<'a, UiMessage>>) -> Element<'a, UiMessage> {
+    container(rows)
+        .width(Length::Fill)
+        .padding(Padding::ZERO.left(-ROW_REACH).right(-ROW_REACH))
+        .into()
 }
 
 pub(crate) fn render_track_table<'a>(
     state: &'a UiState,
     items: &'a [Item],
-    numbered: bool,
 ) -> Element<'a, UiMessage> {
-    let show_album = items
-        .iter()
-        .any(|i| i.album.as_ref().is_some_and(|a| !a.text.trim().is_empty()));
-    let show_plays = items
-        .iter()
-        .any(|i| i.plays.as_deref().is_some_and(|s| !s.trim().is_empty()));
-
-    let config = TrackTableConfig {
-        numbered,
-        show_cover: true,
-        show_album,
-        show_plays,
-        sortable: false,
-        sort: TrackSort::Default,
-        dir: SortDir::Asc,
-    };
+    let config = TrackTableConfig::fitting(items.iter(), inner_pane_width(state) + ROW_REACH * 2.0);
 
     let context_items = playable_context(items);
     let fallback_pl = page_header_playlist_id(state.current_page.as_ref());
@@ -1983,7 +1970,7 @@ pub(crate) fn render_track_table<'a>(
         UiMessage::CollectionSortClicked,
     );
 
-    track_table(
+    reach_out(track_table(
         items,
         None,
         config,
@@ -2011,7 +1998,7 @@ pub(crate) fn render_track_table<'a>(
             }
         },
         callbacks,
-    )
+    ))
 }
 
 fn is_wide_video_item(item: &Item) -> bool {
@@ -2085,7 +2072,11 @@ fn render_cards_shelf_refs_with_id<'a>(
         })
         .collect();
 
-    let spacing = if wide { 4.0 } else { 2.0 };
+    let spacing = if wide {
+        WIDE_CARD_SPACING
+    } else {
+        CARD_SPACING
+    };
     match scroll_id {
         Some(id) => card_shelf_with_id(id, cards, spacing),
         None => card_shelf(cards, spacing),
@@ -2114,11 +2105,7 @@ pub(crate) fn render_cards_grid_refs<'a>(
     } else {
         grid_columns(state)
     };
-    let width = if wide {
-        wide_grid_card_width(state, cols)
-    } else {
-        grid_card_width(state, cols)
-    };
+    let width = grid_card_width(state, cols);
     let context_items = playable_context_refs(items);
     let fallback_pl = page_header_playlist_id(state.current_page.as_ref());
 
@@ -2280,7 +2267,7 @@ fn render_feature_section<'a>(
             .iter()
             .any(|i| i.kind.is_playable_track() || i.video_id.is_some())
         {
-            render_track_table(state, extras, false)
+            render_track_table(state, extras)
         } else {
             render_cards_shelf_items(state, extras, is_wide_video_items(extras), p)
         };
@@ -2510,7 +2497,7 @@ fn build_wide_video_card<'a>(
 
     wide_card(
         item,
-        width.min(WIDE_CARD_MAX_WIDTH),
+        width,
         is_current,
         is_playing,
         is_downloaded,
@@ -2819,28 +2806,14 @@ pub(crate) fn main_pane_width(state: &UiState) -> f32 {
     } else {
         DEFAULT_VIEWPORT_WIDTH
     };
-    let sidebar = if state.config.appearance.sidebar_slim {
-        SLIM_SIDEBAR_WIDTH
-    } else if state.config.appearance.sidebar_width.is_finite()
-        && state.config.appearance.sidebar_width > 0.0
-    {
-        state.config.appearance.sidebar_width
-    } else {
-        DEFAULT_SIDEBAR_WIDTH
-    };
-    let panel = if state.config.appearance.panel_open {
-        if state.config.appearance.panel_width.is_finite()
-            && state.config.appearance.panel_width > 0.0
-        {
-            state.config.appearance.panel_width
-        } else {
-            DEFAULT_PANEL_WIDTH
-        }
+    let sidebar = sidebar::current_width(state) + PANE_GAP;
+    let panel = if state.config.appearance.panel_open && viewport >= 880.0 {
+        side_panel::clamp_panel_width(state.config.appearance.panel_width) + PANE_GAP
     } else {
         0.0
     };
 
-    (viewport - sidebar - panel).max(320.0)
+    (viewport - 2.0 * PANE_GAP - sidebar - panel).max(320.0)
 }
 
 /// Responsive horizontal page padding matching Electron's `--pad: clamp(18px, 3cqw, 36px)`.
@@ -2848,68 +2821,48 @@ pub(crate) fn page_pad_x(state: &UiState) -> f32 {
     (main_pane_width(state) * 0.03).clamp(18.0, 36.0).round()
 }
 
-fn inner_pane_width(state: &UiState) -> f32 {
+pub(crate) fn inner_pane_width(state: &UiState) -> f32 {
     (main_pane_width(state) - page_pad_x(state) * 2.0).max(280.0)
 }
 
+/// As many cards as Electron shows at this width, and none of them cut off.
 fn shelf_card_width(state: &UiState, wide: bool) -> f32 {
     let pane_w = main_pane_width(state);
-    let inner_w = inner_pane_width(state);
-    if wide {
-        let fit = if pane_w >= 1700.0 {
-            6.0
-        } else if pane_w >= 1400.0 {
-            5.0
-        } else if pane_w >= 1100.0 {
-            4.0
-        } else if pane_w >= 860.0 {
-            3.0
-        } else if pane_w >= 600.0 {
-            2.0
-        } else {
-            1.5
-        };
-        (inner_w / fit)
-            .floor()
-            .clamp(WIDE_CARD_MIN_WIDTH, WIDE_CARD_MAX_WIDTH)
+    let fit = |steps: [f32; 6]| {
+        let step = [600.0, 860.0, 1100.0, 1400.0, 1700.0]
+            .iter()
+            .filter(|from| pane_w >= **from)
+            .count();
+        steps[step]
+    };
+    let (fit, spacing) = if wide {
+        (fit([1.5, 2.0, 3.0, 4.0, 5.0, 6.0]), WIDE_CARD_SPACING)
     } else {
-        let fit = if pane_w >= 1700.0 {
-            9.0
-        } else if pane_w >= 1400.0 {
-            7.0
-        } else if pane_w >= 1100.0 {
-            6.0
-        } else if pane_w >= 860.0 {
-            5.0
-        } else if pane_w >= 600.0 {
-            4.0
-        } else {
-            3.0
-        };
-        (inner_w / fit).floor().clamp(CARD_WIDTH, CARD_MAX_WIDTH)
-    }
+        (fit([3.0, 4.0, 5.0, 6.0, 7.0, 9.0]), CARD_SPACING)
+    };
+    fitting_width(inner_pane_width(state) - SHELF_PAD, fit, spacing)
+}
+
+/// How wide each of `fit` cards in a row is.
+fn fitting_width(space: f32, fit: f32, spacing: f32) -> f32 {
+    ((space - (fit.ceil() - 1.0) * spacing) / fit).floor()
+}
+
+/// The columns of `repeat(auto-fill, minmax(least, 1fr))`.
+fn auto_fill(space: f32, least: f32, gap: f32) -> usize {
+    ((space + gap) / (least + gap)).floor().max(1.0) as usize
 }
 
 fn grid_columns(state: &UiState) -> usize {
-    ((main_pane_width(state) / GRID_COL_STRIDE).floor() as usize).clamp(2, 7)
+    auto_fill(inner_pane_width(state) + CARD_BLEED, 190.0, 0.0)
 }
 
 fn wide_grid_columns(state: &UiState) -> usize {
-    ((main_pane_width(state) / 280.0).floor() as usize).clamp(1, 5)
+    auto_fill(inner_pane_width(state) + CARD_BLEED, 280.0, 0.0)
 }
 
 fn grid_card_width(state: &UiState, cols: usize) -> f32 {
-    let inner_w = (main_pane_width(state) - PAGE_PAD_X * 2.0).max(280.0);
-    let gaps = GRID_SPACING * (cols.saturating_sub(1) as f32);
-    let max_fit = ((inner_w - gaps) / (cols.max(1) as f32)).floor();
-    max_fit.clamp(132.0, CARD_MAX_WIDTH)
-}
-
-fn wide_grid_card_width(state: &UiState, cols: usize) -> f32 {
-    let inner_w = inner_pane_width(state);
-    let gaps = GRID_SPACING * (cols.saturating_sub(1) as f32);
-    let max_fit = ((inner_w - gaps) / (cols.max(1) as f32)).floor();
-    max_fit.clamp(WIDE_CARD_MIN_WIDTH, WIDE_CARD_MAX_WIDTH)
+    fitting_width(inner_pane_width(state), cols as f32, GRID_SPACING)
 }
 
 #[allow(dead_code)]
@@ -2919,7 +2872,7 @@ fn quick_picks_columns(state: &UiState) -> usize {
 }
 
 fn mood_columns(state: &UiState) -> usize {
-    ((main_pane_width(state) / 220.0).floor() as usize).clamp(3, 5)
+    auto_fill(inner_pane_width(state), 200.0, 12.0)
 }
 
 #[cfg(test)]
@@ -3229,30 +3182,28 @@ mod tests {
     fn responsive_column_counts_respect_clamps() {
         let mut state = UiState::default();
 
-        // Default 1380 - 248 - 344 = 788 => 4 grid cols, 2 quick cols, 3 mood cols, 2 jump-back cols
-        assert_eq!(grid_columns(&state), 4);
+        // Default 1380 - 248 - 344 - 40 = 748
+        assert_eq!(main_pane_width(&state), 748.0);
+        assert_eq!(grid_columns(&state), 3);
         assert_eq!(quick_picks_columns(&state), 2);
         assert_eq!(mood_columns(&state), 3);
         assert_eq!(jump_back_columns(&state), 2);
 
-        // Panel closed: 1380 - 248 = 1132 => 6 grid cols, 3 quick cols, 5 mood cols, 4 jump-back cols
+        // Panel closed: 1380 - 248 - 30 = 1102
         state.config.appearance.panel_open = false;
-        assert_eq!(grid_columns(&state), 6);
+        assert_eq!(main_pane_width(&state), 1102.0);
+        assert_eq!(grid_columns(&state), 5);
         assert_eq!(quick_picks_columns(&state), 3);
-        assert_eq!(mood_columns(&state), 5);
+        assert_eq!(mood_columns(&state), 4);
         assert_eq!(jump_back_columns(&state), 4);
 
-        // Ultra-wide: clamped to 7 grid cols, 5 mood cols
-        state.viewport_w = 2560.0;
-        assert_eq!(grid_columns(&state), 7);
-        assert_eq!(mood_columns(&state), 5);
-
-        // Narrow window: clamped to 2 grid cols, 2 quick cols, 3 mood cols
+        // In a narrow window the sidebar is slim and the panel is not there
         state.viewport_w = 720.0;
         state.config.appearance.panel_open = true;
-        assert_eq!(grid_columns(&state), 2);
-        assert_eq!(quick_picks_columns(&state), 2);
-        assert_eq!(mood_columns(&state), 3);
+        let slim = crate::shell::sidebar::current_width(&state);
+        assert_eq!(main_pane_width(&state), 720.0 - 30.0 - slim);
+        assert_eq!(grid_columns(&state), 3);
+        assert_eq!(mood_columns(&state), 2);
 
         // Defensive NaN handling
         state.viewport_w = f32::NAN;
@@ -3421,23 +3372,22 @@ mod tests {
             state.viewport_w = viewport_w;
             state.config.appearance.panel_open = panel_open;
 
-            let sq = shelf_card_width(&state, false);
-            assert!(
-                (CARD_WIDTH..=CARD_MAX_WIDTH).contains(&sq),
-                "square card width {sq} out of range for viewport {viewport_w}"
-            );
-
-            let wide = shelf_card_width(&state, true);
-            assert!(
-                (WIDE_CARD_MIN_WIDTH..=WIDE_CARD_MAX_WIDTH).contains(&wide),
-                "wide card width {wide} out of range for viewport {viewport_w}"
-            );
-
-            let feat = feature_card_width(&state);
-            assert!(
-                (220.0..=270.0).contains(&feat),
-                "feature card width {feat} out of range for viewport {viewport_w}"
-            );
+            // The cards that Electron shows at this width take up the whole shelf
+            let space = inner_pane_width(&state) - SHELF_PAD;
+            for (width, spacing, least) in [
+                (shelf_card_width(&state, false), CARD_SPACING, 130.0),
+                (shelf_card_width(&state, true), WIDE_CARD_SPACING, 200.0),
+                (feature_card_width(&state), FEATURE_GAP, 190.0),
+            ] {
+                let fit = ((space + spacing) / (width + spacing)).floor();
+                let left = space - fit * width - (fit - 1.0) * spacing;
+                assert!(width >= least, "{width} at {viewport_w}");
+                if spacing == WIDE_CARD_SPACING && main_pane_width(&state) < 600.0 {
+                    // One and a half of them, so it shows that there are more
+                    continue;
+                }
+                assert!((0.0..fit).contains(&left), "{left} left at {viewport_w}");
+            }
         }
 
         let sec = Section {

@@ -1,26 +1,31 @@
-//! Listening Stats view (`views/listening.rs`) for `ytmusic-ui`.
-//!
-//! Renders an editorial, completely borderless open-canvas listening dashboard
-//! matching Electron's `ListeningView.vue`: `34px` ExtraBold `"Your listening"`,
-//! sleek borderless range pills (`7 days`, `30 days`, `12 months`, `All`), compact
-//! inline `"Include podcasts"` checkbox pill, massive `68px` ExtraBold total listening
-//! figure with crisp muted summary line underneath, open borderless `Day by day` /
-//! `Month by month` / `Over time` and `Time of day` `BarChart`s, responsive 2-column /
-//! 1-column ranked `Top tracks` and `Top artists` lists, open `Top albums` cover grid,
-//! and `132px` bottom clearance above `PlayerDock`.
+//! `Your listening`, laid out as in Electron's `ListeningView.vue`: the time in large type, two charts
+//! next to each other, the top tracks and artists, and the top albums.
+
+use std::borrow::Cow;
 
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{Column, Row, button, column, container, hover, row, scrollable, space, text};
+use iced::widget::{
+    Column, Row, button, column, container, hover, mouse_area, row, scrollable, space, stack, text,
+};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Theme, Vector};
-use ytmusic_core::{RankedItem, StatsRange, WatchEndpoint, duration_text};
+use ytmusic_core::{
+    Item, ItemKind, ListeningSummary, RankedItem, StatsRange, Thumbnail, WatchEndpoint,
+    duration_text,
+};
 
 use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
-use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
+use crate::theme::{
+    self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD, Palette,
+};
+use crate::views::home_browse::{ROW_REACH, main_pane_width, page_pad_x};
 use crate::widgets::canvas::bar_chart;
 use crate::widgets::cards::card_grid;
-use crate::widgets::media::{cover, playing_bars, skeleton_rows};
+use crate::widgets::controls::solid_play_glyph;
+use crate::widgets::fit_title::text_width;
+use crate::widgets::media::{cover, skeleton_rows};
+use crate::widgets::one_line::one_line;
 
 const STATS_RANGES: [(StatsRange, &str); 3] = [
     (StatsRange::Week, "7 days"),
@@ -28,198 +33,169 @@ const STATS_RANGES: [(StatsRange, &str); 3] = [
     (StatsRange::Year, "12 months"),
 ];
 
-const PAGE_PADDING: Padding = Padding {
-    top: 28.0,
-    right: 32.0,
-    bottom: 132.0,
-    left: 32.0,
-};
+/// How far the rows reach out of the page on each side, so that their words line up with the rest.
+const ROW_HEIGHT: f32 = 64.0;
+const ROW_GAP: f32 = 14.0;
+const PLACE: f32 = 26.0;
+const ART: f32 = 48.0;
+/// Charts and lists go side by side when each of them gets this much.
+const COLUMN_MIN: f32 = 420.0;
+const COLUMN_GAP: f32 = 48.0;
+const GAP: f32 = 44.0;
+const ALBUM_MIN: f32 = 150.0;
+const ALBUM_GAP: f32 = 8.0;
 
 /// Renders the Listening Stats view.
 pub fn listening_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     let p = state.palette;
     let summary = &state.listening.summary;
+    let pane = main_pane_width(state);
+    let pad = page_pad_x(state);
+    let width = pane - 2.0 * pad;
 
-    let header = header_bar(state, p);
-
-    let body: Element<'a, UiMessage> = if state.listening.loading
-        && !summary.has_any_plays
-        && summary.total_plays == 0
-    {
-        skeleton_rows(5, p)
-    } else if !summary.has_any_plays {
-        editorial_empty_state(
-            "Play something and it starts counting",
-            "Your top tracks, artists and hours show up here.",
-            None,
-            p,
-        )
-    } else if summary.total_plays == 0 {
-        if summary.has_podcasts && !state.listening.include_podcasts {
-            let show_btn = button(
-                container(
-                    text("Include podcasts")
-                        .size(13.5)
-                        .font(FONT_SEMIBOLD)
-                        .shaping(text::Shaping::Auto)
-                        .wrapping(text::Wrapping::None),
-                )
-                .height(Length::Fill)
-                .align_y(Vertical::Center),
-            )
-            .height(Length::Fixed(38.0))
-            .padding([0.0, 18.0])
-            .style(theme::primary_button_style(p))
-            .on_press(UiMessage::ListeningToggleIncludePodcasts(true));
-
-            editorial_empty_state(
-                range_empty_title(state.listening.range),
-                "Podcasts are left out of your music stats by default. Turn on \"Include podcasts\" to include them here.",
-                Some(show_btn.into()),
-                p,
-            )
-        } else {
-            editorial_empty_state(
-                range_empty_title(state.listening.range),
-                "Try a wider range above, or play something to start counting again.",
-                None,
-                p,
-            )
-        }
-    } else {
-        let mut sections: Column<'a, UiMessage> = Column::new()
-            .spacing(38.0)
-            .width(Length::Fill)
-            .push(hero_total_section(state, p))
-            .push(activity_chart_section(state, p));
-
-        if !summary.hour_bars.is_empty() {
-            sections = sections.push(time_of_day_chart_section(state, p));
-        }
-
-        let has_tracks = !summary.top_tracks.is_empty();
-        let has_artists = !summary.top_artists.is_empty();
-        if has_tracks && has_artists {
-            let tracks_el = top_tracks_section(state, p);
-            let artists_el = top_artists_section(state, p);
-            if effective_listening_width(state) >= 880.0 {
-                sections = sections.push(
-                    row![
-                        container(tracks_el).width(Length::FillPortion(1)),
-                        container(artists_el).width(Length::FillPortion(1)),
-                    ]
-                    .spacing(48.0)
-                    .align_y(Vertical::Top)
-                    .width(Length::Fill),
-                );
-            } else {
-                sections = sections.push(tracks_el).push(artists_el);
-            }
-        } else if has_tracks {
-            sections = sections.push(top_tracks_section(state, p));
-        } else if has_artists {
-            sections = sections.push(top_artists_section(state, p));
-        }
-
-        if !summary.top_albums.is_empty() {
-            sections = sections.push(top_albums_section(state, p));
-        }
-
-        sections.into()
-    };
-
-    let page = Column::new()
-        .spacing(36.0)
+    let mut page = Column::new()
+        .spacing(GAP)
         .width(Length::Fill)
-        .max_width(1180.0)
-        .push(header)
-        .push(body);
+        .push(inset(header_bar(state, pane, width, p)));
 
-    let padded = container(page).width(Length::Fill).padding(PAGE_PADDING);
+    if summary.total_plays > 0 {
+        page = page
+            .push(inset(sum(summary, state.listening.range, pane, p)))
+            .push(inset(charts(state, width, p)))
+            .push(tops(state, width, p));
+        let albums: Vec<&RankedItem> = summary
+            .top_albums
+            .iter()
+            .filter(|album| album.browse.is_some())
+            .take(8)
+            .collect();
+        if albums.len() > 2 {
+            page = page.push(top_albums(&albums, width, &state.images, p));
+        }
+    } else if state.listening.loading {
+        page = page.push(inset(skeleton_rows(5, p)));
+    } else {
+        page = page.push(inset(nothing(summary, state.listening.range, p)));
+    }
+
+    let padded = container(page).width(Length::Fill).padding(Padding {
+        top: 28.0,
+        right: pad - ROW_REACH,
+        bottom: 136.0,
+        left: pad - ROW_REACH,
+    });
 
     scrollable(padded)
         .width(Length::Fill)
         .height(Length::Fill)
         .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new()
-                .width(6.0)
-                .margin(2.0)
-                .scroller_width(6.0),
+            scrollable::Scrollbar::hidden(),
         ))
         .style(theme::subtle_scrollable_style(p))
         .into()
 }
 
+fn inset<'a>(content: impl Into<Element<'a, UiMessage>>) -> Element<'a, UiMessage> {
+    container(content)
+        .width(Length::Fill)
+        .padding([0.0, ROW_REACH])
+        .into()
+}
+
+fn heading<'a>(title: &'a str, p: Palette) -> Element<'a, UiMessage> {
+    inset(
+        text(title)
+            .size(20.0)
+            .font(FONT_BOLD)
+            .line_height(1.4)
+            .color(p.ink),
+    )
+}
+
+/// One line of a name (15 px) or of what is below it.
+fn line<'a>(content: impl Into<Cow<'a, str>>, size: f32, color: Color) -> Element<'a, UiMessage> {
+    let font = if size > 14.0 {
+        FONT_SEMIBOLD
+    } else {
+        FONT_REGULAR
+    };
+    one_line(content).size(size).font(font).color(color).into()
+}
+
 // ---------------------------------------------------------------------------
-// Header Bar ("Your listening" + Inline Podcast Toggle + Range Pills)
+// Header
 // ---------------------------------------------------------------------------
 
-fn header_bar<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let mut heading_row = Row::new().spacing(14.0).align_y(Alignment::Center).push(
-        text("Your listening")
-            .size(34.0)
-            .font(FONT_EXTRABOLD)
-            .line_height(1.04)
-            .color(p.ink)
-            .shaping(text::Shaping::Auto),
-    );
+fn header_bar<'a>(state: &'a UiState, pane: f32, width: f32, p: Palette) -> Element<'a, UiMessage> {
+    let title = "Your listening";
+    let title_size = (pane * 0.045).clamp(32.0, 46.0);
+    let title_el = text(title)
+        .size(title_size)
+        .font(FONT_EXTRABOLD)
+        .line_height(1.0)
+        .color(p.ink);
 
-    if state.listening.loading {
-        heading_row = heading_row.push(
-            text("Updating…")
-                .size(13.0)
-                .font(FONT_MEDIUM)
-                .color(p.ink3)
-                .wrapping(text::Wrapping::None),
-        );
+    let mut controls = Row::new().spacing(16.0).align_y(Alignment::Center);
+    let mut controls_width = 0.0;
+    let include = state.listening.include_podcasts;
+    if include || state.listening.summary.has_podcasts {
+        controls = controls.push(podcast_toggle(include, p));
+        controls_width += 48.0 + text_width("Include podcasts", 13.0, FONT_MEDIUM) + 16.0;
     }
-
-    let mut range_pills = Row::new().spacing(6.0).align_y(Alignment::Center);
+    let mut chips = Row::new().spacing(8.0).align_y(Alignment::Center);
     for (range, label) in STATS_RANGES {
-        let active = state.listening.range == range;
-        let pill = button(
-            container(
-                text(label)
-                    .size(13.5)
-                    .font(FONT_SEMIBOLD)
-                    .wrapping(text::Wrapping::None),
+        chips = chips.push(
+            button(
+                container(
+                    text(label)
+                        .size(14.0)
+                        .font(FONT_SEMIBOLD)
+                        .wrapping(text::Wrapping::None),
+                )
+                .height(Length::Fill)
+                .align_y(Vertical::Center),
             )
-            .height(Length::Fill)
-            .align_y(Vertical::Center),
-        )
-        .height(Length::Fixed(36.0))
-        .padding([0.0, 13.0])
-        .style(theme::pill_button_style(p, active))
-        .on_press(UiMessage::ListeningSetRange(range));
-        range_pills = range_pills.push(pill);
+            .height(Length::Fixed(36.0))
+            .padding([0.0, 15.0])
+            .style(theme::pill_button_style(p, state.listening.range == range))
+            .on_press(UiMessage::ListeningSetRange(range)),
+        );
+        controls_width += 38.0 + text_width(label, 14.0, FONT_SEMIBOLD);
     }
+    let controls = controls.push(chips);
 
-    let include_podcasts = state.listening.include_podcasts;
-    let check_box_content: Element<'a, UiMessage> = if include_podcasts {
-        icons::check(11.0, p.on_accent).into()
+    if text_width(title, title_size, FONT_EXTRABOLD) + 16.0 + controls_width <= width {
+        row![title_el, space::horizontal(), controls]
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .into()
+    } else {
+        column![title_el, controls.wrap().vertical_spacing(12.0)]
+            .spacing(16.0)
+            .width(Length::Fill)
+            .into()
+    }
+}
+
+fn podcast_toggle<'a>(include: bool, p: Palette) -> Element<'a, UiMessage> {
+    let check: Element<'a, UiMessage> = if include {
+        icons::check(12.0, p.on_accent).into()
     } else {
         space().into()
     };
-
-    let check_box = container(check_box_content)
-        .width(Length::Fixed(16.0))
-        .height(Length::Fixed(16.0))
+    let check_box = container(check)
         .center(Length::Fixed(16.0))
         .style(move |_theme: &Theme| container::Style {
-            background: if include_podcasts {
-                Some(Background::Color(p.accent))
-            } else {
-                None
-            },
+            background: include.then_some(Background::Color(p.accent)),
             border: Border {
-                color: if include_podcasts { p.accent } else { p.ink3 },
+                color: if include { p.accent } else { p.ink3 },
                 width: 1.5,
                 radius: 5.0.into(),
             },
             ..container::Style::default()
         });
 
-    let podcast_toggle = button(
+    button(
         container(
             row![
                 check_box,
@@ -241,523 +217,383 @@ fn header_bar<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
         bottom: 0.0,
         left: 10.0,
     })
-    .style(podcast_check_style(p, include_podcasts))
-    .on_press(UiMessage::ListeningToggleIncludePodcasts(!include_podcasts));
-
-    let single_row_min = if state.listening.loading {
-        760.0
-    } else {
-        660.0
-    };
-    if effective_listening_width(state) >= single_row_min {
-        let controls = row![podcast_toggle, range_pills]
-            .spacing(10.0)
-            .align_y(Alignment::Center);
-
-        row![heading_row, space::horizontal(), controls]
-            .spacing(12.0)
-            .align_y(Alignment::Center)
-            .width(Length::Fill)
-            .into()
-    } else {
-        let controls = row![range_pills, podcast_toggle]
-            .spacing(12.0)
-            .align_y(Alignment::Center)
-            .width(Length::Fill)
-            .wrap()
-            .vertical_spacing(10.0);
-
-        column![heading_row, controls]
-            .spacing(16.0)
-            .width(Length::Fill)
-            .into()
-    }
+    .style(podcast_check_style(p, include))
+    .on_press(UiMessage::ListeningToggleIncludePodcasts(!include))
+    .into()
 }
 
 // ---------------------------------------------------------------------------
-// Hero Total Figure (Open Canvas — Zero Card Box)
+// Sum and charts
 // ---------------------------------------------------------------------------
 
-fn hero_total_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let summary = &state.listening.summary;
-    let total_time = duration_text(summary.total_seconds);
-    let inline_facts = format!(
+fn sum<'a>(
+    summary: &ListeningSummary,
+    range: StatsRange,
+    pane: f32,
+    p: Palette,
+) -> Element<'a, UiMessage> {
+    column![
+        text(duration_text(summary.total_seconds))
+            .size((pane * 0.11).clamp(56.0, 132.0))
+            .font(FONT_EXTRABOLD)
+            .line_height(0.95)
+            .color(p.ink),
+        text(facts(summary, range))
+            .size(17.0)
+            .line_height(1.4)
+            .color(p.ink2),
+    ]
+    .spacing(16.0)
+    .width(Length::Fill)
+    .into()
+}
+
+fn facts(summary: &ListeningSummary, range: StatsRange) -> String {
+    let mut facts = format!(
         "{} of {} by {}.",
         plural_count(summary.total_plays, "play", "plays"),
         plural_count(summary.unique_tracks as u64, "track", "tracks"),
         plural_count(summary.unique_artists as u64, "artist", "artists"),
     );
-
-    column![
-        text(total_time)
-            .size(68.0)
-            .font(FONT_EXTRABOLD)
-            .line_height(0.95)
-            .color(p.ink)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::WordOrGlyph),
-        text(inline_facts)
-            .size(16.5)
-            .line_height(1.38)
-            .color(p.ink2)
-            .shaping(text::Shaping::Auto),
-    ]
-    .spacing(14.0)
-    .width(Length::Fill)
-    .into()
+    let (now, before) = (summary.total_seconds, summary.earlier_seconds);
+    if before > 0 && now.abs_diff(before) >= 60 {
+        facts += &format!(
+            " {} {} than the {} before.",
+            duration_text(now.abs_diff(before)),
+            if now > before { "more" } else { "less" },
+            range_name(range),
+        );
+    }
+    facts
 }
 
-// ---------------------------------------------------------------------------
-// Open Activity BarChart (Rendered Directly on Canvas)
-// ---------------------------------------------------------------------------
+fn range_name(range: StatsRange) -> &'static str {
+    STATS_RANGES
+        .iter()
+        .find_map(|(known, name)| (*known == range).then_some(*name))
+        .unwrap_or("time")
+}
 
-fn activity_chart_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let chart_title = match state.listening.range {
+fn side_by_side(width: f32) -> bool {
+    width >= 2.0 * COLUMN_MIN + COLUMN_GAP
+}
+
+fn charts<'a>(state: &'a UiState, width: f32, p: Palette) -> Element<'a, UiMessage> {
+    let summary = &state.listening.summary;
+    let title = match state.listening.range {
         StatsRange::Week | StatsRange::Month => "Day by day",
         StatsRange::Year => "Month by month",
         StatsRange::All => "Over time",
     };
-
-    let heading = text(chart_title).size(20.0).font(FONT_BOLD).color(p.ink);
-    let chart = bar_chart(&state.listening.summary.bars, p, 210.0);
-
-    column![heading, chart]
-        .spacing(8.0)
-        .width(Length::Fill)
-        .into()
-}
-
-fn time_of_day_chart_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let heading = text("Time of day").size(20.0).font(FONT_BOLD).color(p.ink);
-    let chart = bar_chart(&state.listening.summary.hour_bars, p, 176.0);
-
-    column![heading, chart]
-        .spacing(8.0)
-        .width(Length::Fill)
-        .into()
-}
-
-// ---------------------------------------------------------------------------
-// Top Tracks (Open Ranked List, 64px Borderless Rows)
-// ---------------------------------------------------------------------------
-
-fn top_tracks_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let mut rows: Column<'a, UiMessage> = Column::new().spacing(2.0).width(Length::Fill);
-
-    for (idx, item) in state
-        .listening
-        .summary
-        .top_tracks
-        .iter()
-        .take(10)
-        .enumerate()
-    {
-        rows = rows.push(top_track_row(idx + 1, item, state, p));
+    let over = bar_chart(title, &summary.bars, p);
+    let hours = bar_chart("Time of day", &summary.hour_bars, p);
+    if side_by_side(width) {
+        row![over, hours].spacing(COLUMN_GAP).into()
+    } else {
+        column![over, hours].spacing(GAP).into()
     }
-
-    column![
-        text("Top tracks").size(20.0).font(FONT_BOLD).color(p.ink),
-        rows,
-    ]
-    .spacing(12.0)
-    .width(Length::Fill)
-    .into()
 }
 
-fn top_track_row<'a>(
-    rank: usize,
-    item: &'a RankedItem,
-    state: &'a UiState,
+// ---------------------------------------------------------------------------
+// Top tracks and artists
+// ---------------------------------------------------------------------------
+
+fn tops<'a>(state: &'a UiState, width: f32, p: Palette) -> Element<'a, UiMessage> {
+    let summary = &state.listening.summary;
+    let images = &state.images;
+    let list = |title, rows: Vec<Element<'a, UiMessage>>| {
+        column![heading(title, p), Column::with_children(rows)]
+            .spacing(12.0)
+            .width(Length::Fill)
+    };
+    let ranked = |items: &'a [RankedItem]| (1..).zip(items.iter().take(10));
+    let tracks = list(
+        "Top tracks",
+        ranked(&summary.top_tracks)
+            .map(|(place, item)| track_row(place, item, images, p))
+            .collect(),
+    );
+    let artists = list(
+        "Top artists",
+        ranked(&summary.top_artists)
+            .map(|(place, item)| artist_row(place, item, images, p))
+            .collect(),
+    );
+    if side_by_side(width) {
+        row![tracks, artists]
+            .spacing(COLUMN_GAP - 2.0 * ROW_REACH)
+            .into()
+    } else {
+        column![tracks, artists].spacing(GAP).into()
+    }
+}
+
+/// The place, the picture, two lines of words and what it is counted in.
+fn ranked_row<'a>(
+    place: usize,
+    art: Element<'a, UiMessage>,
+    [name, by]: [Cow<'a, str>; 2],
+    count: String,
     p: Palette,
 ) -> Element<'a, UiMessage> {
-    let video_id = item
-        .video_id
-        .as_deref()
-        .filter(|id| !id.is_empty())
-        .or_else(|| (!item.key.is_empty()).then_some(item.key.as_str()));
-    let is_current = video_id.is_some_and(|id| state.is_track_current(id));
-    let is_playing = is_current && state.is_playing();
-
-    let rank_slot: Element<'a, UiMessage> = if is_current {
-        playing_bars(state.anim_time, is_playing, p.accent, 14.0)
-    } else {
-        text(rank.to_string())
-            .size(15.0)
-            .color(p.ink3)
-            .wrapping(text::Wrapping::None)
-            .into()
-    };
-
-    let rank_box = container(rank_slot)
-        .width(Length::Fixed(26.0))
-        .align_x(if is_current {
-            Horizontal::Center
-        } else {
-            Horizontal::Right
-        })
-        .align_y(Vertical::Center);
-
-    let artwork = cover(item.thumb.as_deref(), 48.0, 8.0, false, &state.images, p);
-
-    let title_color = if is_current { p.accent } else { p.ink };
-    let title_el = container(
-        text(item.title.as_str())
-            .size(15.0)
-            .font(FONT_SEMIBOLD)
-            .color(title_color)
-            .shaping(text::Shaping::Auto)
+    row![
+        container(text(place.to_string()).size(15.0).color(p.ink3))
+            .width(Length::Fixed(PLACE))
+            .align_x(Horizontal::Right),
+        art,
+        column![line(name, 15.0, p.ink), line(by, 14.0, p.ink2)].width(Length::Fill),
+        text(count)
+            .size(14.0)
+            .color(p.ink2)
             .wrapping(text::Wrapping::None),
-    )
-    .width(Length::Fill)
-    .clip(true);
-
-    let mut meta_col = Column::new()
-        .spacing(2.0)
-        .width(Length::Fill)
-        .push(title_el);
-    if !item.subtitle.trim().is_empty() {
-        meta_col = meta_col.push(
-            container(
-                text(item.subtitle.as_str())
-                    .size(13.5)
-                    .color(p.ink2)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            )
-            .width(Length::Fill)
-            .clip(true),
-        );
-    }
-
-    let plays_el = text(plays_label(item.plays))
-        .size(14.0)
-        .color(p.ink2)
-        .wrapping(text::Wrapping::None);
-
-    let content = row![rank_box, artwork, meta_col, plays_el]
-        .spacing(14.0)
-        .align_y(Alignment::Center)
-        .width(Length::Fill);
-
-    let play_msg = video_id.map(|vid| {
-        UiMessage::PlayWatchEndpoint(WatchEndpoint {
-            video_id: Some(vid.to_owned()),
-            playlist_id: None,
-            params: None,
-            index: None,
-        })
-    });
-
-    let interactive = play_msg.is_some();
-    let row_btn = button(content)
-        .width(Length::Fill)
-        .height(Length::Fixed(64.0))
-        .padding([0.0, 12.0])
-        .style(open_row_button_style(p, interactive))
-        .on_press_maybe(play_msg);
-
-    if interactive {
-        let play_scrim = container(icons::play_optical(16.0, Color::WHITE))
-            .width(Length::Fixed(48.0))
-            .height(Length::Fixed(48.0))
-            .center(Length::Fixed(48.0))
-            .style(|_theme: &Theme| container::Style {
-                background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.55))),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 8.0.into(),
-                },
-                ..container::Style::default()
-            });
-
-        let scrim_overlay = container(play_scrim)
-            .width(Length::Fill)
-            .height(Length::Fixed(64.0))
-            .align_x(Horizontal::Left)
-            .align_y(Vertical::Center)
-            .padding(Padding {
-                top: 0.0,
-                right: 0.0,
-                bottom: 0.0,
-                left: 52.0, // 12px row pad + 26px rank + 14px gap
-            });
-
-        hover(row_btn, scrim_overlay)
-    } else {
-        row_btn.into()
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Top Artists (Open Ranked List, 64px Borderless Rows)
-// ---------------------------------------------------------------------------
-
-fn top_artists_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let mut rows: Column<'a, UiMessage> = Column::new().spacing(2.0).width(Length::Fill);
-
-    for (idx, item) in state
-        .listening
-        .summary
-        .top_artists
-        .iter()
-        .take(10)
-        .enumerate()
-    {
-        rows = rows.push(top_artist_row(idx + 1, item, &state.images, p));
-    }
-
-    column![
-        text("Top artists").size(20.0).font(FONT_BOLD).color(p.ink),
-        rows,
     ]
-    .spacing(12.0)
+    .spacing(ROW_GAP)
+    .padding(Padding {
+        top: 0.0,
+        right: 12.0,
+        bottom: 0.0,
+        left: ROW_REACH,
+    })
+    .align_y(Alignment::Center)
     .width(Length::Fill)
+    .height(Length::Fixed(ROW_HEIGHT))
     .into()
 }
 
-fn top_artist_row<'a>(
-    rank: usize,
+fn track_row<'a>(
+    place: usize,
     item: &'a RankedItem,
     images: &'a ImageCache,
     p: Palette,
 ) -> Element<'a, UiMessage> {
-    let clickable = item.browse.is_some();
-
-    let rank_box = container(
-        text(rank.to_string())
-            .size(15.0)
-            .color(p.ink3)
-            .wrapping(text::Wrapping::None),
-    )
-    .width(Length::Fixed(26.0))
-    .align_x(Horizontal::Right)
-    .align_y(Vertical::Center);
-
-    let avatar = cover(item.thumb.as_deref(), 48.0, 24.0, true, images, p);
-
-    let name_el = container(
-        text(item.title.as_str())
-            .size(15.0)
-            .font(FONT_SEMIBOLD)
-            .color(p.ink)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
-    )
-    .width(Length::Fill)
-    .clip(true);
-
-    let (sub_text, right_text) = if item.seconds > 0 {
-        (plays_label(item.plays), duration_text(item.seconds))
-    } else {
-        (item.subtitle.clone(), plays_label(item.plays))
+    let art = cover(item.thumb.as_deref(), ART, 8.0, false, images, p);
+    let words = [item.title.as_str(), &item.subtitle];
+    let content = ranked_row(
+        place,
+        art,
+        words.map(Cow::Borrowed),
+        plays_label(item.plays),
+        p,
+    );
+    let Some(video_id) = item.video_id.as_deref().filter(|id| !id.is_empty()) else {
+        return content;
     };
 
-    let mut words = Column::new().spacing(2.0).width(Length::Fill).push(name_el);
-    if !sub_text.trim().is_empty() {
-        words = words.push(
-            container(
-                text(sub_text)
-                    .size(13.5)
-                    .color(p.ink2)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            )
-            .width(Length::Fill)
-            .clip(true),
-        );
+    let play = UiMessage::PlayWatchEndpoint(WatchEndpoint {
+        video_id: Some(video_id.to_owned()),
+        playlist_id: None,
+        params: None,
+        index: None,
+    });
+    let over = button(container(solid_play_glyph(18.0, Color::WHITE)).center(Length::Fill))
+        .width(Length::Fixed(ART))
+        .height(Length::Fixed(ART))
+        .padding(0.0)
+        .style(|_theme: &Theme, _status| button::Style {
+            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.55))),
+            border: Border {
+                radius: 8.0.into(),
+                ..Border::default()
+            },
+            ..button::Style::default()
+        })
+        .on_press(play.clone());
+    let light = container(space::horizontal())
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(p.ink.scale_alpha(0.09))),
+            border: Border {
+                radius: 12.0.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        });
+    let over = container(over)
+        .height(Length::Fill)
+        .align_y(Vertical::Center)
+        .padding(Padding {
+            left: ROW_REACH + PLACE + ROW_GAP,
+            ..Padding::ZERO
+        });
+
+    mouse_area(hover(content, stack![light, over]))
+        .on_double_click(play)
+        .on_right_press(UiMessage::OpenItemContextMenu {
+            item: as_item(item),
+            anchor_x: 0.0,
+            anchor_y: 0.0,
+        })
+        .into()
+}
+
+fn as_item(ranked: &RankedItem) -> Item {
+    Item {
+        key: ranked.key.clone(),
+        kind: ItemKind::Song,
+        title: ranked.title.clone(),
+        artists: ranked.artists.clone(),
+        album: ranked.album.clone(),
+        details: Vec::new(),
+        thumbs: ranked
+            .thumb
+            .iter()
+            .map(|url| Thumbnail {
+                url: url.clone(),
+                width: 240,
+                height: 240,
+            })
+            .collect(),
+        duration: None,
+        plays: None,
+        explicit: false,
+        unavailable: false,
+        video_id: ranked.video_id.clone(),
+        playlist_id: None,
+        set_video_id: None,
+        play: None,
+        shuffle: None,
+        radio: None,
+        browse: None,
+        like_status: None,
+        in_library: None,
+        library_tokens: None,
     }
+}
 
-    let count_el = text(right_text)
-        .size(14.0)
-        .color(p.ink2)
-        .wrapping(text::Wrapping::None);
-
-    let content = row![rank_box, avatar, words, count_el]
-        .spacing(14.0)
-        .align_y(Alignment::Center)
-        .width(Length::Fill);
-
+fn artist_row<'a>(
+    place: usize,
+    item: &'a RankedItem,
+    images: &'a ImageCache,
+    p: Palette,
+) -> Element<'a, UiMessage> {
+    let art = cover(item.thumb.as_deref(), ART, ART / 2.0, true, images, p);
+    let words = [
+        Cow::Borrowed(item.title.as_str()),
+        plays_label(item.plays).into(),
+    ];
+    let content = ranked_row(place, art, words, duration_text(item.seconds), p);
     button(content)
         .width(Length::Fill)
-        .height(Length::Fixed(64.0))
-        .padding([0.0, 12.0])
-        .style(open_row_button_style(p, clickable))
+        .padding(0.0)
+        .style(open_button_style(p, item.browse.is_some(), 12.0))
         .on_press_maybe(item.browse.clone().map(UiMessage::OpenBrowse))
         .into()
 }
 
 // ---------------------------------------------------------------------------
-// Top Albums (Open Borderless 1:1 Cover Card Grid)
+// Top albums
 // ---------------------------------------------------------------------------
 
-fn top_albums_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let content_w = effective_listening_width(state);
-    let cols = album_grid_columns(content_w);
-    let art_size = album_card_art_size(content_w, cols);
-
-    let cards: Vec<Element<'a, UiMessage>> = state
-        .listening
-        .summary
-        .top_albums
-        .iter()
-        .take(8)
-        .map(|item| top_album_card(item, art_size, &state.images, p))
-        .collect();
-
-    let grid = card_grid(cards, cols, 8.0);
-
-    column![
-        text("Top albums").size(20.0).font(FONT_BOLD).color(p.ink),
-        grid,
-    ]
-    .spacing(12.0)
-    .width(Length::Fill)
-    .into()
+/// How many albums go next to each other, and how wide each is.
+fn album_columns(width: f32) -> (usize, f32) {
+    let space = width + 2.0 * ROW_REACH;
+    let count = ((space + ALBUM_GAP) / (ALBUM_MIN + ALBUM_GAP))
+        .floor()
+        .max(1.0);
+    let each = (space - (count - 1.0) * ALBUM_GAP) / count;
+    (count as usize, each.floor())
 }
 
-fn top_album_card<'a>(
-    item: &'a RankedItem,
-    art_size: f32,
+fn top_albums<'a>(
+    albums: &[&'a RankedItem],
+    width: f32,
     images: &'a ImageCache,
     p: Palette,
 ) -> Element<'a, UiMessage> {
-    let clickable = item.browse.is_some();
+    let (count, each) = album_columns(width);
+    let cards = albums
+        .iter()
+        .map(|item| album_card(item, each - 2.0 * ROW_REACH, images, p))
+        .collect();
+    column![heading("Top albums", p), card_grid(cards, count, ALBUM_GAP)]
+        .spacing(12.0)
+        .width(Length::Fill)
+        .into()
+}
 
-    let sleeve_shadow = Shadow {
-        color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.38 } else { 0.18 }),
-        offset: Vector::new(0.0, 10.0),
-        blur_radius: 26.0,
-    };
-
-    let artwork = container(cover(
-        item.thumb.as_deref(),
-        art_size,
-        10.0,
-        false,
-        images,
-        p,
-    ))
-    .width(Length::Fixed(art_size))
-    .height(Length::Fixed(art_size))
-    .style(move |_theme: &Theme| container::Style {
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 10.0.into(),
+fn album_card<'a>(
+    item: &'a RankedItem,
+    size: f32,
+    images: &'a ImageCache,
+    p: Palette,
+) -> Element<'a, UiMessage> {
+    let sleeve = container(cover(item.thumb.as_deref(), size, 10.0, false, images, p)).style(
+        move |_theme: &Theme| container::Style {
+            border: Border {
+                radius: 10.0.into(),
+                ..Border::default()
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.38 } else { 0.18 }),
+                offset: Vector::new(0.0, 10.0),
+                blur_radius: 28.0,
+            },
+            ..container::Style::default()
         },
-        shadow: sleeve_shadow,
-        ..container::Style::default()
-    });
+    );
+    let by = item.artists.first().map_or("", |artist| &artist.text);
+    let words = column![line(&item.title, 15.0, p.ink), line(by, 14.0, p.ink2)];
 
-    let title = container(
-        text(item.title.as_str())
-            .size(15.0)
-            .font(FONT_SEMIBOLD)
-            .line_height(1.25)
-            .color(p.ink)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
-    )
-    .width(Length::Fixed(art_size))
-    .height(Length::Fixed(21.0))
-    .align_y(Vertical::Center)
-    .clip(true);
-
-    let sub_line = if item.subtitle.trim().is_empty() {
-        plays_label(item.plays)
-    } else {
-        item.subtitle.clone()
-    };
-
-    let subtitle = container(
-        text(sub_line)
-            .size(13.0)
-            .line_height(1.25)
-            .color(p.ink2)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
-    )
-    .width(Length::Fixed(art_size))
-    .height(Length::Fixed(18.0))
-    .align_y(Vertical::Center)
-    .clip(true);
-
-    let body = column![
-        artwork,
-        column![title, subtitle]
-            .spacing(2.0)
-            .width(Length::Fixed(art_size)),
-    ]
-    .spacing(10.0)
-    .width(Length::Fixed(art_size));
-
-    button(body)
-        .width(Length::Fixed(art_size + 20.0))
-        .padding(10.0)
-        .style(open_album_card_style(p, clickable))
+    button(column![sleeve, words].spacing(10.0).width(size))
+        .padding(ROW_REACH)
+        .style(open_button_style(p, true, 14.0))
         .on_press_maybe(item.browse.clone().map(UiMessage::OpenBrowse))
         .into()
 }
 
 // ---------------------------------------------------------------------------
-// Empty State & Formatting / Styling Helpers
+// Nothing to show
 // ---------------------------------------------------------------------------
 
-fn editorial_empty_state<'a>(
-    title: &'a str,
-    subtitle: &'a str,
-    action: Option<Element<'a, UiMessage>>,
+fn nothing<'a>(
+    summary: &ListeningSummary,
+    range: StatsRange,
     p: Palette,
 ) -> Element<'a, UiMessage> {
-    let mut col = Column::new()
-        .spacing(10.0)
-        .width(Length::Fill)
-        .max_width(540.0)
-        .push(
-            text(title)
-                .size(26.0)
-                .font(FONT_BOLD)
-                .line_height(1.18)
-                .color(p.ink)
-                .shaping(text::Shaping::Auto),
+    let only_podcasts = summary.hidden_podcasts > 0;
+    let (title, words) = if only_podcasts {
+        (
+            format!("Only podcasts in the last {}", range_name(range)),
+            "Podcasts are left out of your music stats by default. Tick “Include podcasts” to include them here.",
         )
-        .push(
-            text(subtitle)
-                .size(15.5)
-                .line_height(1.45)
-                .color(p.ink2)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::WordOrGlyph),
-        );
-
-    if let Some(btn) = action {
-        col = col.push(container(btn).padding(Padding {
-            top: 8.0,
-            right: 0.0,
-            bottom: 0.0,
-            left: 0.0,
+    } else if summary.has_any_plays {
+        (
+            format!("No listening in the last {}", range_name(range)),
+            "Try a wider range above, or play something to start counting again.",
+        )
+    } else {
+        (
+            "Play something and it starts counting".to_owned(),
+            "Your top tracks, artists and hours show up here.",
+        )
+    };
+    let mut content = column![
+        text(title)
+            .size(26.0)
+            .font(FONT_BOLD)
+            .line_height(1.4)
+            .color(p.ink),
+        text(words).size(16.0).line_height(1.4).color(p.ink2),
+    ]
+    .spacing(12.0)
+    .max_width(560.0);
+    if only_podcasts {
+        let show = button(
+            container(text("Include podcasts").size(14.0).font(FONT_SEMIBOLD))
+                .height(Length::Fill)
+                .align_y(Vertical::Center),
+        )
+        .height(Length::Fixed(38.0))
+        .padding([0.0, 18.0])
+        .style(theme::primary_button_style(p))
+        .on_press(UiMessage::ListeningToggleIncludePodcasts(true));
+        content = content.push(container(show).padding(Padding {
+            top: 6.0,
+            ..Padding::ZERO
         }));
     }
-
-    container(col)
-        .width(Length::Fill)
-        .padding(Padding {
-            top: 12.0,
-            right: 0.0,
-            bottom: 24.0,
-            left: 0.0,
-        })
-        .into()
-}
-
-fn range_empty_title(range: StatsRange) -> &'static str {
-    match range {
-        StatsRange::Week => "No listening in last 7 days",
-        StatsRange::Month => "No listening in last 30 days",
-        StatsRange::Year => "No listening in last 12 months",
-        StatsRange::All => "No listening in all time",
-    }
+    content.into()
 }
 
 fn plural_count(value: u64, singular: &str, plural: &str) -> String {
@@ -786,30 +622,6 @@ fn format_count(value: u64) -> String {
         out.push(ch);
     }
     out
-}
-
-fn effective_listening_width(state: &UiState) -> f32 {
-    let sidebar_w = if state.config.appearance.sidebar_slim || state.viewport_w < 960.0 {
-        68.0
-    } else {
-        state.config.appearance.sidebar_width.clamp(210.0, 320.0)
-    };
-    let panel_w = if state.config.appearance.panel_open && state.viewport_w >= 880.0 {
-        state.config.appearance.panel_width.clamp(290.0, 440.0)
-    } else {
-        0.0
-    };
-    (state.viewport_w - sidebar_w - panel_w - 104.0).clamp(320.0, 1180.0)
-}
-
-fn album_grid_columns(content_w: f32) -> usize {
-    ((content_w / 172.0).floor() as usize).clamp(2, 6)
-}
-
-fn album_card_art_size(content_w: f32, cols: usize) -> f32 {
-    let gaps = (cols.saturating_sub(1) as f32) * 8.0;
-    let card_w = (content_w - gaps) / (cols.max(1) as f32);
-    (card_w - 20.0).clamp(112.0, 176.0).floor()
 }
 
 fn podcast_check_style(p: Palette, on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
@@ -850,61 +662,17 @@ fn podcast_check_style(p: Palette, on: bool) -> impl Fn(&Theme, button::Status) 
     }
 }
 
-fn open_row_button_style(
+fn open_button_style(
     p: Palette,
     interactive: bool,
+    radius: f32,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     let hover_bg = p.ink.scale_alpha(0.09);
     let press_bg = p.ink.scale_alpha(0.15);
     let border = Border {
         color: Color::TRANSPARENT,
         width: 0.0,
-        radius: 12.0.into(),
-    };
-
-    move |_theme, status| {
-        if !interactive {
-            return button::Style {
-                background: None,
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            };
-        }
-
-        match status {
-            button::Status::Active | button::Status::Disabled => button::Style {
-                background: None,
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Color(hover_bg)),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Color(press_bg)),
-                text_color: p.ink,
-                border,
-                ..button::Style::default()
-            },
-        }
-    }
-}
-
-fn open_album_card_style(
-    p: Palette,
-    interactive: bool,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hover_bg = p.ink.scale_alpha(0.09);
-    let press_bg = p.ink.scale_alpha(0.15);
-    let border = Border {
-        color: Color::TRANSPARENT,
-        width: 0.0,
-        radius: 14.0.into(),
+        radius: radius.into(),
     };
 
     move |_theme, status| {
@@ -947,7 +715,7 @@ mod tests {
     use ytmusic_core::{BarPoint, BrowseTarget, ItemKind, ListeningSummary};
 
     #[test]
-    fn helpers_format_counts_and_range_titles() {
+    fn helpers_format_counts() {
         assert_eq!(format_count(0), "0");
         assert_eq!(format_count(42), "42");
         assert_eq!(format_count(1234), "1,234");
@@ -956,23 +724,40 @@ mod tests {
         assert_eq!(plays_label(1), "1 play");
         assert_eq!(plays_label(5), "5 plays");
         assert_eq!(plays_label(1250), "1,250 plays");
+    }
 
+    #[test]
+    fn facts_compare_with_the_stretch_before() {
+        let summary = |now, before| ListeningSummary {
+            total_seconds: now,
+            earlier_seconds: before,
+            total_plays: 12,
+            unique_tracks: 1,
+            unique_artists: 3,
+            ..ListeningSummary::default()
+        };
+        let base = "12 plays of 1 track by 3 artists.";
+        assert_eq!(facts(&summary(3600, 0), StatsRange::Week), base);
+        assert_eq!(facts(&summary(3600, 3650), StatsRange::Week), base);
         assert_eq!(
-            range_empty_title(StatsRange::Week),
-            "No listening in last 7 days"
+            facts(&summary(3600, 600), StatsRange::Week),
+            format!("{base} 50\u{a0}min more than the 7 days before.")
         );
         assert_eq!(
-            range_empty_title(StatsRange::Month),
-            "No listening in last 30 days"
+            facts(&summary(600, 7800), StatsRange::Year),
+            format!("{base} 2\u{a0}h less than the 12 months before.")
         );
-        assert_eq!(
-            range_empty_title(StatsRange::Year),
-            "No listening in last 12 months"
-        );
-        assert_eq!(
-            range_empty_title(StatsRange::All),
-            "No listening in all time"
-        );
+    }
+
+    #[test]
+    fn albums_fill_the_width() {
+        for width in [300.0, 640.0, 904.0, 1500.0] {
+            let (count, each) = album_columns(width);
+            let used = count as f32 * each + (count - 1) as f32 * ALBUM_GAP;
+            let space = width + 2.0 * ROW_REACH;
+            assert!(each >= ALBUM_MIN - 1.0);
+            assert!(used <= space && space - used < count as f32, "{width}");
+        }
     }
 
     #[test]
@@ -1016,6 +801,8 @@ mod tests {
             range_empty.listening.summary.has_any_plays = true;
             range_empty.listening.summary.total_plays = 0;
             let _ = listening_view(&range_empty);
+            range_empty.listening.summary.hidden_podcasts = 4;
+            let _ = listening_view(&range_empty);
 
             let mut populated = UiState {
                 palette: Palette::build(Seed::DEFAULT, dark),
@@ -1029,10 +816,12 @@ mod tests {
                 unique_artists: 64,
                 has_any_plays: true,
                 has_podcasts: true,
+                hidden_podcasts: 0,
+                earlier_seconds: 90_000,
                 bars: vec![BarPoint {
                     key: "2026-12-30".to_owned(),
-                    label: "Dec 30".to_owned(),
-                    tooltip: "Wed, Dec 30".to_owned(),
+                    label: "30".to_owned(),
+                    tooltip: "Wednesday 30 December".to_owned(),
                     seconds: 5400,
                 }],
                 hour_bars: hour_bars.clone(),

@@ -39,6 +39,7 @@ use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, 
 use crate::widgets::cards::card_grid;
 use crate::widgets::controls::{icon_button, play_disc_button};
 use crate::widgets::media::{cover, empty_state, playing_bars};
+use crate::widgets::one_line::one_line;
 use crate::widgets::track_table::sort_track_indices;
 
 const PAGE_PADDING: Padding = Padding {
@@ -1459,12 +1460,10 @@ fn build_downloaded_track_row_content<'a>(
     let artwork = cover(cover_key, 44.0, 7.0, false, &state.images, p);
 
     let title_el = container(
-        text(track.title.as_str())
+        one_line(track.title.as_str())
             .size(15.0)
             .font(FONT_SEMIBOLD)
-            .color(if is_current { p.accent } else { p.ink })
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
+            .color(if is_current { p.accent } else { p.ink }),
     )
     .width(Length::Fill)
     .align_y(Vertical::Center)
@@ -1473,16 +1472,10 @@ fn build_downloaded_track_row_content<'a>(
     // Matches `elec_03_downloads.png`: tiny 12px accent download mark right before artist name.
     let sub_line = row![
         icons::circle_arrow_down(12.0, p.accent),
-        container(
-            text(artist_label.to_owned())
-                .size(13.0)
-                .color(p.ink2)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        )
-        .width(Length::Fill)
-        .align_y(Vertical::Center)
-        .clip(true),
+        container(one_line(artist_label.to_owned()).size(13.0).color(p.ink2),)
+            .width(Length::Fill)
+            .align_y(Vertical::Center)
+            .clip(true),
     ]
     .spacing(5.0)
     .align_y(Vertical::Center)
@@ -2124,7 +2117,7 @@ fn resolve_local_cover_key(
     images: &ImageCache,
 ) -> Option<String> {
     let raw = stored.map(str::trim).filter(|s| !s.is_empty())?;
-    if images.get(raw).is_some() {
+    if images.has(raw) {
         return Some(raw.to_owned());
     }
     if !raw.starts_with("http://")
@@ -2143,7 +2136,7 @@ fn resolve_collection_cover_key(col: &DownloadedCollection, state: &UiState) -> 
         col.cover.as_deref(),
         &state.downloads.directory,
         &state.images,
-    ) && state.images.get(&key).is_some()
+    ) && state.images.has(&key)
     {
         return Some(key);
     }
@@ -2156,7 +2149,7 @@ fn resolve_collection_cover_key(col: &DownloadedCollection, state: &UiState) -> 
                 &state.images,
             )
         {
-            if state.images.get(&key).is_some() {
+            if state.images.has(&key) {
                 return Some(key);
             }
             if first_track_cover.is_none() {

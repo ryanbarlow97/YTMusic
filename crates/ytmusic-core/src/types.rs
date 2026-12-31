@@ -632,8 +632,8 @@ pub struct PlayRecord {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum StatsRange {
-    Week,
     #[default]
+    Week,
     Month,
     Year,
     All,
@@ -679,7 +679,13 @@ pub struct ListeningSummary {
     pub unique_tracks: usize,
     pub unique_artists: usize,
     pub has_any_plays: bool,
+    /// Whether there are any podcasts at all, and how many plays of them are left out here.
     pub has_podcasts: bool,
+    #[serde(default)]
+    pub hidden_podcasts: u64,
+    /// Seconds in the same stretch of time before this one.
+    #[serde(default)]
+    pub earlier_seconds: u64,
     pub bars: Vec<BarPoint>,
     #[serde(default)]
     pub hour_bars: Vec<BarPoint>,

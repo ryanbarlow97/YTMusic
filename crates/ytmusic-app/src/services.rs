@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use tokio::sync::{Mutex, mpsc, watch};
+use std::time::Duration;
+use tokio::sync::{Mutex, Semaphore, mpsc, watch};
 use ytmusic_audio::{AudioEngine, AudioEvent, AudioSource};
 use ytmusic_auth::{AuthCookies, DetectedBrowser};
 use ytmusic_core::{
@@ -659,20 +660,120 @@ pub async fn fetch_lyrics_pipeline(
     (None, saved_offset)
 }
 
-pub async fn fetch_image_bytes(http: reqwest::Client, url: String) -> Option<Vec<u8>> {
+/// Why there is no picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoPicture {
+    /// Asking again could help.
+    NotNow,
+    Gone,
+}
+
+/// Google turns requests away for a moment when many pictures load at once.
+const PICTURE_RETRIES: [Duration; 3] = [
+    Duration::from_millis(1200),
+    Duration::from_millis(4000),
+    Duration::from_millis(12000),
+];
+static PICTURES_AT_ONCE: Semaphore = Semaphore::const_new(12);
+
+pub async fn fetch_image_bytes(http: reqwest::Client, url: String) -> Result<Vec<u8>, NoPicture> {
     // Support local file paths directly (offline downloaded cover art!)
     let path = Path::new(&url);
     if path.is_absolute() && path.is_file() {
-        return tokio::fs::read(path).await.ok();
+        return tokio::fs::read(path).await.map_err(|_| NoPicture::NotNow);
     }
     if !url.starts_with("http://") && !url.starts_with("https://") {
-        return None;
+        return Err(NoPicture::Gone);
     }
-    let resp = http.get(&url).send().await.ok()?;
-    if !resp.status().is_success() {
-        return None;
+    let mut found = request_picture(&http, &url).await;
+    for pause in PICTURE_RETRIES {
+        if found != Err(NoPicture::NotNow) {
+            break;
+        }
+        // Not all of them at the same moment again
+        tokio::time::sleep(pause.mul_f32(rand::random_range(0.7..1.3))).await;
+        found = request_picture(&http, &url).await;
     }
-    resp.bytes().await.ok().map(|b| b.to_vec())
+    if let Err(reason) = found {
+        tracing::warn!("no picture ({reason:?}): {url}");
+    }
+    found
+}
+
+async fn request_picture(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, NoPicture> {
+    let _turn = PICTURES_AT_ONCE.acquire().await;
+    let not_now = |_| NoPicture::NotNow;
+    let resp = http.get(url).send().await.map_err(not_now)?;
+    match resp.status() {
+        status if status.is_success() => {}
+        status if status.is_client_error() && !matches!(status.as_u16(), 403 | 408 | 429) => {
+            return Err(NoPicture::Gone);
+        }
+        _ => return Err(NoPicture::NotNow),
+    }
+    let bytes = resp.bytes().await.map_err(not_now)?;
+    // A page that says something else is not a picture
+    match image::guess_format(&bytes) {
+        Ok(_) => Ok(bytes.to_vec()),
+        Err(_) => Err(NoPicture::NotNow),
+    }
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Gives the answers one after the other and counts the requests.
+    async fn server(answers: Vec<(&'static str, Vec<u8>)>) -> (String, Arc<AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/cover", listener.local_addr().unwrap());
+        let count = Arc::new(AtomicUsize::new(0));
+        let counted = count.clone();
+        tokio::spawn(async move {
+            for (status, body) in answers {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                counted.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.read(&mut [0_u8; 4096]).await;
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(head.as_bytes()).await.unwrap();
+                stream.write_all(&body).await.unwrap();
+            }
+        });
+        (url, count)
+    }
+
+    #[tokio::test]
+    async fn refused_picture_is_asked_for_again() {
+        let png = b"\x89PNG\r\n\x1a\n and the rest".to_vec();
+        let answers = vec![
+            ("429 Too Many Requests", Vec::new()),
+            ("200 OK", png.clone()),
+        ];
+        let (url, count) = server(answers).await;
+        let found = fetch_image_bytes(reqwest::Client::new(), url).await;
+        assert_eq!(found, Ok(png));
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn picture_that_is_gone_is_not() {
+        let (url, count) = server(vec![("404 Not Found", Vec::new())]).await;
+        let found = fetch_image_bytes(reqwest::Client::new(), url).await;
+        assert_eq!(found, Err(NoPicture::Gone));
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn words_are_not_a_picture() {
+        let (url, _) = server(vec![("200 OK", b"<html>sorry</html>".to_vec())]).await;
+        let found = request_picture(&reqwest::Client::new(), &url).await;
+        assert_eq!(found, Err(NoPicture::NotNow));
+    }
 }
 
 #[cfg(test)]

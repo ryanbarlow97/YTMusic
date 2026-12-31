@@ -1,4 +1,6 @@
+use iced::time::{Duration, Instant};
 use iced::widget::image;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Width of pre-blurred ambient backdrop textures (`128x80`, matching Electron's
@@ -13,6 +15,11 @@ const AMBIENT_SATURATION: f32 = 1.75;
 const AMBIENT_BLUR_RADIUS: usize = 5;
 const AMBIENT_BLUR_PASSES: usize = 3;
 const MAX_AMBIENT_ENTRIES: usize = 24;
+
+/// Room for the pictures of many pages, as they were downloaded.
+const MOST_BYTES: usize = 128 << 20;
+/// When a picture that could not be loaded is worth another try.
+const TRY_AGAIN: Duration = Duration::from_secs(60);
 
 const ROOM_DARK_DIM: f32 = 0.66;
 const ROOM_LIGHT_DIM: f32 = 1.0;
@@ -32,14 +39,27 @@ struct AmbientEntry {
     flow_grid: [[f32; 4]; 64],
 }
 
+#[derive(Debug, Clone)]
+struct Picture {
+    handle: image::Handle,
+    bytes: usize,
+    /// The higher, the later it was last shown.
+    shown: Cell<u64>,
+}
+
 /// In-memory artwork handle cache passed read-only into Iced `view()` functions.
 /// Supports both remote HTTPS URLs (resolved via async fetch tasks) and local file paths,
 /// plus an LRU cache of pre-blurred `Ambient` room/page washes and `8x8` `FlowShader` grids.
 #[derive(Debug, Default, Clone)]
 pub struct ImageCache {
-    handles: HashMap<String, image::Handle>,
-    failed: HashSet<String>,
+    pictures: HashMap<String, Picture>,
+    bytes: usize,
+    looks: Cell<u64>,
+    /// When to try again, or never for one that is gone.
+    failed: HashMap<String, Option<Instant>>,
     in_flight: HashSet<String>,
+    /// What a view asked for and did not get.
+    missing: RefCell<HashSet<String>>,
     ambient: HashMap<String, AmbientEntry>,
     ambient_order: VecDeque<String>,
 }
@@ -49,12 +69,59 @@ impl ImageCache {
         Self::default()
     }
 
+    /// The picture to show. One that is not there gets loaded, see [`Self::wanted`].
     pub fn get(&self, url: &str) -> Option<&image::Handle> {
-        self.handles.get(url)
+        let Some(picture) = self.pictures.get(url) else {
+            if !url.is_empty() && !self.in_flight.contains(url) {
+                self.missing.borrow_mut().insert(url.to_owned());
+            }
+            return None;
+        };
+        picture.shown.set(self.look());
+        Some(&picture.handle)
     }
 
+    /// Whether it could be shown, without asking for it.
+    pub fn has(&self, url: &str) -> bool {
+        self.pictures.contains_key(url)
+    }
+
+    fn look(&self) -> u64 {
+        self.looks.set(self.looks.get() + 1);
+        self.looks.get()
+    }
+
+    /// What the views asked for in vain and can be loaded now, and when there will be more of it.
+    pub fn wanted(&self, now: Instant) -> (Vec<String>, Option<Instant>) {
+        let mut later: Option<Instant> = None;
+        let mut urls = Vec::new();
+        self.missing.borrow_mut().retain(|url| {
+            if self.pictures.contains_key(url) || self.in_flight.contains(url) {
+                return false;
+            }
+            match self.failed.get(url) {
+                Some(None) => false,
+                Some(Some(again)) if *again > now => {
+                    later = Some(later.map_or(*again, |other| other.min(*again)));
+                    true
+                }
+                _ => {
+                    urls.push(url.clone());
+                    false
+                }
+            }
+        });
+        (urls, later)
+    }
+
+    /// Whether there is nothing to do for `url` at the moment.
     pub fn has_or_pending(&self, url: &str) -> bool {
-        self.handles.contains_key(url) || self.in_flight.contains(url) || self.failed.contains(url)
+        self.pictures.contains_key(url)
+            || self.in_flight.contains(url)
+            || self
+                .failed
+                .get(url)
+                .is_some_and(|again| again.is_none_or(|again| again > Instant::now()))
     }
 
     pub fn mark_pending(&mut self, url: String) {
@@ -64,18 +131,50 @@ impl ImageCache {
     pub fn insert(&mut self, url: String, handle: image::Handle) {
         self.in_flight.remove(&url);
         self.failed.remove(&url);
-        // Cap memory footprint cleanly (~600 thumbnails max)
-        if self.handles.len() >= 600
-            && let Some(evict_key) = self.handles.keys().next().cloned()
-        {
-            self.handles.remove(&evict_key);
+        let bytes = match &handle {
+            image::Handle::Path(..) => 0,
+            image::Handle::Bytes(_, bytes) => bytes.len(),
+            image::Handle::Rgba { pixels, .. } => pixels.len(),
+        };
+        let picture = Picture {
+            handle,
+            bytes,
+            shown: Cell::new(self.look()),
+        };
+        self.bytes += bytes;
+        if let Some(before) = self.pictures.insert(url, picture) {
+            self.bytes -= before.bytes;
         }
-        self.handles.insert(url, handle);
+        self.make_room(MOST_BYTES);
     }
 
-    pub fn mark_failed(&mut self, url: String) {
+    /// Drops what was not shown for the longest time.
+    fn make_room(&mut self, most: usize) {
+        if self.bytes <= most {
+            return;
+        }
+        let mut oldest: Vec<(u64, String)> = self
+            .pictures
+            .iter()
+            .map(|(url, picture)| (picture.shown.get(), url.clone()))
+            .collect();
+        oldest.sort_unstable();
+        // Some more than needed, so this is not done again for every picture that comes in
+        for (_, url) in oldest {
+            if self.bytes <= most / 10 * 9 {
+                break;
+            }
+            if let Some(picture) = self.pictures.remove(&url) {
+                self.bytes -= picture.bytes;
+            }
+        }
+    }
+
+    /// Notes that `url` could not be loaded, and whether it ever can be.
+    pub fn mark_failed(&mut self, url: String, gone: bool) {
         self.in_flight.remove(&url);
-        self.failed.insert(url);
+        let again = (!gone).then(|| Instant::now() + TRY_AGAIN);
+        self.failed.insert(url, again);
     }
 
     pub fn clear_failures(&mut self) {
@@ -564,6 +663,63 @@ fn pack_ambient_rgba(buf: &[[f32; 4]], w: usize, h: usize, dim_scale: f32, fade:
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    fn picture(bytes: usize) -> image::Handle {
+        image::Handle::from_bytes(vec![0_u8; bytes])
+    }
+
+    #[test]
+    fn room_is_made_at_the_cost_of_what_was_not_shown_for_longest() {
+        let mut images = ImageCache::new();
+        for n in 0..40 {
+            images.insert(format!("{n}"), picture(1000));
+        }
+        // The first ones are on screen
+        for n in 0..10 {
+            assert!(images.get(&format!("{n}")).is_some());
+        }
+        images.make_room(20_000);
+        assert!(images.bytes <= 20_000);
+        for n in 0..10 {
+            assert!(images.has(&format!("{n}")), "{n} was on screen");
+        }
+        assert!(!images.has("10") && images.has("39"));
+
+        images.insert("0".to_owned(), picture(500));
+        let left: usize = images.pictures.values().map(|p| p.bytes).sum();
+        assert_eq!(images.bytes, left);
+    }
+
+    #[test]
+    fn what_a_view_did_not_get_is_wanted_until_it_is_on_its_way() {
+        let mut images = ImageCache::new();
+        let now = Instant::now();
+        assert!(images.get("a").is_none());
+        assert!(!images.has("b"));
+        assert_eq!(images.wanted(now), (vec!["a".to_owned()], None));
+
+        images.mark_pending("a".to_owned());
+        assert!(images.get("a").is_none());
+        assert_eq!(images.wanted(now), (Vec::new(), None));
+    }
+
+    #[test]
+    fn failed_picture_is_wanted_again_later_unless_it_is_gone() {
+        let mut images = ImageCache::new();
+        for (url, gone) in [("refused", false), ("gone", true)] {
+            images.mark_failed(url.to_owned(), gone);
+            assert!(images.get(url).is_none());
+            assert!(images.has_or_pending(url));
+        }
+        let (urls, again) = images.wanted(Instant::now());
+        assert!(urls.is_empty());
+        let again = again.expect("another try");
+        assert_eq!(images.wanted(again), (vec!["refused".to_owned()], None));
+
+        images.clear_failures();
+        assert!(images.get("gone").is_none());
+        assert_eq!(images.wanted(again).0, ["gone"]);
+    }
 
     fn solid_rgba(w: u32, h: u32, pixel: [u8; 4]) -> Vec<u8> {
         let mut buf = Vec::with_capacity((w * h * 4) as usize);

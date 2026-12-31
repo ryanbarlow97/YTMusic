@@ -34,6 +34,7 @@ use ytmusic_ui::widgets::overlays::{
     COMMAND_PALETTE_INPUT_ID, MODAL_PLAYLIST_FILTER_INPUT_ID, MODAL_PLAYLIST_TITLE_INPUT_ID,
     ModalKind,
 };
+use ytmusic_ui::widgets::picture_loader::picture_loader;
 use ytmusic_ui::widgets::track_table::{SortDir, TrackSort};
 use ytmusic_ui::{
     ContextMenuState, HotkeySlot, MAIN_SCROLLABLE_ID, Palette, Seed, UiMessage, UiState,
@@ -399,11 +400,13 @@ impl YtMusicApp {
     }
 
     pub fn view(&self, window_id: window::Id) -> Element<'_, AppMessage> {
-        if Some(window_id) == self.mini_window {
-            miniplayer_view(&self.ui).map(AppMessage::Ui)
+        let view = if Some(window_id) == self.mini_window {
+            miniplayer_view(&self.ui)
         } else {
-            main_window_view(&self.ui).map(AppMessage::Ui)
-        }
+            main_window_view(&self.ui)
+        };
+        let loader = picture_loader(&self.ui.images, UiMessage::LoadPictures);
+        Element::from(widget::stack![view, loader]).map(AppMessage::Ui)
     }
 
     pub fn update(&mut self, message: AppMessage) -> Task<AppMessage> {
@@ -880,7 +883,18 @@ impl YtMusicApp {
                 Task::none()
             }
 
-            UiMessage::RefreshPage => self.refresh_current_route(true),
+            UiMessage::RefreshPage => {
+                self.ui.images.clear_failures();
+                self.refresh_current_route(true)
+            }
+
+            UiMessage::LoadPictures(urls) => {
+                let mut tasks = Vec::new();
+                for url in urls {
+                    self.enqueue_image_fetch(url, false, false, &mut tasks);
+                }
+                batch_tasks(tasks)
+            }
 
             UiMessage::LoadMorePage => self.load_more_current_page(),
 
@@ -1923,6 +1937,7 @@ impl YtMusicApp {
 
             UiMessage::ToggleOfflineMode(offline) => {
                 self.ui.config.downloads.offline_mode = offline;
+                self.ui.images.clear_failures();
                 self.services.client.set_offline(offline);
                 self.persist_config();
                 self.push_info_toast(if offline {
@@ -3220,6 +3235,7 @@ impl YtMusicApp {
         }
 
         if is_remote && self.ui.config.downloads.offline_mode {
+            self.ui.images.mark_failed(url, true);
             return;
         }
 
@@ -3333,7 +3349,7 @@ impl YtMusicApp {
     fn handle_image_fetched(
         &mut self,
         url: String,
-        bytes: Option<Vec<u8>>,
+        bytes: Result<Vec<u8>, services::NoPicture>,
         is_track_cover: bool,
         is_page_cover: bool,
         page_gen: u64,
@@ -3343,9 +3359,13 @@ impl YtMusicApp {
         let is_page_cover = is_page_cover || awaited.for_page.is_some();
         let page_gen = awaited.for_page.unwrap_or(page_gen);
 
-        let Some(bytes) = bytes else {
-            self.ui.images.mark_failed(url);
-            return;
+        let bytes = match bytes {
+            Ok(bytes) => bytes,
+            Err(reason) => {
+                let gone = reason == services::NoPicture::Gone;
+                self.ui.images.mark_failed(url, gone);
+                return;
+            }
         };
 
         let handle = iced_image::Handle::from_bytes(bytes.clone());
@@ -6961,7 +6981,7 @@ fn build_verify_listening_summary() -> ListeningSummary {
         .map(|(k, label, seconds)| BarPoint {
             key: k.to_owned(),
             label: label.to_owned(),
-            tooltip: format!("{label} 2026 · {}", ytmusic_core::duration_text(seconds)),
+            tooltip: format!("{label} 2026"),
             seconds,
         })
         .collect();
@@ -7213,6 +7233,8 @@ fn build_verify_listening_summary() -> ListeningSummary {
         unique_artists: 64,
         has_any_plays: true,
         has_podcasts: true,
+        hidden_podcasts: 0,
+        earlier_seconds: total_seconds / 2,
         bars,
         hour_bars,
         top_tracks,

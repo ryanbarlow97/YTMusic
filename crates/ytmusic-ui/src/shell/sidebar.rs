@@ -32,6 +32,7 @@ use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD, Palette};
 use crate::widgets::media::cover;
+use crate::widgets::one_line::one_line;
 
 /// Fixed width in logical pixels of the collapsed/slim navigation rail.
 pub const SIDEBAR_SLIM_WIDTH: f32 = 76.0;
@@ -138,7 +139,7 @@ pub fn sidebar<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     let inner_body: Element<'a, UiMessage> = if short_viewport {
         let combined = column![
             primary_nav(state, slim, palette),
-            library_section(state, slim, width, true, palette),
+            library_section(state, slim, true, palette),
         ]
         .width(Length::Fill)
         .align_x(if slim {
@@ -162,7 +163,7 @@ pub fn sidebar<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     } else {
         column![
             primary_nav(state, slim, palette),
-            library_section(state, slim, width, false, palette),
+            library_section(state, slim, false, palette),
         ]
         .width(Length::Fill)
         .height(Length::Fill)
@@ -342,7 +343,6 @@ fn primary_nav<'a>(state: &'a UiState, slim: bool, palette: Palette) -> Element<
 fn library_section<'a>(
     state: &'a UiState,
     slim: bool,
-    sidebar_w: f32,
     embed_in_outer_scroll: bool,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
@@ -350,18 +350,17 @@ fn library_section<'a>(
         if slim {
             signed_in_section_slim(state, embed_in_outer_scroll, palette)
         } else {
-            signed_in_section_expanded(state, sidebar_w, embed_in_outer_scroll, palette)
+            signed_in_section_expanded(state, embed_in_outer_scroll, palette)
         }
     } else if slim {
         guest_section_slim(state, embed_in_outer_scroll, palette)
     } else {
-        guest_section_expanded(state, sidebar_w, embed_in_outer_scroll, palette)
+        guest_section_expanded(state, embed_in_outer_scroll, palette)
     }
 }
 
 fn signed_in_section_expanded<'a>(
     state: &'a UiState,
-    sidebar_w: f32,
     embed_in_outer_scroll: bool,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
@@ -406,7 +405,7 @@ fn signed_in_section_expanded<'a>(
             });
 
         for entry in entries {
-            list = list.push(sidebar_entry_row_expanded(state, entry, sidebar_w, palette));
+            list = list.push(sidebar_entry_row_expanded(state, entry, palette));
         }
 
         list.into()
@@ -641,7 +640,6 @@ fn sidebar_filter_box<'a>(state: &'a UiState, palette: Palette) -> Element<'a, U
 
 fn guest_section_expanded<'a>(
     state: &'a UiState,
-    sidebar_w: f32,
     embed_in_outer_scroll: bool,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
@@ -702,7 +700,6 @@ fn guest_section_expanded<'a>(
         list = list.push(sidebar_entry_row_expanded(
             state,
             SidebarEntry::Pinned(pin),
-            sidebar_w,
             palette,
         ));
     }
@@ -884,36 +881,22 @@ fn sidebar_artwork<'a>(
 fn sidebar_entry_row_expanded<'a>(
     state: &'a UiState,
     entry: SidebarEntry<'a>,
-    sidebar_w: f32,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
     let data = resolve_entry_view_data(state, entry);
 
     let artwork = sidebar_artwork(data.liked, data.thumb, data.kind, &state.images, palette);
 
-    // Horizontal budget for single-line ellipsized row text:
-    // sidebar_w - list pad (20) - row pad (16) - cover (48) - gap (12) - optional speaker (28)
-    let trailing_reserve = if data.playing { 28.0 } else { 0.0 };
-    let text_budget = (sidebar_w - 96.0 - trailing_reserve).max(56.0);
-
-    let title_label = ellipsize_for_width(data.title, text_budget, 15.0).into_owned();
-    let icon_reserve =
-        if data.pinned { 16.0 } else { 0.0 } + if data.downloaded { 16.0 } else { 0.0 };
-    let subtitle_budget = (text_budget - icon_reserve).max(32.0);
-    let subtitle_label = ellipsize_for_width(&data.subtitle, subtitle_budget, 13.0).into_owned();
-
     let title_el = container(
-        text(title_label)
+        one_line(data.title.trim())
             .size(15.0)
             .font(FONT_MEDIUM)
-            .line_height(1.2_f32)
+            .line_height(1.2)
             .color(if data.playing {
                 palette.accent
             } else {
                 palette.ink
-            })
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
+            }),
     )
     .width(Length::Fill)
     .clip(true);
@@ -933,13 +916,11 @@ fn sidebar_entry_row_expanded<'a>(
 
     sub_row = sub_row.push(
         container(
-            text(subtitle_label)
+            one_line(data.subtitle)
                 .size(13.0)
                 .font(FONT_REGULAR)
-                .line_height(1.2_f32)
-                .color(palette.ink2)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
+                .line_height(1.2)
+                .color(palette.ink2),
         )
         .width(Length::Fill)
         .clip(true),
@@ -2054,6 +2035,11 @@ fn resolved_bottom_clearance(collapse_vis: CollapseVisibility) -> f32 {
     }
 }
 
+/// How wide the sidebar is at the moment.
+pub(crate) fn current_width(state: &UiState) -> f32 {
+    resolved_width(state, is_slim_mode(state))
+}
+
 fn resolved_width(state: &UiState, slim: bool) -> f32 {
     if slim {
         SIDEBAR_SLIM_WIDTH
@@ -2319,75 +2305,6 @@ fn entry_tooltip_label<'a>(title: &'a str, subtitle: &str) -> Cow<'a, str> {
     } else {
         Cow::Owned(format!("{title} · {sub}"))
     }
-}
-
-/// Estimates single-line glyph advance and appends `…` when text would exceed
-/// `max_width_px`. Always paired with `text::Wrapping::None` + `clip(true)`.
-fn ellipsize_for_width<'a>(input: &'a str, max_width_px: f32, font_size: f32) -> Cow<'a, str> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() || !max_width_px.is_finite() || max_width_px <= 0.0 || font_size <= 0.0 {
-        return Cow::Borrowed(trimmed);
-    }
-
-    let char_width = |ch: char| -> f32 {
-        match ch {
-            'i' | 'l' | 'I' | '!' | '|' | '.' | ',' | ':' | ';' | '\'' | ' ' | '·' => {
-                font_size * 0.32
-            }
-            'm' | 'w' | 'M' | 'W' | '@' | '%' => font_size * 0.82,
-            c if is_wide_glyph(c) => font_size * 1.0,
-            c if c.is_ascii_uppercase() => font_size * 0.64,
-            _ => font_size * 0.54,
-        }
-    };
-
-    let total_px: f32 = trimmed.chars().map(char_width).sum();
-    if total_px <= max_width_px {
-        return Cow::Borrowed(trimmed);
-    }
-
-    let ellipsis_px = font_size * 0.72;
-    let budget = (max_width_px - ellipsis_px).max(0.0);
-    let mut used = 0.0_f32;
-    let mut end_byte = 0usize;
-
-    for (idx, ch) in trimmed.char_indices() {
-        let w = char_width(ch);
-        if used + w > budget && end_byte > 0 {
-            break;
-        }
-        used += w;
-        end_byte = idx + ch.len_utf8();
-        if used >= budget {
-            break;
-        }
-    }
-
-    let prefix = trimmed[..end_byte].trim_end();
-    if prefix.is_empty() {
-        Cow::Borrowed("…")
-    } else {
-        let mut out = String::with_capacity(prefix.len() + 3);
-        out.push_str(prefix);
-        out.push('…');
-        Cow::Owned(out)
-    }
-}
-
-fn is_wide_glyph(ch: char) -> bool {
-    let cp = ch as u32;
-    matches!(
-        cp,
-        0x1100..=0x115F
-            | 0x2E80..=0xA4CF
-            | 0xAC00..=0xD7A3
-            | 0xF900..=0xFAFF
-            | 0xFE10..=0xFE6F
-            | 0xFF00..=0xFF60
-            | 0xFFE0..=0xFFE6
-            | 0x1F300..=0x1FAFF
-            | 0x20000..=0x2FFFD
-    )
 }
 
 #[cfg(test)]
@@ -2972,21 +2889,6 @@ mod tests {
             .jobs
             .push(sample_job("v3", DownloadJobStatus::Downloading));
         assert_eq!(active_download_count(&state), 1);
-    }
-
-    #[test]
-    fn ellipsize_handles_ascii_and_unicode() {
-        assert_eq!(ellipsize_for_width("Short", 120.0, 15.0), "Short");
-        let clipped = ellipsize_for_width(
-            "An extraordinarily long playlist name that should ellipsize cleanly",
-            100.0,
-            15.0,
-        );
-        assert!(clipped.ends_with('…'));
-
-        let cjk = "東京ミッドナイトサウンドトラック完全版";
-        let clipped_cjk = ellipsize_for_width(cjk, 90.0, 15.0);
-        assert!(clipped_cjk.ends_with('…'));
     }
 
     #[test]

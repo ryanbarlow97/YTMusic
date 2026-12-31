@@ -1,8 +1,7 @@
 //! Interactive GPU-accelerated `iced::widget::canvas` visual widgets for `ytmusic-ui`:
 //!
 //! 1. [`BarChart`] / [`bar_chart`] — Open-canvas, borderless Listening Stats bar chart matching
-//!    `BarChart.vue`: clean empty top strip when idle, crisp hover tooltip readout above hovered
-//!    bar, `9%` horizontal grid hairlines, `22%` bottom baseline, left-aligned Y-axis labels at
+//!    `BarChart.vue`: title and readout of the hovered bar on one line, `9%` horizontal grid hairlines, `22%` bottom baseline, left-aligned Y-axis labels at
 //!    `plot_right + 10px` inside a `72px` right gutter, crisp solid accent bars capped at `26px`
 //!    with `4px` rounded tops, `0.42` sibling dimming only on non-zero hovers, and overlap-free
 //!    X-axis label thinning.
@@ -32,7 +31,8 @@ use iced::{Color, Element, Length, Pixels, Point, Rectangle, Renderer, Size, The
 use ytmusic_audio::SpectrumFrame;
 use ytmusic_core::{BarPoint, EQ_FREQUENCIES, LEVEL_BANDS, duration_text};
 
-use crate::theme::{FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD, Palette};
+use crate::theme::{FONT_BOLD, FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD, Palette};
+use crate::widgets::fit_title::text_width;
 
 // ============================================================================
 // Shared Color & Math Utilities
@@ -80,28 +80,13 @@ fn lerp_color(a: Color, b: Color, t: f32) -> Color {
     )
 }
 
-fn truncate_single_line(input: &str, max_chars: usize) -> String {
-    if max_chars == 0 {
-        return String::new();
-    }
-    let count = input.chars().count();
-    if count <= max_chars {
-        return input.to_string();
-    }
-    if max_chars == 1 {
-        return "…".to_string();
-    }
-    let mut out: String = input.chars().take(max_chars - 1).collect();
-    out.push('…');
-    out
-}
-
 // ============================================================================
 // 1. BarChart — Open-Canvas Listening Stats Interactive Bar Chart
 // ============================================================================
 
-const BAR_CAPTION_HEIGHT: f32 = 22.0;
-const BAR_PAD_TOP: f32 = BAR_CAPTION_HEIGHT + 6.0;
+const BAR_CAPTION_HEIGHT: f32 = 28.0;
+const BAR_PAD_TOP: f32 = BAR_CAPTION_HEIGHT + 18.0;
+const BAR_PLOT_HEIGHT: f32 = 190.0;
 const BAR_PAD_BOTTOM: f32 = 28.0;
 const BAR_RIGHT_GUTTER: f32 = 72.0;
 const BAR_Y_LABEL_GAP: f32 = 10.0;
@@ -110,23 +95,22 @@ const BAR_TOP_RADIUS: f32 = 4.0;
 const BAR_MIN_HEIGHT: f32 = 3.0;
 const BAR_SIBLING_DIM_ALPHA: f32 = 0.42;
 
-/// Interactive Listening Stats bar chart element.
-///
-/// Renders directly on a transparent, borderless canvas with subtle `9%` horizontal hairlines,
-/// a `22%` bottom baseline hairline, left-aligned Y-axis labels `10px` outside the plot inside
-/// a `72px` right gutter, crisp solid accent bars capped at `26px` width with `4px` top corners,
-/// sibling dimming (`0.42`) only when hovering a non-zero bar, and a crisp hover tooltip readout
-/// that stays completely quiet at rest.
-pub fn bar_chart<'a, M: 'a>(bars: &'a [BarPoint], palette: Palette, height: f32) -> Element<'a, M> {
-    let safe_height = if height.is_finite() {
-        height.max(1.0)
-    } else {
-        190.0
-    };
-    canvas(BarChart::new(bars, palette))
-        .width(Length::Fill)
-        .height(Length::Fixed(safe_height))
-        .into()
+/// Bars under a title. What the pointer is on is read out at the other end of the title's line.
+pub fn bar_chart<'a, M: 'a>(
+    title: &'a str,
+    bars: &'a [BarPoint],
+    palette: Palette,
+) -> Element<'a, M> {
+    canvas(BarChart {
+        title,
+        bars,
+        palette,
+    })
+    .width(Length::Fill)
+    .height(Length::Fixed(
+        BAR_PAD_TOP + BAR_PLOT_HEIGHT + BAR_PAD_BOTTOM,
+    ))
+    .into()
 }
 
 /// Internal hover state persisted by [`BarChart`] across redraws.
@@ -138,16 +122,9 @@ pub struct BarChartState {
 /// `iced::widget::canvas::Program` implementation for the Listening Stats bar chart.
 #[derive(Debug)]
 pub struct BarChart<'a> {
+    title: &'a str,
     bars: &'a [BarPoint],
     palette: Palette,
-}
-
-impl<'a> BarChart<'a> {
-    /// Creates a new [`BarChart`] program referencing `bars` styled with `palette`.
-    #[must_use]
-    pub fn new(bars: &'a [BarPoint], palette: Palette) -> Self {
-        Self { bars, palette }
-    }
 }
 
 #[inline]
@@ -313,7 +290,7 @@ impl BarChartLayout {
             .unwrap_or(1)
             .max(1);
         let slot_w = self.slot_width(count);
-        let min_label_pitch = (max_chars as f32 * 7.0 + 14.0).max(40.0);
+        let min_label_pitch = max_chars as f32 * 7.0 + 4.0;
 
         // Pre-thinned / sparse labels (e.g. Time-of-day `"00:00"`, `"06:00"`, `"12:00"`, `"18:00"`):
         // greedily keep every labeled bucket whose center stays at least `min_label_pitch` apart.
@@ -417,7 +394,6 @@ impl<M> canvas::Program<M> for BarChart<'_> {
 
         let hovered = state.hovered.filter(|&idx| idx < self.bars.len());
         let max_secs = self.bars.iter().map(|b| b.seconds).max().unwrap_or(0);
-        let total_secs: u64 = self.bars.iter().map(|b| b.seconds).sum();
         let (top_secs, grid_values) = nice_bar_scale(max_secs);
 
         // 1. Subtle 9% ink horizontal hairlines + left-aligned Y-axis labels at `plot_right + 10px`
@@ -465,21 +441,40 @@ impl<M> canvas::Program<M> for BarChart<'_> {
                 .with_width(1.0),
         );
 
-        // 2. Clean top strip: completely uncluttered at rest (matching `BarChart.vue`),
-        //    showing only a quiet notice if empty or a crisp floating hover tooltip pill.
-        if self.bars.is_empty() || total_secs == 0 {
-            frame.fill_text(canvas::Text {
-                content: "No listening activity in this period".to_string(),
-                position: Point::new(layout.plot_left, BAR_CAPTION_HEIGHT * 0.5),
-                max_width: layout.plot_width().max(24.0),
-                color: p.ink3,
-                size: Pixels(12.0),
-                font: FONT_REGULAR,
-                align_x: text::Alignment::Left,
-                align_y: alignment::Vertical::Center,
-                shaping: text::Shaping::Auto,
-                ..canvas::Text::default()
-            });
+        // 2. The title, and what the pointer is on at the other end of the line
+        let caption = |content: String, x, align_x, color, size: f32, font| canvas::Text {
+            content,
+            // On one line with the title, which is larger
+            position: Point::new(x, BAR_CAPTION_HEIGHT / 2.0 + (20.0 - size) * 0.3),
+            color,
+            size: Pixels(size),
+            font,
+            align_x,
+            align_y: alignment::Vertical::Center,
+            shaping: text::Shaping::Auto,
+            ..canvas::Text::default()
+        };
+        let (left, right) = (text::Alignment::Left, text::Alignment::Right);
+        frame.fill_text(caption(
+            self.title.to_owned(),
+            layout.plot_left,
+            left,
+            p.ink,
+            20.0,
+            FONT_BOLD,
+        ));
+        if let Some(bar) = hovered.map(|idx| &self.bars[idx]) {
+            let time = duration_text(bar.seconds);
+            let name_end = layout.width - text_width(&time, 14.0, FONT_BOLD) - 10.0;
+            frame.fill_text(caption(time, layout.width, right, p.ink, 14.0, FONT_BOLD));
+            frame.fill_text(caption(
+                bar.tooltip.clone(),
+                name_end,
+                right,
+                p.ink2,
+                14.0,
+                FONT_REGULAR,
+            ));
         }
 
         if self.bars.is_empty() {
@@ -526,67 +521,7 @@ impl<M> canvas::Program<M> for BarChart<'_> {
             frame.fill(&bar_path, bar_fill_color(p, is_hovered, dim_sibling));
         }
 
-        // 4. Crisp floating hover tooltip readout positioned above the hovered bar
-        //    (clamped cleanly within plot bounds so it never clips or jitters layout).
-        if let Some(idx) = hovered {
-            let bar = &self.bars[idx];
-            let heading = if bar.tooltip.trim().is_empty() {
-                bar.label.trim()
-            } else {
-                bar.tooltip.trim()
-            };
-            let dur = duration_text(bar.seconds);
-            let raw_readout = if heading.is_empty() {
-                dur
-            } else {
-                format!("{heading}  ·  {dur}")
-            };
-
-            let max_chars = (((layout.plot_width() - 20.0) / 7.2).floor() as usize).max(10);
-            let readout = truncate_single_line(&raw_readout, max_chars);
-            let pill_h = 20.0;
-            let pill_w = (readout.chars().count() as f32 * 7.1 + 18.0)
-                .clamp(64.0, layout.plot_width().max(64.0));
-            let cx = layout.bar_center_x(idx, count);
-            let pill_left = (cx - pill_w * 0.5).clamp(
-                layout.plot_left,
-                (layout.plot_right - pill_w).max(layout.plot_left),
-            );
-            let pill_top = ((BAR_CAPTION_HEIGHT - pill_h) * 0.5).max(0.0);
-
-            let pill_path = canvas::Path::rounded_rectangle(
-                Point::new(pill_left, pill_top),
-                Size::new(pill_w, pill_h),
-                border::Radius::new(6.0),
-            );
-            let pill_bg = if p.dark {
-                with_alpha(p.raise, 0.92)
-            } else {
-                with_alpha(p.surface, 0.96)
-            };
-            frame.fill(&pill_path, pill_bg);
-            frame.stroke(
-                &pill_path,
-                canvas::Stroke::default()
-                    .with_color(p.border_strong)
-                    .with_width(1.0),
-            );
-
-            frame.fill_text(canvas::Text {
-                content: readout,
-                position: Point::new(pill_left + pill_w * 0.5, pill_top + pill_h * 0.5),
-                max_width: (pill_w - 8.0).max(24.0),
-                color: if bar.seconds > 0 { p.ink } else { p.ink2 },
-                size: Pixels(11.5),
-                font: FONT_SEMIBOLD,
-                align_x: text::Alignment::Center,
-                align_y: alignment::Vertical::Center,
-                shaping: text::Shaping::Auto,
-                ..canvas::Text::default()
-            });
-        }
-
-        // 5. Clean, overlap-free X-axis labels (`top: calc(100% + 8px)`, `12px`, `var(--ink-3)`,
+        // 4. Clean, overlap-free X-axis labels (`top: calc(100% + 8px)`, `12px`, `var(--ink-3)`,
         //    brightening to `var(--ink)` on hover).
         let label_y = layout.plot_bottom + 8.0;
         let label_indices = layout.x_label_indices(self.bars);
@@ -2149,7 +2084,7 @@ mod tests {
         for pair in indices.windows(2) {
             let x0 = layout.bar_center_x(pair[0], bars.len());
             let x1 = layout.bar_center_x(pair[1], bars.len());
-            assert!(x1 - x0 >= 40.0, "labels too close: {x0} vs {x1}");
+            assert!(x1 - x0 >= 38.0, "labels too close: {x0} vs {x1}");
         }
     }
 

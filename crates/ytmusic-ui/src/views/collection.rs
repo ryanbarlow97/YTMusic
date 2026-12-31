@@ -25,14 +25,14 @@ use crate::icons;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette};
 use crate::views::home_browse::{
-    calm_section_title_and_strap, is_wide_video_items, main_pane_width, page_pad_x,
-    render_cards_shelf_items, shelf_header,
+    calm_section_title_and_strap, inner_pane_width, is_wide_video_items, main_pane_width,
+    page_pad_x, render_cards_shelf_items, shelf_header,
 };
 use crate::widgets::controls::play_disc_button;
 use crate::widgets::media::{chips_bar, cover, empty_state, fit_title, skeleton_rows};
 use crate::widgets::track_table::{
-    TrackRowCallbacks, TrackRowState, TrackTableConfig, sort_track_indices, track_row, track_table,
-    track_table_header,
+    TrackRowCallbacks, TrackRowState, TrackTableConfig, sort_track_indices, track_number,
+    track_row, track_table, track_table_header,
 };
 
 /// Stable widget ID for focusing the collection's local track filter input.
@@ -249,23 +249,15 @@ fn loaded_collection_view<'a>(
             .any(|section| section.continuation.is_some());
 
     if !all_track_refs.is_empty() {
-        let has_album = all_track_refs.iter().any(|item| {
-            item.album
-                .as_ref()
-                .is_some_and(|a| !a.text.trim().is_empty())
-        });
-        let has_plays = all_track_refs
-            .iter()
-            .any(|item| item.plays.as_deref().is_some_and(|s| !s.trim().is_empty()));
-
+        let fitting =
+            TrackTableConfig::fitting(all_track_refs.iter().copied(), inner_pane_width(state));
         let table_config = TrackTableConfig {
-            numbered: kind == ItemKind::Album,
             show_cover: kind != ItemKind::Album,
-            show_album: kind != ItemKind::Album && has_album,
-            show_plays: has_plays,
+            show_album: kind != ItemKind::Album && fitting.show_album,
             sortable: true,
             sort: state.collection.sort,
             dir: state.collection.dir,
+            ..fitting
         };
 
         let playlist_id_owned = header_playlist_id.map(str::to_owned);
@@ -986,14 +978,13 @@ fn build_multi_section_track_table<'a>(
     ));
     rows = rows.push(Space::new().height(Length::Fixed(4.0)));
 
-    for &orig_idx in indices {
+    for (place, &orig_idx) in indices.iter().enumerate() {
         let Some(&item) = track_refs.get(orig_idx) else {
             continue;
         };
 
         let row_state = build_row_state(state, item);
-        let track_num = config.numbered.then_some(orig_idx + 1);
-        let opts = row_state.into_options(track_num, config);
+        let opts = row_state.into_options(track_number(place, orig_idx, config), config);
 
         let play_msg = track_play_message(state, item, context_items, playlist_id);
         let like_msg = track_like_message(state, item);

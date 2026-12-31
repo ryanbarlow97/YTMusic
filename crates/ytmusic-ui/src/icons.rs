@@ -199,6 +199,9 @@ pub fn pip<'a>(size: f32, color: Color) -> Text<'a, Theme> {
 pub fn share<'a>(size: f32, color: Color) -> Text<'a, Theme> {
     styled(lc::icon_share_2(), size, color)
 }
+pub fn link<'a>(size: f32, color: Color) -> Text<'a, Theme> {
+    styled(lc::icon_link(), size, color)
+}
 pub fn copy<'a>(size: f32, color: Color) -> Text<'a, Theme> {
     styled(lc::icon_copy(), size, color)
 }

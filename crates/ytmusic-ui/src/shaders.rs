@@ -7,6 +7,7 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytemuck::{Pod, Zeroable};
+use iced::advanced::image::Id as ImageId;
 use iced::widget::{image, shader};
 use iced::{Color, Element, Length, Rectangle, mouse, wgpu};
 
@@ -328,7 +329,7 @@ impl<U: Pod> UniformPool<U> {
 fn build_fullscreen_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
-    bind_group_layout: &wgpu::BindGroupLayout,
+    bind_group_layouts: &[&wgpu::BindGroupLayout],
     wgsl_source: &str,
     label: &'static str,
 ) -> wgpu::RenderPipeline {
@@ -339,7 +340,7 @@ fn build_fullscreen_pipeline(
 
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(label),
-        bind_group_layouts: &[bind_group_layout],
+        bind_group_layouts,
         push_constant_ranges: &[],
     });
 
@@ -687,7 +688,7 @@ impl shader::Pipeline for FlowPipeline {
         let render_pipeline = build_fullscreen_pipeline(
             device,
             format,
-            &uniforms.bind_group_layout,
+            &[&uniforms.bind_group_layout],
             FLOW_WGSL,
             "ytmusic_flow_pipeline",
         );
@@ -1037,7 +1038,7 @@ impl shader::Pipeline for GlowPipeline {
         let render_pipeline = build_fullscreen_pipeline(
             device,
             format,
-            &uniforms.bind_group_layout,
+            &[&uniforms.bind_group_layout],
             &[GLOW_COLOUR_WGSL, GLOW_WGSL].concat(),
             "ytmusic_glow_pipeline",
         );
@@ -1324,7 +1325,7 @@ impl shader::Pipeline for CornerPipeline {
         let render_pipeline = build_fullscreen_pipeline(
             device,
             format,
-            &uniforms.bind_group_layout,
+            &[&uniforms.bind_group_layout],
             &[GLOW_COLOUR_WGSL, CORNER_WGSL].concat(),
             "ytmusic_corner_pipeline",
         );
@@ -1393,6 +1394,304 @@ impl<Message> shader::Program<Message> for CornerMask {
         CornerPrimitive {
             instance_id: next_instance_id(),
             mask: self.clone(),
+        }
+    }
+}
+
+// ============================================================================
+// FadingPhoto — a photo without a lower edge
+// ============================================================================
+
+/// A photo that covers its space and goes out like a light towards the lower end.
+#[derive(Debug, Clone)]
+pub struct FadingPhoto {
+    pub photo: image::Handle,
+    /// What stays in view of a photo of another shape, from its left and top (0) to the other end (1).
+    pub focus: [f32; 2],
+    /// Where it starts to fade and where it is gone, in shares of the height.
+    pub fade: [f32; 2],
+}
+
+impl FadingPhoto {
+    /// The part of a photo that shows, as its place and size in shares of the whole.
+    fn crop(&self, photo: [f32; 2], space: [f32; 2]) -> [f32; 4] {
+        let scale = (space[0] / photo[0]).max(space[1] / photo[1]);
+        let size: [f32; 2] = std::array::from_fn(|axis| space[axis] / (photo[axis] * scale));
+        [
+            (1.0 - size[0]) * self.focus[0],
+            (1.0 - size[1]) * self.focus[1],
+            size[0],
+            size[1],
+        ]
+    }
+}
+
+/// GPU primitive produced per frame by [`FadingPhoto`].
+#[derive(Debug, Clone)]
+pub struct PhotoPrimitive {
+    instance_id: u64,
+    photo: FadingPhoto,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct PhotoUniforms {
+    crop: [f32; 4],
+    // [starts to fade, is gone, 0.0, 0.0]
+    fade: [f32; 4],
+}
+
+struct PhotoTexture {
+    bind_group: wgpu::BindGroup,
+    size: [f32; 2],
+}
+
+/// Shared `wgpu` pipeline state for [`PhotoPrimitive`].
+pub struct PhotoPipeline {
+    render_pipeline: wgpu::RenderPipeline,
+    uniforms: UniformPool<PhotoUniforms>,
+    texture_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    is_srgb: bool,
+    /// The ones shown last, the latest first. There is nothing for one that cannot be read.
+    textures: Vec<(ImageId, Option<PhotoTexture>)>,
+}
+
+const PHOTOS_KEPT: usize = 3;
+
+const PHOTO_WGSL: &str = r#"
+struct PhotoUniforms {
+    crop: vec4<f32>,
+    fade: vec4<f32>,
+};
+
+@group(0) @binding(0)
+var<uniform> u: PhotoUniforms;
+@group(1) @binding(0)
+var photo: texture_2d<f32>;
+@group(1) @binding(1)
+var photo_sampler: sampler;
+
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOutput {
+    let uv = vec2<f32>(f32(idx & 2u), f32((idx << 1u) & 2u));
+    var out: VertexOutput;
+    out.clip_position = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+    out.uv = uv;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let colour = textureSampleLevel(photo, photo_sampler, u.crop.xy + in.uv * u.crop.zw, 0.0);
+    let left = clamp((u.fade.y - in.uv.y) / max(u.fade.y - u.fade.x, 0.0001), 0.0, 1.0);
+    return vec4<f32>(colour.rgb, colour.a * left);
+}
+"#;
+
+impl PhotoPipeline {
+    fn load(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        handle: &image::Handle,
+    ) -> Option<PhotoTexture> {
+        let (width, height, pixels) = match handle {
+            image::Handle::Rgba {
+                width,
+                height,
+                pixels,
+                ..
+            } => (*width, *height, pixels.to_vec()),
+            image::Handle::Bytes(_, bytes) => {
+                let photo = ::image::load_from_memory(bytes).ok()?.into_rgba8();
+                (photo.width(), photo.height(), photo.into_raw())
+            }
+            image::Handle::Path(_, path) => {
+                let photo = ::image::open(path).ok()?.into_rgba8();
+                (photo.width(), photo.height(), photo.into_raw())
+            }
+        };
+        let most = device.limits().max_texture_dimension_2d;
+        if width == 0 || height == 0 || width > most || height > most {
+            return None;
+        }
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ytmusic_photo"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: if self.is_srgb {
+                wgpu::TextureFormat::Rgba8UnormSrgb
+            } else {
+                wgpu::TextureFormat::Rgba8Unorm
+            },
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            texture.as_image_copy(),
+            &pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * width),
+                rows_per_image: None,
+            },
+            size,
+        );
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ytmusic_photo"),
+            layout: &self.texture_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        Some(PhotoTexture {
+            bind_group,
+            size: [width as f32, height as f32],
+        })
+    }
+
+    fn texture(&self, id: ImageId) -> Option<&PhotoTexture> {
+        let (_, texture) = self.textures.iter().find(|(known, _)| *known == id)?;
+        texture.as_ref()
+    }
+}
+
+impl shader::Pipeline for PhotoPipeline {
+    fn new(device: &wgpu::Device, _queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        let uniforms = UniformPool::<PhotoUniforms>::new(device, "ytmusic_photo_uniforms");
+        let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ytmusic_photo"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let render_pipeline = build_fullscreen_pipeline(
+            device,
+            format,
+            &[&uniforms.bind_group_layout, &texture_layout],
+            PHOTO_WGSL,
+            "ytmusic_photo_pipeline",
+        );
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ytmusic_photo"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..wgpu::SamplerDescriptor::default()
+        });
+
+        Self {
+            render_pipeline,
+            uniforms,
+            texture_layout,
+            sampler,
+            is_srgb: format.is_srgb(),
+            textures: Vec::new(),
+        }
+    }
+
+    fn trim(&mut self) {
+        self.uniforms.trim();
+    }
+}
+
+impl shader::Primitive for PhotoPrimitive {
+    type Pipeline = PhotoPipeline;
+
+    fn prepare(
+        &self,
+        pipeline: &mut Self::Pipeline,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bounds: &Rectangle,
+        viewport: &shader::Viewport,
+    ) {
+        let id = self.photo.photo.id();
+        let known = pipeline.textures.iter().position(|(known, _)| *known == id);
+        let entry = match known {
+            Some(place) => pipeline.textures.remove(place),
+            None => (id, pipeline.load(device, queue, &self.photo.photo)),
+        };
+        pipeline.textures.insert(0, entry);
+        pipeline.textures.truncate(PHOTOS_KEPT);
+
+        if let Some(texture) = pipeline.texture(id) {
+            let data = PhotoUniforms {
+                crop: self
+                    .photo
+                    .crop(texture.size, physical_dimensions(bounds, viewport)),
+                fade: [self.photo.fade[0], self.photo.fade[1], 0.0, 0.0],
+            };
+            pipeline
+                .uniforms
+                .prepare_slot(device, queue, self.instance_id, data);
+        }
+    }
+
+    fn draw(&self, pipeline: &Self::Pipeline, render_pass: &mut wgpu::RenderPass<'_>) -> bool {
+        let Some((offset, texture)) = pipeline
+            .uniforms
+            .offset_for(self.instance_id)
+            .zip(pipeline.texture(self.photo.photo.id()))
+        else {
+            return true;
+        };
+        render_pass.set_pipeline(&pipeline.render_pipeline);
+        render_pass.set_bind_group(0, &pipeline.uniforms.bind_group, &[offset]);
+        render_pass.set_bind_group(1, &texture.bind_group, &[]);
+        render_pass.draw(0..3, 0..1);
+        true
+    }
+}
+
+impl<Message> shader::Program<Message> for FadingPhoto {
+    type State = ();
+    type Primitive = PhotoPrimitive;
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        _cursor: mouse::Cursor,
+        _bounds: Rectangle,
+    ) -> Self::Primitive {
+        PhotoPrimitive {
+            instance_id: next_instance_id(),
+            photo: self.clone(),
         }
     }
 }
@@ -1468,6 +1767,24 @@ mod tests {
                     .all(|c| c[..3] == [1.0, 0.5, 0.5])
             );
         }
+    }
+
+    #[test]
+    fn photo_is_cropped_around_its_focus() {
+        let photo = FadingPhoto {
+            photo: image::Handle::from_rgba(1, 1, vec![0_u8; 4]),
+            focus: [0.5, 0.18],
+            fade: [0.38, 0.96],
+        };
+        // Twice as wide as its space: the sides go, evenly
+        assert_eq!(
+            photo.crop([400.0, 100.0], [200.0, 100.0]),
+            [0.25, 0.0, 0.5, 1.0]
+        );
+        // Twice as tall: most of what goes is below
+        let [x, y, width, height] = photo.crop([100.0, 200.0], [300.0, 300.0]);
+        assert_eq!((x, width, height), (0.0, 1.0, 0.5));
+        assert!((y - 0.09).abs() < 0.0001);
     }
 
     #[test]

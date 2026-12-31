@@ -1,34 +1,28 @@
-//! Artist profile view for `ytmusic-ui`.
-//!
-//! Mirrors Electron's `ArtistView.vue` and `PageFrame.vue`: full-bleed wide
-//! clipped hero banner (`260px`–`320px`) with a forced-dark bottom-up overlay
-//! scrim, crisp white ExtraBold artist name and subscriber metadata, cleanly
-//! separated open action bar below (58px accent play disc, borderless Shuffle /
-//! Subscribe / Radio pills, and 36px circular ghost Pin & Copy link icons with
-//! zero banner overlap), Top Songs table with `"Show all"`, Discography shelves
-//! with `46px` rhythm, borderless About section, and `132px` bottom clearance.
+//! Artist profile view, laid out as in Electron's `ArtistView.vue`: the photo goes out like a light behind
+//! the name and the actions, then the top songs, the releases and what is written about the artist.
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, Stack, button, column, container, image, row, scrollable, space, stack, text,
+    Column, Row, Stack, button, column, container, row, scrollable, shader, space, text,
 };
 use iced::{
-    Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Radians, Theme,
-    border, gradient,
+    Background, Border, Color, Element, Gradient, Length, Padding, Radians, Theme, border, gradient,
 };
 use ytmusic_core::{Header, Item, Page, Route, Section, SectionLayout, best_thumbnail};
 
 use crate::icons;
+use crate::shaders::FadingPhoto;
 use crate::state::{UiMessage, UiState};
-use crate::theme::{self, Palette, oklch_to_color};
+use crate::theme::{self, Palette};
 use crate::views::home_browse::{
     main_pane_width, page_pad_x, render_sections, render_track_table, shelf_header,
 };
 use crate::widgets::controls::play_disc_button;
+use crate::widgets::fit_title::fit_title;
 use crate::widgets::media::{chips_bar, empty_state, skeleton_cards, skeleton_rows};
 
-const HERO_MIN_HEIGHT: f32 = 260.0;
-const HERO_MAX_HEIGHT: f32 = 320.0;
+/// How far the photo reaches below the name, as a share of the space above.
+const PHOTO_REACH: f32 = 1.18;
 const PLAY_DISC_SIZE: f32 = 58.0;
 const ACTION_PILL_HEIGHT: f32 = 38.0;
 const ICON_BUTTON_SIZE: f32 = 36.0;
@@ -36,11 +30,6 @@ const ABOUT_MAX_WIDTH: f32 = 720.0;
 const PAGE_PAD_BOTTOM: f32 = 132.0;
 
 /// Renders the full Artist view for `browse_id`.
-///
-/// The wide hero banner spans edge-to-edge and is strictly clipped inside its
-/// `260px`–`320px` bounds with crisp white display typography over a forced-dark
-/// scrim, while the open action bar sits cleanly below so no banner layer or
-/// scrim can ever overlap or intercept clicks.
 pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, UiMessage> {
     let palette = state.palette;
     let pad_x = page_pad_x(state);
@@ -111,8 +100,9 @@ pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, Ui
 
     let header = page.header.as_ref();
 
-    // 1. Edge-to-edge clipped hero banner (`260px`–`320px`) + separated action bar below.
-    let hero_banner = artist_hero_banner(state, header, hero_h, pad_x);
+    // 1. The photo with the name on it, and the actions below.
+    let photo_url = header.and_then(|h| best_thumbnail(&h.thumbs, 1200));
+    let hero = artist_name(state, header, photo_url.is_some(), hero_h, pad_x);
     let actions = container(artist_action_bar(state, page, header, browse_id))
         .width(Length::Fill)
         .padding(Padding {
@@ -175,7 +165,7 @@ pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, Ui
                 on_more,
                 palette,
             ))
-            .push(render_track_table(state, &top.items, false));
+            .push(render_track_table(state, &top.items));
         rest = rest.push(top_block);
     }
 
@@ -247,143 +237,103 @@ pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, Ui
     let root = Column::new()
         .spacing(0.0)
         .width(Length::Fill)
-        .push(hero_banner)
+        .push(hero)
         .push(actions)
         .push(rest_padded);
 
-    wrap_scrollable(root.into(), palette)
+    let mut layers = Stack::new().push(root).width(Length::Fill);
+    if photo_url.is_some() && !palette.dark {
+        layers = layers.push_under(shade(hero_h));
+    }
+    if let Some(photo) = photo_url.and_then(|url| state.images.get(url)) {
+        let photo = shader(FadingPhoto {
+            photo: photo.clone(),
+            focus: [0.5, 0.18],
+            fade: [0.38, 0.96],
+        })
+        .width(Length::Fill)
+        .height(Length::Fixed((hero_h * PHOTO_REACH).round()));
+        layers = layers.push_under(container(photo).width(Length::Fill).height(Length::Fill));
+    }
+    wrap_scrollable(layers.into(), palette)
 }
 
 fn hero_height(state: &UiState) -> f32 {
-    (main_pane_width(state) * 0.30)
-        .clamp(HERO_MIN_HEIGHT, HERO_MAX_HEIGHT)
-        .round()
+    (main_pane_width(state) * 0.50).clamp(340.0, 560.0).round()
 }
 
-// ---------------------------------------------------------------------------
-// Wide Clipped Hero Banner (`260px`–`320px`, Forced Dark Scrim, White Display Type)
-// ---------------------------------------------------------------------------
+/// On a light page the name keeps to the photo, on a shade of its own. It reaches a little further than in
+/// Electron, where the words have a shadow as well.
+fn shade<'a>(hero_h: f32) -> Element<'a, UiMessage> {
+    let black = |alpha| Color::from_rgba(0.0, 0.0, 0.0, alpha);
+    let gradient = gradient::Linear::new(Radians(std::f32::consts::PI))
+        .add_stop(0.0, black(0.0))
+        .add_stop(0.55, black(0.62))
+        .add_stop(0.84, black(0.55))
+        .add_stop(1.0, black(0.0));
+    let shade = container(space())
+        .width(Length::Fill)
+        .height(Length::Fixed(hero_h * 0.77))
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Gradient(Gradient::Linear(gradient))),
+            ..container::Style::default()
+        });
+    container(shade)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: hero_h * 0.35,
+            ..Padding::ZERO
+        })
+        .into()
+}
 
-fn artist_hero_banner<'a>(
+fn artist_name<'a>(
     state: &'a UiState,
     header: Option<&'a Header>,
+    pictured: bool,
     hero_h: f32,
     pad_x: f32,
 ) -> Element<'a, UiMessage> {
-    let hero_dark = Palette::forced_dark(state.page_seed);
-
-    let banner_url = header.and_then(|h| {
-        best_thumbnail(&h.thumbs, 1200).or_else(|| best_thumbnail(&h.by_thumbs, 800))
-    });
-    let banner_handle = banner_url.and_then(|url| state.images.get(url)).cloned();
-
-    // Layer 0: Wide full-bleed cover banner photograph (strictly clipped to `hero_h`)
-    // or forced-dark artwork gradient fallback.
-    let backdrop: Element<'a, UiMessage> = if let Some(handle) = banner_handle {
-        container(
-            image(handle)
-                .width(Length::Fill)
-                .height(Length::Fixed(hero_h))
-                .content_fit(ContentFit::Cover),
-        )
-        .width(Length::Fill)
-        .height(Length::Fixed(hero_h))
-        .clip(true)
-        .into()
-    } else {
-        container(space().width(Length::Fill).height(Length::Fixed(hero_h)))
-            .width(Length::Fill)
-            .height(Length::Fixed(hero_h))
-            .style(hero_fallback_backdrop_style(hero_dark))
-            .into()
-    };
-
-    // Layer 1: Forced-dark bottom-up scrim strictly under foreground text so
-    // artist name and subscriber count remain crisp white in both Dark & Light schemes.
-    let scrim = container(space().width(Length::Fill).height(Length::Fixed(hero_h)))
-        .width(Length::Fill)
-        .height(Length::Fixed(hero_h))
-        .style(hero_scrim_style(hero_dark));
-
-    // Layer 2: Crisp white ExtraBold display artist name + subscriber metadata.
+    let palette = state.palette;
+    let ink = if pictured { Color::WHITE } else { palette.ink };
     let title = header
         .map(|h| h.title.trim())
         .filter(|s| !s.is_empty())
         .unwrap_or("Artist");
+    let width = main_pane_width(state) - 2.0 * pad_x;
 
-    let mut text_col = Column::new()
-        .spacing(10.0)
+    let mut words = Column::new()
+        .spacing(12.0)
         .width(Length::Fill)
-        .push(artist_hero_title(title, main_pane_width(state)));
-
-    let metadata_line = format_hero_metadata(header);
-    if !metadata_line.is_empty() {
-        text_col = text_col.push(
-            text(metadata_line)
+        .push(fit_title(title, width, 240.0, 132.0, 2, ink));
+    let facts = artist_facts(header);
+    if !facts.is_empty() {
+        words = words.push(
+            text(facts)
                 .size(16.0)
                 .font(theme::FONT_MEDIUM)
-                .line_height(1.25_f32)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.88))
+                .line_height(1.4_f32)
+                .color(ink)
                 .shaping(text::Shaping::Auto),
         );
     }
 
-    let foreground = container(text_col)
+    container(words)
         .width(Length::Fill)
-        .height(Length::Fixed(hero_h))
-        .align_x(Horizontal::Left)
+        .height(if pictured {
+            Length::Fixed(hero_h)
+        } else {
+            Length::Shrink
+        })
         .align_y(Vertical::Bottom)
         .padding(Padding {
-            top: 24.0,
+            top: 72.0,
             right: pad_x,
-            bottom: 26.0,
+            bottom: 0.0,
             left: pad_x,
         })
-        .clip(true);
-
-    let hero_stack: Stack<'a, UiMessage> = stack![backdrop, scrim, foreground]
-        .width(Length::Fill)
-        .height(Length::Fixed(hero_h));
-
-    container(hero_stack)
-        .width(Length::Fill)
-        .height(Length::Fixed(hero_h))
-        .clip(true)
-        .style(move |_theme: &Theme| container::Style {
-            text_color: Some(Color::WHITE),
-            background: Some(Background::Color(hero_dark.well)),
-            border: Border::default(),
-            ..container::Style::default()
-        })
         .into()
-}
-
-fn artist_hero_title<'a>(title: &'a str, pane_w: f32) -> Element<'a, UiMessage> {
-    let font_size = artist_hero_title_size(title, pane_w);
-
-    text(title)
-        .size(font_size)
-        .font(theme::FONT_EXTRABOLD)
-        .line_height(1.0_f32)
-        .color(Color::WHITE)
-        .shaping(text::Shaping::Auto)
-        .wrapping(text::Wrapping::WordOrGlyph)
-        .into()
-}
-
-fn artist_hero_title_size(title: &str, pane_w: f32) -> f32 {
-    let max_size: f32 = if pane_w >= 960.0 { 56.0 } else { 44.0 };
-    const MIN_SIZE: f32 = 28.0;
-
-    let chars = title.trim().chars().count();
-    if chars <= 16 {
-        return max_size;
-    }
-
-    let t = ((chars - 16) as f32 / 44.0).clamp(0.0, 1.0);
-    let eased = 1.0 - (1.0 - t).powf(1.35);
-    let raw = max_size - (max_size - MIN_SIZE) * eased;
-    ((raw * 2.0).round() * 0.5).clamp(MIN_SIZE, max_size)
 }
 
 // ---------------------------------------------------------------------------
@@ -402,7 +352,10 @@ fn artist_action_bar<'a>(
     let play_msg = if is_artist_playing {
         Some(UiMessage::TogglePlayPause)
     } else {
-        resolve_artist_play_action(page, header)
+        let shuffle = header.and_then(|h| h.shuffle.clone());
+        shuffle
+            .map(UiMessage::PlayWatchEndpoint)
+            .or_else(|| resolve_artist_play_action(page, header))
     };
 
     let mut action_row: Row<'a, UiMessage> =
@@ -421,44 +374,16 @@ fn artist_action_bar<'a>(
             }),
         );
 
-    // "Shuffle" borderless pill (when `header.shuffle` is present)
-    if let Some(shuffle_ep) = header.and_then(|h| h.shuffle.clone()) {
-        let shuffle_btn = action_pill_button(
-            icons::shuffle(16.0, palette.ink).into(),
-            "Shuffle",
-            false,
-            palette,
-            UiMessage::PlayWatchEndpoint(shuffle_ep),
-        );
-        action_row = action_row.push(shuffle_btn);
-    }
-
     // "Subscribe" / "Subscribed" borderless pill (`accent` + `on_accent` when subscribed)
     if let Some(channel) = header.and_then(|h| h.channel.as_ref()) {
         let subscribed = channel.subscribed;
-        let icon_color = if subscribed {
-            palette.on_accent
-        } else {
-            palette.ink
-        };
-        let icon = if subscribed {
-            icons::check(16.0, icon_color)
-        } else {
-            icons::plus(16.0, icon_color)
-        };
-        let base_label = if subscribed {
-            "Subscribed"
-        } else {
-            "Subscribe"
-        };
-        let label = match compact_subscriber_count(channel.subscriber_count.as_deref()) {
-            Some(count) => format!("{base_label} · {count}"),
-            None => base_label.to_owned(),
-        };
-
         let subscribe_btn = action_pill_button(
-            icon.into(),
-            label,
+            None,
+            if subscribed {
+                "Subscribed"
+            } else {
+                "Subscribe"
+            },
             subscribed,
             palette,
             UiMessage::ToggleSubscribeArtist,
@@ -469,7 +394,7 @@ fn artist_action_bar<'a>(
     // "Radio" borderless pill (when `header.radio` is present)
     if let Some(radio_ep) = header.and_then(|h| h.radio.clone()) {
         let radio_btn = action_pill_button(
-            icons::radio(17.0, palette.ink).into(),
+            Some(icons::radio(17.0, palette.ink).into()),
             "Radio",
             false,
             palette,
@@ -504,7 +429,7 @@ fn artist_action_bar<'a>(
         .map(|c| c.id.as_str())
         .unwrap_or(browse_id);
     action_row = action_row.push(ghost_icon_button(
-        icons::copy(17.0, palette.ink2).into(),
+        icons::link(18.0, palette.ink2).into(),
         false,
         palette,
         UiMessage::CopyText(format!(
@@ -566,24 +491,23 @@ fn ghost_icon_button<'a>(
 }
 
 fn action_pill_button<'a>(
-    icon: Element<'a, UiMessage>,
-    label: impl text::IntoFragment<'a>,
+    icon: Option<Element<'a, UiMessage>>,
+    label: &'a str,
     active: bool,
     palette: Palette,
     on_press: UiMessage,
 ) -> Element<'a, UiMessage> {
+    let label = text(label)
+        .size(14.0)
+        .font(theme::FONT_SEMIBOLD)
+        .wrapping(text::Wrapping::None);
     button(
-        row![
-            icon,
-            text(label)
-                .size(14.0)
-                .font(theme::FONT_SEMIBOLD)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(8.0)
-        .height(Length::Fill)
-        .align_y(Vertical::Center),
+        Row::new()
+            .push(icon)
+            .push(label)
+            .spacing(8.0)
+            .height(Length::Fill)
+            .align_y(Vertical::Center),
     )
     .height(Length::Fixed(ACTION_PILL_HEIGHT))
     .padding(Padding::from([0.0_f32, 18.0_f32]))
@@ -670,9 +594,9 @@ fn artist_loading_skeleton<'a>(
     let hero_placeholder = container(
         column![
             skeleton_bar(
-                Length::Fixed(300.0),
-                44.0,
-                8.0,
+                Length::Fixed(420.0),
+                96.0,
+                12.0,
                 palette.ink.scale_alpha(0.14)
             ),
             skeleton_bar(
@@ -686,19 +610,8 @@ fn artist_loading_skeleton<'a>(
     )
     .width(Length::Fill)
     .height(Length::Fixed(hero_h))
-    .align_x(Horizontal::Left)
     .align_y(Vertical::Bottom)
-    .padding(Padding {
-        top: 24.0,
-        right: pad_x,
-        bottom: 26.0,
-        left: pad_x,
-    })
-    .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(palette.ink.scale_alpha(0.08))),
-        border: Border::default(),
-        ..container::Style::default()
-    });
+    .padding([0.0, pad_x]);
 
     let actions_placeholder = container(
         row![
@@ -867,49 +780,6 @@ fn wrap_scrollable(content: Element<'_, UiMessage>, palette: Palette) -> Element
 }
 
 // ---------------------------------------------------------------------------
-// Hero Styles (Always Forced-Dark Contrast Scrim)
-// ---------------------------------------------------------------------------
-
-fn hero_fallback_backdrop_style(hero_dark: Palette) -> impl Fn(&Theme) -> container::Style {
-    let tint_chroma = if hero_dark.seed.vivid {
-        hero_dark.seed.chroma.clamp(0.07, 0.12)
-    } else {
-        (hero_dark.seed.chroma * 1.1).clamp(0.025, 0.055)
-    };
-    let hue = hero_dark.seed.hue;
-    let warm_hue = (hue + 28.0).rem_euclid(360.0);
-
-    let grad = gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_4 * 3.0))
-        .add_stop(0.0, oklch_to_color(0.32, tint_chroma, hue, 1.0))
-        .add_stop(
-            0.55,
-            oklch_to_color(0.22, tint_chroma * 0.72, warm_hue, 1.0),
-        )
-        .add_stop(1.0, hero_dark.ground);
-
-    move |_theme| container::Style {
-        background: Some(Background::Gradient(Gradient::Linear(grad))),
-        border: Border::default(),
-        ..container::Style::default()
-    }
-}
-
-fn hero_scrim_style(hero_dark: Palette) -> impl Fn(&Theme) -> container::Style {
-    let dark_base = hero_dark.well;
-    let grad = gradient::Linear::new(Radians(std::f32::consts::PI))
-        .add_stop(0.0, Color::TRANSPARENT)
-        .add_stop(0.32, dark_base.scale_alpha(0.18))
-        .add_stop(0.68, dark_base.scale_alpha(0.68))
-        .add_stop(1.0, dark_base.scale_alpha(0.92));
-
-    move |_theme| container::Style {
-        background: Some(Background::Gradient(Gradient::Linear(grad))),
-        border: Border::default(),
-        ..container::Style::default()
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Data & Playback Helpers
 // ---------------------------------------------------------------------------
 
@@ -936,77 +806,29 @@ fn is_bare_count(text: &str) -> bool {
             .all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | ' ' | '+'))
 }
 
-fn compact_subscriber_count(raw: Option<&str>) -> Option<String> {
-    let trimmed = raw?.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    let lower = trimmed.to_ascii_lowercase();
-    for suffix in [" subscribers", " subscriber"] {
-        if lower.ends_with(suffix) {
-            let cut = trimmed.len().saturating_sub(suffix.len());
-            let prefix = trimmed[..cut].trim();
-            if !prefix.is_empty() {
-                return Some(prefix.to_owned());
-            }
-        }
-    }
-
-    Some(trimmed.to_owned())
-}
-
-fn format_hero_metadata(header: Option<&Header>) -> String {
+/// What is known about the artist, or else how many follow them.
+fn artist_facts(header: Option<&Header>) -> String {
     let Some(header) = header else {
         return String::new();
     };
-
-    let mut parts: Vec<String> = Vec::new();
-    let mut push_unique = |candidate: String| {
-        let trimmed = candidate.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        if !parts
-            .iter()
-            .any(|existing| existing.eq_ignore_ascii_case(trimmed))
-        {
-            parts.push(trimmed.to_owned());
-        }
-    };
-
-    if let Some(sub_raw) = header
-        .channel
-        .as_ref()
-        .and_then(|c| c.subscriber_count.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if is_bare_count(sub_raw) {
-            push_unique(format!("{sub_raw} subscribers"));
-        } else {
-            push_unique(sub_raw.to_owned());
-        }
+    let facts: Vec<&str> = header
+        .facts
+        .iter()
+        .map(|fact| fact.trim())
+        .filter(|fact| !fact.is_empty())
+        .collect();
+    if !facts.is_empty() {
+        return facts.join(", ");
     }
-
-    for fact in &header.facts {
-        let trimmed = fact.trim();
-        if !trimmed.is_empty() {
-            push_unique(trimmed.to_owned());
-        }
+    let count = header.channel.as_ref().and_then(|channel| {
+        let count = channel.subscriber_count.as_deref()?.trim();
+        (!count.is_empty()).then_some(count)
+    });
+    match count {
+        Some(count) if is_bare_count(count) => format!("{count} subscribers"),
+        Some(count) => count.to_owned(),
+        None => String::new(),
     }
-
-    if let Some(subtitle) = header
-        .subtitle
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        && !subtitle.eq_ignore_ascii_case(header.title.trim())
-    {
-        push_unique(subtitle.to_owned());
-    }
-
-    parts.join(" · ")
 }
 
 fn is_playable_track_item(item: &Item) -> bool {
@@ -1132,6 +954,7 @@ fn is_artist_currently_playing(
 mod tests {
     use super::*;
     use crate::theme::Seed;
+    use iced::widget::image;
     use ytmusic_core::{
         BrowseTarget, ChannelInfo, ItemKind, LikeStatus, Link, PinnedItem, PlaybackState,
         Thumbnail, Track, VideoType, WatchEndpoint,
@@ -1255,32 +1078,15 @@ mod tests {
     }
 
     #[test]
-    fn subscriber_count_and_hero_metadata_formatting() {
-        assert_eq!(
-            compact_subscriber_count(Some("3.4M subscribers")).as_deref(),
-            Some("3.4M")
-        );
-        assert_eq!(
-            compact_subscriber_count(Some("1 subscriber")).as_deref(),
-            Some("1")
-        );
-        assert_eq!(
-            compact_subscriber_count(Some("840K")).as_deref(),
-            Some("840K")
-        );
-        assert_eq!(compact_subscriber_count(Some("   ")), None);
-        assert_eq!(compact_subscriber_count(None), None);
-
-        let hdr = sample_artist_header(true, false, None);
-        assert_eq!(
-            format_hero_metadata(Some(&hdr)),
-            "3.4M subscribers · 12M monthly audience"
-        );
-
-        let mut bare_hdr = hdr;
-        bare_hdr.channel.as_mut().expect("channel").subscriber_count = Some("3.4M".to_owned());
-        bare_hdr.facts.clear();
-        assert_eq!(format_hero_metadata(Some(&bare_hdr)), "3.4M subscribers");
+    fn facts_go_before_the_number_of_subscribers() {
+        let mut header = sample_artist_header(true, false, None);
+        assert_eq!(artist_facts(Some(&header)), "12M monthly audience");
+        header.facts.clear();
+        assert_eq!(artist_facts(Some(&header)), "3.4M subscribers");
+        header.channel.as_mut().expect("channel").subscriber_count = Some("840K".to_owned());
+        assert_eq!(artist_facts(Some(&header)), "840K subscribers");
+        header.channel = None;
+        assert_eq!(artist_facts(Some(&header)), "");
     }
 
     #[test]

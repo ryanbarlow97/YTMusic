@@ -30,6 +30,7 @@ use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, 
 use crate::widgets::cards::{self, CardActions};
 use crate::widgets::lyrics_follow::{Follow, lyrics_follow};
 use crate::widgets::media::{cover, cover_rect, empty_state, playing_bars, skeleton_rows};
+use crate::widgets::one_line::one_line;
 
 /// Stable scrollable widget ID for the side-panel Lyrics viewport so smooth
 /// active-line auto-scroll can target it reliably.
@@ -790,23 +791,19 @@ fn up_next_preview_section<'a>(
 
         let info_col = column![
             container(
-                text(item.track.title.as_str())
+                one_line(item.track.title.as_str())
                     .size(13.5)
                     .font(FONT_SEMIBOLD)
                     .line_height(1.2)
-                    .color(palette.ink)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
+                    .color(palette.ink),
             )
             .width(Length::Fill)
             .clip(true),
             container(
-                text(artist)
+                one_line(artist)
                     .size(12.5)
                     .line_height(1.2)
-                    .color(palette.ink2)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
+                    .color(palette.ink2),
             )
             .width(Length::Fill)
             .clip(true),
@@ -985,11 +982,10 @@ fn queue_section_header<'a>(
     let meta = format_queue_meta(track_count, total_secs);
 
     let mut label_col = Column::new().spacing(2.0).width(Length::Fill).push(
-        text(title)
+        one_line(title)
             .size(15.0)
             .font(FONT_BOLD)
-            .color(palette.ink)
-            .wrapping(text::Wrapping::None),
+            .color(palette.ink),
     );
 
     if !meta.is_empty() {
@@ -2002,25 +1998,21 @@ fn related_tracks_list<'a>(
         };
 
         let title_text = container(
-            text(item.title.as_str())
+            one_line(item.title.as_str())
                 .size(13.5)
                 .font(FONT_SEMIBOLD)
                 .line_height(1.2)
-                .color(title_color)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
+                .color(title_color),
         )
         .width(Length::Fill)
         .clip(true);
 
         let subtitle = related_item_subtitle(item);
         let sub_text = container(
-            text(subtitle)
+            one_line(subtitle)
                 .size(12.5)
                 .line_height(1.2)
-                .color(palette.ink2)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
+                .color(palette.ink2),
         )
         .width(Length::Fill)
         .clip(true);
@@ -2186,7 +2178,7 @@ fn related_item_primary_action(item: &Item, section_items: &[Item]) -> Option<Ui
 // Shared Pure Helpers & Borderless Widget Styles
 // ---------------------------------------------------------------------------
 
-fn clamp_panel_width(raw: f32) -> f32 {
+pub(crate) fn clamp_panel_width(raw: f32) -> f32 {
     if raw.is_finite() {
         raw.clamp(PANEL_MIN_WIDTH, PANEL_MAX_WIDTH)
     } else {
@@ -2206,7 +2198,7 @@ fn is_valid_video_frame(frame: &VideoFrame) -> bool {
 
 fn track_cover_url<'a>(track: &'a Track, images: &ImageCache, min_size: u32) -> Option<&'a str> {
     if let Some(local) = track.local_cover_path.as_deref().filter(|s| !s.is_empty())
-        && images.get(local).is_some()
+        && images.has(local)
     {
         return Some(local);
     }
@@ -2219,7 +2211,7 @@ fn track_cover_url<'a>(track: &'a Track, images: &ImageCache, min_size: u32) -> 
         .thumbnails
         .iter()
         .map(|t| t.url.as_str())
-        .find(|u| !u.is_empty() && images.get(u).is_some())
+        .find(|u| !u.is_empty() && images.has(u))
     {
         return Some(any_cached);
     }
@@ -2237,7 +2229,7 @@ fn item_cover_url<'a>(item: &'a Item, images: &ImageCache, min_size: u32) -> Opt
         .thumbs
         .iter()
         .map(|t| t.url.as_str())
-        .find(|u| !u.is_empty() && images.get(u).is_some())
+        .find(|u| !u.is_empty() && images.has(u))
     {
         return Some(any_cached);
     }

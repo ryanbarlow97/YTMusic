@@ -19,8 +19,6 @@
 //!   (`>= 1040px`) or velvet glass popover (`< 1040px`), and Fullscreen Stage
 //!   trigger.
 
-use std::borrow::Cow;
-
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     Column, Row, button, canvas, container, hover, mouse_area, opaque, space, stack, text,
@@ -40,6 +38,7 @@ use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette};
 use crate::widgets::controls::{self, SeekBarProps, dock_play_button, icon_button, seek_bar};
 use crate::widgets::media::cover;
+use crate::widgets::one_line::one_line;
 
 /// Fixed height of the floating detached player dock pill in logical pixels.
 pub const PLAYER_DOCK_HEIGHT: f32 = 80.0;
@@ -402,9 +401,6 @@ fn build_left_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<'
                     ..container::Style::default()
                 });
 
-            let idle_copy =
-                ellipsize_for_width("Pick something to play", text_budget + actions_w, 13.0);
-
             Row::new()
                 .spacing(inner_gap)
                 .align_y(Vertical::Center)
@@ -413,12 +409,10 @@ fn build_left_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<'
                 .push(empty_sleeve)
                 .push(
                     container(
-                        text(idle_copy)
+                        one_line("Pick something to play")
                             .size(13.0)
-                            .line_height(1.25_f32)
-                            .color(palette.ink2)
-                            .shaping(text::Shaping::Auto)
-                            .wrapping(text::Wrapping::None),
+                            .line_height(1.25)
+                            .color(palette.ink2),
                     )
                     .width(Length::Fill)
                     .align_y(Vertical::Center)
@@ -443,13 +437,6 @@ fn build_track_metadata<'a>(
     text_budget: f32,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
-    let title_budget = if is_local {
-        (text_budget - 23.0).max(28.0)
-    } else {
-        (text_budget - 4.0).max(28.0)
-    };
-    let title_label = ellipsize_for_width(&track.title, title_budget, 15.8);
-
     let mut title_row = Row::new().spacing(5.0).align_y(Vertical::Center).clip(true);
 
     if is_local {
@@ -457,12 +444,10 @@ fn build_track_metadata<'a>(
     }
 
     title_row = title_row.push(
-        text(title_label)
+        one_line(track.title.trim())
             .size(15.0)
             .font(theme::FONT_BOLD)
-            .line_height(1.25_f32)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
+            .line_height(1.25),
     );
 
     let title_action = track
@@ -486,7 +471,7 @@ fn build_track_metadata<'a>(
         .push(title_btn);
 
     if has_named_artists || has_author {
-        let artists_el = build_artist_subtitle(track, has_named_artists, text_budget, palette);
+        let artists_el = build_artist_subtitle(track, has_named_artists, palette);
         col = col.push(container(artists_el).align_y(Vertical::Center).clip(true));
     }
 
@@ -496,7 +481,6 @@ fn build_track_metadata<'a>(
 fn build_artist_subtitle<'a>(
     track: &'a Track,
     has_named_artists: bool,
-    budget_px: f32,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
     let fallback_browse = || {
@@ -513,96 +497,41 @@ fn build_artist_subtitle<'a>(
     };
 
     if has_named_artists {
-        let mut artists_row = Row::new().spacing(0.0).align_y(Vertical::Center);
-        let mut remaining = budget_px.max(24.0);
-        let sep_w = estimate_text_width(", ", 13.0);
-        let mut rendered = 0usize;
-
-        for artist in &track.artists {
-            let clean = artist.text.trim();
-            if clean.is_empty() {
-                continue;
-            }
-
-            if rendered > 0 {
-                if remaining < sep_w + 18.0 {
-                    artists_row = artists_row.push(
-                        text("…")
-                            .size(13.0)
-                            .line_height(1.25_f32)
-                            .color(palette.ink2)
-                            .shaping(text::Shaping::Auto)
-                            .wrapping(text::Wrapping::None),
-                    );
-                    break;
-                }
-                artists_row = artists_row.push(
-                    text(", ")
-                        .size(13.0)
-                        .line_height(1.25_f32)
-                        .color(palette.ink2)
-                        .shaping(text::Shaping::Auto)
-                        .wrapping(text::Wrapping::None),
-                );
-                remaining -= sep_w;
-            }
-
-            let target = artist.browse.clone().or_else(|| {
-                if rendered == 0 {
-                    fallback_browse()
-                } else {
-                    None
-                }
-            });
-
-            let est_w = estimate_text_width(clean, 13.0);
-            let truncated = est_w > remaining;
-            let label = if truncated {
-                ellipsize_for_width(clean, remaining, 13.0)
+        let mut artists_row = Row::new().align_y(Vertical::Center);
+        let names = track.artists.iter().filter(|a| !a.text.trim().is_empty());
+        for (place, artist) in names.enumerate() {
+            let mut target = artist.browse.clone();
+            if place == 0 {
+                target = target.or_else(fallback_browse);
             } else {
-                Cow::Borrowed(clean)
-            };
-
-            artists_row = artists_row.push(artist_link_element(label, target, palette));
-            rendered += 1;
-
-            if truncated {
-                break;
+                artists_row = artists_row.push(artist_link_element(", ", None, palette));
             }
-            remaining -= est_w;
+            artists_row =
+                artists_row.push(artist_link_element(artist.text.trim(), target, palette));
         }
 
         return artists_row.into();
     }
 
-    let label = ellipsize_for_width(track.author.trim(), budget_px, 13.0);
-    artist_link_element(label, fallback_browse(), palette)
+    artist_link_element(track.author.trim(), fallback_browse(), palette)
 }
 
 fn artist_link_element<'a>(
-    label: Cow<'a, str>,
+    label: &'a str,
     target: Option<BrowseTarget>,
     palette: Palette,
 ) -> Element<'a, UiMessage> {
     if let Some(browse) = target {
-        button(
-            text(label)
-                .size(13.0)
-                .line_height(1.25_f32)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        )
-        .padding(Padding::ZERO)
-        .style(inline_link_button_style(palette))
-        .on_press(UiMessage::OpenBrowse(browse))
-        .into()
+        button(one_line(label).size(13.0).line_height(1.25))
+            .padding(Padding::ZERO)
+            .style(inline_link_button_style(palette))
+            .on_press(UiMessage::OpenBrowse(browse))
+            .into()
     } else {
-        text(label)
+        one_line(label)
             .size(13.0)
-            .line_height(1.25_f32)
+            .line_height(1.25)
             .color(palette.ink2)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None)
             .into()
     }
 }
@@ -1367,75 +1296,12 @@ fn track_cover_key<'a>(track: &'a Track, is_local: bool, images: &ImageCache) ->
         .filter(|path| !path.is_empty());
 
     if let Some(key) = local_key
-        && (is_local || images.get(key).is_some())
+        && (is_local || images.has(key))
     {
         return Some(key);
     }
 
     best_thumbnail(&track.thumbnails, 160).or(local_key)
-}
-
-fn char_advance(ch: char, font_size: f32) -> f32 {
-    match ch {
-        'i' | 'l' | 'I' | '!' | '|' | '.' | ',' | ':' | ';' | '\'' | ' ' | '·' => font_size * 0.32,
-        'm' | 'w' | 'M' | 'W' | '@' | '%' => font_size * 0.82,
-        c if is_wide_glyph(c) => font_size * 1.0,
-        c if c.is_ascii_uppercase() => font_size * 0.64,
-        _ => font_size * 0.54,
-    }
-}
-
-fn estimate_text_width(input: &str, font_size: f32) -> f32 {
-    input.chars().map(|ch| char_advance(ch, font_size)).sum()
-}
-
-fn ellipsize_for_width<'a>(input: &'a str, max_width_px: f32, font_size: f32) -> Cow<'a, str> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() || !max_width_px.is_finite() || max_width_px <= 0.0 || font_size <= 0.0 {
-        return Cow::Borrowed(trimmed);
-    }
-
-    if estimate_text_width(trimmed, font_size) <= max_width_px {
-        return Cow::Borrowed(trimmed);
-    }
-
-    let ellipsis_px = font_size * 0.72;
-    let budget = (max_width_px - ellipsis_px).max(0.0);
-    let mut used = 0.0_f32;
-    let mut end_byte = 0usize;
-
-    for (idx, ch) in trimmed.char_indices() {
-        let w = char_advance(ch, font_size);
-        if used + w > budget && end_byte > 0 {
-            break;
-        }
-        used += w;
-        end_byte = idx + ch.len_utf8();
-        if used >= budget {
-            break;
-        }
-    }
-
-    let prefix = trimmed[..end_byte].trim_end();
-    if prefix.is_empty() {
-        Cow::Borrowed("…")
-    } else {
-        let mut out = String::with_capacity(prefix.len() + 3);
-        out.push_str(prefix);
-        out.push('…');
-        Cow::Owned(out)
-    }
-}
-
-fn is_wide_glyph(ch: char) -> bool {
-    let cp = ch as u32;
-    (0x1100..=0x115F).contains(&cp)
-        || (0x2E80..=0x9FFF).contains(&cp)
-        || (0xAC00..=0xD7A3).contains(&cp)
-        || (0xF900..=0xFAFF).contains(&cp)
-        || (0xFE10..=0xFE6F).contains(&cp)
-        || (0xFF00..=0xFF60).contains(&cp)
-        || (0x1F300..=0x1FAFF).contains(&cp)
 }
 
 /// Opaque artwork-tinted velvet surface preventing sharp un-blurred scrolling
@@ -2003,20 +1869,5 @@ mod tests {
             state.sound.sleep_label = Some("15m".to_owned());
             let _ = player_dock(&state);
         }
-    }
-
-    #[test]
-    fn ellipsize_handles_ascii_and_unicode_cleanly() {
-        assert_eq!(ellipsize_for_width("Short", 160.0, 15.0), "Short");
-        let clipped = ellipsize_for_width(
-            "An Exceptionally Long Song Title That Must Truncate Cleanly",
-            110.0,
-            15.0,
-        );
-        assert!(clipped.ends_with('…'));
-
-        let cjk = "東京の夜の静かな街並みとネオンライトの反射";
-        let clipped_cjk = ellipsize_for_width(cjk, 90.0, 15.0);
-        assert!(clipped_cjk.ends_with('…'));
     }
 }

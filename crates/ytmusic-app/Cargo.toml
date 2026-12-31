@@ -28,5 +28,6 @@ rfd.workspace = true
 directories.workspace = true
 chrono.workspace = true
 image.workspace = true
+rand.workspace = true
 reqwest.workspace = true
 url.workspace = true

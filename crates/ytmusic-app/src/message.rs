@@ -1,3 +1,4 @@
+use crate::services;
 use iced::{Size, keyboard, theme, window};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -71,7 +72,7 @@ pub enum AppMessage {
     },
     ImageFetched {
         url: String,
-        bytes: Option<Vec<u8>>,
+        bytes: Result<Vec<u8>, services::NoPicture>,
         is_track_cover: bool,
         is_page_cover: bool,
         page_gen: u64,

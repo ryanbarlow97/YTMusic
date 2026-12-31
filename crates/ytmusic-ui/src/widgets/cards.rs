@@ -25,6 +25,7 @@ use crate::theme::{
 };
 use crate::widgets::controls::{play_disc_button, solid_pause_glyph, solid_play_glyph};
 use crate::widgets::media::fit_title;
+use crate::widgets::one_line::one_line;
 
 /// Maximum total width (`248px`) for 16:9 wide music-video cards so ~3 wide
 /// cards fit cleanly across a desktop shelf instead of oversized billboards.
@@ -131,15 +132,12 @@ pub fn card<'a, M: Clone + 'a>(
         Horizontal::Left
     };
 
-    let title_label = ellipsize_for_width(&item.title, art_size, 15.0);
     let title_row = container(
-        text(title_label)
+        one_line(item.title.as_str())
             .size(15.0)
             .font(FONT_SEMIBOLD)
             .line_height(1.3)
-            .color(title_color)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
+            .color(title_color),
     )
     .width(Length::Fixed(art_size))
     .height(Length::Fixed(21.0))
@@ -153,18 +151,10 @@ pub fn card<'a, M: Clone + 'a>(
     } else {
         palette.ink2
     };
-    let sub_budget = if item.explicit {
-        (art_size - 20.0).max(24.0)
-    } else {
-        art_size
-    };
-    let subtitle_label = ellipsize_for_width(&subtitle_raw, sub_budget, 13.0).into_owned();
-    let subtitle_text = text(subtitle_label)
+    let subtitle_text = one_line(subtitle_raw)
         .size(13.0)
         .line_height(1.38)
-        .color(sub_color)
-        .shaping(text::Shaping::Auto)
-        .wrapping(text::Wrapping::None);
+        .color(sub_color);
 
     let subtitle_content: Element<'a, M> = if item.explicit {
         row![explicit_badge(palette), subtitle_text]
@@ -363,15 +353,12 @@ pub fn wide_card<'a, M: Clone + 'a>(
         palette.ink
     };
 
-    let title_label = ellipsize_for_width(&item.title, art_w, 15.0);
     let title_row = container(
-        text(title_label)
+        one_line(item.title.as_str())
             .size(15.0)
             .font(FONT_SEMIBOLD)
             .line_height(1.3)
-            .color(title_color)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
+            .color(title_color),
     )
     .width(Length::Fixed(art_w))
     .height(Length::Fixed(21.0))
@@ -385,18 +372,10 @@ pub fn wide_card<'a, M: Clone + 'a>(
     } else {
         palette.ink2
     };
-    let sub_budget = if item.explicit {
-        (art_w - 20.0).max(24.0)
-    } else {
-        art_w
-    };
-    let subtitle_label = ellipsize_for_width(&subtitle_raw, sub_budget, 13.0).into_owned();
-    let subtitle_text = text(subtitle_label)
+    let subtitle_text = one_line(subtitle_raw)
         .size(13.0)
         .line_height(1.38)
-        .color(sub_color)
-        .shaping(text::Shaping::Auto)
-        .wrapping(text::Wrapping::None);
+        .color(sub_color);
 
     let subtitle_content: Element<'a, M> = if item.explicit {
         row![explicit_badge(palette), subtitle_text]
@@ -567,13 +546,11 @@ pub fn quick_tile<'a, M: Clone + 'a>(
     };
 
     let title_row = container(
-        text(item.title.as_str())
+        one_line(item.title.as_str())
             .size(15.0)
             .font(FONT_SEMIBOLD)
             .line_height(1.35)
-            .color(title_color)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
+            .color(title_color),
     )
     .width(Length::Fill)
     .height(Length::Fixed(21.0))
@@ -586,12 +563,10 @@ pub fn quick_tile<'a, M: Clone + 'a>(
     } else {
         palette.ink2
     };
-    let subtitle_text = text(subtitle_raw)
+    let subtitle_text = one_line(subtitle_raw)
         .size(13.0)
         .line_height(1.35)
-        .color(subtitle_color)
-        .shaping(text::Shaping::Auto)
-        .wrapping(text::Wrapping::None);
+        .color(subtitle_color);
 
     let subtitle_content: Element<'a, M> = if item.explicit {
         row![explicit_badge(palette), subtitle_text]
@@ -764,13 +739,11 @@ pub fn feature_card<'a, M: Clone + 'a>(
     };
 
     let title_row = container(
-        text(item.title.as_str())
+        one_line(item.title.as_str())
             .size(20.0)
             .font(FONT_EXTRABOLD)
             .line_height(1.2)
-            .color(title_color)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
+            .color(title_color),
     )
     .width(Length::Fill)
     .height(Length::Fixed(26.0))
@@ -779,13 +752,11 @@ pub fn feature_card<'a, M: Clone + 'a>(
 
     let subtitle = item_feature_subtitle(item);
     let subtitle_row = container(
-        text(subtitle)
+        one_line(subtitle)
             .size(13.5)
             .font(FONT_MEDIUM)
             .line_height(1.32)
-            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.78))
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.78)),
     )
     .width(Length::Fill)
     .height(Length::Fixed(20.0))
@@ -897,16 +868,12 @@ pub fn vertical_feature_card<'a, M: Clone + 'a>(
         Color::WHITE
     };
 
-    let title_budget = (card_w - 36.0).max(80.0);
-    let title_label = ellipsize_for_width(&item.title, title_budget, 18.0);
     let title_row = container(
-        text(title_label)
+        one_line(item.title.as_str())
             .size(18.0)
             .font(FONT_EXTRABOLD)
             .line_height(1.2)
-            .color(title_color)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
+            .color(title_color),
     )
     .width(Length::Fill)
     .height(Length::Fixed(23.0))
@@ -2882,76 +2849,6 @@ fn item_vertical_feature_detail(item: &Item) -> String {
     String::new()
 }
 
-/// Estimates single-line glyph advance and appends `…` when text would exceed
-/// `max_width_px`. Always paired with `text::Wrapping::None` + `clip(true)` so
-/// cards never wrap, jump, or overflow regardless of script or font metrics.
-fn ellipsize_for_width<'a>(input: &'a str, max_width_px: f32, font_size: f32) -> Cow<'a, str> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() || !max_width_px.is_finite() || max_width_px <= 0.0 || font_size <= 0.0 {
-        return Cow::Borrowed(trimmed);
-    }
-
-    let char_width = |ch: char| -> f32 {
-        match ch {
-            'i' | 'l' | 'I' | '!' | '|' | '.' | ',' | ':' | ';' | '\'' | ' ' | '·' => {
-                font_size * 0.32
-            }
-            'm' | 'w' | 'M' | 'W' | '@' | '%' => font_size * 0.82,
-            c if is_wide_glyph(c) => font_size * 1.0,
-            c if c.is_ascii_uppercase() => font_size * 0.64,
-            _ => font_size * 0.54,
-        }
-    };
-
-    let total_px: f32 = trimmed.chars().map(char_width).sum();
-    if total_px <= max_width_px {
-        return Cow::Borrowed(trimmed);
-    }
-
-    let ellipsis_px = font_size * 0.72;
-    let budget = (max_width_px - ellipsis_px).max(0.0);
-    let mut used = 0.0_f32;
-    let mut end_byte = 0usize;
-
-    for (idx, ch) in trimmed.char_indices() {
-        let w = char_width(ch);
-        if used + w > budget && end_byte > 0 {
-            break;
-        }
-        used += w;
-        end_byte = idx + ch.len_utf8();
-        if used >= budget {
-            break;
-        }
-    }
-
-    let prefix = trimmed[..end_byte].trim_end();
-    if prefix.is_empty() {
-        Cow::Borrowed("…")
-    } else {
-        let mut out = String::with_capacity(prefix.len() + 3);
-        out.push_str(prefix);
-        out.push('…');
-        Cow::Owned(out)
-    }
-}
-
-fn is_wide_glyph(ch: char) -> bool {
-    let cp = ch as u32;
-    matches!(
-        cp,
-        0x1100..=0x115F
-            | 0x2E80..=0xA4CF
-            | 0xAC00..=0xD7A3
-            | 0xF900..=0xFAFF
-            | 0xFE10..=0xFE6F
-            | 0xFF00..=0xFF60
-            | 0xFFE0..=0xFFE6
-            | 0x1F300..=0x1FAFF
-            | 0x20000..=0x2FFFD
-    )
-}
-
 fn truncate_description<'a>(input: &'a str, max_chars: usize) -> Cow<'a, str> {
     let trimmed = input.trim();
     if max_chars == 0 || trimmed.chars().count() <= max_chars {
@@ -3034,24 +2931,6 @@ mod tests {
             in_library: Some(false),
             library_tokens: None,
         }
-    }
-
-    #[test]
-    fn ellipsize_preserves_short_and_truncates_long_utf8_cleanly() {
-        assert_eq!(
-            ellipsize_for_width("Short Title", 180.0, 14.0),
-            "Short Title"
-        );
-
-        let long = "An Extraordinarily Long Album Title That Must Ellipsize Without Wrapping";
-        let clipped = ellipsize_for_width(long, 150.0, 14.0);
-        assert!(clipped.ends_with('…'));
-        assert!(clipped.len() < long.len());
-
-        let cjk = "夜に駆ける・東京ミッドナイトサウンドトラック完全版";
-        let clipped_cjk = ellipsize_for_width(cjk, 120.0, 14.0);
-        assert!(clipped_cjk.ends_with('…'));
-        assert!(clipped_cjk.chars().count() < cjk.chars().count());
     }
 
     #[test]

@@ -46,6 +46,7 @@ use crate::widgets::controls::{
     SeekBarProps, seek_bar, solid_pause_glyph, solid_play_glyph, solid_skip_next_glyph,
     solid_skip_prev_glyph,
 };
+use crate::widgets::one_line::one_line;
 
 const STRIP_MAX_HEIGHT: f32 = 140.0;
 const COMPACT_MAX_WIDTH: f32 = 270.0;
@@ -849,29 +850,18 @@ fn strip_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
     let play_size = if narrow { 36.0 } else { 40.0 };
     let skip_icon_size = if narrow { 16.0 } else { 18.0 };
 
-    let reserved_w = if show_cover {
-        cover_size + 186.0
-    } else {
-        164.0
-    };
-    let text_budget = (ctx.width - reserved_w).max(52.0);
-    let title_str = ellipsize_for_width(&ctx.track.title, text_budget, 15.0).into_owned();
-    let artist_str = ellipsize_for_width(&ctx.artist, text_budget, 13.0).into_owned();
-
-    let title_el = text(title_str)
+    let title_el = one_line(ctx.track.title.clone())
         .size(15.0)
         .font(FONT_BOLD)
         .line_height(1.18_f32)
-        .color(Color::WHITE)
-        .shaping(text::Shaping::Auto)
-        .wrapping(text::Wrapping::None);
+        .color(Color::WHITE);
 
     let mut words_col: Column<'a, UiMessage> = Column::new()
         .spacing(1.5)
         .width(Length::Fill)
         .push(title_el);
 
-    if !artist_str.is_empty() {
+    if !ctx.artist.is_empty() {
         let mut artist_row: Row<'a, UiMessage> = Row::new()
             .spacing(5.0)
             .align_y(Alignment::Center)
@@ -882,13 +872,11 @@ fn strip_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
         }
 
         artist_row = artist_row.push(
-            text(artist_str)
+            one_line(ctx.artist.clone())
                 .size(13.0)
                 .font(FONT_MEDIUM)
                 .line_height(1.18_f32)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72))
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72)),
         );
 
         words_col = words_col.push(artist_row);
@@ -1018,16 +1006,12 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
         })
         .into();
 
-    let text_budget = (ctx.width - 32.0).max(76.0);
-    let title_str = ellipsize_for_width(&ctx.track.title, text_budget, 16.5).into_owned();
     let title_el = container(
-        text(title_str)
+        one_line(ctx.track.title.clone())
             .size(16.5)
             .font(FONT_EXTRABOLD)
             .line_height(1.18_f32)
-            .color(Color::WHITE)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
+            .color(Color::WHITE),
     )
     .width(Length::Fill)
     .clip(true);
@@ -1038,15 +1022,12 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
         .push(title_el);
 
     if !ctx.artist.is_empty() && ctx.height >= 176.0 {
-        let artist_str = ellipsize_for_width(&ctx.artist, text_budget, 13.0).into_owned();
         let artist_el = container(
-            text(artist_str)
+            one_line(ctx.artist.clone())
                 .size(13.0)
                 .font(FONT_MEDIUM)
                 .line_height(1.18_f32)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72))
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72)),
         )
         .width(Length::Fill)
         .clip(true);
@@ -1190,19 +1171,12 @@ fn standard_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
         true,
     );
 
-    let text_budget = (ctx.width - pad_x * 2.0 - 8.0).max(110.0);
-    let title_str = ellipsize_for_width(&ctx.track.title, text_budget, 17.5).into_owned();
-    let artist_str = ellipsize_for_width(&ctx.artist, text_budget, 13.5).into_owned();
-
     let title_el = container(
-        text(title_str)
+        one_line(ctx.track.title.clone())
             .size(17.5)
             .font(FONT_EXTRABOLD)
             .line_height(1.18_f32)
-            .color(Color::WHITE)
-            .align_x(Horizontal::Center)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::None),
+            .color(Color::WHITE),
     )
     .width(Length::Fill)
     .align_x(Horizontal::Center)
@@ -1214,16 +1188,13 @@ fn standard_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
         .spacing(3.0)
         .push(title_el);
 
-    if !artist_str.is_empty() {
+    if !ctx.artist.is_empty() {
         let artist_el = container(
-            text(artist_str)
+            one_line(ctx.artist.clone())
                 .size(13.5)
                 .font(FONT_MEDIUM)
                 .line_height(1.2_f32)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72))
-                .align_x(Horizontal::Center)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72)),
         )
         .width(Length::Fill)
         .align_x(Horizontal::Center)
@@ -1345,16 +1316,13 @@ fn wide_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
         .push(title_el);
 
     if !ctx.artist.is_empty() {
-        let artist_str = ellipsize_for_width(&ctx.artist, text_budget, 14.5).into_owned();
         words_col = words_col.push(
             container(
-                text(artist_str)
+                one_line(ctx.artist.clone())
                     .size(14.5)
                     .font(FONT_MEDIUM)
                     .line_height(1.2_f32)
-                    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72))
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
+                    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72)),
             )
             .width(Length::Fill)
             .clip(true),

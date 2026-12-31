@@ -2081,7 +2081,7 @@ fn ordered_selected_texts(
 
 fn preview_cover_url<'a>(track: &'a Track, images: &ImageCache) -> Option<&'a str> {
     if let Some(local) = track.local_cover_path.as_deref().filter(|s| !s.is_empty())
-        && images.get(local).is_some()
+        && images.has(local)
     {
         return Some(local);
     }
@@ -2094,7 +2094,7 @@ fn preview_cover_url<'a>(track: &'a Track, images: &ImageCache) -> Option<&'a st
         .thumbnails
         .iter()
         .rev()
-        .find(|t| !t.url.is_empty() && images.get(&t.url).is_some())
+        .find(|t| !t.url.is_empty() && images.has(&t.url))
     {
         return Some(cached.url.as_str());
     }
