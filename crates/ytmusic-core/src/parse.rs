@@ -131,6 +131,21 @@ pub fn picture_base(url: &str) -> &str {
     size_in(url).map_or(url, |(start, _)| &url[..start])
 }
 
+/// Adds a larger version of a square sleeve that was only sent small, as lists of songs do.
+pub fn add_large_sleeve(thumbs: &mut Vec<Thumbnail>, side: u32) {
+    let Some(largest) = thumbs.iter().max_by_key(|thumb| thumb.width) else {
+        return;
+    };
+    if largest.width < side && largest.width == largest.height && size_in(&largest.url).is_some() {
+        let url = sized_picture(&largest.url, side);
+        thumbs.push(Thumbnail {
+            url,
+            width: side,
+            height: side,
+        });
+    }
+}
+
 /// The same picture in another size, if there is a choice.
 #[must_use]
 pub fn sized_picture(url: &str, side: u32) -> String {
@@ -4139,5 +4154,34 @@ mod tests {
         assert!(opts[0].contains);
         assert_eq!(opts[1].id, "PL_TWO");
         assert!(!opts[1].contains);
+    }
+
+    #[test]
+    fn small_sleeves_get_a_large_version_once() {
+        let thumb = |url: &str, width, height| Thumbnail {
+            url: url.to_owned(),
+            width,
+            height,
+        };
+        let mut sleeve = vec![
+            thumb("https://a/b=w60-h60-l90-rj", 60, 60),
+            thumb("https://a/b=w120-h120-l90-rj", 120, 120),
+        ];
+        add_large_sleeve(&mut sleeve, 600);
+        add_large_sleeve(&mut sleeve, 600);
+        assert_eq!(sleeve.len(), 3);
+        assert_eq!(
+            best_thumbnail(&sleeve, 600),
+            Some("https://a/b=w600-h600-l90-rj")
+        );
+
+        // Stills of videos come in the sizes they come in
+        let mut still = vec![thumb(
+            "https://i.ytimg.com/vi/x/sddefault.jpg?a=w1",
+            400,
+            225,
+        )];
+        add_large_sleeve(&mut still, 600);
+        assert_eq!(still.len(), 1);
     }
 }

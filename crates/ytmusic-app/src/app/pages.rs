@@ -1,7 +1,7 @@
 //! Opening pages, getting them before they are asked for, and the pictures and colours they come with.
 
 use super::*;
-use ytmusic_core::{kind_of_browse, light_source, sized_picture};
+use ytmusic_core::{add_large_sleeve, kind_of_browse, light_source, sized_picture};
 use ytmusic_ui::image_cache::Light;
 
 /// As long as in Electron, a page is as good as new.
@@ -851,6 +851,9 @@ impl YtMusicApp {
         &mut self,
         tasks: &mut Vec<Task<AppMessage>>,
     ) {
+        if let Some(track) = &mut self.ui.player.track {
+            add_large_sleeve(&mut track.thumbnails, 600);
+        }
         if let Some(track) = self.ui.player.track.clone() {
             let local = track.local_cover_path.filter(|path| !path.is_empty());
             if let Some(url) = best_thumbnail(&track.thumbnails, 600) {
