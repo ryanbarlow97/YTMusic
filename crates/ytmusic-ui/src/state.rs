@@ -374,6 +374,11 @@ pub struct UiState {
     pub window_maximized: bool,
     pub miniplayer_open: bool,
     pub miniplayer_size: (f32, f32),
+    pub miniplayer_hovered: bool,
+    /// How far its controls have come up.
+    pub miniplayer_shown: f32,
+    /// Where no window can ask to stay above the others.
+    pub is_wayland: bool,
     pub menu: Option<MenuState>,
     pub drag: Option<Drag>,
     /// Where it was last seen in the main window.
@@ -442,6 +447,9 @@ impl Default for UiState {
             window_maximized: false,
             miniplayer_open: false,
             miniplayer_size: (320.0, 320.0),
+            miniplayer_hovered: false,
+            miniplayer_shown: 0.0,
+            is_wayland: false,
             menu: None,
             drag: None,
             pointer: Cell::new(Point::ORIGIN),
@@ -614,6 +622,7 @@ pub enum UiMessage {
     WindowClose,
     WindowShowSystemMenu,
     MiniplayerDrag,
+    MiniplayerHovered(bool),
     MiniplayerDragResize(iced::window::Direction),
 
     // Search
@@ -755,6 +764,7 @@ pub enum UiMessage {
     ToggleEvenLoudness(bool),
     SetSpeed(f32),
     CommitSpeed,
+    PickSpeed(f32),
     ResetSpeed,
     ToggleKeepPitch(bool),
     ToggleRatioVolume(bool),

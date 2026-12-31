@@ -1339,7 +1339,7 @@ fn sanitize_unit(v: f32) -> f32 {
     }
 }
 
-fn track_cover_url<'a>(track: &'a Track, images: &ImageCache) -> Option<&'a str> {
+pub(crate) fn track_cover_url<'a>(track: &'a Track, images: &ImageCache) -> Option<&'a str> {
     if let Some(local) = track.local_cover_path.as_deref().filter(|s| !s.is_empty())
         && images.has(local)
     {
@@ -1365,7 +1365,7 @@ fn track_cover_url<'a>(track: &'a Track, images: &ImageCache) -> Option<&'a str>
         .or_else(|| track.local_cover_path.as_deref().filter(|s| !s.is_empty()))
 }
 
-fn track_artist_line(track: &Track) -> String {
+pub(crate) fn track_artist_line(track: &Track) -> String {
     if !track.author.trim().is_empty() {
         return track.author.clone();
     }

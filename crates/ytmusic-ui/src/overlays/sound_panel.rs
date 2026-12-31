@@ -524,7 +524,7 @@ fn speed_section<'a>(
             let msg = if (preset - 1.0).abs() <= SPEED_RESET_EPSILON {
                 UiMessage::ResetSpeed
             } else {
-                UiMessage::SetSpeed(preset)
+                UiMessage::PickSpeed(preset)
             };
             pill_button(format_speed_display(preset), active, 10.0, p, msg)
         })

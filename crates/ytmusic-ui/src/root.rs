@@ -1,3 +1,4 @@
+use crate::commands::matching_commands;
 use crate::menus::menu_layer;
 use crate::overlays::{lyric_card, sound_panel};
 use crate::shaders::{
@@ -13,7 +14,7 @@ use crate::views::{
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::drag::{Drag, DropTarget, drag_layer, drop_target};
 use crate::widgets::overlays::{
-    ModalCallbacks, ModalKind, PaletteCommand, command_palette_overlay, modal_dialog_overlay,
+    ModalCallbacks, ModalKind, command_palette_overlay, modal_dialog_overlay,
     shortcut_sheet_overlay,
 };
 use crate::widgets::page_light::page_light;
@@ -26,10 +27,7 @@ use iced::widget::{
     button, column, container, image, mouse_area, opaque, row, scrollable, space, stack, text,
 };
 use iced::{Background, ContentFit, Element, Length, Padding, border, mouse, window};
-use ytmusic_core::{
-    AppearanceScheme, ItemKind, LibraryTab, PanelTab, Route, SettingsTab, best_thumbnail,
-    kind_of_browse,
-};
+use ytmusic_core::{ItemKind, Route, best_thumbnail, kind_of_browse};
 
 pub const MAIN_SCROLLABLE_ID: &str = "ytmusic-main-content-scroll";
 
@@ -402,7 +400,7 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
 
     // Command Palette (Ctrl+K / Ctrl+P)
     if state.command_palette_open {
-        let (commands, total_matches) = filtered_palette_commands(state);
+        let (commands, total_matches) = matching_commands(state);
         layers.push(command_palette_overlay(
             &state.command_palette_query,
             commands,
@@ -570,280 +568,6 @@ fn active_route_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     }
 }
 
-/// Builds and filters Command Palette entries using stable command IDs so live
-/// state ticks (e.g. active downloads) never reset the user's selected row.
-pub fn filtered_palette_commands(state: &UiState) -> (Vec<PaletteCommand<UiMessage>>, usize) {
-    let mut all = vec![
-        cmd(
-            "playback.toggle",
-            "Playback",
-            if state.is_playing() { "Pause" } else { "Play" },
-            None,
-            Some("Space"),
-            UiMessage::TogglePlayPause,
-        ),
-        cmd(
-            "playback.next",
-            "Playback",
-            "Next track",
-            None,
-            Some("Shift+N"),
-            UiMessage::NextTrack,
-        ),
-        cmd(
-            "playback.prev",
-            "Playback",
-            "Previous track",
-            None,
-            Some("Shift+P"),
-            UiMessage::PreviousTrack,
-        ),
-        cmd(
-            "playback.shuffle",
-            "Playback",
-            if state.player.shuffle {
-                "Turn shuffle off"
-            } else {
-                "Turn shuffle on"
-            },
-            None,
-            Some("S"),
-            UiMessage::ToggleShuffle,
-        ),
-        cmd(
-            "playback.repeat",
-            "Playback",
-            "Cycle repeat mode",
-            Some(state.player.repeat.label().into()),
-            Some("R"),
-            UiMessage::CycleRepeat,
-        ),
-        cmd(
-            "playback.mute",
-            "Playback",
-            if state.player.muted { "Unmute" } else { "Mute" },
-            None,
-            Some("M"),
-            UiMessage::ToggleMute,
-        ),
-        cmd(
-            "playback.like",
-            "Playback",
-            "Toggle like on current track",
-            None,
-            Some("Alt L"),
-            UiMessage::ToggleLikeCurrent,
-        ),
-        cmd(
-            "view.stage",
-            "View",
-            if state.stage.open {
-                "Exit fullscreen Stage"
-            } else {
-                "Open fullscreen Stage"
-            },
-            None,
-            Some("F"),
-            UiMessage::OpenStage(!state.stage.open),
-        ),
-        cmd(
-            "view.miniplayer",
-            "View",
-            if state.miniplayer_open {
-                "Close Miniplayer"
-            } else {
-                "Open Miniplayer"
-            },
-            None,
-            None,
-            UiMessage::ToggleMiniplayer,
-        ),
-        cmd(
-            "view.sound",
-            "Sound",
-            "Toggle Sound & EQ panel",
-            None,
-            Some("E"),
-            UiMessage::ToggleSoundPanel,
-        ),
-        cmd(
-            "view.lyrics",
-            "View",
-            "Show Lyrics panel",
-            None,
-            Some("L"),
-            UiMessage::SelectPanelTab(PanelTab::Lyrics),
-        ),
-        cmd(
-            "view.queue",
-            "View",
-            "Show Queue panel",
-            None,
-            Some("Q"),
-            UiMessage::SelectPanelTab(PanelTab::Queue),
-        ),
-        cmd(
-            "view.shortcuts",
-            "Help",
-            "Show keyboard shortcuts",
-            None,
-            Some("?"),
-            UiMessage::ToggleShortcutSheet,
-        ),
-    ];
-
-    let nav_items: [(&str, &str, Route); 10] = [
-        ("nav.home", "Go to Home", Route::Home),
-        ("nav.explore", "Go to Explore", Route::Explore),
-        ("nav.new_releases", "Go to New releases", Route::NewReleases),
-        ("nav.charts", "Go to Charts", Route::Charts),
-        ("nav.moods", "Go to Moods & genres", Route::Moods),
-        (
-            "nav.library",
-            "Go to Library",
-            Route::Library {
-                tab: LibraryTab::Playlists,
-            },
-        ),
-        ("nav.listening", "Go to Listening stats", Route::Listening),
-        (
-            "nav.downloads",
-            "Go to Downloads",
-            Route::Downloads {
-                collection_id: None,
-            },
-        ),
-        ("nav.history", "Go to History", Route::History),
-        (
-            "nav.settings",
-            "Open Settings",
-            Route::Settings {
-                tab: SettingsTab::General,
-            },
-        ),
-    ];
-    for (id, label, route) in nav_items {
-        all.push(cmd(
-            id,
-            "Navigate",
-            label,
-            None,
-            None,
-            UiMessage::Navigate(route),
-        ));
-    }
-
-    let schemes = [
-        ("theme.dark", "Switch to Dark theme", AppearanceScheme::Dark),
-        (
-            "theme.light",
-            "Switch to Light theme",
-            AppearanceScheme::Light,
-        ),
-        (
-            "theme.system",
-            "Follow System theme",
-            AppearanceScheme::System,
-        ),
-    ];
-    for (id, label, scheme) in schemes {
-        all.push(cmd(
-            id,
-            "Appearance",
-            label,
-            None,
-            None,
-            UiMessage::SetAppearanceScheme(scheme),
-        ));
-    }
-
-    all.push(cmd(
-        "downloads.offline",
-        "Downloads",
-        if state.config.downloads.offline_mode {
-            "Turn Offline mode off"
-        } else {
-            "Turn Offline mode on"
-        },
-        None,
-        None,
-        UiMessage::ToggleOfflineMode(!state.config.downloads.offline_mode),
-    ));
-
-    if state.account.signed_in {
-        all.push(cmd(
-            "playlist.create",
-            "Library",
-            "Create new playlist",
-            None,
-            None,
-            UiMessage::OpenCreatePlaylistModal(Vec::new()),
-        ));
-    } else {
-        all.push(cmd(
-            "account.signin",
-            "Account",
-            "Sign in to YouTube Music",
-            None,
-            None,
-            UiMessage::OpenSignInModal,
-        ));
-    }
-
-    // Add pinned items to palette for instant jump
-    for pin in &state.pins {
-        all.push(cmd(
-            &format!("pin.{}", pin.id),
-            "Pinned",
-            &pin.title,
-            if pin.subtitle.is_empty() {
-                None
-            } else {
-                Some(pin.subtitle.clone())
-            },
-            None,
-            UiMessage::OpenBrowse(pin.browse.clone()),
-        ));
-    }
-
-    let q = ytmusic_core::fold_search(&state.command_palette_query);
-    let matched: Vec<PaletteCommand<UiMessage>> = if q.is_empty() {
-        all
-    } else {
-        all.into_iter()
-            .filter(|c| {
-                ytmusic_core::fold_search(&c.label).contains(&q)
-                    || ytmusic_core::fold_search(&c.group).contains(&q)
-                    || c.detail
-                        .as_deref()
-                        .is_some_and(|d| ytmusic_core::fold_search(d).contains(&q))
-            })
-            .collect()
-    };
-
-    let total = matched.len();
-    let capped = matched.into_iter().take(24).collect();
-    (capped, total)
-}
-
-fn cmd(
-    id: &str,
-    group: &str,
-    label: &str,
-    detail: Option<String>,
-    shortcut: Option<&str>,
-    action: UiMessage,
-) -> PaletteCommand<UiMessage> {
-    PaletteCommand {
-        id: id.to_string(),
-        group: group.to_string(),
-        label: label.to_string(),
-        detail,
-        shortcut: shortcut.map(ToString::to_string),
-        action,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -883,19 +607,5 @@ mod tests {
             state.stage.open = true;
             let _ = main_window_view(&state);
         }
-    }
-
-    #[test]
-    fn filtered_palette_commands_filters_and_caps_results() {
-        let mut state = UiState::default();
-        let (all, total_all) = filtered_palette_commands(&state);
-        assert!(!all.is_empty());
-        assert!(all.len() <= 24);
-        assert!(total_all >= all.len());
-
-        state.command_palette_query = "settings".to_owned();
-        let (matched, total_matched) = filtered_palette_commands(&state);
-        assert_eq!(matched.len(), total_matched);
-        assert!(matched.iter().any(|c| c.id == "nav.settings"));
     }
 }

@@ -28,6 +28,7 @@ use ytmusic_core::{
 };
 use ytmusic_integrations::awake::{Awake, Keep};
 use ytmusic_integrations::{IntegrationEvent, IntegrationManager, PairingDecision};
+use ytmusic_ui::commands::matching_commands;
 use ytmusic_ui::menus::{MenuState, PLAYLIST_FIELD_ID};
 use ytmusic_ui::overlays::lyric_card::{MAX_LYRIC_CARD_LINES, render_lyric_card_png};
 use ytmusic_ui::overlays::sound_panel::SOUND_PRESET_NAME_INPUT_ID;
@@ -46,7 +47,7 @@ use ytmusic_ui::widgets::toasts::Toast;
 use ytmusic_ui::widgets::track_table::{SortDir, TrackSort};
 use ytmusic_ui::{
     HotkeySlot, MAIN_SCROLLABLE_ID, Palette, Seed, UiMessage, UiState, color_to_f32,
-    filtered_palette_commands, main_window_view, miniplayer_view, seed_of,
+    main_window_view, miniplayer, miniplayer_view, seed_of,
 };
 
 const BETWEEN_LETTERS: Duration = Duration::from_millis(130);
@@ -240,10 +241,7 @@ impl YtMusicApp {
             config: config.clone(),
             viewport_w: main_w,
             viewport_h: main_h,
-            miniplayer_size: (
-                config.window.mini_width.clamp(200.0, 900.0),
-                config.window.mini_height.clamp(96.0, 900.0),
-            ),
+            is_wayland: std::env::var_os("WAYLAND_DISPLAY").is_some(),
             pins,
             downloads: downloads_snap,
             ..UiState::default()
@@ -264,16 +262,7 @@ impl YtMusicApp {
         );
         ui.shell_palette = ui.palette;
 
-        let main_settings = window::Settings {
-            size: Size::new(main_w, main_h),
-            min_size: Some(Size::new(760.0, 540.0)),
-            maximized,
-            decorations: false,
-            icon: create_app_icon(),
-            platform_specific: platform_window_settings(),
-            exit_on_close_request: false,
-            ..window::Settings::default()
-        };
+        let main_settings = main_window_settings(Size::new(main_w, main_h), maximized);
         ui.window_maximized = maximized;
         let (main_id, open_main_task) = window::open(main_settings);
 
@@ -473,13 +462,18 @@ impl YtMusicApp {
     }
 
     fn is_animating(&self) -> bool {
-        self.ui.stage.open
+        let is_mini_moving = self.ui.miniplayer_open
+            && self.ui.miniplayer_shown != f32::from(u8::from(self.ui.miniplayer_hovered));
+        if self.main_window.is_none() {
+            return is_mini_moving;
+        }
+        is_mini_moving
+            || self.ui.stage.open
             || self.ui.stage.glow_blend < 1.0
             || self.ui.room_ambient_blend < 1.0
             || self.shell_tint.is_sliding()
             || self.page_tint.is_sliding()
             || (self.ui.page_loading && self.ui.page_waited < SKELETON_SETTLED)
-            || (self.ui.is_playing() && self.verify_dir.is_none() && self.mini_window.is_some())
     }
 
     pub fn view(&self, window_id: window::Id) -> Element<'_, AppMessage> {
@@ -544,8 +538,11 @@ impl YtMusicApp {
 
             AppMessage::WindowClosed(id) => {
                 if Some(id) == self.mini_window {
+                    let was_open = self.ui.miniplayer_open;
                     self.mini_window = None;
-                    self.ui.miniplayer_open = false;
+                    if was_open && !self.closing_app {
+                        return self.show_main_window();
+                    }
                 } else if Some(id) == self.main_window {
                     self.main_window = None;
                     if self.closing_app {
@@ -1362,6 +1359,11 @@ impl YtMusicApp {
                 Task::none()
             }
 
+            UiMessage::MiniplayerHovered(is_over) => {
+                self.ui.miniplayer_hovered = is_over;
+                Task::none()
+            }
+
             UiMessage::MiniplayerDrag => {
                 if let Some(id) = self.mini_window {
                     return window::drag(id);
@@ -2123,6 +2125,13 @@ impl YtMusicApp {
                     self.ui.config.sound.speed = speed.clamp(0.5, 2.0);
                     self.send_sound_settings();
                 }
+                Task::none()
+            }
+
+            UiMessage::PickSpeed(speed) => {
+                self.ui.config.sound.speed = speed;
+                self.send_sound_settings();
+                self.persist_config();
                 Task::none()
             }
 
@@ -2989,7 +2998,7 @@ impl YtMusicApp {
             UiMessage::OpenCommandPalette => {
                 self.ui.command_palette_open = true;
                 self.ui.command_palette_query.clear();
-                let (cmds, _) = filtered_palette_commands(&self.ui);
+                let (cmds, _) = matching_commands(&self.ui);
                 self.ui.command_palette_selected_id = cmds.first().map(|c| c.id.clone());
                 operation::focus(widget::Id::new(COMMAND_PALETTE_INPUT_ID))
             }
@@ -3002,7 +3011,7 @@ impl YtMusicApp {
 
             UiMessage::CommandPaletteQueryChanged(q) => {
                 self.ui.command_palette_query = q;
-                let (cmds, _) = filtered_palette_commands(&self.ui);
+                let (cmds, _) = matching_commands(&self.ui);
                 self.ui.command_palette_selected_id = cmds.first().map(|c| c.id.clone());
                 iced::advanced::widget::operate(RevealSelectedCommand::default())
             }
@@ -3013,14 +3022,19 @@ impl YtMusicApp {
             }
 
             UiMessage::CommandPaletteRun(cmd_id) => {
-                let (cmds, _) = filtered_palette_commands(&self.ui);
-                let action = cmds.into_iter().find(|c| c.id == cmd_id).map(|c| c.action);
+                let (cmds, _) = matching_commands(&self.ui);
+                let command = cmds.into_iter().find(|c| c.id == cmd_id);
                 self.ui.command_palette_open = false;
                 self.ui.command_palette_query.clear();
-                if let Some(act) = action {
-                    return self.handle_ui(act);
-                }
-                Task::none()
+                let Some(command) = command else {
+                    return Task::none();
+                };
+                let close = if command.is_behind_stage {
+                    self.close_stage()
+                } else {
+                    Task::none()
+                };
+                Task::batch([close, self.handle_ui(command.action)])
             }
 
             UiMessage::ToggleShortcutSheet => {
@@ -3069,9 +3083,7 @@ impl YtMusicApp {
 
     /// At the pointer, unless it has a place of its own.
     fn handle_window_opened(&mut self, id: window::Id) -> Task<AppMessage> {
-        if Some(id) == self.main_window {
-            self.ui.images.forget_ready();
-        }
+        self.ui.images.forget_ready();
         if self.verify_dir.is_some() {
             if Some(id) == self.main_window && !self.verify_started {
                 self.verify_started = true;
@@ -3086,9 +3098,7 @@ impl YtMusicApp {
 
     fn handle_window_close_requested(&mut self, id: window::Id) -> Task<AppMessage> {
         if Some(id) == self.mini_window {
-            self.mini_window = None;
-            self.ui.miniplayer_open = false;
-            return window::close(id);
+            return self.show_main_window();
         }
 
         if Some(id) == self.main_window {
@@ -3108,33 +3118,34 @@ impl YtMusicApp {
     fn hide_main_window(&mut self, id: window::Id) -> Task<AppMessage> {
         self.persist_config();
         self.main_window = None;
+        self.ui.stage.full = false;
+        self.sync_audio_spectrum_and_video();
         window::close(id)
     }
 
-    /// Brings the window to the front, or back from the tray.
+    /// Brings the window to the front, or back from the tray or the miniplayer.
     fn show_main_window(&mut self) -> Task<AppMessage> {
         let mut tasks = Vec::new();
+        if self.ui.miniplayer_open {
+            self.ui.miniplayer_open = false;
+            tasks.extend(self.mini_window.map(window::close));
+        }
         if let Some(id) = self.main_window {
             // Wayland lets no window come to the front by itself, but a new one is in front
-            if std::env::var_os("WAYLAND_DISPLAY").is_none() {
-                return Task::batch([window::minimize(id, false), window::gain_focus(id)]);
+            if !self.ui.is_wayland {
+                tasks.extend([window::minimize(id, false), window::gain_focus(id)]);
+                return Task::batch(tasks);
             }
             tasks.push(self.hide_main_window(id));
         }
         let saved = &self.ui.config.window;
-        let (id, opened) = window::open(window::Settings {
-            size: Size::new(
-                saved.width.clamp(760.0, 3840.0),
-                saved.height.clamp(540.0, 2160.0),
-            ),
-            min_size: Some(Size::new(760.0, 540.0)),
-            decorations: false,
-            icon: create_app_icon(),
-            platform_specific: platform_window_settings(),
-            exit_on_close_request: false,
-            ..window::Settings::default()
-        });
+        let size = Size::new(
+            saved.width.clamp(760.0, 3840.0),
+            saved.height.clamp(540.0, 2160.0),
+        );
+        let (id, opened) = window::open(main_window_settings(size, saved.maximized));
         self.main_window = Some(id);
+        self.sync_audio_spectrum_and_video();
         tasks.push(opened.map(AppMessage::WindowOpened));
         Task::batch(tasks)
     }
@@ -3175,6 +3186,20 @@ impl YtMusicApp {
                 return self.apply_integrations_config();
             }
             return Task::none();
+        }
+
+        if self.ui.miniplayer_open {
+            let action = match key.as_ref() {
+                Key::Named(Named::Escape) => UiMessage::ToggleMiniplayer,
+                Key::Named(Named::Space) if modifiers.is_empty() => UiMessage::TogglePlayPause,
+                Key::Named(Named::ArrowRight) if modifiers.command() => UiMessage::NextTrack,
+                Key::Named(Named::ArrowLeft) if modifiers.command() => UiMessage::PreviousTrack,
+                Key::Character("m" | "M") if !modifiers.command() && !modifiers.alt() => {
+                    UiMessage::ToggleMute
+                }
+                _ => return Task::none(),
+            };
+            return self.handle_ui(action);
         }
 
         // 2. Escape closes topmost active overlay layer
@@ -3260,7 +3285,7 @@ impl YtMusicApp {
         if self.ui.command_palette_open
             && let Key::Named(arrow @ (Named::ArrowDown | Named::ArrowUp)) = key
         {
-            let (cmds, _) = filtered_palette_commands(&self.ui);
+            let (cmds, _) = matching_commands(&self.ui);
             let by = if arrow == Named::ArrowDown { 1 } else { -1 };
             self.ui.command_palette_selected_id =
                 next_command_id(&cmds, self.ui.command_palette_selected_id.as_deref(), by);
@@ -3452,6 +3477,14 @@ impl YtMusicApp {
         if self.ui.anim_time > 100_000.0 {
             self.ui.anim_time -= 100_000.0;
         }
+
+        let step = dt / miniplayer::COMES_UP_SECS;
+        let shown = &mut self.ui.miniplayer_shown;
+        *shown = if self.ui.miniplayer_hovered {
+            (*shown + step).min(1.0)
+        } else {
+            (*shown - step).max(0.0)
+        };
 
         if self.ui.stage.glow_blend < 1.0 {
             self.ui.stage.glow_blend =
@@ -4943,13 +4976,15 @@ impl YtMusicApp {
     // -----------------------------------------------------------------------
 
     fn toggle_miniplayer(&mut self) -> Task<AppMessage> {
-        if let Some(id) = self.mini_window.take() {
-            self.ui.miniplayer_open = false;
-            return window::close(id);
+        if self.ui.miniplayer_open {
+            return self.show_main_window();
         }
-        let w = self.ui.config.window.mini_width.clamp(200.0, 900.0);
-        let h = self.ui.config.window.mini_height.clamp(96.0, 900.0);
+        let smallest = miniplayer::SMALLEST;
+        let w = self.ui.config.window.mini_width.max(smallest.width);
+        let h = self.ui.config.window.mini_height.max(smallest.height);
         self.ui.miniplayer_size = (w, h);
+        self.ui.miniplayer_hovered = false;
+        self.ui.miniplayer_shown = 0.0;
         let level = if self.ui.config.window.mini_always_on_top {
             window::Level::AlwaysOnTop
         } else {
@@ -4957,7 +4992,7 @@ impl YtMusicApp {
         };
         let settings = window::Settings {
             size: Size::new(w, h),
-            min_size: Some(Size::new(200.0, 96.0)),
+            min_size: Some(smallest),
             level,
             decorations: false,
             icon: create_app_icon(),
@@ -4968,7 +5003,13 @@ impl YtMusicApp {
         let (id, open_task) = window::open(settings);
         self.mini_window = Some(id);
         self.ui.miniplayer_open = true;
-        open_task.map(AppMessage::WindowOpened)
+        let opened = open_task.map(AppMessage::WindowOpened);
+        match self.main_window {
+            Some(main) if self.verify_dir.is_none() => {
+                Task::batch([opened, self.hide_main_window(main)])
+            }
+            _ => opened,
+        }
     }
 
     fn open_found(&mut self, item: Item) -> Task<AppMessage> {
@@ -5785,6 +5826,9 @@ impl YtMusicApp {
 
     fn is_video_seen(&self) -> bool {
         let look = &self.ui.config.appearance;
+        if self.main_window.is_none() {
+            return false;
+        }
         if self.ui.stage.open {
             return self.ui.stage_watching();
         }
@@ -5792,7 +5836,8 @@ impl YtMusicApp {
     }
 
     fn sync_audio_spectrum_and_video(&self) {
-        let want_spectrum = self.ui.stage.open || self.ui.sound.open;
+        let want_spectrum =
+            self.main_window.is_some() && (self.ui.stage.open || self.ui.sound.open);
         let want_video = self.is_video_seen();
         self.services
             .audio
@@ -6505,6 +6550,19 @@ fn schedule_verify_step(step: usize, delay_ms: u64) -> Task<AppMessage> {
         },
         move |()| AppMessage::VerifyStep(step),
     )
+}
+
+fn main_window_settings(size: Size, maximized: bool) -> window::Settings {
+    window::Settings {
+        size,
+        min_size: Some(Size::new(760.0, 540.0)),
+        maximized,
+        decorations: false,
+        icon: create_app_icon(),
+        platform_specific: platform_window_settings(),
+        exit_on_close_request: false,
+        ..window::Settings::default()
+    }
 }
 
 fn track_display_artist(track: &Track) -> String {

@@ -1557,13 +1557,13 @@ fn borderless_pill_style(palette: Palette) -> impl Fn(&Theme, button::Status) ->
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::theme::Seed;
     use iced::event;
     use ytmusic_core::{Link, PlaybackState, Thumbnail, VideoType};
 
-    fn sample_track() -> Track {
+    pub(crate) fn sample_track() -> Track {
         Track {
             id: "vid123".to_owned(),
             title: "Midnight Telemetry (Extended Mix)".to_owned(),

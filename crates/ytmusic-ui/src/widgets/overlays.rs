@@ -1118,10 +1118,16 @@ fn companion_pairing_modal<'a, M: Clone + 'a>(
 pub struct PaletteCommand<M> {
     /// Stable command identifier used to preserve keyboard/pointer selection across live ticks.
     pub id: String,
-    pub group: String,
+    pub group: &'static str,
+    pub icon: icons::Icon,
     pub label: String,
     pub detail: Option<String>,
-    pub shortcut: Option<String>,
+    /// The keys that do the same, with spaces between them.
+    pub keys: &'static str,
+    /// Other words that find it.
+    pub keywords: &'static str,
+    /// What it shows is behind the full screen player.
+    pub is_behind_stage: bool,
     pub action: M,
 }
 
@@ -1203,7 +1209,7 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
                 palette.ink2
             };
 
-            let icon_el = container(command_palette_icon(&cmd.id, &cmd.group, icon_color))
+            let icon_el = container(cmd.icon.at(18.0, icon_color))
                 .width(Length::Fixed(18.0))
                 .align_x(Alignment::Center);
 
@@ -1233,19 +1239,16 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
                 .spacing(12.0)
                 .align_y(Alignment::Center);
 
-            let group_clean = cmd.group.trim();
-            if !group_clean.is_empty() {
-                row_content = row_content.push(
-                    text(group_clean.to_owned())
-                        .size(12.0)
-                        .font(FONT_MEDIUM)
-                        .color(palette.ink3)
-                        .wrapping(text::Wrapping::None),
-                );
-            }
-
-            if let Some(shortcut) = cmd.shortcut.filter(|s| !s.trim().is_empty()) {
-                row_content = row_content.push(palette_shortcut_badges_owned(&shortcut, palette));
+            row_content = row_content.push(
+                text(cmd.group)
+                    .size(12.0)
+                    .font(FONT_MEDIUM)
+                    .color(palette.ink3)
+                    .wrapping(text::Wrapping::None),
+            );
+            if !cmd.keys.is_empty() {
+                let keys = cmd.keys.split(' ').map(|key| palette_key_cap(key, palette));
+                row_content = row_content.push(row(keys).spacing(4.0));
             }
 
             let row_btn = if has_detail {
@@ -1295,46 +1298,20 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
         .into()
     };
 
-    let effective_total = total_matches.max(shown_count);
-    let summary_text = if shown_count < effective_total {
-        format!("Showing {shown_count} of {effective_total} actions — type to search")
-    } else if effective_total == 1 {
-        "1 action".to_owned()
-    } else {
-        format!("{effective_total} actions")
-    };
-
-    let footer = container(
-        row![
-            text(summary_text).size(12.0).color(palette.ink3),
-            space::horizontal(),
-            row![
-                palette_key_cap("↑↓", palette),
-                text("Navigate").size(12.0).color(palette.ink3),
-                palette_key_cap("↵", palette),
-                text("Run").size(12.0).color(palette.ink3),
-                palette_key_cap("Esc", palette),
-                text("Close").size(12.0).color(palette.ink3),
-            ]
-            .spacing(6.0)
-            .align_y(Alignment::Center),
-        ]
-        .spacing(12.0)
-        .align_y(Alignment::Center),
-    )
-    .padding([8.0, 16.0])
-    .width(Length::Fill);
+    // The start of everything there is, when nothing is typed yet
+    let is_part = query.trim().is_empty() && shown_count < total_matches;
+    let footer = is_part.then(|| {
+        let shown = format!("Showing {shown_count} of {total_matches} actions. Type to search.");
+        let line = container(text(shown).size(12.0).color(palette.ink3))
+            .padding([8.0, 16.0])
+            .center_x(Length::Fill);
+        column![divider_alpha(palette, 0.10), line]
+    });
 
     let card = container(
-        column![
-            search_bar,
-            accent_hairline(palette),
-            results_body,
-            divider_alpha(palette, 0.10),
-            footer,
-        ]
-        .spacing(0.0)
-        .width(Length::Fill),
+        column![search_bar, accent_hairline(palette), results_body, footer,]
+            .spacing(0.0)
+            .width(Length::Fill),
     )
     .width(Length::Fixed(620.0))
     .clip(true);
@@ -1360,60 +1337,6 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
-}
-
-fn command_palette_icon<'a>(id: &str, group: &str, color: Color) -> iced::widget::Text<'a, Theme> {
-    match id {
-        "playback.toggle" => icons::PLAY.at(18.0, color),
-        "playback.next" => icons::SKIP_FORWARD.at(18.0, color),
-        "playback.prev" => icons::SKIP_BACK.at(18.0, color),
-        "playback.shuffle" => icons::SHUFFLE.at(18.0, color),
-        "playback.repeat" => icons::REPEAT.at(18.0, color),
-        "playback.mute" => icons::SPEAKER_X.at(18.0, color),
-        "playback.like" => icons::HEART.at(18.0, color),
-        "view.stage" => icons::ARROWS_OUT_SIMPLE.at(18.0, color),
-        "view.miniplayer" => icons::PICTURE_IN_PICTURE.at(18.0, color),
-        "view.sound" => icons::FADERS_HORIZONTAL.at(18.0, color),
-        "view.lyrics" => icons::MICROPHONE_STAGE.at(18.0, color),
-        "view.queue" => icons::QUEUE.at(18.0, color),
-        "view.shortcuts" => icons::KEYBOARD.at(18.0, color),
-        "nav.home" => icons::HOUSE.at(18.0, color),
-        "nav.explore" => icons::COMPASS.at(18.0, color),
-        "nav.moods" => icons::MASK_HAPPY.at(18.0, color),
-        "nav.new_releases" => icons::SPARKLE.at(18.0, color),
-        "nav.charts" => icons::TREND_UP.at(18.0, color),
-        "nav.library" => icons::BOOKS.at(18.0, color),
-        "nav.listening" => icons::CHART_BAR.at(18.0, color),
-        "nav.downloads" => icons::DOWNLOAD_SIMPLE.at(18.0, color),
-        "nav.history" => icons::CLOCK_COUNTER_CLOCKWISE.at(18.0, color),
-        "nav.settings" => icons::GEAR_SIX.at(18.0, color),
-        "theme.dark" => icons::MOON.at(18.0, color),
-        "theme.light" => icons::SUN.at(18.0, color),
-        "theme.system" => icons::MONITOR.at(18.0, color),
-        "downloads.offline" => icons::CLOUD_SLASH.at(18.0, color),
-        "playlist.create" => icons::PLUS.at(18.0, color),
-        "account.signin" => icons::SIGN_IN.at(18.0, color),
-        _ if id.starts_with("pin.") => icons::PUSH_PIN.at(18.0, color),
-        _ if id.starts_with("dl.") || id.starts_with("downloads.") => {
-            icons::DOWNLOAD_SIMPLE.at(18.0, color)
-        }
-        _ if id.starts_with("eq.") || id.starts_with("sound.") => {
-            icons::FADERS_HORIZONTAL.at(18.0, color)
-        }
-        _ if id.starts_with("sleep.") => icons::MOON.at(18.0, color),
-        _ if id.starts_with("lib.") => icons::BOOKS.at(18.0, color),
-        _ => match group.trim() {
-            "Playback" => icons::PLAY.at(18.0, color),
-            "Downloads" => icons::DOWNLOAD_SIMPLE.at(18.0, color),
-            "Sound" => icons::FADERS_HORIZONTAL.at(18.0, color),
-            "Pinned" => icons::PUSH_PIN.at(18.0, color),
-            "Library" => icons::BOOKS.at(18.0, color),
-            "Navigate" | "Go to" => icons::COMPASS.at(18.0, color),
-            "Appearance" => icons::SPARKLE.at(18.0, color),
-            "Help" => icons::KEYBOARD.at(18.0, color),
-            _ => icons::CARET_RIGHT.at(18.0, color),
-        },
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1652,21 +1575,6 @@ fn shortcut_section<'a, M: 'a>(
 // 5. Shared Keycap & Overlay Helpers
 // ---------------------------------------------------------------------------
 
-/// Renders a unified borderless keyboard keycap badge (`palette.ink @ 0.10`).
-pub fn key_cap<'a, M: 'a>(label: impl text::IntoFragment<'a>, palette: Palette) -> Element<'a, M> {
-    container(
-        text(label)
-            .size(11.5)
-            .font(FONT_SEMIBOLD)
-            .color(palette.ink2)
-            .wrapping(text::Wrapping::None),
-    )
-    .align_x(Alignment::Center)
-    .padding([2.0, 7.0])
-    .style(move |_| key_cap_style(palette))
-    .into()
-}
-
 fn palette_key_cap<'a, M: 'a>(
     label: impl text::IntoFragment<'a>,
     palette: Palette,
@@ -1719,26 +1627,6 @@ fn sheet_key_cap<'a, M: 'a>(
         ..container::Style::default()
     })
     .into()
-}
-
-/// Renders a shortcut chord string such as `"Ctrl+K"` or `"Shift+N"` as a
-/// horizontal strip of unified [`key_cap`] badges.
-pub fn shortcut_badges<'a, M: 'a>(shortcut: &'a str, palette: Palette) -> Element<'a, M> {
-    let parts = split_shortcut_keys(shortcut);
-    let mut caps: Vec<Element<'a, M>> = Vec::with_capacity(parts.len());
-    for part in parts {
-        caps.push(key_cap(part, palette));
-    }
-    row(caps).spacing(4.0).align_y(Alignment::Center).into()
-}
-
-fn palette_shortcut_badges_owned<'a, M: 'a>(shortcut: &str, palette: Palette) -> Element<'a, M> {
-    let parts = split_shortcut_keys(shortcut);
-    let mut caps: Vec<Element<'a, M>> = Vec::with_capacity(parts.len());
-    for part in parts {
-        caps.push(palette_key_cap(part.to_owned(), palette));
-    }
-    row(caps).spacing(4.0).align_y(Alignment::Center).into()
 }
 
 fn pill_label<'a, M: 'a>(label: impl text::IntoFragment<'a>) -> Element<'a, M> {
@@ -2011,46 +1899,6 @@ fn resolve_selected_command_id<'a, M>(
     selected_id
         .filter(|id| commands.iter().any(|cmd| cmd.id == *id))
         .or_else(|| commands.first().map(|cmd| cmd.id.as_str()))
-}
-
-/// Splits a shortcut chord string (e.g. `"Ctrl+Shift+P"`, `"Ctrl++"`, `"Space"`)
-/// into individual keycap labels without splitting a literal `"+"` key.
-fn split_shortcut_keys(raw: &str) -> Vec<&str> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    if trimmed == "+" {
-        return vec!["+"];
-    }
-
-    let mut keys = Vec::new();
-    let bytes = trimmed.as_bytes();
-    let mut start = 0usize;
-    let mut i = 0usize;
-
-    while i < bytes.len() {
-        if bytes[i] == b'+' {
-            let part = trimmed[start..i].trim();
-            if !part.is_empty() {
-                keys.push(part);
-            }
-            let rest = trimmed[i + 1..].trim();
-            if rest == "+" {
-                keys.push("+");
-                return keys;
-            }
-            start = i + 1;
-        }
-        i += 1;
-    }
-
-    let tail = trimmed[start..].trim();
-    if !tail.is_empty() {
-        keys.push(tail);
-    }
-
-    keys
 }
 
 // ---------------------------------------------------------------------------
@@ -2505,20 +2353,6 @@ fn palette_search_input_style(
     }
 }
 
-fn key_cap_style(p: Palette) -> container::Style {
-    container::Style {
-        text_color: Some(p.ink2),
-        background: Some(Background::Color(p.ink.scale_alpha(0.10))),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 5.0.into(),
-        },
-        shadow: Shadow::default(),
-        ..container::Style::default()
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -2573,21 +2407,6 @@ mod tests {
     }
 
     #[test]
-    fn split_shortcut_keys_handles_compound_and_literal_plus() {
-        assert_eq!(split_shortcut_keys("Space"), vec!["Space"]);
-        assert_eq!(split_shortcut_keys("Ctrl+K"), vec!["Ctrl", "K"]);
-        assert_eq!(
-            split_shortcut_keys("Ctrl + Shift + P"),
-            vec!["Ctrl", "Shift", "P"]
-        );
-        assert_eq!(split_shortcut_keys("+"), vec!["+"]);
-        assert_eq!(split_shortcut_keys("Ctrl++"), vec!["Ctrl", "+"]);
-        assert_eq!(split_shortcut_keys("Alt+←"), vec!["Alt", "←"]);
-        assert_eq!(split_shortcut_keys("Ctrl+,"), vec!["Ctrl", ","]);
-        assert!(split_shortcut_keys("   ").is_empty());
-    }
-
-    #[test]
     fn playlist_filter_matches_case_and_diacritic_insensitively() {
         let options = vec![
             PlaylistOption {
@@ -2616,18 +2435,24 @@ mod tests {
         let commands = vec![
             PaletteCommand {
                 id: "dl.pause".into(),
-                group: "Downloads".into(),
+                group: "Downloads",
+                icon: icons::PLAY,
                 label: "Pause downloads".into(),
                 detail: None,
-                shortcut: None,
+                keys: "",
+                keywords: "",
+                is_behind_stage: false,
                 action: TestMsg::Action("pause_dl"),
             },
             PaletteCommand {
                 id: "playback.shuffle".into(),
-                group: "Playback".into(),
+                group: "Playback",
+                icon: icons::PLAY,
                 label: "Toggle shuffle".into(),
                 detail: None,
-                shortcut: Some("S".into()),
+                keys: "S",
+                keywords: "",
+                is_behind_stage: false,
                 action: TestMsg::Action("shuffle"),
             },
         ];
@@ -2789,10 +2614,13 @@ mod tests {
                 "shuf",
                 vec![PaletteCommand {
                     id: "playback.shuffle".into(),
-                    group: "Playback".into(),
+                    group: "Playback",
+                    icon: icons::PLAY,
                     label: "Toggle shuffle".into(),
                     detail: Some("Randomize upcoming queue".into()),
-                    shortcut: Some("S".into()),
+                    keys: "S",
+                    keywords: "",
+                    is_behind_stage: false,
                     action: TestMsg::Action("shuffle"),
                 }],
                 Some("playback.shuffle"),
@@ -2865,13 +2693,6 @@ mod tests {
                 Some(Background::Color(p.ink.scale_alpha(0.12)))
             );
             assert_eq!(secondary.text_color, p.ink);
-
-            let kbd = key_cap_style(p);
-            assert_eq!(kbd.border.width, 0.0);
-            assert_eq!(
-                kbd.background,
-                Some(Background::Color(p.ink.scale_alpha(0.10)))
-            );
         }
     }
 }
