@@ -7,39 +7,65 @@
 //! relative-luminance contrast checks enforce legible foreground/background
 //! pairings across the entire 360° hue wheel.
 
+use std::borrow::Cow;
+
 use iced::widget::{button, container, scrollable};
 use iced::{Background, Border, Color, Shadow, Theme, Vector};
-use image::imageops::{self, FilterType};
+use image::RgbaImage;
 use ytmusic_core::AppearanceScheme;
 
-/// Primary geometric grotesque UI typeface (`Mona Sans`).
-pub const MONA_SANS: iced::Font = iced::Font::with_name("Mona Sans");
+/// Mona Sans, made for this app by `assets/fonts/make.py`.
+pub const SANS: iced::Font = iced::Font::with_name("YTMusic Sans");
 
-/// Regular weight (`400`) Mona Sans font.
-pub const FONT_REGULAR: iced::Font = MONA_SANS;
+/// The title of a page, in tight letters.
+pub const FONT_TITLE: iced::Font = iced::Font {
+    weight: iced::font::Weight::ExtraBold,
+    ..iced::Font::with_name("YTMusic Sans Title")
+};
 
-/// Medium weight (`500`) Mona Sans font.
+/// The name of an album or an artist, as large as there is room for.
+pub const FONT_HEADLINE: iced::Font = iced::Font {
+    weight: iced::font::Weight::ExtraBold,
+    ..iced::Font::with_name("YTMusic Sans Headline")
+};
+
+/// The heading of a part of a page.
+pub const FONT_HEADING: iced::Font = iced::Font {
+    weight: iced::font::Weight::ExtraBold,
+    ..iced::Font::with_name("YTMusic Sans Heading")
+};
+
+/// What a coloured tile says.
+pub const FONT_LABEL: iced::Font = iced::Font {
+    weight: iced::font::Weight::ExtraBold,
+    ..iced::Font::with_name("YTMusic Sans Label")
+};
+
+/// A number that is as large as a title.
+pub const FONT_FIGURE: iced::Font = iced::Font {
+    weight: iced::font::Weight::ExtraBold,
+    ..iced::Font::with_name("YTMusic Sans Figure")
+};
+
+/// Regular weight (`400`).
+pub const FONT_REGULAR: iced::Font = SANS;
+
+/// Medium weight (`500`).
 pub const FONT_MEDIUM: iced::Font = iced::Font {
     weight: iced::font::Weight::Medium,
-    ..MONA_SANS
+    ..SANS
 };
 
-/// Semibold weight (`600`) Mona Sans font.
+/// Semibold weight (`600`).
 pub const FONT_SEMIBOLD: iced::Font = iced::Font {
     weight: iced::font::Weight::Semibold,
-    ..MONA_SANS
+    ..SANS
 };
 
-/// Bold weight (`700`) Mona Sans font.
+/// Bold weight (`700`).
 pub const FONT_BOLD: iced::Font = iced::Font {
     weight: iced::font::Weight::Bold,
-    ..MONA_SANS
-};
-
-/// ExtraBold weight (`800`) Mona Sans font.
-pub const FONT_EXTRABOLD: iced::Font = iced::Font {
-    weight: iced::font::Weight::ExtraBold,
-    ..MONA_SANS
+    ..SANS
 };
 
 /// A single OKLCH `(hue, chroma)` swatch representing either the dominant cover
@@ -87,14 +113,14 @@ impl Swatch {
 /// swatch for room/surface tinting paired with a standout `accent` swatch for
 /// controls and highlights.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TwoSwatchSeed {
+pub struct Seed {
     /// Dominant sleeve cover swatch driving `well`, `ground`, `raise`, `ink`, and `glow`.
     pub ground: Swatch,
     /// Standout accent swatch driving `accent`, `accent_hover`, and `on_accent`.
     pub accent: Swatch,
 }
 
-impl TwoSwatchSeed {
+impl Seed {
     /// Neutral obsidian/paper ground (`c = 0`) paired with a warm coral accent
     /// (`h = 18°`, `c = 0.17`), shown while nothing has played yet.
     pub const DEFAULT: Self = Self {
@@ -117,22 +143,29 @@ impl TwoSwatchSeed {
         }
     }
 
-    /// Converts this two-swatch seed into the compact backwards-compatible [`Seed`].
+    /// The colours of a sleeve that has one.
     #[must_use]
-    pub fn to_seed(self) -> Seed {
-        Seed::from_two_swatch(self)
+    pub const fn plain(h: f32, c: f32) -> Self {
+        Self {
+            ground: Swatch { h, c },
+            accent: Swatch {
+                h,
+                c: if c > 0.09 { c } else { 0.09 },
+            },
+        }
+    }
+
+    #[must_use]
+    pub fn is_vivid(self) -> bool {
+        self.ground.c >= 0.085 || self.accent.c >= 0.12
     }
 }
 
-impl Default for TwoSwatchSeed {
+impl Default for Seed {
     fn default() -> Self {
         Self::DEFAULT
     }
 }
-
-/// Default two-swatch seed shown while nothing has played yet: neutral ground
-/// (`c = 0`) paired with a warm coral accent (`h = 18°`, `c = 0.17`).
-pub const DEFAULT_SEED: TwoSwatchSeed = TwoSwatchSeed::DEFAULT;
 
 /// An in-gamut or raw OKLCH color triple `(L, C, H_deg)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -145,7 +178,7 @@ pub struct Lch {
     pub h: f32,
 }
 
-/// Full gamut-fitted OKLCH semantic token table synthesized from a [`TwoSwatchSeed`].
+/// Full gamut-fitted OKLCH semantic token table synthesized from a [`Seed`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tokens {
     pub well: Lch,
@@ -158,120 +191,6 @@ pub struct Tokens {
     pub accent: Lch,
     pub on_accent: Lch,
     pub glow: Lch,
-}
-
-/// Chromatic seed extracted from track artwork (or the default neutral obsidian + warm coral seed).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Seed {
-    /// OKLCH hue angle in degrees in `[0.0, 360.0)`.
-    pub hue: f32,
-    /// OKLCH chroma representing perceptual saturation.
-    pub chroma: f32,
-    /// Whether the source artwork carried strong chromatic presence.
-    pub vivid: bool,
-}
-
-impl Seed {
-    /// Neutral obsidian ground paired with a warm coral accent (`18°`) shown
-    /// when no artwork has played yet or dynamic artwork tinting is disabled.
-    pub const DEFAULT: Self = Self {
-        hue: 18.0,
-        chroma: 0.0,
-        vivid: false,
-    };
-
-    /// Pure monochrome seed for black-and-white / flat-grey artwork.
-    pub const ACHROMATIC: Self = Self {
-        hue: 0.0,
-        chroma: 0.0,
-        vivid: false,
-    };
-
-    /// Builds a backwards-compatible [`Seed`] from a [`TwoSwatchSeed`].
-    #[must_use]
-    pub fn from_two_swatch(seed: TwoSwatchSeed) -> Self {
-        let ground_c = sanitize_non_negative(seed.ground.c);
-        let accent_c = sanitize_non_negative(seed.accent.c);
-        let ground_h = wrap_hue(seed.ground.h);
-        let accent_h = wrap_hue(seed.accent.h);
-
-        if ground_c < 0.012 {
-            if accent_c < 0.03 {
-                return Self::ACHROMATIC;
-            }
-            // Neutral ground with colored accent (including DEFAULT_SEED -> hue 18.0, chroma 0.0).
-            let encoded_h = if accent_h == 0.0 { 0.01 } else { accent_h };
-            return Self {
-                hue: encoded_h,
-                chroma: 0.0,
-                vivid: false,
-            };
-        }
-
-        let vivid = ground_c >= 0.085 || accent_c >= 0.12;
-        Self {
-            hue: ground_h,
-            chroma: ground_c,
-            vivid,
-        }
-    }
-
-    /// Expands this [`Seed`] into a [`TwoSwatchSeed`] for OKLCH token synthesis.
-    #[must_use]
-    pub fn to_two_swatch(self) -> TwoSwatchSeed {
-        let h = wrap_hue(self.hue);
-        let c = sanitize_non_negative(self.chroma);
-
-        if c < 0.012 {
-            if h == 0.0 && !self.vivid {
-                return TwoSwatchSeed::ACHROMATIC;
-            }
-            if (h - Self::DEFAULT.hue).abs() < 1e-4 && !self.vivid {
-                return TwoSwatchSeed::DEFAULT;
-            }
-            return TwoSwatchSeed {
-                ground: Swatch { h: 12.0, c: 0.0 },
-                accent: Swatch { h, c: 0.17 },
-            };
-        }
-
-        TwoSwatchSeed {
-            ground: Swatch { h, c },
-            accent: Swatch { h, c: c.max(0.09) },
-        }
-    }
-
-    /// Returns the dominant ground swatch represented by this seed.
-    #[must_use]
-    pub fn ground_swatch(self) -> Swatch {
-        self.to_two_swatch().ground
-    }
-
-    /// Returns the derived accent swatch for this seed.
-    #[must_use]
-    pub fn accent_swatch(self) -> Swatch {
-        self.to_two_swatch().accent
-    }
-
-    /// Smoothly interpolates between `self` and `target` at factor `t` in `[0.0, 1.0]`,
-    /// taking the shortest angular arc around the 360° hue circle.
-    #[must_use]
-    pub fn lerp(self, target: Self, t: f32) -> Self {
-        let t = sanitize_unit(t);
-        let start_hue = wrap_hue(self.hue);
-        let delta = shortest_hue_delta(start_hue, wrap_hue(target.hue));
-        let hue = wrap_hue(start_hue + delta * t);
-        let chroma = self.chroma + (target.chroma - self.chroma) * t;
-        let vivid = if t < 0.5 { self.vivid } else { target.vivid };
-
-        Self { hue, chroma, vivid }
-    }
-}
-
-impl Default for Seed {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
 }
 
 /// Complete adaptive UI color palette for either Dark or Light glass themes.
@@ -305,38 +224,19 @@ impl Default for Palette {
 }
 
 impl Palette {
-    /// Builds a full WCAG-verified Dark or Light palette from a chromatic [`Seed`].
+    /// Builds a full WCAG-verified Dark or Light palette.
     #[must_use]
     pub fn build(seed: Seed, dark: bool) -> Self {
-        let clean_seed = Seed {
-            hue: wrap_hue(seed.hue),
-            chroma: sanitize_non_negative(seed.chroma),
-            vivid: seed.vivid,
+        let clean = |swatch: Swatch| Swatch {
+            h: wrap_hue(swatch.h),
+            c: sanitize_non_negative(swatch.c),
         };
-        Self::build_internal(clean_seed.to_two_swatch(), clean_seed, dark)
-    }
-
-    /// Builds a full WCAG-verified Dark or Light palette from a two-swatch
-    /// [`TwoSwatchSeed`] with separate dominant ground and standout accent hues.
-    #[must_use]
-    pub fn build_two_swatch(seed: TwoSwatchSeed, dark: bool) -> Self {
-        let clean = TwoSwatchSeed {
-            ground: Swatch {
-                h: wrap_hue(seed.ground.h),
-                c: sanitize_non_negative(seed.ground.c),
-            },
-            accent: Swatch {
-                h: wrap_hue(seed.accent.h),
-                c: sanitize_non_negative(seed.accent.c),
-            },
+        let seed = Seed {
+            ground: clean(seed.ground),
+            accent: clean(seed.accent),
         };
-        Self::build_internal(clean, Seed::from_two_swatch(clean), dark)
-    }
-
-    fn build_internal(two: TwoSwatchSeed, seed: Seed, dark: bool) -> Self {
-        let tokens = tokens_for(two, dark);
-        let h = wrap_hue(two.ground.h);
-        let ground_c = sanitize_non_negative(two.ground.c);
+        let tokens = tokens_for(seed, dark);
+        let Swatch { h, c: ground_c } = seed.ground;
         let grey = ground_c < 0.012;
         let c = if grey {
             0.0
@@ -470,12 +370,6 @@ impl Palette {
         Self::build(seed, true)
     }
 
-    /// Always returns a Dark palette synthesized from a [`TwoSwatchSeed`].
-    #[must_use]
-    pub fn forced_dark_two_swatch(seed: TwoSwatchSeed) -> Self {
-        Self::build_two_swatch(seed, true)
-    }
-
     /// Resolves a `Palette` from user appearance preferences and OS theme state.
     #[must_use]
     pub fn from_scheme(
@@ -497,28 +391,6 @@ impl Palette {
         Self::build(effective_seed, dark)
     }
 
-    /// Resolves a `Palette` from a [`TwoSwatchSeed`], user appearance preferences,
-    /// and OS theme state.
-    #[must_use]
-    pub fn from_scheme_two_swatch(
-        seed: TwoSwatchSeed,
-        scheme: AppearanceScheme,
-        system_dark: bool,
-        colour_from_artwork: bool,
-    ) -> Self {
-        let dark = match scheme {
-            AppearanceScheme::Dark => true,
-            AppearanceScheme::Light => false,
-            AppearanceScheme::System => system_dark,
-        };
-        let effective_seed = if colour_from_artwork {
-            seed
-        } else {
-            TwoSwatchSeed::DEFAULT
-        };
-        Self::build_two_swatch(effective_seed, dark)
-    }
-
     /// Builds a custom `iced::Theme` wired to this palette's core semantic tokens.
     #[must_use]
     pub fn iced_theme(&self) -> Theme {
@@ -537,9 +409,9 @@ impl Palette {
 }
 
 /// Synthesizes the full set of gamut-fitted OKLCH semantic tokens from a
-/// [`TwoSwatchSeed`] for Dark (`dark = true`) or Light (`dark = false`) themes.
+/// [`Seed`] for Dark (`dark = true`) or Light (`dark = false`) themes.
 #[must_use]
-pub fn tokens_for(seed: TwoSwatchSeed, dark: bool) -> Tokens {
+pub fn tokens_for(seed: Seed, dark: bool) -> Tokens {
     let h = wrap_hue(seed.ground.h);
     let ground_c = sanitize_non_negative(seed.ground.c);
     let grey = ground_c < 0.012;
@@ -655,46 +527,83 @@ pub fn tokens_for(seed: TwoSwatchSeed, dark: bool) -> Tokens {
     }
 }
 
-/// Extracts a two-swatch dominant-cover + standout-accent [`TwoSwatchSeed`]
-/// from raw RGBA8 pixel data using a 24-bucket OKLCH hue histogram.
-///
-/// - Skips transparent pixels (`alpha < 200`).
-/// - Skips neutral (`c < 0.035`), near-black (`l < 0.16`), and near-white
-///   (`l > 0.97`) pixels whose hue is imperceptible.
-/// - Picks the dominant cover swatch maximizing `share * (0.25 + c * 5.0)`.
-/// - Picks a standout accent swatch at least `38°` away in hue (`share > 0.012`)
-///   maximizing `c * share^0.35`, falling back to `{ h: cover.h, c: max(cover.c, 0.09) }`.
-/// - Damps `ground.c` by `0.3` on mostly greyscale artwork (`coloured / total < 0.16`),
-///   returns [`TwoSwatchSeed::ACHROMATIC`] when `< 4%` of pixels carry color, and
-///   returns [`TwoSwatchSeed::DEFAULT`] when no opaque pixels are present.
+/// The colour that covers a sleeve, and the colour that stands out from it, as in Electron's `palette.ts`.
 #[must_use]
-pub fn two_swatch_seed_from_rgba(rgba: &[u8], width: u32, height: u32) -> TwoSwatchSeed {
+pub fn seed_of(sleeve: &RgbaImage) -> Seed {
+    /// Into how many pixels each way a sleeve is shrunk before its colours are counted.
+    const SAMPLE: u32 = 40;
+
+    let (width, height) = sleeve.dimensions();
+    if width == 0 || height == 0 {
+        return Seed::DEFAULT;
+    }
+    let side = width.min(height) as f32;
+    // Video stills are letterboxed, so only the middle square counts
+    let crop = if width > height { side * 0.74 } else { side };
+    let (left, top) = ((width as f32 - crop) / 2.0, (height as f32 - crop) / 2.0);
+
+    // As the browser's canvas does it: halved until it is less than twice too large, and then taken from
+    // between the pixels
+    let mut step = crop / SAMPLE as f32;
+    let mut scale = 1.0;
+    let mut picture = Cow::Borrowed(sleeve);
+    while step >= 2.0 {
+        picture = Cow::Owned(halved(&picture));
+        step /= 2.0;
+        scale /= 2.0;
+    }
+    let mut pixels = Vec::with_capacity((SAMPLE * SAMPLE) as usize);
+    for y in 0..SAMPLE {
+        for x in 0..SAMPLE {
+            pixels.push(between(
+                &picture,
+                left * scale + (x as f32 + 0.5) * step - 0.5,
+                top * scale + (y as f32 + 0.5) * step - 0.5,
+            ));
+        }
+    }
+    seed_from(&pixels)
+}
+
+fn halved(picture: &RgbaImage) -> RgbaImage {
+    let (width, height) = picture.dimensions();
+    RgbaImage::from_fn((width / 2).max(1), (height / 2).max(1), |x, y| {
+        let at = |right: u32, down: u32| {
+            let (x, y) = (
+                (2 * x + right).min(width - 1),
+                (2 * y + down).min(height - 1),
+            );
+            picture.get_pixel(x, y)
+        };
+        let four = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)];
+        image::Rgba(std::array::from_fn(|part| {
+            let sum: u32 = four.iter().map(|pixel| u32::from(pixel[part])).sum();
+            ((sum + 2) / 4) as u8
+        }))
+    })
+}
+
+/// The colour at a place between the middles of four pixels.
+fn between(picture: &RgbaImage, x: f32, y: f32) -> [f32; 4] {
+    let (width, height) = picture.dimensions();
+    let near = |at: f32, size: u32| {
+        let at = at.clamp(0.0, (size - 1) as f32);
+        let first = at.floor() as u32;
+        (first, (first + 1).min(size - 1), at.fract())
+    };
+    let (left, right, along) = near(x, width);
+    let (top, bottom, down) = near(y, height);
+    std::array::from_fn(|part| {
+        let at = |x, y| f32::from(picture.get_pixel(x, y)[part]);
+        let above = at(left, top) + (at(right, top) - at(left, top)) * along;
+        let below = at(left, bottom) + (at(right, bottom) - at(left, bottom)) * along;
+        (above + (below - above) * down).round()
+    })
+}
+
+fn seed_from(pixels: &[[f32; 4]]) -> Seed {
     const NEUTRAL_CHROMA: f32 = 0.035;
     const BUCKETS: usize = 24;
-
-    if width == 0 || height == 0 || rgba.len() < 4 {
-        return TwoSwatchSeed::DEFAULT;
-    }
-
-    let w = width as usize;
-    let h = height as usize;
-    let available_pixels = rgba.len() / 4;
-    if available_pixels < w {
-        return TwoSwatchSeed::DEFAULT;
-    }
-    let effective_h = h.min(available_pixels / w);
-    if effective_h == 0 {
-        return TwoSwatchSeed::DEFAULT;
-    }
-
-    // Analyze every pixel for thumbnail inputs (`<= 64x64`), striding larger frames
-    // so extraction stays sub-millisecond with faithful bucket proportions.
-    let step_x = if w <= 64 { 1 } else { (w / 48).max(1) };
-    let step_y = if effective_h <= 64 {
-        1
-    } else {
-        (effective_h / 48).max(1)
-    };
 
     #[derive(Clone, Copy, Default)]
     struct Bucket {
@@ -707,150 +616,73 @@ pub fn two_swatch_seed_from_rgba(rgba: &[u8], width: u32, height: u32) -> TwoSwa
     let mut buckets = [Bucket::default(); BUCKETS];
     let mut total: u32 = 0;
     let mut coloured: u32 = 0;
-
-    let mut y = 0;
-    while y < effective_h {
-        let row_offset = y * w;
-        let mut x = 0;
-        while x < w {
-            let idx = (row_offset + x) * 4;
-            if rgba[idx + 3] >= 200 {
-                total += 1;
-                let r = f32::from(rgba[idx]) / 255.0;
-                let g = f32::from(rgba[idx + 1]) / 255.0;
-                let b = f32::from(rgba[idx + 2]) / 255.0;
-                let (l, c, hue) = srgb_to_oklch(r, g, b);
-
-                // Near black and near white carry a hue that nobody sees.
-                if c >= NEUTRAL_CHROMA && (0.16..=0.97).contains(&l) {
-                    coloured += 1;
-                    let bucket_idx = ((hue / 360.0) * (BUCKETS as f32)).floor() as usize % BUCKETS;
-                    let rad = hue.to_radians();
-                    let bucket = &mut buckets[bucket_idx];
-                    bucket.count += 1;
-                    bucket.chroma += c;
-                    bucket.x += rad.cos();
-                    bucket.y += rad.sin();
-                }
-            }
-            x += step_x;
+    for [r, g, b, a] in pixels {
+        if *a < 200.0 {
+            continue;
         }
-        y += step_y;
+        total += 1;
+        let (l, c, hue) = srgb_to_oklch(r / 255.0, g / 255.0, b / 255.0);
+        // Near black and near white carry a hue that nobody sees
+        if c >= NEUTRAL_CHROMA && (0.16..=0.97).contains(&l) {
+            coloured += 1;
+            let at = ((hue / 360.0) * BUCKETS as f32).floor() as usize % BUCKETS;
+            let bucket = &mut buckets[at];
+            bucket.count += 1;
+            bucket.chroma += c;
+            bucket.x += hue.to_radians().cos();
+            bucket.y += hue.to_radians().sin();
+        }
     }
-
     if total == 0 {
-        return TwoSwatchSeed::DEFAULT;
+        return Seed::DEFAULT;
     }
 
     #[derive(Clone, Copy)]
-    struct BucketSwatch {
+    struct Share {
         share: f32,
         c: f32,
         h: f32,
     }
-
-    let mut swatches = Vec::with_capacity(BUCKETS);
-    for bucket in buckets {
-        if bucket.count > 0 {
-            swatches.push(BucketSwatch {
-                share: bucket.count as f32 / total as f32,
-                c: bucket.chroma / bucket.count as f32,
-                h: wrap_hue(bucket.y.atan2(bucket.x).to_degrees()),
-            });
-        }
-    }
-
-    let coloured_ratio = coloured as f32 / total as f32;
-    if swatches.is_empty() || coloured_ratio < 0.04 {
-        return TwoSwatchSeed::ACHROMATIC;
-    }
-
-    let mut cover = swatches[0];
-    let mut best_cover_score = cover.share * (0.25 + cover.c * 5.0);
-    for &swatch in &swatches[1..] {
-        let score = swatch.share * (0.25 + swatch.c * 5.0);
-        if score > best_cover_score {
-            best_cover_score = score;
-            cover = swatch;
-        }
-    }
-
-    let mut standout: Option<BucketSwatch> = None;
-    let mut best_standout_score = f32::NEG_INFINITY;
-    for &swatch in &swatches {
-        if swatch.share > 0.012 && hue_gap(swatch.h, cover.h) > 38.0 {
-            let score = swatch.c * swatch.share.powf(0.35);
-            if score > best_standout_score {
-                best_standout_score = score;
-                standout = Some(swatch);
-            }
-        }
-    }
-
-    let mostly_grey = coloured_ratio < 0.16;
-    let ground = Swatch {
-        h: cover.h,
-        c: if mostly_grey { cover.c * 0.3 } else { cover.c },
+    let shares: Vec<Share> = buckets
+        .iter()
+        .filter(|bucket| bucket.count > 0)
+        .map(|bucket| Share {
+            share: bucket.count as f32 / total as f32,
+            c: bucket.chroma / bucket.count as f32,
+            h: wrap_hue(bucket.y.atan2(bucket.x).to_degrees()),
+        })
+        .collect();
+    // The first of those that are alike
+    let first_best = |of: &[Share], score: fn(&Share) -> f32| {
+        of.iter()
+            .rev()
+            .max_by(|a, b| score(a).total_cmp(&score(b)))
+            .copied()
     };
-    let accent = match standout {
-        Some(s) if s.c > 0.05 => Swatch { h: s.h, c: s.c },
-        _ => Swatch {
+    let coloured = coloured as f32 / total as f32;
+    let Some(cover) =
+        first_best(&shares, |s| s.share * (0.25 + s.c * 5.0)).filter(|_| coloured >= 0.04)
+    else {
+        return Seed::ACHROMATIC;
+    };
+    let others: Vec<Share> = shares
+        .iter()
+        .filter(|s| s.share > 0.012 && hue_gap(s.h, cover.h) > 38.0)
+        .copied()
+        .collect();
+    let standout = first_best(&others, |s| s.c * s.share.powf(0.35)).filter(|s| s.c > 0.05);
+
+    let mostly_grey = coloured < 0.16;
+    Seed {
+        ground: Swatch {
             h: cover.h,
-            c: cover.c.max(0.09),
+            c: if mostly_grey { cover.c * 0.3 } else { cover.c },
         },
-    };
-
-    TwoSwatchSeed { ground, accent }
-}
-
-/// Decodes encoded image bytes (PNG, JPEG, WebP), center-crops (`74%` square on
-/// landscape video stills to strip letterbox bars), downsizes to `40×40`, and
-/// extracts a [`TwoSwatchSeed`].
-#[must_use]
-pub fn two_swatch_seed_from_image_bytes(bytes: &[u8]) -> Option<TwoSwatchSeed> {
-    let img = image::load_from_memory(bytes).ok()?;
-    let rgba = img.to_rgba8();
-    let (w, h) = rgba.dimensions();
-    let side = w.min(h);
-    if side == 0 {
-        return None;
+        accent: match standout {
+            Some(s) => Swatch { h: s.h, c: s.c },
+            None => Seed::plain(cover.h, cover.c).accent,
+        },
     }
-
-    // Video stills are letterboxed, so only the middle 74% square counts.
-    let crop = if w > h {
-        ((side as f32) * 0.74).round().clamp(1.0, side as f32) as u32
-    } else {
-        side
-    };
-    let x = (w - crop) / 2;
-    let y = (h - crop) / 2;
-    let cropped = imageops::crop_imm(&rgba, x, y, crop, crop).to_image();
-
-    let sampled = if cropped.width() > 40 || cropped.height() > 40 {
-        imageops::resize(&cropped, 40, 40, FilterType::Triangle)
-    } else {
-        cropped
-    };
-
-    Some(two_swatch_seed_from_rgba(
-        sampled.as_raw(),
-        sampled.width(),
-        sampled.height(),
-    ))
-}
-
-/// Extracts an artwork-tinted [`Seed`] from raw RGBA8 pixel data via the
-/// 24-bucket chroma-weighted OKLCH extractor.
-#[must_use]
-pub fn seed_from_rgba(rgba: &[u8], width: u32, height: u32) -> Seed {
-    Seed::from_two_swatch(two_swatch_seed_from_rgba(rgba, width, height))
-}
-
-/// Decodes encoded image bytes (PNG, JPEG, WebP), crops/downsizes to `40×40`,
-/// and extracts a [`Seed`].
-#[must_use]
-pub fn seed_from_image_bytes(bytes: &[u8]) -> Option<Seed> {
-    two_swatch_seed_from_image_bytes(bytes).map(Seed::from_two_swatch)
 }
 
 /// Lowers chroma via 18-step binary search until `colour` exists inside sRGB
@@ -1577,15 +1409,18 @@ fn pick_on_accent(fill: Color, hue: f32) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
 
-    fn solid_rgba(r: u8, g: u8, b: u8, a: u8, width: u32, height: u32) -> Vec<u8> {
-        let count = (width as usize) * (height as usize);
-        let mut buf = Vec::with_capacity(count * 4);
-        for _ in 0..count {
-            buf.extend_from_slice(&[r, g, b, a]);
-        }
-        buf
+    fn sleeve(width: u32, height: u32, at: impl Fn(u32, u32) -> [u8; 4]) -> RgbaImage {
+        RgbaImage::from_fn(width, height, |x, y| image::Rgba(at(x, y)))
+    }
+
+    fn hue_of([r, g, b]: [u8; 3]) -> f32 {
+        srgb_to_oklch(
+            f32::from(r) / 255.0,
+            f32::from(g) / 255.0,
+            f32::from(b) / 255.0,
+        )
+        .2
     }
 
     fn angular_distance(a: f32, b: f32) -> f32 {
@@ -1597,11 +1432,7 @@ mod tests {
         for step in 0..12 {
             let hue = (step as f32) * 30.0;
             for &chroma in &[0.0_f32, 0.04_f32, 0.14_f32, 0.22_f32] {
-                let seed = Seed {
-                    hue,
-                    chroma,
-                    vivid: chroma >= 0.09,
-                };
+                let seed = Seed::plain(hue, chroma);
 
                 for dark in [true, false] {
                     let p = Palette::build(seed, dark);
@@ -1652,7 +1483,7 @@ mod tests {
 
     #[test]
     fn tokens_for_matches_exact_oklch_lightness_and_yellow_lift() {
-        let yellow_seed = TwoSwatchSeed {
+        let yellow_seed = Seed {
             ground: Swatch::new(240.0, 0.14),
             accent: Swatch::new(110.0, 0.18),
         };
@@ -1685,152 +1516,107 @@ mod tests {
     }
 
     #[test]
-    fn two_swatch_seed_separates_dominant_cover_and_standout_accent() {
-        let (w, h) = (40_u32, 40_u32);
-        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-        // 80% deep navy blue cover + 20% vivid gold standout accent (>38 deg hue gap)
-        for i in 0..(w * h) {
-            if i < (w * h * 4) / 5 {
-                rgba.extend_from_slice(&[24, 52, 138, 255]);
-            } else {
-                rgba.extend_from_slice(&[235, 178, 32, 255]);
-            }
-        }
+    fn sleeve_gives_the_colour_that_covers_it_and_the_one_that_stands_out() {
+        const NAVY: [u8; 3] = [24, 52, 138];
+        const GOLD: [u8; 3] = [235, 178, 32];
+        const RED: [u8; 3] = [210, 40, 60];
+        let opaque = |[r, g, b]: [u8; 3]| [r, g, b, 255];
 
-        let (_, _, expected_ground_h) = srgb_to_oklch(24.0 / 255.0, 52.0 / 255.0, 138.0 / 255.0);
-        let (_, _, expected_accent_h) = srgb_to_oklch(235.0 / 255.0, 178.0 / 255.0, 32.0 / 255.0);
-        let seed = two_swatch_seed_from_rgba(&rgba, w, h);
-
-        assert!(angular_distance(seed.ground.h, expected_ground_h) < 3.0);
-        assert!(angular_distance(seed.accent.h, expected_accent_h) < 3.0);
-        assert!(hue_gap(seed.ground.h, seed.accent.h) > 38.0);
-
-        // Mostly greyscale sleeve (<16% colored) damps ground chroma by 0.3 while keeping vivid accent.
-        let mut mostly_grey = Vec::with_capacity((w * h * 4) as usize);
-        for i in 0..(w * h) {
-            if i < (w * h) / 10 {
-                mostly_grey.extend_from_slice(&[210, 40, 60, 255]);
-            } else {
-                mostly_grey.extend_from_slice(&[120, 120, 120, 255]);
-            }
-        }
-        let grey_seed = two_swatch_seed_from_rgba(&mostly_grey, w, h);
-        assert!(grey_seed.ground.c < grey_seed.accent.c * 0.5);
-        assert!(grey_seed.accent.c >= 0.15);
-
-        let p = Palette::build_two_swatch(seed, true);
-        let (_, _, acc_h) = srgb_to_oklch(p.accent.r, p.accent.g, p.accent.b);
-        assert!(angular_distance(acc_h, expected_accent_h) < 3.0);
+        let seed = seed_of(&sleeve(120, 120, |_, y| {
+            opaque(if y < 96 { NAVY } else { GOLD })
+        }));
+        assert!(angular_distance(seed.ground.h, hue_of(NAVY)) < 3.0);
+        assert!(angular_distance(seed.accent.h, hue_of(GOLD)) < 3.0);
+        let p = Palette::build(seed, true);
+        let (_, _, accent) = srgb_to_oklch(p.accent.r, p.accent.g, p.accent.b);
+        assert!(angular_distance(accent, hue_of(GOLD)) < 3.0);
         assert!(contrast_ratio(p.accent, p.ground) >= 4.5);
         assert!(contrast_ratio(p.on_accent, p.accent) >= 4.5);
+
+        // Mostly grey: the room stays calm, and what stands out does not
+        let grey = seed_of(&sleeve(120, 120, |_, y| {
+            opaque(if y < 12 { RED } else { [120, 120, 120] })
+        }));
+        assert!(grey.ground.c < grey.accent.c * 0.5 && grey.accent.c >= 0.15);
     }
 
     #[test]
-    fn seed_from_rgba_recovers_warm_red_blue_and_emerald() {
-        // Warm red
-        let red_buf = solid_rgba(220, 52, 40, 255, 32, 32);
-        let (_, _, expected_red_h) = srgb_to_oklch(220.0 / 255.0, 52.0 / 255.0, 40.0 / 255.0);
-        let red_seed = seed_from_rgba(&red_buf, 32, 32);
-        assert!(red_seed.vivid, "warm red should be vivid");
-        assert!(
-            angular_distance(red_seed.hue, expected_red_h) < 3.0,
-            "red hue {:.1} differed from expected {:.1}",
-            red_seed.hue,
-            expected_red_h
-        );
-
-        // Vivid blue
-        let blue_buf = solid_rgba(32, 98, 232, 255, 32, 32);
-        let (_, _, expected_blue_h) = srgb_to_oklch(32.0 / 255.0, 98.0 / 255.0, 232.0 / 255.0);
-        let blue_seed = seed_from_rgba(&blue_buf, 32, 32);
-        assert!(blue_seed.vivid, "vivid blue should be vivid");
-        assert!(
-            angular_distance(blue_seed.hue, expected_blue_h) < 3.0,
-            "blue hue {:.1} differed from expected {:.1}",
-            blue_seed.hue,
-            expected_blue_h
-        );
-
-        // Emerald green
-        let emerald_buf = solid_rgba(18, 174, 112, 255, 32, 32);
-        let (_, _, expected_emerald_h) = srgb_to_oklch(18.0 / 255.0, 174.0 / 255.0, 112.0 / 255.0);
-        let emerald_seed = seed_from_rgba(&emerald_buf, 32, 32);
-        assert!(emerald_seed.vivid, "emerald should be vivid");
-        assert!(
-            angular_distance(emerald_seed.hue, expected_emerald_h) < 3.0,
-            "emerald hue {:.1} differed from expected {:.1}",
-            emerald_seed.hue,
-            expected_emerald_h
-        );
+    fn sleeve_of_one_colour_gives_that_colour() {
+        for colour in [[220, 52, 40], [32, 98, 232], [18, 174, 112]] {
+            let [r, g, b] = colour;
+            let seed = seed_of(&sleeve(32, 32, |_, _| [r, g, b, 255]));
+            assert!(seed.is_vivid());
+            assert!(angular_distance(seed.ground.h, hue_of(colour)) < 3.0);
+            assert_eq!(seed.ground.h, seed.accent.h);
+        }
     }
 
     #[test]
-    fn seed_from_rgba_handles_monochrome_and_empty_inputs_like_palette_ts() {
-        let grey = solid_rgba(128, 128, 128, 255, 24, 24);
-        assert_eq!(
-            two_swatch_seed_from_rgba(&grey, 24, 24),
-            TwoSwatchSeed::ACHROMATIC
-        );
-        assert_eq!(seed_from_rgba(&grey, 24, 24), Seed::ACHROMATIC);
+    fn sleeve_without_colours_is_grey_and_without_pixels_is_unknown() {
+        for grey in [8, 128, 252] {
+            let seed = seed_of(&sleeve(24, 24, |_, _| [grey, grey, grey, 255]));
+            assert_eq!(seed, Seed::ACHROMATIC);
+        }
+        let nothing = seed_of(&sleeve(16, 16, |_, _| [240, 20, 20, 0]));
+        assert_eq!(nothing, Seed::DEFAULT);
+        assert_eq!(seed_of(&RgbaImage::new(0, 0)), Seed::DEFAULT);
+    }
 
-        let black = solid_rgba(8, 8, 8, 255, 24, 24);
-        assert_eq!(
-            two_swatch_seed_from_rgba(&black, 24, 24),
-            TwoSwatchSeed::ACHROMATIC
-        );
-        assert_eq!(seed_from_rgba(&black, 24, 24), Seed::ACHROMATIC);
+    #[test]
+    fn bars_of_a_video_still_do_not_count() {
+        const INDIGO: [u8; 4] = [72, 64, 214, 255];
+        const RED: [u8; 4] = [230, 30, 30, 255];
+        let still = seed_of(&sleeve(160, 90, |x, y| {
+            let inside = (47..113).contains(&x) && (12..78).contains(&y);
+            if inside { INDIGO } else { RED }
+        }));
+        assert!(angular_distance(still.ground.h, hue_of([72, 64, 214])) < 3.0);
+        assert_eq!(still.ground.h, still.accent.h);
+    }
 
-        let white = solid_rgba(252, 252, 252, 255, 24, 24);
-        assert_eq!(
-            two_swatch_seed_from_rgba(&white, 24, 24),
-            TwoSwatchSeed::ACHROMATIC
-        );
-        assert_eq!(seed_from_rgba(&white, 24, 24), Seed::ACHROMATIC);
-
-        let transparent = solid_rgba(240, 20, 20, 0, 16, 16);
-        assert_eq!(
-            two_swatch_seed_from_rgba(&transparent, 16, 16),
-            TwoSwatchSeed::DEFAULT
-        );
-        assert_eq!(seed_from_rgba(&transparent, 16, 16), Seed::DEFAULT);
-
-        assert_eq!(two_swatch_seed_from_rgba(&[], 0, 0), TwoSwatchSeed::DEFAULT);
-        assert_eq!(seed_from_rgba(&[], 0, 0), Seed::DEFAULT);
+    #[test]
+    fn sleeve_is_shrunk_as_the_browser_does_it() {
+        // Checks of one pixel are gone once it was halved, and stripes of four are not
+        let checks = |size: u32| {
+            sleeve(120, 120, move |x, y| {
+                if (x / size + y / size) % 2 == 0 {
+                    [220, 40, 40, 255]
+                } else {
+                    [40, 160, 160, 255]
+                }
+            })
+        };
+        assert!(seed_of(&checks(1)).ground.c < seed_of(&checks(12)).ground.c * 0.6);
+        let small = halved(&checks(1));
+        assert_eq!(small.dimensions(), (60, 60));
+        assert_eq!(small.get_pixel(7, 9), &image::Rgba([130, 100, 100, 255]));
     }
 
     #[test]
     fn seed_lerp_uses_shortest_arc_across_zero_boundary() {
-        let from = Seed {
-            hue: 350.0,
-            chroma: 0.10,
-            vivid: true,
-        };
-        let to = Seed {
-            hue: 10.0,
-            chroma: 0.20,
-            vivid: true,
-        };
+        let from = Seed::plain(350.0, 0.10);
+        let to = Seed::plain(10.0, 0.20);
 
         let mid = from.lerp(to, 0.5);
         assert!(
-            angular_distance(mid.hue, 0.0) < 0.01,
+            angular_distance(mid.ground.h, 0.0) < 0.01,
             "expected midpoint near 0°, got {:.2}° (must not wrap through 180°)",
-            mid.hue
+            mid.ground.h
         );
-        assert!((mid.chroma - 0.15).abs() < 1e-5);
+        assert!((mid.ground.c - 0.15).abs() < 1e-5);
 
         let quarter = from.lerp(to, 0.25);
         assert!(
-            angular_distance(quarter.hue, 355.0) < 0.01,
+            angular_distance(quarter.ground.h, 355.0) < 0.01,
             "expected 355°, got {:.2}°",
-            quarter.hue
+            quarter.ground.h
         );
 
         let reverse_mid = to.lerp(from, 0.5);
         assert!(
-            angular_distance(reverse_mid.hue, 0.0) < 0.01,
+            angular_distance(reverse_mid.ground.h, 0.0) < 0.01,
             "reverse lerp expected midpoint near 0°, got {:.2}°",
-            reverse_mid.hue
+            reverse_mid.ground.h
         );
     }
 
@@ -1855,37 +1641,15 @@ mod tests {
     }
 
     #[test]
-    fn seed_from_image_bytes_decodes_and_downscales_png() {
-        let mut img = image::RgbaImage::new(96, 96);
-        for pixel in img.pixels_mut() {
-            *pixel = image::Rgba([28, 164, 118, 255]);
-        }
-        let mut bytes = Vec::new();
-        image::DynamicImage::ImageRgba8(img)
-            .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
-            .expect("encode png");
-
-        let seed = seed_from_image_bytes(&bytes).expect("decode emerald png");
-        let (_, _, expected_h) = srgb_to_oklch(28.0 / 255.0, 164.0 / 255.0, 118.0 / 255.0);
-        assert!(seed.vivid);
-        assert!(angular_distance(seed.hue, expected_h) < 3.0);
-        assert!(seed_from_image_bytes(b"not an image").is_none());
-    }
-
-    #[test]
     fn scheme_resolution_and_forced_dark_behave_correctly() {
-        let vivid_blue = Seed {
-            hue: 255.0,
-            chroma: 0.19,
-            vivid: true,
-        };
+        let vivid_blue = Seed::plain(255.0, 0.19);
 
         let forced = Palette::forced_dark(vivid_blue);
         assert!(forced.dark);
 
         let sys_light = Palette::from_scheme(vivid_blue, AppearanceScheme::System, false, true);
         assert!(!sys_light.dark);
-        assert_eq!(sys_light.seed.hue, 255.0);
+        assert_eq!(sys_light.seed.ground.h, 255.0);
 
         let no_tint = Palette::from_scheme(vivid_blue, AppearanceScheme::Dark, false, false);
         assert!(no_tint.dark);
@@ -1900,59 +1664,16 @@ mod tests {
     }
 
     #[test]
-    fn seed_from_rgba_ignores_black_and_transparent_borders() {
-        let (w, h) = (48_u32, 48_u32);
-        let mut rgba = vec![0_u8; (w * h * 4) as usize];
-        for y in 0..h {
-            for x in 0..w {
-                let idx = ((y * w + x) * 4) as usize;
-                let border = x < 8 || x >= w - 8 || y < 8 || y >= h - 8;
-                if border {
-                    // Alternating transparent and near-black border pixels
-                    if (x + y) % 2 == 0 {
-                        rgba[idx..idx + 4].copy_from_slice(&[255, 220, 0, 0]);
-                    } else {
-                        rgba[idx..idx + 4].copy_from_slice(&[6, 6, 6, 255]);
-                    }
-                } else {
-                    // Deep indigo core
-                    rgba[idx..idx + 4].copy_from_slice(&[72, 64, 214, 255]);
-                }
-            }
-        }
-
-        let (_, _, expected_h) = srgb_to_oklch(72.0 / 255.0, 64.0 / 255.0, 214.0 / 255.0);
-        let seed = seed_from_rgba(&rgba, w, h);
-        assert!(seed.vivid);
-        assert!(
-            angular_distance(seed.hue, expected_h) < 3.0,
-            "indigo hue {:.1} differed from expected {:.1}",
-            seed.hue,
-            expected_h
-        );
-    }
-
-    #[test]
-    fn default_seed_tokens_and_mona_sans_fonts_match_spec() {
+    fn default_seed_tokens_and_fonts_match_spec() {
         assert_eq!(
             Seed::DEFAULT,
             Seed {
-                hue: 18.0,
-                chroma: 0.0,
-                vivid: false,
-            }
-        );
-        assert_eq!(
-            DEFAULT_SEED,
-            TwoSwatchSeed {
                 ground: Swatch { h: 12.0, c: 0.0 },
                 accent: Swatch { h: 18.0, c: 0.17 },
             }
         );
 
         let dark = Palette::build(Seed::DEFAULT, true);
-        let dark_two = Palette::build_two_swatch(DEFAULT_SEED, true);
-        assert_eq!(dark, dark_two);
         assert!((dark.well.r - dark.well.g).abs() < 1e-5);
         assert!((dark.ground.r - dark.ground.b).abs() < 1e-5);
         assert_eq!(dark.glass, dark.raise.scale_alpha(0.94));
@@ -1965,8 +1686,6 @@ mod tests {
         assert!(contrast_ratio(dark.on_accent, dark.accent) >= 4.5);
 
         let light = Palette::build(Seed::DEFAULT, false);
-        let light_two = Palette::build_two_swatch(DEFAULT_SEED, false);
-        assert_eq!(light, light_two);
         assert!((light.ground.r - light.ground.b).abs() < 1e-5);
         assert_eq!(light.glass, light.ground.scale_alpha(0.96));
         assert_eq!(light.border, Color::from_rgba(0.0, 0.0, 0.0, 0.05));
@@ -1975,21 +1694,16 @@ mod tests {
         assert!(contrast_ratio(light.accent, light.ground) >= 4.5);
         assert!(contrast_ratio(light.on_accent, light.accent) >= 4.5);
 
-        assert_eq!(MONA_SANS.family, iced::font::Family::Name("Mona Sans"));
-        assert_eq!(FONT_REGULAR, MONA_SANS);
+        assert_eq!(SANS.family, iced::font::Family::Name("YTMusic Sans"));
+        assert_eq!(FONT_REGULAR, SANS);
         assert_eq!(FONT_MEDIUM.weight, iced::font::Weight::Medium);
         assert_eq!(FONT_SEMIBOLD.weight, iced::font::Weight::Semibold);
         assert_eq!(FONT_BOLD.weight, iced::font::Weight::Bold);
-        assert_eq!(FONT_EXTRABOLD.weight, iced::font::Weight::ExtraBold);
     }
 
     #[test]
     fn glow_triad_and_style_builders_work_in_dark_and_light_modes() {
-        let seed = Seed {
-            hue: 210.0,
-            chroma: 0.16,
-            vivid: true,
-        };
+        let seed = Seed::plain(210.0, 0.16);
 
         for dark in [true, false] {
             let p = Palette::build(seed, dark);

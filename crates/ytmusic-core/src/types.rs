@@ -98,6 +98,9 @@ pub struct Item {
     pub like_status: Option<LikeStatus>,
     pub in_library: Option<bool>,
     pub library_tokens: Option<(String, String)>,
+    /// Of a mood, as `0xRRGGBB`. Other pages have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

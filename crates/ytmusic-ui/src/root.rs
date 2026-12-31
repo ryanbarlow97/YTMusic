@@ -13,6 +13,7 @@ use crate::widgets::overlays::{
     MenuEntry, ModalCallbacks, PaletteCommand, command_palette_overlay, context_menu_overlay,
     modal_dialog_overlay, shortcut_sheet_overlay,
 };
+use crate::widgets::page_light::page_light;
 use crate::widgets::page_scroll::page_scroll;
 use crate::widgets::smooth_scroll::smooth;
 use iced::alignment::Vertical;
@@ -51,21 +52,11 @@ fn room_light(state: &UiState) -> Option<image::Handle> {
     state.images.ambient_room(url, state.shell_palette.dark)
 }
 
-/// Whether the drifting glow that stands in for the cover is on screen.
-pub fn glow_moves(state: &UiState) -> bool {
-    state.config.appearance.colour_from_artwork && room_light(state).is_none()
-}
-
 /// Renders the complete Main Window UI tree (adaptive backdrop, shell chrome,
 /// active route view, optional Stage fullscreen showcase, and floating overlays).
 pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     // Of the window. The page has colours of its own.
     let p = state.shell_palette;
-    let glow_intensity = if state.config.appearance.colour_from_artwork {
-        1.0
-    } else {
-        0.0
-    };
 
     // Base layer: Stage fullscreen OR floating 3-pane glass shell + detached PlayerDock
     let base: Element<'a, UiMessage> = if state.stage.open {
@@ -82,33 +73,34 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
                 color_to_f32(p.glow[1]),
                 color_to_f32(p.glow[2]),
             ],
-            intensity: glow_intensity,
+            intensity: 0.0,
             dark: p.dark,
             time: state.anim_time,
         };
+        let strength = if p.dark {
+            ROOM_AMBIENT_OPACITY_DARK
+        } else {
+            ROOM_AMBIENT_OPACITY_LIGHT
+        };
+        let blend = state.room_ambient_blend.clamp(0.0, 1.0);
+        let shown = 1.0 - (1.0 - blend).powi(3);
+        let before = state
+            .prev_room_ambient_url
+            .as_deref()
+            .filter(|_| blend < 1.0 && state.config.appearance.colour_from_artwork)
+            .and_then(|url| state.images.ambient_room(url, p.dark));
         let mut room = Vec::new();
+        let is_first = before.is_none();
+        if let Some(handle) = before {
+            let opacity = if room_ambient_handle.is_some() {
+                strength
+            } else {
+                strength * (1.0 - shown)
+            };
+            room.push(BackdropImage { handle, opacity });
+        }
         if let Some(handle) = room_ambient_handle {
-            let base_op = if p.dark {
-                ROOM_AMBIENT_OPACITY_DARK
-            } else {
-                ROOM_AMBIENT_OPACITY_LIGHT
-            };
-            let blend = state.room_ambient_blend.clamp(0.0, 1.0);
-            let ease = 1.0 - (1.0 - blend).powi(3);
-            let before = state
-                .prev_room_ambient_url
-                .as_deref()
-                .filter(|_| blend < 1.0)
-                .and_then(|url| state.images.ambient_room(url, p.dark));
-            let opacity = if before.is_some() {
-                base_op * ease
-            } else {
-                base_op
-            };
-            room.extend(before.map(|handle| BackdropImage {
-                handle,
-                opacity: base_op,
-            }));
+            let opacity = if is_first { strength } else { strength * shown };
             room.push(BackdropImage { handle, opacity });
         }
 
@@ -155,67 +147,25 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
                         collection_id: Some(_)
                     }
             );
-        let page_ambient_handle = if show_page_wash {
-            state
-                .page_ambient_url
-                .as_deref()
-                .or(state.current_ambient_url.as_deref())
-                .and_then(|url| state.images.ambient_page_fade(url, p.dark))
+        let light = state
+            .page_ambient_url
+            .as_deref()
+            .or_else(|| {
+                let of_window = state.current_ambient_url.as_deref();
+                of_window.filter(|_| state.page_awaits_light || state.page_loading)
+            })
+            .filter(|_| show_page_wash)
+            .and_then(|url| state.images.ambient_page_fade(url, p.dark));
+        let opacity = if p.dark {
+            PAGE_WASH_OPACITY_DARK
         } else {
-            None
+            PAGE_WASH_OPACITY_LIGHT
         };
-
-        let route_body: Element<'a, UiMessage> = container(active_route_view(state))
-            .width(Length::Fill)
-            .into();
-
-        let scrollable_body: Element<'a, UiMessage> = if let Some(handle) = page_ambient_handle {
-            let base_op = if p.dark {
-                PAGE_WASH_OPACITY_DARK
-            } else {
-                PAGE_WASH_OPACITY_LIGHT
-            };
-            let blend = state.page_ambient_blend.clamp(0.0, 1.0);
-            let ease = 1.0 - (1.0 - blend).powi(3);
-            let prev_handle = if blend < 1.0 {
-                state
-                    .prev_page_ambient_url
-                    .as_deref()
-                    .and_then(|url| state.images.ambient_page_fade(url, p.dark))
-            } else {
-                None
-            };
-            let next_wash = image(handle)
-                .width(Length::Fill)
-                .height(Length::Fixed(640.0))
-                .content_fit(ContentFit::Fill)
-                .opacity(base_op * ease);
-            let wash_layer: Element<'a, UiMessage> = if let Some(prev) = prev_handle {
-                let prev_wash = image(prev)
-                    .width(Length::Fill)
-                    .height(Length::Fixed(640.0))
-                    .content_fit(ContentFit::Fill)
-                    .opacity(base_op);
-                stack![prev_wash, next_wash]
-                    .width(Length::Fill)
-                    .height(Length::Fixed(640.0))
-                    .into()
-            } else {
-                next_wash.into()
-            };
-            let top_wash = container(wash_layer)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_y(Vertical::Top);
-
-            iced::widget::Stack::new()
-                .push(route_body)
-                .push_under(top_wash)
-                .width(Length::Fill)
-                .into()
-        } else {
-            route_body
-        };
+        let route_body = container(active_route_view(state)).width(Length::Fill);
+        let scrollable_body = iced::widget::Stack::new()
+            .push(route_body)
+            .push_under(page_light(state.places.page, light, opacity))
+            .width(Length::Fill);
 
         let main_scrollable = smooth(
             scrollable(scrollable_body)

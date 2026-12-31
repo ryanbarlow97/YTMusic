@@ -11,7 +11,6 @@ use std::rc::Rc;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{Column, Row, Space, Stack, button, container, rule, text};
 use iced::{Background, Border, Color, Element, Length, Padding, Theme};
-use lucide_icons::iced as lc;
 use ytmusic_core::{BrowseTarget, Item, best_thumbnail, fold_search, parse_duration_str};
 
 use crate::icons;
@@ -513,7 +512,7 @@ pub fn track_row<'a, M: Clone + Hints + 'a>(
                 row_surface_color(palette, opts.is_selected, unavailable, hovered, pressed)
             }),
             on_play,
-            on_menu: Box::new(move || on_menu()),
+            on_menu: Some(Box::new(move || on_menu())),
         },
         move |hovered| {
             build_row_content(
@@ -836,16 +835,16 @@ fn sort_header_button<'a, M: Clone + Hints + 'a>(
 
     if is_active && caret_leading {
         let chevron = match active_dir {
-            SortDir::Asc => lc::icon_chevron_up().size(12.0),
-            SortDir::Desc => lc::icon_chevron_down().size(12.0),
+            SortDir::Asc => icons::CARET_UP.bold().size(12.0),
+            SortDir::Desc => icons::CARET_DOWN.bold().size(12.0),
         };
         content = content.push(chevron).push(label_el);
     } else {
         content = content.push(label_el);
         if is_active {
             let chevron = match active_dir {
-                SortDir::Asc => lc::icon_chevron_up().size(12.0),
-                SortDir::Desc => lc::icon_chevron_down().size(12.0),
+                SortDir::Asc => icons::CARET_UP.bold().size(12.0),
+                SortDir::Desc => icons::CARET_DOWN.bold().size(12.0),
             };
             content = content.push(chevron);
         }
@@ -884,11 +883,7 @@ fn build_row_content<'a, M: Clone + Hints + 'a>(
 
     // 1. Number, or what a click does, or that it is playing
     let leading: Element<'a, M> = if show_hover && !item.unavailable {
-        if opts.is_current && opts.is_playing {
-            icons::pause(16.0, palette.ink).into()
-        } else {
-            icons::play_optical(16.0, palette.ink)
-        }
+        icons::play_or_pause(opts.is_current && opts.is_playing, 16.0, palette.ink)
     } else if opts.is_current {
         playing_bars(opts.is_playing, palette.accent, 14.0)
     } else {
@@ -1179,7 +1174,7 @@ fn downloaded_badge<'a, M: 'a>(palette: Palette, unavailable: bool) -> Element<'
     } else {
         palette.accent
     };
-    container(icons::circle_arrow_down(14.0, color))
+    container(icons::ARROW_CIRCLE_DOWN.fill().at(14.0, color))
         .align_y(Vertical::Center)
         .into()
 }
@@ -1195,7 +1190,7 @@ fn downloading_pill<'a, M: 'a>(palette: Palette, progress: Option<u8>) -> Elemen
         Row::new()
             .spacing(3.0)
             .align_y(Vertical::Center)
-            .push(icons::circle_arrow_down(11.0, palette.accent))
+            .push(icons::ARROW_CIRCLE_DOWN.fill().at(11.0, palette.accent))
             .push(
                 text(label)
                     .size(10.5)
@@ -1269,7 +1264,7 @@ fn build_like_cell<'a, M: Clone + Hints + 'a>(
         if !item.unavailable
             && let Some(msg) = on_toggle_like
         {
-            let glyph = container(lc::icon_heart().size(18.0))
+            let glyph = container(icons::HEART.fill().size(18.0))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .align_x(Horizontal::Center)
@@ -1288,7 +1283,7 @@ fn build_like_cell<'a, M: Clone + Hints + 'a>(
             } else {
                 palette.accent
             };
-            container(icons::heart(18.0, color))
+            container(icons::HEART.fill().at(18.0, color))
                 .width(Length::Fixed(ACTION_BTN_SIZE))
                 .height(Length::Fixed(ACTION_BTN_SIZE))
                 .align_x(Horizontal::Center)
@@ -1299,7 +1294,7 @@ fn build_like_cell<'a, M: Clone + Hints + 'a>(
         && !item.unavailable
         && let Some(msg) = on_toggle_like
     {
-        let glyph = container(lc::icon_heart().size(18.0))
+        let glyph = container(icons::HEART.size(18.0))
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(Horizontal::Center)
@@ -1333,7 +1328,7 @@ fn build_menu_cell<'a, M: Clone + Hints + 'a>(
     show_hover: bool,
 ) -> Element<'a, M> {
     let inner: Element<'a, M> = if show_hover {
-        let glyph = container(lc::icon_ellipsis().size(20.0))
+        let glyph = container(icons::DOTS_THREE.bold().size(20.0))
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(Horizontal::Center)
@@ -1580,6 +1575,7 @@ mod tests {
             like_status: None,
             in_library: None,
             library_tokens: None,
+            colour: None,
         }
     }
 

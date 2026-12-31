@@ -17,14 +17,14 @@ use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{
-    self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD, Palette,
+    self, FONT_BOLD, FONT_FIGURE, FONT_HEADING, FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD,
+    FONT_TITLE, Palette,
 };
-use crate::views::home_browse::{ROW_REACH, main_pane_width, page_pad_x};
+use crate::views::home_browse::{ROW_REACH, main_pane_width, page_pad_x, page_title};
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::canvas::bar_chart;
 use crate::widgets::cards::card_grid;
 use crate::widgets::clip_text::clip_text;
-use crate::widgets::controls::solid_play_glyph;
 use crate::widgets::fit_title::text_width;
 use crate::widgets::media::{cover, skeleton_rows};
 
@@ -130,11 +130,7 @@ fn line<'a>(content: impl Into<Cow<'a, str>>, size: f32, color: Color) -> Elemen
 fn header_bar<'a>(state: &'a UiState, pane: f32, width: f32, p: Palette) -> Element<'a, UiMessage> {
     let title = "Your listening";
     let title_size = (pane * 0.045).clamp(32.0, 46.0);
-    let title_el = text(title)
-        .size(title_size)
-        .font(FONT_EXTRABOLD)
-        .line_height(1.0)
-        .color(p.ink);
+    let title_el = page_title(state, title);
 
     let mut controls = Row::new().spacing(16.0).align_y(Alignment::Center);
     let mut controls_width = 0.0;
@@ -165,7 +161,7 @@ fn header_bar<'a>(state: &'a UiState, pane: f32, width: f32, p: Palette) -> Elem
     }
     let controls = controls.push(chips);
 
-    if text_width(title, title_size, FONT_EXTRABOLD) + 16.0 + controls_width <= width {
+    if text_width(title, title_size, FONT_TITLE) + 16.0 + controls_width <= width {
         row![title_el, space::horizontal(), controls]
             .align_y(Alignment::Center)
             .width(Length::Fill)
@@ -180,7 +176,7 @@ fn header_bar<'a>(state: &'a UiState, pane: f32, width: f32, p: Palette) -> Elem
 
 fn podcast_toggle<'a>(include: bool, p: Palette) -> Element<'a, UiMessage> {
     let check: Element<'a, UiMessage> = if include {
-        icons::check(12.0, p.on_accent).into()
+        icons::CHECK.bold().at(12.0, p.on_accent).into()
     } else {
         space().into()
     };
@@ -236,7 +232,7 @@ fn sum<'a>(
     column![
         text(duration_text(summary.total_seconds))
             .size((pane * 0.11).clamp(56.0, 132.0))
-            .font(FONT_EXTRABOLD)
+            .font(FONT_FIGURE)
             .line_height(0.95)
             .color(p.ink),
         text(facts(summary, range))
@@ -386,19 +382,20 @@ fn track_row<'a>(
         params: None,
         index: None,
     });
-    let over = button(container(solid_play_glyph(18.0, Color::WHITE)).center(Length::Fill))
-        .width(Length::Fixed(ART))
-        .height(Length::Fixed(ART))
-        .padding(0.0)
-        .style(|_theme: &Theme, _status| button::Style {
-            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.55))),
-            border: Border {
-                radius: 8.0.into(),
-                ..Border::default()
-            },
-            ..button::Style::default()
-        })
-        .on_press(play.clone());
+    let over =
+        button(container(icons::play_or_pause(false, 18.0, Color::WHITE)).center(Length::Fill))
+            .width(Length::Fixed(ART))
+            .height(Length::Fixed(ART))
+            .padding(0.0)
+            .style(|_theme: &Theme, _status| button::Style {
+                background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.55))),
+                border: Border {
+                    radius: 8.0.into(),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            })
+            .on_press(play.clone());
     let light = container(space::horizontal())
         .width(Length::Fill)
         .height(Length::Fill)
@@ -459,6 +456,7 @@ fn as_item(ranked: &RankedItem) -> Item {
         like_status: None,
         in_library: None,
         library_tokens: None,
+        colour: None,
     }
 }
 
@@ -576,7 +574,7 @@ fn nothing<'a>(
     let mut content = column![
         text(title)
             .size(26.0)
-            .font(FONT_BOLD)
+            .font(FONT_HEADING)
             .line_height(1.4)
             .color(p.ink),
         text(words).size(16.0).line_height(1.4).color(p.ink2),

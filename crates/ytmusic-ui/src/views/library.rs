@@ -20,8 +20,8 @@ use ytmusic_core::{
 
 use crate::icons;
 use crate::state::{UiMessage, UiState};
-use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
-use crate::views::home_browse::render_sections;
+use crate::theme::{self, FONT_BOLD, FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
+use crate::views::home_browse::{page_title, render_sections};
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::cards::{CardActions, card};
 use crate::widgets::media::{chips_bar, empty_state, skeleton_cards, skeleton_rows};
@@ -53,7 +53,7 @@ pub fn library_view<'a>(state: &'a UiState, active_tab: LibraryTab) -> Element<'
 
     let mut content: Column<'a, UiMessage> = Column::new().spacing(24.0).width(Length::Fill);
 
-    content = content.push(header_row(state.account.signed_in, p));
+    content = content.push(header_row(state, p));
     content = content.push(library_tab_bar(active_tab, p));
 
     // Signed-out gate takes strict precedence over page errors, loading state,
@@ -114,7 +114,7 @@ pub fn library_view<'a>(state: &'a UiState, active_tab: LibraryTab) -> Element<'
         .filter(|msg| !msg.is_empty())
     {
         content = content.push(empty_state(
-            icons::alert(26.0, p.danger),
+            icons::WARNING_CIRCLE.fill().at(26.0, p.danger),
             "Couldn't load your Library",
             err,
             Some(retry_button(p)),
@@ -143,13 +143,8 @@ pub fn library_view<'a>(state: &'a UiState, active_tab: LibraryTab) -> Element<'
 // Header & Borderless Tab Pills
 // ---------------------------------------------------------------------------
 
-fn header_row<'a>(signed_in: bool, p: Palette) -> Element<'a, UiMessage> {
-    let headline = text("Your library")
-        .size(34.0)
-        .font(FONT_EXTRABOLD)
-        .line_height(1.04_f32)
-        .color(p.ink)
-        .shaping(text::Shaping::Auto);
+fn header_row<'a>(state: &UiState, p: Palette) -> Element<'a, UiMessage> {
+    let headline = page_title(state, "Your library");
 
     let mut header: Row<'a, UiMessage> = Row::new()
         .spacing(12.0)
@@ -158,7 +153,7 @@ fn header_row<'a>(signed_in: bool, p: Palette) -> Element<'a, UiMessage> {
         .push(headline)
         .push(space().width(Length::Fill));
 
-    if signed_in {
+    if state.account.signed_in {
         header = header.push(new_playlist_button(p));
     }
 
@@ -169,7 +164,7 @@ fn new_playlist_button<'a>(p: Palette) -> Element<'a, UiMessage> {
     button(
         container(
             row![
-                icons::plus(15.0, p.well),
+                icons::PLUS.at(15.0, p.well),
                 text("New playlist")
                     .size(13.5)
                     .font(FONT_SEMIBOLD)
@@ -448,7 +443,7 @@ fn sign_in_button<'a>(p: Palette) -> Element<'a, UiMessage> {
     button(
         container(
             row![
-                icons::log_in(15.0, p.well),
+                icons::SIGN_IN.at(15.0, p.well),
                 text("Sign in")
                     .size(14.0)
                     .font(FONT_SEMIBOLD)
@@ -488,7 +483,7 @@ fn explore_button<'a>(p: Palette) -> Element<'a, UiMessage> {
 }
 
 fn offline_full_banner<'a>(p: Palette) -> Element<'a, UiMessage> {
-    let icon_badge = container(icons::wifi_off(22.0, p.accent))
+    let icon_badge = container(icons::CLOUD_SLASH.at(22.0, p.accent))
         .center_x(Length::Fixed(48.0))
         .center_y(Length::Fixed(48.0))
         .style(move |_theme: &Theme| container::Style {
@@ -524,7 +519,7 @@ fn offline_full_banner<'a>(p: Palette) -> Element<'a, UiMessage> {
     let downloads_btn = button(
         container(
             row![
-                icons::download(15.0, p.well),
+                icons::DOWNLOAD_SIMPLE.at(15.0, p.well),
                 text("Open Downloads")
                     .size(13.5)
                     .font(FONT_SEMIBOLD)
@@ -580,7 +575,7 @@ fn offline_compact_banner<'a>(message: &'a str, p: Palette) -> Element<'a, UiMes
     let downloads_btn = button(
         container(
             row![
-                icons::download(13.5, p.ink),
+                icons::DOWNLOAD_SIMPLE.at(13.5, p.ink),
                 text("Open Downloads")
                     .size(12.5)
                     .font(FONT_SEMIBOLD)
@@ -601,7 +596,7 @@ fn offline_compact_banner<'a>(message: &'a str, p: Palette) -> Element<'a, UiMes
     }));
 
     let strip = row![
-        icons::wifi_off(15.0, p.ink2),
+        icons::CLOUD_SLASH.at(15.0, p.ink2),
         text(message)
             .size(13.0)
             .font(FONT_MEDIUM)
@@ -626,7 +621,7 @@ fn inline_error_banner<'a>(error: &'a str, p: Palette) -> Element<'a, UiMessage>
     let retry_btn = button(
         container(
             row![
-                icons::refresh(13.0, p.ink),
+                icons::ARROW_CLOCKWISE.bold().at(13.0, p.ink),
                 text("Retry")
                     .size(12.5)
                     .font(FONT_SEMIBOLD)
@@ -645,7 +640,7 @@ fn inline_error_banner<'a>(error: &'a str, p: Palette) -> Element<'a, UiMessage>
     .on_press(UiMessage::RefreshPage);
 
     let strip = row![
-        icons::alert(15.0, p.danger),
+        icons::WARNING_CIRCLE.fill().at(15.0, p.danger),
         text(error)
             .size(13.0)
             .color(p.ink)
@@ -682,7 +677,7 @@ fn retry_button<'a>(p: Palette) -> Element<'a, UiMessage> {
     button(
         container(
             row![
-                icons::refresh(14.0, p.well),
+                icons::ARROW_CLOCKWISE.bold().at(14.0, p.well),
                 text("Try again")
                     .size(13.5)
                     .font(FONT_SEMIBOLD)
@@ -745,7 +740,7 @@ fn tab_empty_state<'a>(active_tab: LibraryTab, p: Palette) -> Element<'a, UiMess
         column![
             text(title)
                 .size(28.0)
-                .font(FONT_BOLD)
+                .font(FONT_HEADING)
                 .line_height(1.15)
                 .color(p.ink)
                 .shaping(text::Shaping::Auto),
@@ -790,7 +785,7 @@ fn load_more_footer<'a>(loading: bool, offline: bool, p: Palette) -> Element<'a,
                 .font(FONT_SEMIBOLD)
                 .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::None),
-            icons::chevron_down(14.0, if offline { p.ink3 } else { p.ink2 }),
+            icons::CARET_DOWN.at(14.0, if offline { p.ink3 } else { p.ink2 }),
         ]
         .spacing(6.0)
         .align_y(Alignment::Center)

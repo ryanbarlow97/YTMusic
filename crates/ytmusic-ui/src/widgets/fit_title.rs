@@ -6,7 +6,7 @@ use iced::alignment::Vertical;
 use iced::widget::Column;
 use iced::{Color, Element, Font, Length, Pixels, Size};
 
-use crate::theme::FONT_EXTRABOLD;
+use crate::theme::FONT_HEADLINE;
 
 const LEADING: f32 = 0.98;
 const SMALLEST: f32 = 24.0;
@@ -95,7 +95,7 @@ fn fit_text(
     most_lines: usize,
 ) -> (f32, Vec<String>) {
     fit(title, width, height, largest, most_lines, |line| {
-        text_width(line, 100.0, FONT_EXTRABOLD) / 100.0
+        text_width(line, 100.0, FONT_HEADLINE) / 100.0
     })
 }
 
@@ -111,7 +111,7 @@ pub fn fit_title<'a, Message: 'a>(
     Column::with_children(lines.into_iter().map(|line| {
         iced::widget::text(line)
             .size(size)
-            .font(FONT_EXTRABOLD)
+            .font(FONT_HEADLINE)
             .line_height(LEADING)
             .color(colour)
             .shaping(text::Shaping::Advanced)

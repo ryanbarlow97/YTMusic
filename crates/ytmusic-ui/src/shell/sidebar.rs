@@ -13,21 +13,20 @@ use std::collections::HashSet;
 use iced::alignment::{Horizontal, Vertical};
 use iced::time::Duration;
 use iced::widget::{
-    Column, Row, Text, button, column, container, hover, mouse_area, opaque, row, rule, scrollable,
+    Column, Row, button, column, container, hover, mouse_area, opaque, row, rule, scrollable,
     space, stack, text, text_input, tooltip,
 };
 use iced::{
     Background, Border, Color, Element, Gradient, Length, Padding, Radians, Shadow, Theme, Vector,
     gradient,
 };
-use lucide_icons::iced as lc;
 use ytmusic_core::{
     BrowseTarget, CollectionDownloadState, DownloadJobStatus, Item, ItemKind, LibraryTab, Link,
     PinnedItem, Route, SidebarLibraryTab, Thumbnail, best_thumbnail, collection_progress,
     fold_search, normalize_playlist_id,
 };
 
-use crate::icons;
+use crate::icons::{self, Icon};
 use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD, Palette};
@@ -244,7 +243,7 @@ fn primary_nav<'a>(state: &'a UiState, slim: bool, palette: Palette) -> Element<
     let items: [NavItemSpec<'a>; 8] = [
         NavItemSpec {
             label: "Home",
-            icon: nav_glyph(lc::icon_home(), NAV_ICON_SIZE),
+            icon: nav_glyph(icons::HOUSE.fill_if(home_active)),
             active: home_active,
             message: UiMessage::Navigate(Route::Home),
             badge: NavBadge::None,
@@ -252,7 +251,7 @@ fn primary_nav<'a>(state: &'a UiState, slim: bool, palette: Palette) -> Element<
         },
         NavItemSpec {
             label: "Explore",
-            icon: nav_glyph(lc::icon_compass(), NAV_ICON_SIZE),
+            icon: nav_glyph(icons::COMPASS.fill_if(explore_active)),
             active: explore_active,
             message: UiMessage::Navigate(Route::Explore),
             badge: NavBadge::None,
@@ -260,7 +259,7 @@ fn primary_nav<'a>(state: &'a UiState, slim: bool, palette: Palette) -> Element<
         },
         NavItemSpec {
             label: "New releases",
-            icon: nav_glyph(lc::icon_sparkle(), NAV_ICON_SIZE),
+            icon: nav_glyph(icons::SPARKLE.fill_if(releases_active)),
             active: releases_active,
             message: UiMessage::Navigate(Route::NewReleases),
             badge: NavBadge::None,
@@ -268,7 +267,7 @@ fn primary_nav<'a>(state: &'a UiState, slim: bool, palette: Palette) -> Element<
         },
         NavItemSpec {
             label: "Charts",
-            icon: nav_glyph(lc::icon_trending_up(), NAV_ICON_SIZE),
+            icon: nav_glyph(icons::TREND_UP.fill_if(charts_active)),
             active: charts_active,
             message: UiMessage::Navigate(Route::Charts),
             badge: NavBadge::None,
@@ -276,7 +275,7 @@ fn primary_nav<'a>(state: &'a UiState, slim: bool, palette: Palette) -> Element<
         },
         NavItemSpec {
             label: "Moods and genres",
-            icon: nav_glyph(lc::icon_drama(), NAV_ICON_SIZE),
+            icon: nav_glyph(icons::MASK_HAPPY.fill_if(moods_active)),
             active: moods_active,
             message: UiMessage::Navigate(Route::Moods),
             badge: NavBadge::None,
@@ -284,7 +283,7 @@ fn primary_nav<'a>(state: &'a UiState, slim: bool, palette: Palette) -> Element<
         },
         NavItemSpec {
             label: "Your listening",
-            icon: nav_glyph(lc::icon_bar_chart_2(), NAV_ICON_SIZE),
+            icon: nav_glyph(icons::CHART_BAR.fill_if(listening_active)),
             active: listening_active,
             message: UiMessage::Navigate(Route::Listening),
             badge: NavBadge::None,
@@ -292,7 +291,7 @@ fn primary_nav<'a>(state: &'a UiState, slim: bool, palette: Palette) -> Element<
         },
         NavItemSpec {
             label: "Your library",
-            icon: nav_glyph(lc::icon_library(), NAV_ICON_SIZE),
+            icon: nav_glyph(icons::BOOKS.fill_if(library_active)),
             active: library_active,
             message: UiMessage::Navigate(Route::Library {
                 tab: active_library_tab,
@@ -302,7 +301,7 @@ fn primary_nav<'a>(state: &'a UiState, slim: bool, palette: Palette) -> Element<
         },
         NavItemSpec {
             label: "Downloads",
-            icon: nav_glyph(lc::icon_download(), NAV_ICON_SIZE),
+            icon: nav_glyph(icons::DOWNLOAD_SIMPLE.fill_if(downloads_active)),
             active: downloads_active,
             message: UiMessage::Navigate(Route::Downloads {
                 collection_id: None,
@@ -454,7 +453,8 @@ fn signed_in_section_slim<'a>(
 
     let new_playlist_btn = with_tooltip(
         small_icon_button(
-            nav_glyph(lc::icon_plus(), 16.0),
+            icons::PLUS.size(16.0).into(),
+            32.0,
             false,
             palette,
             UiMessage::OpenCreatePlaylistModal,
@@ -514,15 +514,24 @@ fn signed_in_section_slim<'a>(
     }
 }
 
+/// The gap between the tabs and the size of the two buttons beside them. Below
+/// about 258 px Electron's 10 and 32 cut the end off "Artists".
+fn tab_row_sizes(sidebar_width: f32) -> (f32, f32) {
+    const LABELS: f32 = 149.5;
+    const PADDING: f32 = 24.0;
+    let room = |icon: f32| (sidebar_width - PADDING - 2.0 * icon - LABELS) / 2.0;
+
+    if room(32.0) >= 10.0 {
+        (10.0, 32.0)
+    } else {
+        (room(28.0).min(10.0), 28.0)
+    }
+}
+
 fn signed_in_header<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {
     let active_tab = state.sidebar_library.tab;
 
-    // At its narrowest there are 2 px too few for the gaps that Electron has
-    let gap = if current_width(state) < SIDEBAR_MIN_WIDTH + 4.0 {
-        8.0
-    } else {
-        10.0
-    };
+    let (gap, icon) = tab_row_sizes(current_width(state));
     let mut tabs_row: Row<'a, UiMessage> = Row::with_capacity(SidebarLibraryTab::ALL.len())
         .spacing(gap)
         .align_y(Vertical::Center);
@@ -550,7 +559,8 @@ fn signed_in_header<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiM
 
     let filter_btn = with_tooltip(
         small_icon_button(
-            nav_glyph(lc::icon_list_filter(), 16.0),
+            icons::FUNNEL_SIMPLE.size(16.0).into(),
+            icon,
             state.sidebar_library.filtering,
             palette,
             UiMessage::SidebarToggleFilter,
@@ -562,7 +572,8 @@ fn signed_in_header<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiM
 
     let new_playlist_btn = with_tooltip(
         small_icon_button(
-            nav_glyph(lc::icon_plus(), 16.0),
+            icons::PLUS.size(16.0).into(),
+            icon,
             false,
             palette,
             UiMessage::OpenCreatePlaylistModal,
@@ -574,6 +585,7 @@ fn signed_in_header<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiM
 
     let controls = row![tabs_slot, filter_btn, new_playlist_btn]
         .spacing(0.0)
+        .height(32.0)
         .align_y(Vertical::Center)
         .width(Length::Fill);
 
@@ -602,7 +614,8 @@ fn sidebar_filter_box<'a>(state: &'a UiState, palette: Palette) -> Element<'a, U
 
     let close_btn = with_tooltip(
         small_icon_button(
-            nav_glyph(lc::icon_x(), 14.0),
+            icons::X.size(14.0).into(),
+            32.0,
             false,
             palette,
             UiMessage::SidebarToggleFilter,
@@ -871,7 +884,7 @@ fn sidebar_artwork<'a>(
             .add_stop(0.0, palette.accent)
             .add_stop(1.0, stop_end);
 
-        return container(icons::heart(20.0, palette.on_accent))
+        return container(icons::HEART.fill().at(20.0, palette.on_accent))
             .center_x(Length::Fixed(ITEM_COVER_SIZE))
             .center_y(Length::Fixed(ITEM_COVER_SIZE))
             .style(move |_theme: &Theme| container::Style {
@@ -925,11 +938,11 @@ fn sidebar_entry_row_expanded<'a>(
         .width(Length::Fill);
 
     if data.pinned {
-        sub_row = sub_row.push(icons::pin(12.0, palette.accent));
+        sub_row = sub_row.push(icons::PUSH_PIN.fill().at(12.0, palette.accent));
     }
 
     if data.downloaded {
-        sub_row = sub_row.push(icons::circle_arrow_down(12.0, palette.accent));
+        sub_row = sub_row.push(icons::ARROW_CIRCLE_DOWN.fill().at(12.0, palette.accent));
     }
 
     sub_row = sub_row.push(
@@ -954,7 +967,7 @@ fn sidebar_entry_row_expanded<'a>(
 
     if data.playing {
         row_content = row_content.push(
-            container(icons::volume_high(16.0, palette.accent))
+            container(icons::SPEAKER_HIGH.fill().at(16.0, palette.accent))
                 .align_y(Vertical::Center)
                 .padding(Padding {
                     top: 0.0,
@@ -1078,7 +1091,7 @@ fn floating_collapse_control<'a>(slim: bool, palette: Palette) -> Element<'a, Ui
     };
 
     let collapse_btn = with_tooltip(
-        button(container(nav_glyph(lc::icon_panel_left(), 18.0)).center(Length::Fill))
+        button(container(icons::SIDEBAR_SIMPLE.size(18.0)).center(Length::Fill))
             .width(Length::Fixed(36.0))
             .height(Length::Fixed(36.0))
             .padding(0.0)
@@ -1133,8 +1146,8 @@ struct NavItemSpec<'a> {
     tooltip_override: Option<Cow<'a, str>>,
 }
 
-fn nav_glyph<'a>(icon: Text<'a, Theme>, size: f32) -> Element<'a, UiMessage> {
-    icon.size(size).into()
+fn nav_glyph<'a>(icon: Icon) -> Element<'a, UiMessage> {
+    icon.size(NAV_ICON_SIZE).into()
 }
 
 fn nav_item<'a>(spec: NavItemSpec<'a>, slim: bool, palette: Palette) -> Element<'a, UiMessage> {
@@ -1451,13 +1464,14 @@ fn sidebar_scrollable_style(
 
 fn small_icon_button<'a>(
     icon: Element<'a, UiMessage>,
+    size: f32,
     active: bool,
     palette: Palette,
     on_press: UiMessage,
 ) -> Element<'a, UiMessage> {
     button(container(icon).center(Length::Fill))
-        .width(Length::Fixed(32.0))
-        .height(Length::Fixed(32.0))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
         .padding(0.0)
         .on_press(on_press)
         .style(small_icon_button_style(palette, active))
@@ -2029,6 +2043,7 @@ fn item_from_pin(pin: &PinnedItem) -> Item {
         like_status: None,
         in_library: None,
         library_tokens: None,
+        colour: None,
     }
 }
 
@@ -2404,6 +2419,7 @@ mod tests {
             like_status: None,
             in_library: Some(true),
             library_tokens: None,
+            colour: None,
         }
     }
 
@@ -2485,6 +2501,8 @@ mod tests {
 
         state.config.appearance.sidebar_width = 120.0;
         assert_eq!(resolved_width(&state, false), SIDEBAR_MIN_WIDTH);
+        assert!(tab_row_sizes(SIDEBAR_MIN_WIDTH).0 > 9.0);
+        assert_eq!(tab_row_sizes(SIDEBAR_DEFAULT_WIDTH), (10.0, 32.0));
 
         state.config.appearance.sidebar_width = 540.0;
         assert_eq!(resolved_width(&state, false), SIDEBAR_MAX_WIDTH);

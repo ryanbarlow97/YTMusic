@@ -269,10 +269,8 @@ pub struct UiState {
     pub room_ambient_blend: f32,
     /// Cover URL currently lighting the top 640px faded wash of the active browse/collection page.
     pub page_ambient_url: Option<String>,
-    /// Previous top-of-page ambient cover URL for smooth crossfading.
-    pub prev_page_ambient_url: Option<String>,
-    /// Top-of-page ambient crossfade progress (`0.0` = previous, `1.0` = current).
-    pub page_ambient_blend: f32,
+    /// What lights the page is on its way. Until then, it is in the light of the window.
+    pub page_awaits_light: bool,
 
     // Live playback & audio state
     pub player: PlayerSnapshot,
@@ -343,8 +341,7 @@ impl Default for UiState {
             prev_room_ambient_url: None,
             room_ambient_blend: 1.0,
             page_ambient_url: None,
-            prev_page_ambient_url: None,
-            page_ambient_blend: 1.0,
+            page_awaits_light: false,
             player: PlayerSnapshot::default(),
             scrub_preview_secs: None,
             volume_popover_open: false,
@@ -464,6 +461,8 @@ pub enum UiMessage {
     LoadPictures(Vec<String>),
     /// The pointer rests on what opens this page.
     Hint(Route),
+    /// The pointer is on this sleeve, which lights the page from now on.
+    LightPage(String),
     ToggleSidebarSlim,
     SidebarSetTab(SidebarLibraryTab),
     SidebarToggleFilter,

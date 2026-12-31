@@ -27,7 +27,8 @@ use ytmusic_core::{
 use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
-use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
+use crate::theme::{self, FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
+use crate::views::home_browse::page_title;
 use crate::widgets::cards::card_grid;
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::{icon_button, play_disc_button};
@@ -114,7 +115,7 @@ pub fn downloads_view<'a>(
         if active_collection_id.is_some() {
             page = page.push(
                 container(empty_state(
-                    icons::download(28.0, p.ink3),
+                    icons::DOWNLOAD_SIMPLE.at(28.0, p.ink3),
                     "No downloaded tracks in this collection",
                     "Tracks saved for this collection will appear here for offline playback.",
                     None,
@@ -171,7 +172,7 @@ fn header_section<'a>(
     if active_collection_id.is_some() {
         let back_btn = button(
             row![
-                icons::chevron_left(15.0, p.ink2),
+                icons::CARET_LEFT.bold().at(15.0, p.ink2),
                 text("All downloads")
                     .size(14.0)
                     .font(FONT_SEMIBOLD)
@@ -244,7 +245,10 @@ fn header_section<'a>(
             .width(Length::Fill)
             .push(play_disc_button(is_col_playing, 56.0, p, play_action))
             .push(icon_button(
-                icons::shuffle(20.0, if can_play { p.ink2 } else { p.ink3 }).into(),
+                icons::SHUFFLE
+                    .bold()
+                    .at(20.0, if can_play { p.ink2 } else { p.ink3 })
+                    .into(),
                 44.0,
                 false,
                 p,
@@ -256,7 +260,7 @@ fn header_section<'a>(
 
         if let Some(col) = active_collection {
             col_actions = col_actions.push(icon_button(
-                icons::trash(19.0, p.ink2).into(),
+                icons::TRASH.at(19.0, p.ink2).into(),
                 44.0,
                 false,
                 p,
@@ -283,15 +287,7 @@ fn header_section<'a>(
                     .font(FONT_SEMIBOLD)
                     .color(p.accent),
             )
-            .push(
-                text(heading_title)
-                    .size(34.0)
-                    .font(FONT_EXTRABOLD)
-                    .line_height(1.04)
-                    .color(p.ink)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::WordOrGlyph),
-            )
+            .push(page_title(state, heading_title))
             .push(
                 text(meta_line)
                     .size(14.0)
@@ -361,7 +357,7 @@ fn header_section<'a>(
         let play_all_btn = button(
             container(
                 row![
-                    icons::play_optical(13.5, p.well),
+                    icons::PLAY.fill().at(13.5, p.well),
                     text("Play all")
                         .size(13.5)
                         .font(FONT_SEMIBOLD)
@@ -387,7 +383,7 @@ fn header_section<'a>(
         let shuffle_btn = button(
             container(
                 row![
-                    icons::shuffle(14.5, p.ink),
+                    icons::SHUFFLE.bold().at(14.5, p.ink),
                     text("Shuffle")
                         .size(13.5)
                         .font(FONT_SEMIBOLD)
@@ -413,7 +409,7 @@ fn header_section<'a>(
         button(
             container(
                 row![
-                    icons::wifi_off(14.5, p.on_accent),
+                    icons::CLOUD_SLASH.at(14.5, p.on_accent),
                     text("Offline mode")
                         .size(13.5)
                         .font(FONT_SEMIBOLD)
@@ -434,7 +430,7 @@ fn header_section<'a>(
         button(
             container(
                 row![
-                    icons::wifi(14.5, p.ink),
+                    icons::WIFI_HIGH.at(14.5, p.ink),
                     text("Offline mode")
                         .size(13.5)
                         .font(FONT_SEMIBOLD)
@@ -466,7 +462,7 @@ fn header_section<'a>(
 
     let open_folder_btn = tooltip(
         icon_button(
-            icons::folder(18.0, p.ink2).into(),
+            icons::FOLDER_OPEN.at(18.0, p.ink2).into(),
             36.0,
             false,
             p,
@@ -500,12 +496,7 @@ fn header_section<'a>(
     };
 
     let title_block = column![
-        text("Downloads")
-            .size(34.0)
-            .font(FONT_EXTRABOLD)
-            .line_height(1.04)
-            .color(p.ink)
-            .shaping(text::Shaping::Auto),
+        page_title(state, "Downloads"),
         text(meta_text)
             .size(14.0)
             .color(p.ink2)
@@ -574,7 +565,7 @@ fn single_failed_job_banner<'a>(
     let retry_btn = button(
         container(
             row![
-                icons::refresh(13.0, p.ink),
+                icons::ARROW_CLOCKWISE.bold().at(13.0, p.ink),
                 text("Try again")
                     .size(12.5)
                     .font(FONT_SEMIBOLD)
@@ -592,7 +583,7 @@ fn single_failed_job_banner<'a>(
     .on_press(UiMessage::RetryFailedDownloads);
 
     let dismiss_btn = icon_button(
-        icons::close(14.0, p.ink2).into(),
+        icons::X.at(14.0, p.ink2).into(),
         28.0,
         false,
         p,
@@ -632,14 +623,17 @@ fn download_queue_section<'a>(
 
     let (badge_icon, badge_bg): (Element<'a, UiMessage>, Color) = if failed_only {
         (
-            icons::alert(17.0, p.danger).into(),
+            icons::WARNING_CIRCLE.fill().at(17.0, p.danger).into(),
             p.danger.scale_alpha(if p.dark { 0.16 } else { 0.12 }),
         )
     } else if paused {
-        (icons::pause(15.0, p.ink2).into(), p.ink.scale_alpha(0.10))
+        (
+            icons::PAUSE.fill().at(15.0, p.ink2).into(),
+            p.ink.scale_alpha(0.10),
+        )
     } else {
         (
-            icons::circle_arrow_down(17.0, p.accent).into(),
+            icons::ARROW_CIRCLE_DOWN.fill().at(17.0, p.accent).into(),
             p.accent.scale_alpha(if p.dark { 0.16 } else { 0.12 }),
         )
     };
@@ -705,11 +699,7 @@ fn download_queue_section<'a>(
     let mut queue_actions = Row::new().spacing(6.0).align_y(Alignment::Center);
 
     if !active_jobs.is_empty() {
-        let toggle_icon: Element<'a, UiMessage> = if paused {
-            icons::play_optical(12.0, p.ink)
-        } else {
-            icons::pause(13.0, p.ink).into()
-        };
+        let toggle_icon: Element<'a, UiMessage> = icons::play_or_pause(!paused, 12.0, p.ink);
         let pause_resume_btn = button(
             container(
                 row![
@@ -745,7 +735,7 @@ fn download_queue_section<'a>(
         let retry_btn = button(
             container(
                 row![
-                    icons::refresh(13.0, p.ink),
+                    icons::ARROW_CLOCKWISE.bold().at(13.0, p.ink),
                     text(retry_label)
                         .size(12.5)
                         .font(FONT_SEMIBOLD)
@@ -767,7 +757,7 @@ fn download_queue_section<'a>(
     let dismiss_or_cancel_btn = button(
         container(
             row![
-                icons::close(13.0, p.ink2),
+                icons::X.at(13.0, p.ink2),
                 text(if failed_only { "Dismiss all" } else { "Cancel" })
                     .size(12.5)
                     .font(FONT_SEMIBOLD)
@@ -914,7 +904,7 @@ fn queue_job_row<'a>(
     let mut controls = Row::new().spacing(4.0).align_y(Alignment::Center);
     if job.status == DownloadJobStatus::Failed {
         controls = controls.push(icon_button(
-            icons::refresh(13.5, p.ink2).into(),
+            icons::ARROW_CLOCKWISE.bold().at(13.5, p.ink2).into(),
             28.0,
             false,
             p,
@@ -922,7 +912,7 @@ fn queue_job_row<'a>(
         ));
     }
     controls = controls.push(icon_button(
-        icons::close(14.0, p.ink2).into(),
+        icons::X.at(14.0, p.ink2).into(),
         28.0,
         false,
         p,
@@ -1020,7 +1010,7 @@ fn downloaded_collections_section<'a>(state: &'a UiState, p: Palette) -> Element
     column![
         text("Albums & playlists")
             .size(22.0)
-            .font(FONT_BOLD)
+            .font(FONT_HEADING)
             .color(p.ink),
         grid,
     ]
@@ -1127,7 +1117,7 @@ fn downloaded_collection_card<'a>(
     // Matches DownloadsView.vue: download mark + concise track count (never clips mid-word)
     let sub_el = container(
         row![
-            icons::circle_arrow_down(13.5, p.accent),
+            icons::ARROW_CIRCLE_DOWN.fill().at(13.5, p.accent),
             text(tracks_count_label(downloaded_count))
                 .size(13.0)
                 .line_height(1.25)
@@ -1161,7 +1151,7 @@ fn downloaded_collection_card<'a>(
         }));
 
     // Overlay layer: top-right delete button + hover play disc (never nested inside open_card_btn)
-    let delete_btn = button(container(icons::trash(14.0, Color::WHITE)).center(Length::Fill))
+    let delete_btn = button(container(icons::TRASH.at(14.0, Color::WHITE)).center(Length::Fill))
         .width(Length::Fixed(30.0))
         .height(Length::Fixed(30.0))
         .padding(0.0)
@@ -1266,7 +1256,7 @@ fn downloaded_tracks_section<'a>(
         .on_press(UiMessage::CollectionFilterChanged(String::new()));
 
         container(empty_state(
-            icons::search(26.0, p.ink3),
+            icons::MAGNIFYING_GLASS.at(26.0, p.ink3),
             "No matching tracks",
             "Try a different search term or clear your filter.",
             Some(clear_action.into()),
@@ -1312,7 +1302,7 @@ fn downloaded_tracks_section<'a>(
         .push(
             text("Downloaded tracks")
                 .size(22.0)
-                .font(FONT_BOLD)
+                .font(FONT_HEADING)
                 .color(p.ink),
         );
 
@@ -1381,11 +1371,11 @@ fn downloaded_track_row<'a>(
                 }
             }
         })),
-        on_menu: Box::new(move || UiMessage::OpenItemContextMenu {
+        on_menu: Some(Box::new(move || UiMessage::OpenItemContextMenu {
             item: menu_item.clone(),
             anchor_x: 0.0,
             anchor_y: 0.0,
-        }),
+        })),
     };
     hover_row(frame, move |hovered| {
         build_downloaded_track_row_content(
@@ -1427,11 +1417,7 @@ fn build_downloaded_track_row_content<'a>(
     p: Palette,
 ) -> Element<'a, UiMessage> {
     let leading: Element<'a, UiMessage> = if show_hover {
-        if is_current && is_playing {
-            icons::pause(16.0, p.ink).into()
-        } else {
-            icons::play_optical(16.0, p.ink)
-        }
+        icons::play_or_pause(is_current && is_playing, 16.0, p.ink)
     } else if is_current {
         playing_bars(is_playing, p.accent, 14.0)
     } else {
@@ -1462,7 +1448,7 @@ fn build_downloaded_track_row_content<'a>(
 
     // Matches `elec_03_downloads.png`: tiny 12px accent download mark right before artist name.
     let sub_line = row![
-        icons::circle_arrow_down(12.0, p.accent),
+        icons::ARROW_CIRCLE_DOWN.fill().at(12.0, p.accent),
         container(clip_text(artist_label.to_owned()).size(13.0).color(p.ink2),)
             .width(Length::Fill)
             .align_y(Vertical::Center)
@@ -1543,7 +1529,7 @@ fn build_downloaded_track_row_content<'a>(
 
     let more_cell: Element<'a, UiMessage> = if show_hover {
         icon_button(
-            icons::more(18.0, p.ink2).into(),
+            icons::DOTS_THREE.bold().at(18.0, p.ink2).into(),
             36.0,
             false,
             p,
@@ -1572,7 +1558,7 @@ fn filter_input_field<'a>(
         .spacing(8.0)
         .align_y(Alignment::Center)
         .width(Length::Fill)
-        .push(icons::search(15.0, p.ink3))
+        .push(icons::MAGNIFYING_GLASS.at(15.0, p.ink3))
         .push(
             text_input(placeholder, value)
                 .padding([6.0, 2.0])
@@ -1583,7 +1569,7 @@ fn filter_input_field<'a>(
 
     if !value.is_empty() {
         inner = inner.push(icon_button(
-            icons::close(13.0, p.ink2).into(),
+            icons::X.at(13.0, p.ink2).into(),
             24.0,
             false,
             p,
@@ -1610,7 +1596,7 @@ fn filter_input_field<'a>(
 }
 
 fn downloads_empty_state<'a>(p: Palette) -> Element<'a, UiMessage> {
-    let badge = container(icons::download(32.0, p.accent))
+    let badge = container(icons::DOWNLOAD_SIMPLE.at(32.0, p.accent))
         .width(Length::Fixed(68.0))
         .height(Length::Fixed(68.0))
         .center(Length::Fixed(68.0))
@@ -1661,7 +1647,7 @@ fn downloads_empty_state<'a>(p: Palette) -> Element<'a, UiMessage> {
             badge,
             text("Nothing downloaded yet")
                 .size(26.0)
-                .font(FONT_BOLD)
+                .font(FONT_HEADING)
                 .line_height(1.18)
                 .color(p.ink),
             text("Hit the download button on any album or playlist, or right-click any track and pick Download. Downloaded tracks play instantly and stay available even without an internet connection.")
@@ -1841,6 +1827,7 @@ fn downloaded_track_to_item(
         like_status: Some(state.effective_like(&track.video_id, LikeStatus::Indifferent)),
         in_library: None,
         library_tokens: None,
+        colour: None,
     }
 }
 

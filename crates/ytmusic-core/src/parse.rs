@@ -1762,6 +1762,7 @@ fn parse_two_row(node: &Value, fallback_index: usize) -> Option<Item> {
         like_status: menu.like_status,
         in_library: menu.in_library,
         library_tokens: menu.library_tokens,
+        colour: None,
     };
     item.key = stable_item_key(&item, fallback_index);
     Some(item)
@@ -1888,6 +1889,7 @@ fn parse_list_item(node: &Value, fallback_index: usize) -> Option<Item> {
         like_status: menu.like_status,
         in_library: menu.in_library,
         library_tokens: menu.library_tokens,
+        colour: None,
     };
     item.key = stable_item_key(&item, fallback_index);
     Some(item)
@@ -1952,6 +1954,7 @@ fn parse_multi_row(node: &Value, fallback_index: usize) -> Option<Item> {
         like_status: menu.like_status,
         in_library: menu.in_library,
         library_tokens: menu.library_tokens,
+        colour: None,
     };
     item.key = stable_item_key(&item, fallback_index);
     Some(item)
@@ -1984,6 +1987,9 @@ fn parse_mood_button(node: &Value, fallback_index: usize) -> Option<Item> {
         like_status: None,
         in_library: None,
         library_tokens: None,
+        colour: node["solid"]["leftStripeColor"]
+            .as_u64()
+            .map(|argb| (argb & 0x00ff_ffff) as u32),
     };
     item.key = stable_item_key(&item, fallback_index);
     Some(item)
@@ -2072,6 +2078,7 @@ fn parse_card_item(card: &Value) -> Option<Item> {
         like_status: menu.like_status,
         in_library: menu.in_library,
         library_tokens: menu.library_tokens,
+        colour: None,
     };
     item.key = stable_item_key(&item, 0);
     Some(item)
@@ -2120,16 +2127,14 @@ fn parse_section_node(node: &Value, idx: usize) -> Option<Vec<Section>> {
                 .or_else(|| parse_browse_endpoint(&h["title"]["runs"][0]["navigationEndpoint"]))
         });
 
-        let has_list_rows = carousel["contents"].as_array().is_some_and(|arr| {
-            arr.iter().any(|c| {
-                c.get("musicResponsiveListItemRenderer").is_some()
-                    || c.get("musicMultiRowListItemRenderer").is_some()
-            })
-        });
+        let is_rows = carousel["contents"][0]
+            .get("musicResponsiveListItemRenderer")
+            .is_some();
+        let songs = items.iter().filter(|i| i.video_id.is_some()).count();
 
         let layout = if items.iter().all(|i| i.kind == ItemKind::Mood) {
             SectionLayout::Moods
-        } else if has_list_rows {
+        } else if is_rows && songs * 2 > items.len() {
             SectionLayout::Tracks
         } else {
             SectionLayout::Cards
@@ -3945,6 +3950,38 @@ mod tests {
     }
 
     #[test]
+    fn rows_of_a_carousel_are_songs_only_if_most_can_be_played() {
+        let row = |n: usize, video: bool| {
+            let target = if video {
+                json!({ "watchEndpoint": { "videoId": format!("vid_{n}") } })
+            } else {
+                json!({ "browseEndpoint": { "browseId": format!("UC{n}") } })
+            };
+            json!({ "musicResponsiveListItemRenderer": { "flexColumns": [{
+                "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [
+                    { "text": format!("Row {n}"), "navigationEndpoint": target }
+                ] } }
+            }] } })
+        };
+        let layout = |rows: Vec<Value>| {
+            let node = json!({ "musicCarouselShelfRenderer": { "contents": rows } });
+            parse_section_node(&node, 0).unwrap()[0].layout
+        };
+        assert_eq!(
+            layout(vec![row(1, true), row(2, true)]),
+            SectionLayout::Tracks
+        );
+        assert_eq!(
+            layout(vec![row(1, false), row(2, false)]),
+            SectionLayout::Cards
+        );
+        assert_eq!(
+            layout(vec![row(1, true), row(2, false)]),
+            SectionLayout::Cards
+        );
+    }
+
+    #[test]
     fn parse_continuation_playlist_options_podcast_and_moods() {
         // Playlist shelf continuation + appendContinuationItemsAction
         let cont_raw: Value = serde_json::from_str(
@@ -3992,6 +4029,7 @@ mod tests {
                                                         {
                                                             "musicNavigationButtonRenderer": {
                                                                 "buttonText": { "runs": [{ "text": "Chill" }] },
+                                                                "solid": { "leftStripeColor": 4286354104 },
                                                                 "clickCommand": {
                                                                     "browseEndpoint": {
                                                                         "browseId": "FEmusic_moods_and_genres_category",
@@ -4058,6 +4096,8 @@ mod tests {
         );
         assert_eq!(mixed.sections.len(), 2);
         assert_eq!(mixed.sections[0].layout, SectionLayout::Moods);
+        assert_eq!(mixed.sections[0].items[0].colour, Some(0x007c_92b8));
+        assert_eq!(mixed.sections[0].items[1].colour, None);
         assert_ne!(
             mixed.sections[0].items[0].key,
             mixed.sections[0].items[1].key

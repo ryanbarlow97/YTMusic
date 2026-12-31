@@ -1576,6 +1576,7 @@ mod tests {
             like_status: Some(LikeStatus::Like),
             in_library: None,
             library_tokens: None,
+            colour: None,
         }
     }
 

@@ -21,10 +21,11 @@ use crate::glow::Made;
 use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::theme::{
-    FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette, oklch_to_color,
+    FONT_BOLD, FONT_HEADING, FONT_MEDIUM, FONT_REGULAR, FONT_SEMIBOLD, Palette, oklch_to_color,
 };
 use crate::widgets::clip_text::clip_text;
-use crate::widgets::controls::{play_disc_button, solid_pause_glyph, solid_play_glyph};
+use crate::widgets::controls::{icon_in, play_disc_button};
+use crate::widgets::fit_title::text_width;
 use crate::widgets::media::fit_title;
 use crate::widgets::sleeve::{Blank, image_radius, sleeve};
 use crate::widgets::smooth_scroll::smooth;
@@ -721,7 +722,7 @@ pub fn feature_card<'a, M: Clone + 'a>(
     let title_row = container(
         clip_text(item.title.as_str())
             .size(20.0)
-            .font(FONT_EXTRABOLD)
+            .font(FONT_HEADING)
             .line_height(1.2)
             .color(title_color),
     )
@@ -772,6 +773,19 @@ pub fn feature_card<'a, M: Clone + 'a>(
     mouse_area(card_btn).on_right_press(on_menu).into()
 }
 
+/// How many lines the longest description takes on large cards of this `width`, as all in a row are as
+/// high as each other.
+pub fn feature_lines<'a>(items: impl IntoIterator<Item = &'a Item>, width: f32) -> u8 {
+    let is_long = |item: &Item| {
+        let room = width - 36.0 - if item.play.is_some() { 54.0 } else { 0.0 };
+        let detail = item_vertical_feature_detail(item);
+        let letters = detail.chars().count() as f32;
+        // Measuring takes a while, and most are clearly shorter
+        letters * 11.0 > room && text_width(&detail, 13.0, FONT_REGULAR) > room
+    };
+    if items.into_iter().any(is_long) { 2 } else { 1 }
+}
+
 /// Vertical editorial poster card matching `Feature.vue` (e.g. Home's lead
 /// playlist/album shelf such as `"Hits by decade"`): `18px` corner radius,
 /// always-dark `#1b1718` surface, zero border, `--shadow-sleeve`, full-bleed
@@ -783,6 +797,7 @@ pub fn feature_card<'a, M: Clone + 'a>(
 pub fn vertical_feature_card<'a, M: Clone + 'a>(
     item: &'a Item,
     width: f32,
+    lines: u8,
     is_current: bool,
     is_playing: bool,
     images: &'a ImageCache,
@@ -832,16 +847,18 @@ pub fn vertical_feature_card<'a, M: Clone + 'a>(
     let detail = clip_text(item_vertical_feature_detail(item))
         .size(13.0)
         .line_height(FEATURE_DETAIL_LEADING)
-        .lines(2)
+        .lines(lines)
         .color(Color::from_rgba(1.0, 1.0, 1.0, 0.78));
     let words = column![
         clip_text(item.title.as_str())
             .size(18.0)
-            .font(FONT_EXTRABOLD)
+            .font(FONT_HEADING)
             .line_height(1.2)
             .color(title_color),
         container(detail)
-            .height(Length::Fixed(2.0 * 13.0 * FEATURE_DETAIL_LEADING))
+            .height(Length::Fixed(
+                f32::from(lines) * 13.0 * FEATURE_DETAIL_LEADING
+            ))
             .padding(Padding::ZERO.right(if has_play { 54.0 } else { 0.0 })),
     ]
     .spacing(4.0);
@@ -894,43 +911,6 @@ pub fn vertical_feature_card<'a, M: Clone + 'a>(
     } else {
         interactive
     }
-}
-
-/// Borderless Moods & Genres tile matching `Sections.vue`'s `.mood`: `92px`
-/// tall, `14px` radius, `14px 16px` padding, full-bleed `150deg` OKLCH tinted
-/// gradient darkened toward the bottom for crisp bottom-left `17px` bold white
-/// typography, brightening on hover.
-pub fn mood_tile<'a, M: Clone + 'a>(
-    item: &'a Item,
-    accent_index: usize,
-    palette: Palette,
-    on_open: M,
-) -> Element<'a, M> {
-    const MOOD_HEIGHT: f32 = 92.0;
-
-    let label = container(
-        text(item.title.as_str())
-            .size(17.0)
-            .font(FONT_BOLD)
-            .line_height(1.12)
-            .color(Color::WHITE)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::WordOrGlyph),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .align_x(Horizontal::Left)
-    .align_y(Vertical::Bottom)
-    .clip(true);
-
-    button(label)
-        .width(Length::Fill)
-        .height(Length::Fixed(MOOD_HEIGHT))
-        .padding(Padding::from([14.0_f32, 16.0_f32]))
-        .clip(true)
-        .style(mood_tile_style(palette, accent_index))
-        .on_press(on_open)
-        .into()
 }
 
 /// Horizontally scrollable card shelf with a completely hidden scrollbar
@@ -1213,7 +1193,7 @@ pub fn collection_header<'a, M: Clone + 'a>(
 
     if let Some(shuffle_msg) = actions.on_shuffle {
         action_row = action_row.push(borderless_icon_button(
-            icons::shuffle(22.0, palette.ink2).into(),
+            icons::SHUFFLE.bold().at(22.0, palette.ink2).into(),
             ACTION_ICON_BTN,
             palette,
             Some(shuffle_msg),
@@ -1235,9 +1215,9 @@ pub fn collection_header<'a, M: Clone + 'a>(
             palette.ink2.scale_alpha(0.32)
         };
         let save_icon = if saved {
-            icons::bookmark_check(22.0, save_color)
+            icons::BOOKMARK_SIMPLE.fill().at(22.0, save_color)
         } else {
-            icons::bookmark(22.0, save_color)
+            icons::BOOKMARK_SIMPLE.at(22.0, save_color)
         };
 
         action_row = action_row.push(borderless_icon_button(
@@ -1263,7 +1243,10 @@ pub fn collection_header<'a, M: Clone + 'a>(
             palette.ink2
         };
         action_row = action_row.push(borderless_icon_button(
-            icons::pin(21.0, pin_color).into(),
+            icons::PUSH_PIN
+                .fill_if(props.is_pinned)
+                .at(21.0, pin_color)
+                .into(),
             ACTION_ICON_BTN,
             palette,
             Some(pin_msg),
@@ -1272,7 +1255,7 @@ pub fn collection_header<'a, M: Clone + 'a>(
 
     if let Some(menu_msg) = actions.on_menu {
         action_row = action_row.push(borderless_icon_button(
-            icons::more(24.0, palette.ink2).into(),
+            icons::DOTS_THREE.bold().at(24.0, palette.ink2).into(),
             ACTION_ICON_BTN,
             palette,
             Some(menu_msg),
@@ -1352,7 +1335,7 @@ fn explicit_badge<'a, M: 'a>(palette: Palette) -> Element<'a, M> {
 
 fn download_artwork_badge<'a, M: 'a>() -> Element<'a, M> {
     let check_color = oklch_to_color(0.78, 0.17, 152.0, 1.0);
-    container(icons::check(12.0, check_color))
+    container(icons::CHECK.bold().at(12.0, check_color))
         .center(Length::Fixed(22.0))
         .style(|_theme| container::Style {
             background: Some(Background::Color(Color::from_rgba(0.06, 0.06, 0.09, 0.80))),
@@ -1373,7 +1356,7 @@ fn download_artwork_badge<'a, M: 'a>() -> Element<'a, M> {
 
 fn artwork_menu_button<'a, M: Clone + 'a>(on_menu: M) -> Element<'a, M> {
     button(
-        container(icons::more(16.0, Color::WHITE))
+        container(icons::DOTS_THREE.bold().at(16.0, Color::WHITE))
             .center_x(Length::Fill)
             .center_y(Length::Fill),
     )
@@ -1417,18 +1400,14 @@ fn card_play_button<'a, M: Clone + 'a>(
     palette: Palette,
     on_press: Option<M>,
 ) -> Element<'a, M> {
-    let icon_size = (diameter * 0.42).round().clamp(14.0, 22.0);
+    let icon_size = icon_in(diameter);
     let icon_color = if on_press.is_some() {
         palette.on_accent
     } else {
         palette.on_accent.scale_alpha(0.55)
     };
 
-    let glyph: Element<'a, M> = if playing {
-        solid_pause_glyph(icon_size, icon_color)
-    } else {
-        solid_play_glyph(icon_size, icon_color)
-    };
+    let glyph = icons::play_or_pause(playing, icon_size, icon_color);
 
     let shadow = Shadow {
         color: Color::from_rgba(0.0, 0.0, 0.0, 0.40),
@@ -1499,11 +1478,7 @@ fn tile_play_button<'a, M: Clone + 'a>(
         palette.on_accent.scale_alpha(0.55)
     };
 
-    let glyph: Element<'a, M> = if playing {
-        solid_pause_glyph(18.0, icon_color)
-    } else {
-        solid_play_glyph(18.0, icon_color)
-    };
+    let glyph = icons::play_or_pause(playing, 18.0, icon_color);
 
     button(container(glyph).center(Length::Fill))
         .width(Length::Fixed(diameter))
@@ -1557,18 +1532,14 @@ fn white_play_disc_button<'a, M: Clone + 'a>(
     diameter: f32,
     on_press: Option<M>,
 ) -> Element<'a, M> {
-    let icon_size = (diameter * 0.46).round().clamp(16.0, 24.0);
+    let icon_size = icon_in(diameter);
     let icon_color = if on_press.is_some() {
         Color::BLACK
     } else {
         Color::from_rgba(0.0, 0.0, 0.0, 0.45)
     };
 
-    let glyph: Element<'a, M> = if playing {
-        solid_pause_glyph(icon_size, icon_color)
-    } else {
-        solid_play_glyph(icon_size, icon_color)
-    };
+    let glyph = icons::play_or_pause(playing, icon_size, icon_color);
 
     button(container(glyph).center(Length::Fill))
         .width(Length::Fixed(diameter))
@@ -1602,45 +1573,52 @@ fn white_play_disc_button<'a, M: Clone + 'a>(
 }
 
 fn feature_menu_button<'a, M: Clone + 'a>(on_menu: M) -> Element<'a, M> {
-    button(container(icons::more(18.0, Color::from_rgba(1.0, 1.0, 1.0, 0.82))).center(Length::Fill))
-        .width(Length::Fixed(36.0))
-        .height(Length::Fixed(36.0))
-        .padding(Padding::ZERO)
-        .on_press(on_menu)
-        .style(|_theme, status| {
-            let border = Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 999.0.into(),
-            };
-            match status {
-                button::Status::Active => button::Style {
-                    background: None,
-                    text_color: Color::from_rgba(1.0, 1.0, 1.0, 0.82),
-                    border,
-                    ..button::Style::default()
-                },
-                button::Status::Hovered => button::Style {
-                    background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.14))),
-                    text_color: Color::WHITE,
-                    border,
-                    ..button::Style::default()
-                },
-                button::Status::Pressed => button::Style {
-                    background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.22))),
-                    text_color: Color::WHITE,
-                    border,
-                    ..button::Style::default()
-                },
-                button::Status::Disabled => button::Style {
-                    background: None,
-                    text_color: Color::from_rgba(1.0, 1.0, 1.0, 0.34),
-                    border,
-                    ..button::Style::default()
-                },
-            }
-        })
-        .into()
+    button(
+        container(
+            icons::DOTS_THREE
+                .bold()
+                .at(18.0, Color::from_rgba(1.0, 1.0, 1.0, 0.82)),
+        )
+        .center(Length::Fill),
+    )
+    .width(Length::Fixed(36.0))
+    .height(Length::Fixed(36.0))
+    .padding(Padding::ZERO)
+    .on_press(on_menu)
+    .style(|_theme, status| {
+        let border = Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 999.0.into(),
+        };
+        match status {
+            button::Status::Active => button::Style {
+                background: None,
+                text_color: Color::from_rgba(1.0, 1.0, 1.0, 0.82),
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Hovered => button::Style {
+                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.14))),
+                text_color: Color::WHITE,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Pressed => button::Style {
+                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.22))),
+                text_color: Color::WHITE,
+                border,
+                ..button::Style::default()
+            },
+            button::Status::Disabled => button::Style {
+                background: None,
+                text_color: Color::from_rgba(1.0, 1.0, 1.0, 0.34),
+                border,
+                ..button::Style::default()
+            },
+        }
+    })
+    .into()
 }
 
 fn borderless_icon_button<'a, M: Clone + 'a>(
@@ -1703,7 +1681,7 @@ fn collection_download_button<'a, M: Clone + 'a>(
     match (state, progress) {
         (CollectionDownloadState::Downloading, Some(p)) => {
             let content = row![
-                icons::download(16.0, palette.accent),
+                icons::DOWNLOAD_SIMPLE.at(16.0, palette.accent),
                 text(format!("{}%", p.percent.min(100)))
                     .size(13.5)
                     .font(FONT_SEMIBOLD)
@@ -1731,7 +1709,7 @@ fn collection_download_button<'a, M: Clone + 'a>(
                 Cow::Borrowed("Finish download")
             };
             let content = row![
-                icons::circle_arrow_down(16.0, palette.accent),
+                icons::ARROW_CIRCLE_DOWN.fill().at(16.0, palette.accent),
                 text(text_label)
                     .size(13.5)
                     .font(FONT_SEMIBOLD)
@@ -1755,7 +1733,7 @@ fn collection_download_button<'a, M: Clone + 'a>(
                 palette.accent.scale_alpha(0.32)
             };
             borderless_icon_button(
-                icons::circle_arrow_down(22.0, color).into(),
+                icons::ARROW_CIRCLE_DOWN.fill().at(22.0, color).into(),
                 46.0,
                 palette,
                 on_download,
@@ -1768,7 +1746,7 @@ fn collection_download_button<'a, M: Clone + 'a>(
                 palette.ink2.scale_alpha(0.32)
             };
             borderless_icon_button(
-                icons::circle_arrow_down(22.0, color).into(),
+                icons::ARROW_CIRCLE_DOWN.fill().at(22.0, color).into(),
                 46.0,
                 palette,
                 on_download,
@@ -1937,12 +1915,12 @@ fn quick_tile_style(
 }
 
 fn feature_card_style(dark: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let tint_chroma = if dark.seed.vivid {
-        dark.seed.chroma.clamp(0.06, 0.11)
+    let tint_chroma = if dark.seed.is_vivid() {
+        dark.seed.ground.c.clamp(0.06, 0.11)
     } else {
-        (dark.seed.chroma * 0.95).clamp(0.024, 0.052)
+        (dark.seed.ground.c * 0.95).clamp(0.024, 0.052)
     };
-    let hue = dark.seed.hue;
+    let hue = dark.seed.ground.h;
     let angle = Radians(std::f32::consts::FRAC_PI_4 * 3.0);
 
     let active_grad = gradient::Linear::new(angle)
@@ -2009,68 +1987,6 @@ fn feature_card_style(dark: Palette) -> impl Fn(&Theme, button::Status) -> butto
     }
 }
 
-fn mood_tile_style(
-    _p: Palette,
-    accent_index: usize,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let hue = mood_hue(accent_index);
-    let angle = Radians(150.0_f32.to_radians());
-
-    let active_grad = gradient::Linear::new(angle)
-        .add_stop(0.0, oklch_to_color(0.55, 0.16, hue, 1.0))
-        .add_stop(0.55, oklch_to_color(0.40, 0.12, hue, 1.0))
-        .add_stop(1.0, oklch_to_color(0.24, 0.075, hue, 1.0));
-
-    let hover_grad = gradient::Linear::new(angle)
-        .add_stop(0.0, oklch_to_color(0.62, 0.175, hue, 1.0))
-        .add_stop(0.55, oklch_to_color(0.46, 0.135, hue, 1.0))
-        .add_stop(1.0, oklch_to_color(0.29, 0.085, hue, 1.0));
-
-    let press_grad = gradient::Linear::new(angle)
-        .add_stop(0.0, oklch_to_color(0.48, 0.145, hue, 1.0))
-        .add_stop(0.55, oklch_to_color(0.35, 0.11, hue, 1.0))
-        .add_stop(1.0, oklch_to_color(0.20, 0.065, hue, 1.0));
-
-    let disabled_grad = gradient::Linear::new(angle)
-        .add_stop(0.0, oklch_to_color(0.40, 0.08, hue, 0.65))
-        .add_stop(1.0, oklch_to_color(0.22, 0.04, hue, 0.65));
-
-    move |_theme, status| {
-        let border = Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 14.0.into(),
-        };
-
-        match status {
-            button::Status::Active => button::Style {
-                background: Some(Background::Gradient(Gradient::Linear(active_grad))),
-                text_color: Color::WHITE,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Hovered => button::Style {
-                background: Some(Background::Gradient(Gradient::Linear(hover_grad))),
-                text_color: Color::WHITE,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Pressed => button::Style {
-                background: Some(Background::Gradient(Gradient::Linear(press_grad))),
-                text_color: Color::WHITE,
-                border,
-                ..button::Style::default()
-            },
-            button::Status::Disabled => button::Style {
-                background: Some(Background::Gradient(Gradient::Linear(disabled_grad))),
-                text_color: Color::from_rgba(1.0, 1.0, 1.0, 0.45),
-                border,
-                ..button::Style::default()
-            },
-        }
-    }
-}
-
 pub(super) fn shelf_scrollable_style(
     theme: &Theme,
     _status: scrollable::Status,
@@ -2117,21 +2033,6 @@ pub(super) fn shelf_scrollable_style(
 // ---------------------------------------------------------------------------
 // Text & Color Formatting Helpers
 // ---------------------------------------------------------------------------
-
-fn mood_hue(accent_index: usize) -> f32 {
-    (24.0 + (accent_index as f32) * 137.508).rem_euclid(360.0)
-}
-
-/// Golden-angle distributed OKLCH accent color for Moods & Genres tiles.
-#[cfg(test)]
-fn mood_accent_color(accent_index: usize, dark: bool) -> Color {
-    let hue = mood_hue(accent_index);
-    if dark {
-        oklch_to_color(0.72, 0.17, hue, 1.0)
-    } else {
-        oklch_to_color(0.56, 0.18, hue, 1.0)
-    }
-}
 
 fn item_kind_label(kind: ItemKind) -> &'static str {
     match kind {
@@ -2351,17 +2252,8 @@ mod tests {
             like_status: None,
             in_library: Some(false),
             library_tokens: None,
+            colour: None,
         }
-    }
-
-    #[test]
-    fn mood_accents_spread_distinctly_across_indices() {
-        let c0 = mood_accent_color(0, true);
-        let c1 = mood_accent_color(1, true);
-        let c2 = mood_accent_color(2, true);
-        assert_ne!(c0, c1);
-        assert_ne!(c1, c2);
-        assert_ne!(c0, c2);
     }
 
     #[test]
@@ -2375,11 +2267,7 @@ mod tests {
 
     #[test]
     fn interactive_surface_styles_are_strictly_borderless() {
-        let seed = Seed {
-            hue: 215.0,
-            chroma: 0.16,
-            vivid: true,
-        };
+        let seed = Seed::plain(215.0, 0.16);
         let statuses = [
             button::Status::Active,
             button::Status::Hovered,
@@ -2407,11 +2295,6 @@ mod tests {
             let feat_fn = feature_card_style(Palette::forced_dark(seed));
             for status in statuses {
                 assert_eq!(feat_fn(&theme, status).border.width, 0.0);
-            }
-
-            let mood_fn = mood_tile_style(p, 0);
-            for status in statuses {
-                assert_eq!(mood_fn(&theme, status).border.width, 0.0);
             }
 
             let pill_fn = collection_pill_style(p);
@@ -2452,11 +2335,7 @@ mod tests {
     #[test]
     fn all_card_and_header_widgets_construct_in_dark_and_light_modes() {
         let images = ImageCache::new();
-        let seed = Seed {
-            hue: 215.0,
-            chroma: 0.16,
-            vivid: true,
-        };
+        let seed = Seed::plain(215.0, 0.16);
         let album = sample_item(ItemKind::Album, "Neon Horizons");
         let artist = sample_item(ItemKind::Artist, "Aurora Echo");
         let video = sample_item(ItemKind::Video, "Live Studio Session");
@@ -2516,6 +2395,7 @@ mod tests {
             let vf = vertical_feature_card(
                 &album,
                 240.0,
+                feature_lines([&album], 240.0),
                 false,
                 false,
                 &images,
@@ -2530,7 +2410,7 @@ mod tests {
 
             let qt_idle = quick_tile(&album, false, false, &images, p, Msg::Play, Msg::Menu);
             let qt_curr = quick_tile(&album, true, true, &images, p, Msg::Play, Msg::Menu);
-            let mt = mood_tile(&mood, 3, p, Msg::Open);
+            let mt = crate::widgets::mood_tile::mood_tile(&mood, p, Msg::Open);
             let _grid = card_grid(vec![qt_idle, qt_curr, mt], 3, 12.0);
             let _empty_grid: Element<'_, Msg> = card_grid(Vec::new(), 4, 12.0);
             let _empty_shelf: Element<'_, Msg> = card_shelf(Vec::new(), 12.0);

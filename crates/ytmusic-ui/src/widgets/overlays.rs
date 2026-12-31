@@ -207,7 +207,7 @@ pub fn context_menu_overlay<'a, M: Clone + 'a>(
                 let mut item_row = row![].spacing(11.0).align_y(Alignment::Center);
                 if any_checked {
                     let check_slot: Element<'a, M> = if checked {
-                        container(icons::check(16.0, check_color))
+                        container(icons::CHECK.bold().at(16.0, check_color))
                             .width(Length::Fixed(16.0))
                             .align_x(Alignment::Center)
                             .into()
@@ -520,7 +520,7 @@ fn confirm_modal<'a, M: Clone + 'a>(
     on_confirm: M,
 ) -> Element<'a, M> {
     let header_icon = if danger {
-        Some(icons::alert(18.0, palette.danger).into())
+        Some(icons::WARNING_CIRCLE.fill().at(18.0, palette.danger).into())
     } else {
         None
     };
@@ -680,7 +680,7 @@ fn add_to_playlist_modal<'a, M: Clone + 'a>(
 
     let filter_box = container(
         row![
-            icons::search(15.0, palette.ink3),
+            icons::MAGNIFYING_GLASS.at(15.0, palette.ink3),
             text_input("Find a playlist", filter)
                 .id(MODAL_PLAYLIST_FILTER_INPUT_ID)
                 .padding([8.0, 4.0])
@@ -714,7 +714,7 @@ fn add_to_playlist_modal<'a, M: Clone + 'a>(
 
     let mut rows: Vec<Element<'a, M>> = Vec::with_capacity(filtered.len() + 2);
     if let Some(new_msg) = on_new_playlist {
-        let new_tile = container(icons::plus(18.0, palette.ink))
+        let new_tile = container(icons::PLUS.at(18.0, palette.ink))
             .width(Length::Fixed(40.0))
             .height(Length::Fixed(40.0))
             .center(Length::Fixed(40.0))
@@ -781,7 +781,7 @@ fn add_to_playlist_modal<'a, M: Clone + 'a>(
 
             if opt.contains {
                 row_items = row_items.push(
-                    container(icons::check(16.0, palette.accent))
+                    container(icons::CHECK.bold().at(16.0, palette.accent))
                         .width(Length::Fixed(20.0))
                         .align_x(Alignment::Center),
                 );
@@ -872,7 +872,7 @@ fn sign_in_modal<'a, M: Clone + 'a>(
     if webview_supported {
         if busy {
             let status_bg_alpha: f32 = if palette.dark { 0.06 } else { 0.05 };
-            let badge = container(icons::external(16.0, palette.accent))
+            let badge = container(icons::ARROW_SQUARE_OUT.at(16.0, palette.accent))
                 .width(Length::Fixed(36.0))
                 .height(Length::Fixed(36.0))
                 .center(Length::Fixed(36.0))
@@ -923,7 +923,7 @@ fn sign_in_modal<'a, M: Clone + 'a>(
         } else {
             let webview_btn = button(center(
                 row![
-                    icons::external(16.0, palette.well),
+                    icons::ARROW_SQUARE_OUT.at(16.0, palette.well),
                     text("Sign in with Google")
                         .size(14.5)
                         .font(FONT_SEMIBOLD)
@@ -986,7 +986,7 @@ fn sign_in_modal<'a, M: Clone + 'a>(
                     .size(12.5)
                     .font(FONT_MEDIUM)
                     .wrapping(text::Wrapping::None),
-                icons::chevron_up(13.0, palette.ink3),
+                icons::CARET_UP.at(13.0, palette.ink3),
             ]
             .spacing(5.0)
             .align_y(Alignment::Center)
@@ -996,7 +996,7 @@ fn sign_in_modal<'a, M: Clone + 'a>(
                     .size(12.5)
                     .font(FONT_MEDIUM)
                     .wrapping(text::Wrapping::None),
-                icons::chevron_down(13.0, palette.ink3),
+                icons::CARET_DOWN.at(13.0, palette.ink3),
             ]
             .spacing(5.0)
             .align_y(Alignment::Center)
@@ -1106,7 +1106,7 @@ fn sign_in_browser_chips<'a, M: Clone + 'a>(
         let btn = button(
             container(
                 row![
-                    icons::key(14.0, palette.ink2),
+                    icons::KEY.at(14.0, palette.ink2),
                     text(name.as_str())
                         .size(13.5)
                         .font(FONT_SEMIBOLD)
@@ -1316,7 +1316,7 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
         .and_then(|id| commands.iter().find(|cmd| cmd.id == id))
         .map(|cmd| cmd.action.clone());
 
-    let close_btn = button(center(icons::close(16.0, palette.ink2)))
+    let close_btn = button(center(icons::X.at(16.0, palette.ink2)))
         .width(Length::Fixed(36.0))
         .height(Length::Fixed(36.0))
         .padding(0.0)
@@ -1325,7 +1325,7 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
 
     let search_bar = container(
         row![
-            icons::search(18.0, palette.ink2),
+            icons::MAGNIFYING_GLASS.at(18.0, palette.ink2),
             text_input("Jump to a page, preset, playlist or action…", query)
                 .id(COMMAND_PALETTE_INPUT_ID)
                 .padding([12.0, 4.0])
@@ -1534,49 +1534,54 @@ pub fn command_palette_overlay<'a, M: Clone + 'a>(
 
 fn command_palette_icon<'a>(id: &str, group: &str, color: Color) -> iced::widget::Text<'a, Theme> {
     match id {
-        "playback.toggle" => icons::play(18.0, color),
-        "playback.next" => icons::skip_forward(18.0, color),
-        "playback.prev" => icons::skip_back(18.0, color),
-        "playback.shuffle" => icons::shuffle(18.0, color),
-        "playback.repeat" => icons::repeat(18.0, color),
-        "playback.mute" => icons::volume_mute(18.0, color),
-        "playback.like" => icons::heart(18.0, color),
-        "view.stage" => icons::maximize(18.0, color),
-        "view.miniplayer" => icons::pip(18.0, color),
-        "view.sound" => icons::sliders(18.0, color),
-        "view.lyrics" => icons::lyrics(18.0, color),
-        "view.queue" => icons::list_music(18.0, color),
-        "view.shortcuts" => icons::keyboard(18.0, color),
-        "nav.home" => icons::home(18.0, color),
-        "nav.explore" | "nav.moods" => icons::compass(18.0, color),
-        "nav.new_releases" => icons::sparkles(18.0, color),
-        "nav.charts" => icons::flame(18.0, color),
-        "nav.library" => icons::library(18.0, color),
-        "nav.listening" => icons::chart(18.0, color),
-        "nav.downloads" => icons::download(18.0, color),
-        "nav.history" => icons::clock(18.0, color),
-        "nav.settings" => icons::settings(18.0, color),
-        "theme.dark" => icons::moon(18.0, color),
-        "theme.light" => icons::sun(18.0, color),
-        "theme.system" => icons::monitor(18.0, color),
-        "downloads.offline" => icons::wifi_off(18.0, color),
-        "playlist.create" => icons::plus(18.0, color),
-        "account.signin" => icons::log_in(18.0, color),
-        _ if id.starts_with("pin.") => icons::pin(18.0, color),
-        _ if id.starts_with("dl.") || id.starts_with("downloads.") => icons::download(18.0, color),
-        _ if id.starts_with("eq.") || id.starts_with("sound.") => icons::sliders(18.0, color),
-        _ if id.starts_with("sleep.") => icons::moon(18.0, color),
-        _ if id.starts_with("lib.") => icons::library(18.0, color),
+        "playback.toggle" => icons::PLAY.at(18.0, color),
+        "playback.next" => icons::SKIP_FORWARD.at(18.0, color),
+        "playback.prev" => icons::SKIP_BACK.at(18.0, color),
+        "playback.shuffle" => icons::SHUFFLE.at(18.0, color),
+        "playback.repeat" => icons::REPEAT.at(18.0, color),
+        "playback.mute" => icons::SPEAKER_X.at(18.0, color),
+        "playback.like" => icons::HEART.at(18.0, color),
+        "view.stage" => icons::ARROWS_OUT_SIMPLE.at(18.0, color),
+        "view.miniplayer" => icons::PICTURE_IN_PICTURE.at(18.0, color),
+        "view.sound" => icons::FADERS_HORIZONTAL.at(18.0, color),
+        "view.lyrics" => icons::MICROPHONE_STAGE.at(18.0, color),
+        "view.queue" => icons::QUEUE.at(18.0, color),
+        "view.shortcuts" => icons::KEYBOARD.at(18.0, color),
+        "nav.home" => icons::HOUSE.at(18.0, color),
+        "nav.explore" => icons::COMPASS.at(18.0, color),
+        "nav.moods" => icons::MASK_HAPPY.at(18.0, color),
+        "nav.new_releases" => icons::SPARKLE.at(18.0, color),
+        "nav.charts" => icons::TREND_UP.at(18.0, color),
+        "nav.library" => icons::BOOKS.at(18.0, color),
+        "nav.listening" => icons::CHART_BAR.at(18.0, color),
+        "nav.downloads" => icons::DOWNLOAD_SIMPLE.at(18.0, color),
+        "nav.history" => icons::CLOCK_COUNTER_CLOCKWISE.at(18.0, color),
+        "nav.settings" => icons::GEAR_SIX.at(18.0, color),
+        "theme.dark" => icons::MOON.at(18.0, color),
+        "theme.light" => icons::SUN.at(18.0, color),
+        "theme.system" => icons::MONITOR.at(18.0, color),
+        "downloads.offline" => icons::CLOUD_SLASH.at(18.0, color),
+        "playlist.create" => icons::PLUS.at(18.0, color),
+        "account.signin" => icons::SIGN_IN.at(18.0, color),
+        _ if id.starts_with("pin.") => icons::PUSH_PIN.at(18.0, color),
+        _ if id.starts_with("dl.") || id.starts_with("downloads.") => {
+            icons::DOWNLOAD_SIMPLE.at(18.0, color)
+        }
+        _ if id.starts_with("eq.") || id.starts_with("sound.") => {
+            icons::FADERS_HORIZONTAL.at(18.0, color)
+        }
+        _ if id.starts_with("sleep.") => icons::MOON.at(18.0, color),
+        _ if id.starts_with("lib.") => icons::BOOKS.at(18.0, color),
         _ => match group.trim() {
-            "Playback" => icons::play(18.0, color),
-            "Downloads" => icons::download(18.0, color),
-            "Sound" => icons::sliders(18.0, color),
-            "Pinned" => icons::pin(18.0, color),
-            "Library" => icons::library(18.0, color),
-            "Navigate" | "Go to" => icons::compass(18.0, color),
-            "Appearance" => icons::sparkles(18.0, color),
-            "Help" => icons::keyboard(18.0, color),
-            _ => icons::chevron_right(18.0, color),
+            "Playback" => icons::PLAY.at(18.0, color),
+            "Downloads" => icons::DOWNLOAD_SIMPLE.at(18.0, color),
+            "Sound" => icons::FADERS_HORIZONTAL.at(18.0, color),
+            "Pinned" => icons::PUSH_PIN.at(18.0, color),
+            "Library" => icons::BOOKS.at(18.0, color),
+            "Navigate" | "Go to" => icons::COMPASS.at(18.0, color),
+            "Appearance" => icons::SPARKLE.at(18.0, color),
+            "Help" => icons::KEYBOARD.at(18.0, color),
+            _ => icons::CARET_RIGHT.at(18.0, color),
         },
     }
 }
@@ -1975,7 +1980,7 @@ fn modal_header_sized<'a, M: Clone + 'a>(
         );
     }
 
-    let close_btn = button(center(icons::close(18.0, palette.ink2)))
+    let close_btn = button(center(icons::X.at(18.0, palette.ink2)))
         .width(Length::Fixed(36.0))
         .height(Length::Fixed(36.0))
         .padding(0.0)
@@ -1993,7 +1998,7 @@ fn error_banner<'a, M: 'a>(message: &'a str, palette: Palette) -> Element<'a, M>
     let bg_alpha = if palette.dark { 0.14 } else { 0.10 };
     container(
         row![
-            icons::alert(15.0, palette.danger),
+            icons::WARNING_CIRCLE.fill().at(15.0, palette.danger),
             text(message)
                 .size(13.0)
                 .color(palette.danger)
@@ -2034,7 +2039,7 @@ fn playlist_thumbnail<'a, M: 'a>(
             .border_radius(8.0)
             .into()
     } else {
-        container(icons::list_music(18.0, palette.ink3))
+        container(icons::QUEUE.at(18.0, palette.ink3))
             .width(Length::Fixed(40.0))
             .height(Length::Fixed(40.0))
             .center(Length::Fixed(40.0))

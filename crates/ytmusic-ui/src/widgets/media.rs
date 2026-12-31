@@ -115,7 +115,7 @@ pub fn fit_title<'a, M: 'a>(
 
     text(title)
         .size(font_size)
-        .font(theme::FONT_EXTRABOLD)
+        .font(theme::FONT_HEADLINE)
         .line_height(1.04_f32)
         .color(color)
         .shaping(text::Shaping::Auto)
@@ -211,6 +211,42 @@ pub fn skeleton_cards<'a, M: 'a>(count: usize, palette: Palette) -> Element<'a, 
     }
 
     cards.wrap().vertical_spacing(12.0).into()
+}
+
+/// What stands in for a page of shelves until it is there, as in Electron's `Skeleton.vue`.
+pub fn skeleton_shelves<'a, M: 'a>(width: f32, palette: Palette) -> Element<'a, M> {
+    const SHELVES: usize = 3;
+    const CARDS: usize = 6;
+    const GAP: f32 = 20.0;
+
+    let fill = palette.ink.scale_alpha(0.08);
+    let bar = |width: f32, height: f32| skeleton_box(Length::Fixed(width), height, 4.0, fill);
+    let columns = ((width + GAP) / (150.0 + GAP)).floor().max(1.0);
+    let side = (width - (columns - 1.0) * GAP) / columns;
+    let columns = columns as usize;
+    let card = || {
+        iced::widget::column![
+            skeleton_box(Length::Fixed(side), side, 8.0, fill),
+            space().height(14.0),
+            bar(side * 0.78, 14.0),
+            space().height(10.0),
+            bar(side * 0.5, 14.0),
+        ]
+    };
+    let shelves = (0..SHELVES).map(|_| {
+        let rows = (0..CARDS).step_by(columns).map(|from| {
+            let cards = (from..CARDS.min(from + columns)).map(|_| card().into());
+            Row::with_children(cards).spacing(GAP).into()
+        });
+        iced::widget::column![
+            space().height(10.0),
+            bar(220.0, 24.0),
+            space().height(18.0),
+            Column::with_children(rows).spacing(GAP),
+        ]
+        .into()
+    });
+    Column::with_children(shelves).spacing(40.0).into()
 }
 
 /// Renders a vertical stack of borderless track-row loading placeholders.
@@ -322,7 +358,7 @@ pub fn toast_stack<'a, M: Clone + 'a>(
             Row::new()
                 .spacing(8.0)
                 .align_y(Alignment::Center)
-                .push(icons::alert(15.0, error_icon_color))
+                .push(icons::WARNING_CIRCLE.fill().at(15.0, error_icon_color))
                 .push(msg)
                 .into()
         } else {
@@ -353,7 +389,7 @@ pub fn toast_stack<'a, M: Clone + 'a>(
         }
 
         let dismiss_btn = button(
-            container(icons::close(13.0, palette.well.scale_alpha(0.70)))
+            container(icons::X.at(13.0, palette.well.scale_alpha(0.70)))
                 .center_x(Length::Fixed(22.0))
                 .center_y(Length::Fixed(22.0)),
         )
@@ -826,7 +862,7 @@ mod tests {
                 TestMsg::ToastAction,
             );
             let _empty_no_action: Element<'_, TestMsg> = empty_state(
-                icons::music(26.0, palette.ink3),
+                icons::MUSIC_NOTES.at(26.0, palette.ink3),
                 "Nothing playing",
                 "Pick a song or album to start listening.",
                 None,
@@ -837,7 +873,7 @@ mod tests {
                 .style(theme::accent_button_style(palette))
                 .into();
             let _empty_with_action: Element<'_, TestMsg> = empty_state(
-                icons::wifi_off(26.0, palette.ink3),
+                icons::CLOUD_SLASH.at(26.0, palette.ink3),
                 "You are offline",
                 "Reconnect to browse YouTube Music.",
                 Some(action),

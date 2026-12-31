@@ -6,7 +6,7 @@ use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, RwLock};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 
@@ -116,12 +116,12 @@ impl ClientKind {
     pub fn context(self) -> Value {
         let client_version = self.client_version();
         match self {
+            // YouTube Music knows itself which country this is
             Self::WebRemix => json!({
                 "client": {
                     "clientName": self.client_name(),
                     "clientVersion": client_version,
-                    "hl": "en",
-                    "gl": "US",
+                    "hl": language(),
                     "osName": "Windows",
                     "platform": "DESKTOP",
                     "userAgent": self.user_agent(),
@@ -164,6 +164,32 @@ impl ClientKind {
                 }
             }),
         }
+    }
+}
+
+/// The language that pages come in. The parser goes by a few English words, so it is always a kind of
+/// English.
+fn language() -> &'static str {
+    static LANGUAGE: LazyLock<String> = LazyLock::new(|| {
+        let set = ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .into_iter()
+            .filter_map(|name| std::env::var(name).ok())
+            .find(|value| !value.is_empty());
+        english_of(&set.unwrap_or_default())
+    });
+    &LANGUAGE
+}
+
+/// `en-GB` for `en_GB.UTF-8`.
+fn english_of(locale: &str) -> String {
+    let name = locale.split(['.', '@']).next().unwrap_or_default();
+    match name.split_once('_') {
+        Some(("en", country))
+            if country.len() == 2 && country.chars().all(|c| c.is_ascii_uppercase()) =>
+        {
+            format!("en-{country}")
+        }
+        _ => "en".to_owned(),
     }
 }
 
@@ -1329,8 +1355,9 @@ mod tests {
         assert_eq!(ClientKind::WebRemix.x_youtube_client_name(), "67");
         assert!(ClientKind::WebRemix.client_version().starts_with("1."));
         assert_eq!(web_ctx["client"]["clientName"], "WEB_REMIX");
-        assert_eq!(web_ctx["client"]["hl"], "en");
-        assert_eq!(web_ctx["client"]["gl"], "US");
+        let language = web_ctx["client"]["hl"].as_str().unwrap();
+        assert!(language.starts_with("en"));
+        assert!(web_ctx["client"].get("gl").is_none());
 
         let android_ctx = ClientKind::AndroidMusic.context();
         assert_eq!(ClientKind::AndroidMusic.client_name(), "ANDROID_MUSIC");
@@ -1361,6 +1388,21 @@ mod tests {
         assert_eq!(vision_ctx["client"]["osName"], "visionOS");
         assert_eq!(vision_ctx["client"]["hl"], "en");
         assert_eq!(vision_ctx["client"]["gl"], "US");
+    }
+
+    #[test]
+    fn language_is_the_english_of_the_computer() {
+        for (locale, language) in [
+            ("en_GB.UTF-8", "en-GB"),
+            ("en_US", "en-US"),
+            ("en_AU.UTF-8@latin", "en-AU"),
+            ("de_DE.UTF-8", "en"),
+            ("C.UTF-8", "en"),
+            ("en", "en"),
+            ("", "en"),
+        ] {
+            assert_eq!(english_of(locale), language, "{locale}");
+        }
     }
 
     #[tokio::test]

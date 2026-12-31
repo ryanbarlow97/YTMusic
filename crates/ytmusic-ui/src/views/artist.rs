@@ -38,7 +38,7 @@ pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, Ui
     let Some(page) = state.current_page.as_ref() else {
         if state.config.downloads.offline_mode {
             let downloads_btn = action_accent_button(
-                icons::download(14.0, palette.on_accent).into(),
+                icons::DOWNLOAD_SIMPLE.at(14.0, palette.on_accent).into(),
                 "Open Downloads",
                 palette,
                 UiMessage::Navigate(Route::Downloads {
@@ -46,7 +46,7 @@ pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, Ui
                 }),
             );
             return empty_state(
-                icons::wifi_off(26.0, palette.ink2),
+                icons::CLOUD_SLASH.at(26.0, palette.ink2),
                 "You're offline",
                 "Turn off Offline mode to view artist profiles, or listen to your Downloads.",
                 Some(downloads_btn),
@@ -68,13 +68,16 @@ pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, Ui
                 err.trim()
             };
             let retry_btn = action_accent_button(
-                icons::refresh(14.0, palette.on_accent).into(),
+                icons::ARROW_CLOCKWISE
+                    .bold()
+                    .at(14.0, palette.on_accent)
+                    .into(),
                 "Try again",
                 palette,
                 UiMessage::RefreshPage,
             );
             return empty_state(
-                icons::alert(26.0, palette.danger),
+                icons::WARNING_CIRCLE.fill().at(26.0, palette.danger),
                 "Couldn't load artist",
                 subtitle,
                 Some(retry_btn),
@@ -83,13 +86,16 @@ pub fn artist_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a, Ui
         }
 
         let reload_btn = action_accent_button(
-            icons::refresh(14.0, palette.on_accent).into(),
+            icons::ARROW_CLOCKWISE
+                .bold()
+                .at(14.0, palette.on_accent)
+                .into(),
             "Reload",
             palette,
             UiMessage::RefreshPage,
         );
         return empty_state(
-            icons::user(26.0, palette.ink3),
+            icons::USER.at(26.0, palette.ink3),
             "Artist unavailable",
             "We couldn't find any details for this artist right now.",
             Some(reload_btn),
@@ -400,7 +406,7 @@ fn artist_action_bar<'a>(
     // "Radio" borderless pill (when `header.radio` is present)
     if let Some(radio_ep) = header.and_then(|h| h.radio.clone()) {
         let radio_btn = action_pill_button(
-            Some(icons::radio(17.0, palette.ink).into()),
+            Some(icons::BROADCAST.bold().at(17.0, palette.ink).into()),
             "Radio",
             false,
             palette,
@@ -415,15 +421,17 @@ fn artist_action_bar<'a>(
             .and_then(|h| h.channel.as_ref())
             .is_some_and(|ch| state.is_pinned(&ch.id));
     action_row = action_row.push(ghost_icon_button(
-        icons::pin(
-            18.0,
-            if is_pinned {
-                palette.accent
-            } else {
-                palette.ink2
-            },
-        )
-        .into(),
+        icons::PUSH_PIN
+            .fill_if(is_pinned)
+            .at(
+                20.0,
+                if is_pinned {
+                    palette.accent
+                } else {
+                    palette.ink2
+                },
+            )
+            .into(),
         is_pinned,
         palette,
         UiMessage::TogglePinCurrentHeader,
@@ -435,7 +443,7 @@ fn artist_action_bar<'a>(
         .map(|c| c.id.as_str())
         .unwrap_or(browse_id);
     action_row = action_row.push(ghost_icon_button(
-        icons::link(18.0, palette.ink2).into(),
+        icons::LINK_SIMPLE.at(18.0, palette.ink2).into(),
         false,
         palette,
         UiMessage::CopyText(format!(
@@ -698,7 +706,7 @@ fn skeleton_bar<'a>(
 fn inline_error_banner(message: &str, palette: Palette) -> Element<'_, UiMessage> {
     let retry_btn = button(
         row![
-            icons::refresh(13.0, palette.ink),
+            icons::ARROW_CLOCKWISE.bold().at(13.0, palette.ink),
             text("Retry")
                 .size(13.0)
                 .font(theme::FONT_SEMIBOLD)
@@ -713,7 +721,7 @@ fn inline_error_banner(message: &str, palette: Palette) -> Element<'_, UiMessage
     .on_press(UiMessage::RefreshPage);
 
     let inner = row![
-        icons::alert(16.0, palette.danger),
+        icons::WARNING_CIRCLE.fill().at(16.0, palette.danger),
         text(message)
             .size(13.5)
             .color(palette.ink)
@@ -1003,6 +1011,7 @@ mod tests {
             like_status: Some(LikeStatus::Indifferent),
             in_library: None,
             library_tokens: None,
+            colour: None,
         }
     }
 
@@ -1172,11 +1181,7 @@ mod tests {
 
     #[test]
     fn artist_view_constructs_cleanly_across_states_and_schemes() {
-        let seed = Seed {
-            hue: 205.0,
-            chroma: 0.16,
-            vivid: true,
-        };
+        let seed = Seed::plain(205.0, 0.16);
 
         for dark in [true, false] {
             let mut state = UiState {

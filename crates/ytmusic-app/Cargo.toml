@@ -17,7 +17,6 @@ ytmusic-auth.workspace = true
 ytmusic-integrations.workspace = true
 ytmusic-ui.workspace = true
 iced.workspace = true
-lucide-icons.workspace = true
 bytemuck.workspace = true
 tokio.workspace = true
 futures-util.workspace = true

@@ -1,7 +1,7 @@
 //! Opening pages, getting them before they are asked for, and the pictures and colours they come with.
 
 use super::*;
-use ytmusic_core::{light_source, sized_picture};
+use ytmusic_core::{kind_of_browse, light_source, sized_picture};
 use ytmusic_ui::image_cache::Light;
 
 /// As long as in Electron, a page is as good as new.
@@ -133,27 +133,47 @@ fn hero_picture(thumbs: &[Thumbnail]) -> Option<String> {
     })
 }
 
+/// Whether a page is about one album, playlist, podcast or artist and takes its colours from that.
+fn has_own_colours(route: &Route) -> bool {
+    let Route::Browse { target } = route else {
+        return false;
+    };
+    matches!(
+        kind_of_browse(&target.id),
+        ItemKind::Album | ItemKind::Playlist | ItemKind::Podcast | ItemKind::Artist
+    )
+}
+
 /// What a page may take its light from. The most colourful one is taken, as in Electron.
 fn light_sources(route: &Route, page: &Page) -> Vec<String> {
     let of_header = page.header.as_ref().and_then(|h| light_source(&h.thumbs));
-    match route {
-        Route::Browse { .. } if of_header.is_some() => of_header.into_iter().collect(),
-        Route::Browse { .. }
-        | Route::Home
-        | Route::Explore
-        | Route::NewReleases
-        | Route::Charts
-        | Route::Moods
-        | Route::History => page
-            .sections
+    if !lights_window(route) {
+        Vec::new()
+    } else if matches!(route, Route::Browse { .. }) && of_header.is_some() {
+        of_header.into_iter().collect()
+    } else {
+        page.sections
             .iter()
             .find(|section| section.items.first().is_some_and(|i| !i.thumbs.is_empty()))
             .into_iter()
             .flat_map(|section| section.items.iter().take(6))
             .filter_map(|item| light_source(&item.thumbs))
-            .collect(),
-        _ => Vec::new(),
+            .collect()
     }
+}
+
+/// Whether the window is as bright as this page while nothing plays, or dark if the page has no covers.
+fn lights_window(route: &Route) -> bool {
+    matches!(
+        route,
+        Route::Browse { .. }
+            | Route::Home
+            | Route::Explore
+            | Route::NewReleases
+            | Route::Charts
+            | Route::Moods
+            | Route::History
+    )
 }
 
 /// The pictures that show when a page opens, in the sizes that the views ask for.
@@ -308,6 +328,9 @@ impl YtMusicApp {
         let mut tasks = Vec::new();
         if let Some((page, stale)) = self.page_at_hand(&route, again) {
             self.light_new_page(light_sources(&route, &page), &mut tasks);
+            if self.page_lights.is_empty() && lights_window(&route) {
+                self.light_room();
+            }
             tasks.push(self.show_page(page, &route));
             if stale && !again {
                 tasks.push(self.load_page(route, true));
@@ -695,11 +718,14 @@ impl YtMusicApp {
             self.ui.images.insert_light(url.clone(), &light);
         } else {
             self.page_lights.retain(|other| *other != url);
+            self.ui.page_awaits_light &= !self.page_lights.is_empty();
         }
         if self.track_light.as_deref() == Some(url.as_str()) {
             self.light_from_track();
         }
-        if !self.is_page_lit {
+        if self.spotlight.as_deref() == Some(url.as_str()) {
+            self.light_from(url);
+        } else if !self.is_page_lit {
             self.shine(false);
         }
     }
@@ -718,23 +744,48 @@ impl YtMusicApp {
     fn light_new_page(&mut self, sources: Vec<String>, tasks: &mut Vec<Task<AppMessage>>) {
         self.page_lights = sources;
         self.is_page_lit = false;
+        self.ui.page_awaits_light = !self.page_lights.is_empty();
+        self.spotlight = None;
         self.ui.page_seed = Seed::DEFAULT;
         for url in self.page_lights.clone() {
             self.want_light(&url, tasks);
         }
         if !self.shine(true) {
-            self.set_page_ambient_url(None, true);
+            self.ui.page_ambient_url = None;
             self.tint(true);
+        }
+    }
+
+    /// The pointer came upon a sleeve that lights the page.
+    pub(super) fn handle_light_page(&mut self, url: String) -> Task<AppMessage> {
+        let mut tasks = Vec::new();
+        if self.spotlight.as_ref() != Some(&url) && self.ui.config.appearance.colour_from_artwork {
+            self.want_light(&url, &mut tasks);
+            self.spotlight = Some(url.clone());
+            self.light_from(url);
+        }
+        batch_tasks(tasks)
+    }
+
+    fn light_from(&mut self, sleeve: String) {
+        if self.ui.images.has_ambient(&sleeve) {
+            self.ui.page_ambient_url = Some(sleeve);
+            self.light_room();
         }
     }
 
     /// The page that is there turned out to have another light.
     pub(super) fn light_page(&mut self, sources: Vec<String>, tasks: &mut Vec<Task<AppMessage>>) {
+        if sources.is_empty() && lights_window(&self.ui.route) {
+            self.ui.page_ambient_url = None;
+            self.light_room();
+        }
         if self.page_lights == sources {
             return;
         }
         self.page_lights = sources;
         self.is_page_lit = false;
+        self.ui.page_awaits_light = !self.page_lights.is_empty();
         for url in self.page_lights.clone() {
             self.want_light(&url, tasks);
         }
@@ -757,18 +808,21 @@ impl YtMusicApp {
         let brightest = seeds
             .into_iter()
             .rev()
-            .max_by(|(_, a), (_, b)| a.chroma.total_cmp(&b.chroma));
+            .max_by(|(_, a), (_, b)| a.ground.c.total_cmp(&b.ground.c));
         let Some((url, seed)) = brightest else {
             return false;
         };
         let url = url.clone();
         self.is_page_lit = true;
-        self.ui.page_seed = if matches!(self.ui.route, Route::Browse { .. }) {
+        self.ui.page_awaits_light = false;
+        self.ui.page_seed = if has_own_colours(&self.ui.route) {
             seed
         } else {
             Seed::DEFAULT
         };
-        self.set_page_ambient_url(Some(url), at_once);
+        if self.spotlight.is_none() {
+            self.ui.page_ambient_url = Some(url);
+        }
         self.light_room();
         self.tint(at_once);
         true
@@ -777,11 +831,19 @@ impl YtMusicApp {
     /// Whatever is playing lights the window, or else the page does.
     fn light_room(&mut self) {
         let light = match &self.track_light {
-            Some(url) => Some(url).filter(|url| self.ui.images.has_ambient(url)),
-            None => self.ui.page_ambient_url.as_ref(),
+            Some(url) => {
+                if !self.ui.images.has_ambient(url) {
+                    return;
+                }
+                Some(url.clone())
+            }
+            None => self.ui.page_ambient_url.clone(),
         };
-        if let Some(url) = light.cloned() {
-            self.set_room_ambient_url(url);
+        if self.ui.current_ambient_url != light {
+            self.ui.prev_room_ambient_url =
+                std::mem::replace(&mut self.ui.current_ambient_url, light);
+            let is_first = self.ui.prev_room_ambient_url.is_none();
+            self.ui.room_ambient_blend = if is_first { 1.0 } else { 0.0 };
         }
     }
 
@@ -837,31 +899,6 @@ impl YtMusicApp {
         if let Some(seed) = self.ui.images.seed(&url) {
             self.apply_track_seed(seed);
         }
-    }
-
-    fn set_page_ambient_url(&mut self, next: Option<String>, at_once: bool) {
-        if self.ui.page_ambient_url == next {
-            return;
-        }
-        let shown = self.ui.page_ambient_url.take();
-        self.ui.page_ambient_url = next;
-        if at_once || self.ui.page_ambient_url.is_none() || self.verify_dir.is_some() {
-            self.ui.prev_page_ambient_url = None;
-            self.ui.page_ambient_blend = 1.0;
-        } else {
-            // Until now it was in the light of the window
-            self.ui.prev_page_ambient_url = shown.or_else(|| self.ui.current_ambient_url.clone());
-            self.ui.page_ambient_blend = 0.0;
-        }
-    }
-
-    fn set_room_ambient_url(&mut self, next: String) {
-        if self.ui.current_ambient_url.as_ref() == Some(&next) {
-            return;
-        }
-        self.ui.prev_room_ambient_url = self.ui.current_ambient_url.replace(next);
-        let is_first = self.ui.prev_room_ambient_url.is_none();
-        self.ui.room_ambient_blend = if is_first { 1.0 } else { 0.0 };
     }
 
     pub(super) fn rebuild_palette(&mut self) {
@@ -980,11 +1017,7 @@ mod tests {
 
     #[test]
     fn tint_slides_and_stops() {
-        let blue = Seed {
-            hue: 250.0,
-            chroma: 0.1,
-            vivid: true,
-        };
+        let blue = Seed::plain(250.0, 0.1);
         let mut tint = Tint::default();
         assert!(!tint.is_sliding());
         tint.slide_to(blue);

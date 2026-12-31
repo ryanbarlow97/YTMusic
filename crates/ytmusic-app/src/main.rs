@@ -4,15 +4,24 @@ mod services;
 mod subscriptions;
 
 use app::{LaunchOptions, YtMusicApp};
-use lucide_icons::LUCIDE_FONT_BYTES;
 use std::path::PathBuf;
 use tracing_subscriber::EnvFilter;
 
-const MONA_SANS_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/MonaSans-Regular.ttf");
-const MONA_SANS_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/MonaSans-Medium.ttf");
-const MONA_SANS_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/MonaSans-SemiBold.ttf");
-const MONA_SANS_BOLD: &[u8] = include_bytes!("../../../assets/fonts/MonaSans-Bold.ttf");
-const MONA_SANS_EXTRABOLD: &[u8] = include_bytes!("../../../assets/fonts/MonaSans-ExtraBold.ttf");
+/// Mona Sans in the weights and with the letter spacing that the app uses, and its icons.
+const FONTS: [&[u8]; 12] = [
+    include_bytes!("../../../assets/fonts/MonaSans-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/MonaSans-Medium.ttf"),
+    include_bytes!("../../../assets/fonts/MonaSans-SemiBold.ttf"),
+    include_bytes!("../../../assets/fonts/MonaSans-Bold.ttf"),
+    include_bytes!("../../../assets/fonts/MonaSans-Headline.ttf"),
+    include_bytes!("../../../assets/fonts/MonaSans-Title.ttf"),
+    include_bytes!("../../../assets/fonts/MonaSans-Heading.ttf"),
+    include_bytes!("../../../assets/fonts/MonaSans-Label.ttf"),
+    include_bytes!("../../../assets/fonts/MonaSans-Figure.ttf"),
+    include_bytes!("../../../assets/fonts/Phosphor.ttf"),
+    include_bytes!("../../../assets/fonts/Phosphor-Bold.ttf"),
+    include_bytes!("../../../assets/fonts/Phosphor-Fill.ttf"),
+];
 
 fn init_logging() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
@@ -85,7 +94,7 @@ fn main() -> iced::Result {
         CliOutcome::ExitZero => return Ok(()),
     };
 
-    iced::daemon(
+    let app = iced::daemon(
         move || YtMusicApp::boot(opts.clone()),
         YtMusicApp::update,
         YtMusicApp::view,
@@ -93,13 +102,10 @@ fn main() -> iced::Result {
     .title(YtMusicApp::title)
     .subscription(YtMusicApp::subscription)
     .theme(YtMusicApp::theme)
-    .default_font(iced::Font::with_name("Mona Sans"))
-    .font(MONA_SANS_REGULAR)
-    .font(MONA_SANS_MEDIUM)
-    .font(MONA_SANS_SEMIBOLD)
-    .font(MONA_SANS_BOLD)
-    .font(MONA_SANS_EXTRABOLD)
-    .font(LUCIDE_FONT_BYTES)
-    .antialiasing(true)
-    .run()
+    .default_font(ytmusic_ui::theme::SANS)
+    .antialiasing(true);
+    FONTS
+        .into_iter()
+        .fold(app, |app, font| app.font(font))
+        .run()
 }

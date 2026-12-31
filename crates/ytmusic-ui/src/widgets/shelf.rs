@@ -16,10 +16,10 @@ use iced::{
     Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size, Theme, Vector, mouse,
     window,
 };
-use lucide_icons::iced as lc;
 
 use super::lyrics_follow::Glide;
 use super::smooth_scroll::smooth;
+use crate::icons;
 use crate::theme::Palette;
 
 const ARROW: f32 = 36.0;
@@ -104,8 +104,8 @@ pub fn shelf<'a, Message: 'a>(
         parts: [
             heading.unwrap_or_else(|| Space::new().into()),
             row,
-            lc::icon_chevron_left().size(18.0).into(),
-            lc::icon_chevron_right().size(18.0).into(),
+            icons::CARET_LEFT.bold().size(18.0).into(),
+            icons::CARET_RIGHT.bold().size(18.0).into(),
         ],
         rail,
         ink: palette.ink,

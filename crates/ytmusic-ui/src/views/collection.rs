@@ -67,7 +67,7 @@ pub fn collection_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a
     let Some(page) = state.current_page.as_ref() else {
         let retry_btn = button(
             row![
-                icons::refresh(14.0, palette.on_accent),
+                icons::ARROW_CLOCKWISE.bold().at(14.0, palette.on_accent),
                 text("Reload")
                     .size(13.5)
                     .font(theme::FONT_SEMIBOLD)
@@ -82,7 +82,7 @@ pub fn collection_view<'a>(state: &'a UiState, browse_id: &'a str) -> Element<'a
         .into();
 
         return empty_state(
-            icons::disc(28.0, palette.ink3),
+            icons::VINYL_RECORD.at(28.0, palette.ink3),
             "Collection unavailable",
             "We couldn't find any details for this collection yet.",
             Some(retry_btn),
@@ -117,7 +117,7 @@ fn loaded_collection_view<'a>(
     if header.is_none() && all_track_refs.is_empty() && extra_sections.is_empty() {
         let retry_btn = button(
             row![
-                icons::refresh(14.0, palette.on_accent),
+                icons::ARROW_CLOCKWISE.bold().at(14.0, palette.on_accent),
                 text("Retry")
                     .size(13.5)
                     .font(theme::FONT_SEMIBOLD)
@@ -132,7 +132,7 @@ fn loaded_collection_view<'a>(
         .into();
 
         return empty_state(
-            icons::disc(28.0, palette.ink3),
+            icons::VINYL_RECORD.at(28.0, palette.ink3),
             "Nothing to show here",
             "This collection didn't return any tracks or related items.",
             Some(retry_btn),
@@ -448,7 +448,7 @@ fn build_collection_header<'a>(
 
     if can_shuffle {
         action_row = action_row.push(big_icon_button(
-            icons::shuffle(22.0, palette.ink2).into(),
+            icons::SHUFFLE.bold().at(26.0, palette.ink2).into(),
             false,
             palette,
             Some(UiMessage::PlayCollection { shuffle: true }),
@@ -459,11 +459,8 @@ fn build_collection_header<'a>(
         && let Some(saved) = h.saved
         && !h.editable
     {
-        let icon = if saved {
-            icons::bookmark_check(22.0, palette.accent)
-        } else {
-            icons::bookmark(22.0, palette.ink2)
-        };
+        let color = if saved { palette.accent } else { palette.ink2 };
+        let icon = icons::BOOKMARK_SIMPLE.fill_if(saved).at(26.0, color);
         action_row = action_row.push(big_icon_button(
             icon.into(),
             saved,
@@ -484,7 +481,7 @@ fn build_collection_header<'a>(
 
     if let Some(h) = header {
         action_row = action_row.push(big_icon_button(
-            icons::more(24.0, palette.ink2).into(),
+            icons::DOTS_THREE.bold().at(30.0, palette.ink2).into(),
             false,
             palette,
             Some(UiMessage::OpenItemContextMenu {
@@ -754,7 +751,7 @@ fn build_download_action_control<'a>(
     match progress.state {
         CollectionDownloadState::Downloading => button(
             row![
-                icons::download(16.0, palette.accent),
+                icons::DOWNLOAD_SIMPLE.at(16.0, palette.accent),
                 text(format!("{}%", progress.percent.min(100)))
                     .size(13.0)
                     .font(theme::FONT_SEMIBOLD)
@@ -787,19 +784,22 @@ fn build_download_action_control<'a>(
         .on_press(on_press)
         .into(),
         CollectionDownloadState::Done => big_icon_button(
-            icons::check_circle(22.0, palette.accent).into(),
+            icons::ARROW_CIRCLE_DOWN
+                .fill()
+                .at(26.0, palette.accent)
+                .into(),
             true,
             palette,
             Some(on_press),
         ),
         CollectionDownloadState::Partial => big_icon_button(
-            icons::circle_arrow_down(22.0, palette.accent).into(),
+            icons::ARROW_CIRCLE_DOWN.at(26.0, palette.accent).into(),
             true,
             palette,
             Some(on_press),
         ),
         CollectionDownloadState::None => big_icon_button(
-            icons::circle_arrow_down(22.0, palette.ink2).into(),
+            icons::ARROW_CIRCLE_DOWN.at(26.0, palette.ink2).into(),
             false,
             palette,
             Some(on_press),
@@ -812,7 +812,7 @@ fn track_filter(state: &UiState, palette: Palette) -> Element<'_, UiMessage> {
     let filter = state.collection.filter.as_str();
     if !state.collection.filtering && filter.is_empty() {
         return icon_button(
-            icons::search(20.0, palette.ink2).into(),
+            icons::MAGNIFYING_GLASS.at(20.0, palette.ink2).into(),
             36.0,
             false,
             palette,
@@ -913,7 +913,7 @@ fn load_more_button<'a>(loading_more: bool, palette: Palette) -> Element<'a, UiM
         .height(Length::Fill)
         .align_y(Vertical::Center);
     if !loading_more {
-        inner = inner.push(icons::chevron_down(14.0, palette.ink));
+        inner = inner.push(icons::CARET_DOWN.at(14.0, palette.ink));
     }
     inner = inner.push(
         text(label)
@@ -1118,7 +1118,7 @@ fn loading_view<'a>(state: &'a UiState, browse_id: &str) -> Element<'a, UiMessag
 fn full_error_view(error: &str, palette: Palette) -> Element<'_, UiMessage> {
     let retry_btn = button(
         row![
-            icons::refresh(14.0, palette.on_accent),
+            icons::ARROW_CLOCKWISE.bold().at(14.0, palette.on_accent),
             text("Retry")
                 .size(13.5)
                 .font(theme::FONT_SEMIBOLD)
@@ -1133,7 +1133,7 @@ fn full_error_view(error: &str, palette: Palette) -> Element<'_, UiMessage> {
     .into();
 
     empty_state(
-        icons::alert(26.0, palette.danger),
+        icons::WARNING_CIRCLE.fill().at(26.0, palette.danger),
         "Couldn't load this collection",
         error,
         Some(retry_btn),
@@ -1146,7 +1146,7 @@ fn inline_retry_banner(error: &str, palette: Palette) -> Element<'_, UiMessage> 
 
     let retry_btn = button(
         row![
-            icons::refresh(13.0, palette.ink),
+            icons::ARROW_CLOCKWISE.bold().at(13.0, palette.ink),
             text("Retry")
                 .size(13.0)
                 .font(theme::FONT_SEMIBOLD)
@@ -1160,7 +1160,7 @@ fn inline_retry_banner(error: &str, palette: Palette) -> Element<'_, UiMessage> 
     .on_press(UiMessage::RefreshPage);
 
     let banner_row = row![
-        icons::alert(16.0, palette.danger),
+        icons::WARNING_CIRCLE.fill().at(16.0, palette.danger),
         text(error)
             .size(13.5)
             .color(palette.ink)
@@ -1444,6 +1444,7 @@ fn collection_header_item(header: &Header, browse_id: &str, kind: ItemKind) -> I
         like_status: None,
         in_library: header.saved,
         library_tokens: None,
+        colour: None,
     }
 }
 
@@ -1562,6 +1563,7 @@ mod tests {
             like_status: Some(LikeStatus::Indifferent),
             in_library: None,
             library_tokens: None,
+            colour: None,
         }
     }
 
@@ -1633,6 +1635,7 @@ mod tests {
             like_status: None,
             in_library: None,
             library_tokens: None,
+            colour: None,
         };
 
         Page {

@@ -49,12 +49,11 @@ use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::shaders::{FlowShader, flow_widget_with_grids};
 use crate::state::{UiMessage, UiState};
-use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
-use crate::widgets::canvas::{RecordPlayerProps, record_player};
-use crate::widgets::controls::{
-    SeekBarProps, dock_play_button, icon_button, seek_bar, solid_skip_next_glyph,
-    solid_skip_prev_glyph,
+use crate::theme::{
+    self, FONT_BOLD, FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, FONT_TITLE, Palette,
 };
+use crate::widgets::canvas::{RecordPlayerProps, record_player};
+use crate::widgets::controls::{SeekBarProps, dock_play_button, icon_button, seek_bar};
 use crate::widgets::lyrics_follow::{Follow, lyrics_follow};
 use crate::widgets::media::{cover, empty_state};
 use crate::widgets::playing_bars::playing_bars;
@@ -251,15 +250,16 @@ fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Elem
 
     let vinyl_label = if vinyl_active { "Vinyl" } else { "Sleeve" };
     let vinyl_btn = stage_top_toggle(
-        icons::disc(
-            16.0,
-            if vinyl_active {
-                chrome.accent
-            } else {
-                chrome.ink2
-            },
-        )
-        .into(),
+        icons::VINYL_RECORD
+            .at(
+                16.0,
+                if vinyl_active {
+                    chrome.accent
+                } else {
+                    chrome.ink2
+                },
+            )
+            .into(),
         vinyl_label,
         metrics.show_top_labels,
         vinyl_active,
@@ -269,15 +269,16 @@ fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Elem
     );
 
     let video_btn = stage_top_toggle(
-        icons::video(
-            16.0,
-            if video_active {
-                chrome.accent
-            } else {
-                chrome.ink2
-            },
-        )
-        .into(),
+        icons::VIDEO_CAMERA
+            .at(
+                16.0,
+                if video_active {
+                    chrome.accent
+                } else {
+                    chrome.ink2
+                },
+            )
+            .into(),
         "Video",
         metrics.show_top_labels,
         video_active,
@@ -287,15 +288,16 @@ fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Elem
     );
 
     let lyrics_btn = stage_top_toggle(
-        icons::lyrics(
-            16.0,
-            if lyrics_active {
-                chrome.accent
-            } else {
-                chrome.ink2
-            },
-        )
-        .into(),
+        icons::MICROPHONE_STAGE
+            .at(
+                16.0,
+                if lyrics_active {
+                    chrome.accent
+                } else {
+                    chrome.ink2
+                },
+            )
+            .into(),
         "Lyrics",
         metrics.show_top_labels,
         lyrics_active,
@@ -305,15 +307,16 @@ fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Elem
     );
 
     let queue_btn = stage_top_toggle(
-        icons::list_music(
-            16.0,
-            if queue_active {
-                chrome.accent
-            } else {
-                chrome.ink2
-            },
-        )
-        .into(),
+        icons::QUEUE
+            .at(
+                16.0,
+                if queue_active {
+                    chrome.accent
+                } else {
+                    chrome.ink2
+                },
+            )
+            .into(),
         "Queue",
         metrics.show_top_labels,
         queue_active,
@@ -323,7 +326,7 @@ fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Elem
     );
 
     let exit_btn = stage_borderless_icon_button(
-        icons::minimize(17.0, chrome.ink2).into(),
+        icons::CARET_DOWN.bold().at(17.0, chrome.ink2).into(),
         38.0,
         false,
         chrome,
@@ -345,7 +348,7 @@ fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Elem
         });
 
     let win_min_btn = stage_borderless_icon_button(
-        icons::minus(15.0, chrome.ink2).into(),
+        icons::MINUS.at(15.0, chrome.ink2).into(),
         34.0,
         false,
         chrome,
@@ -353,9 +356,9 @@ fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Elem
         Some(UiMessage::WindowMinimize),
     );
     let win_max_icon: Element<'a, UiMessage> = if state.window_maximized {
-        icons::copy(13.0, chrome.ink2).into()
+        icons::COPY_SIMPLE.at(13.0, chrome.ink2).into()
     } else {
-        icons::window_maximize(13.0, chrome.ink2).into()
+        icons::SQUARE.at(13.0, chrome.ink2).into()
     };
     let win_max_btn = stage_borderless_icon_button(
         win_max_icon,
@@ -405,7 +408,7 @@ fn top_bar<'a>(state: &'a UiState, dark: Palette, metrics: StageMetrics) -> Elem
 
 fn stage_window_close_button<'a>(chrome: Palette, alpha_scale: f32) -> Element<'a, UiMessage> {
     let s = sanitize_unit(alpha_scale);
-    button(container(icons::close(15.0, chrome.ink2)).center(Length::Fill))
+    button(container(icons::X.at(15.0, chrome.ink2)).center(Length::Fill))
         .width(Length::Fixed(34.0))
         .height(Length::Fixed(34.0))
         .padding(0.0)
@@ -854,7 +857,7 @@ fn track_metadata_block<'a>(
         return column![
             text("Ready to listen")
                 .size(26.0)
-                .font(FONT_EXTRABOLD)
+                .font(FONT_HEADING)
                 .color(Color::WHITE),
             text("Pick a track to launch Stage visuals and live lyrics.")
                 .size(14.5)
@@ -871,7 +874,7 @@ fn track_metadata_block<'a>(
     let title_el = container(
         text(track.title.as_str())
             .size(title_size)
-            .font(FONT_EXTRABOLD)
+            .font(FONT_HEADING)
             .line_height(1.08_f32)
             .color(Color::WHITE)
             .align_x(Horizontal::Center)
@@ -1104,7 +1107,7 @@ fn lyrics_showcase<'a>(
 fn stage_lyrics_view<'a>(state: &'a UiState, dark: Palette) -> Element<'a, UiMessage> {
     if state.player.track.is_none() {
         return empty_state(
-            icons::lyrics(28.0, dark.ink3),
+            icons::MICROPHONE_STAGE.at(28.0, dark.ink3),
             "Nothing playing yet",
             "Start playing a song to follow along with its lyrics.",
             None,
@@ -1118,7 +1121,7 @@ fn stage_lyrics_view<'a>(state: &'a UiState, dark: Palette) -> Element<'a, UiMes
 
     let Some(lyrics) = state.lyrics.lyrics.as_ref() else {
         return empty_state(
-            icons::lyrics(28.0, dark.ink3),
+            icons::MICROPHONE_STAGE.at(28.0, dark.ink3),
             "No lyrics available for this track",
             "Lyrics weren't provided for this recording.",
             None,
@@ -1135,7 +1138,7 @@ fn stage_lyrics_view<'a>(state: &'a UiState, dark: Palette) -> Element<'a, UiMes
 
     if !has_synced && plain_text.is_none() {
         return empty_state(
-            icons::lyrics(28.0, dark.ink3),
+            icons::MICROPHONE_STAGE.at(28.0, dark.ink3),
             "No lyrics available for this track",
             "Lyrics weren't provided for this recording.",
             None,
@@ -1295,7 +1298,7 @@ fn stage_synced_lyrics_list<'a>(
         // and padding across every line so text never jumps or bounces.
         let raw_line = text(display_text)
             .size(font_size)
-            .font(FONT_EXTRABOLD)
+            .font(FONT_TITLE)
             .line_height(1.26_f32)
             .shaping(text::Shaping::Auto)
             .wrapping(text::Wrapping::WordOrGlyph)
@@ -1430,7 +1433,7 @@ fn stage_plain_lyrics_list<'a>(
 
 fn stage_line_up_banner<'a>(dark: Palette) -> Element<'a, UiMessage> {
     let banner_row = row![
-        icons::lyrics(14.0, dark.accent),
+        icons::MICROPHONE_STAGE.at(14.0, dark.accent),
         text("Tap the line you hear right now")
             .size(13.0)
             .font(FONT_SEMIBOLD)
@@ -1438,7 +1441,7 @@ fn stage_line_up_banner<'a>(dark: Palette) -> Element<'a, UiMessage> {
             .wrapping(text::Wrapping::WordOrGlyph)
             .width(Length::Fill),
         icon_button(
-            icons::close(13.0, dark.ink2).into(),
+            icons::X.at(13.0, dark.ink2).into(),
             28.0,
             false,
             dark,
@@ -1491,7 +1494,7 @@ fn stage_card_picker_banner<'a>(
     .on_press_maybe(can_export.then_some(UiMessage::LyricsExportCardPng));
 
     let cancel_btn = icon_button(
-        icons::close(13.0, dark.ink2).into(),
+        icons::X.at(13.0, dark.ink2).into(),
         28.0,
         false,
         dark,
@@ -1530,7 +1533,7 @@ fn stage_card_picker_banner<'a>(
 fn stage_lyrics_info_caption<'a>(caption: &'static str, dark: Palette) -> Element<'a, UiMessage> {
     container(
         row![
-            icons::info(13.0, dark.ink3),
+            icons::INFO.at(13.0, dark.ink3),
             text(caption)
                 .size(12.5)
                 .color(dark.ink2)
@@ -1729,7 +1732,10 @@ fn bottom_transport<'a>(
     let liked = current_like == LikeStatus::Like;
 
     let like_btn = stage_borderless_icon_button(
-        icons::heart(20.0, if liked { chrome.accent } else { chrome.ink2 }).into(),
+        icons::HEART
+            .fill_if(liked)
+            .at(22.0, if liked { chrome.accent } else { chrome.ink2 })
+            .into(),
         40.0,
         liked,
         chrome,
@@ -1792,15 +1798,17 @@ fn bottom_transport<'a>(
     // Center transport cluster: Shuffle, Prev, crisp white 52px Play disc, Next, Repeat.
     let shuffle_active = state.player.shuffle;
     let shuffle_btn = stage_borderless_icon_button(
-        icons::shuffle(
-            18.5,
-            if shuffle_active {
-                chrome.accent
-            } else {
-                chrome.ink2
-            },
-        )
-        .into(),
+        icons::SHUFFLE
+            .bold()
+            .at(
+                18.5,
+                if shuffle_active {
+                    chrome.accent
+                } else {
+                    chrome.ink2
+                },
+            )
+            .into(),
         40.0,
         shuffle_active,
         chrome,
@@ -1809,7 +1817,7 @@ fn bottom_transport<'a>(
     );
 
     let prev_btn = stage_borderless_icon_button(
-        solid_skip_prev_glyph(22.5, chrome.ink),
+        icons::SKIP_BACK.fill().at(22.5, chrome.ink).into(),
         42.0,
         false,
         chrome,
@@ -1825,7 +1833,7 @@ fn bottom_transport<'a>(
     );
 
     let next_btn = stage_borderless_icon_button(
-        solid_skip_next_glyph(22.5, chrome.ink),
+        icons::SKIP_FORWARD.fill().at(22.5, chrome.ink).into(),
         42.0,
         false,
         chrome,
@@ -1835,9 +1843,9 @@ fn bottom_transport<'a>(
 
     let repeat_active = state.player.repeat != RepeatMode::None;
     let repeat_icon: Element<'a, UiMessage> = match state.player.repeat {
-        RepeatMode::One => icons::repeat_one(18.5, chrome.accent).into(),
-        RepeatMode::All => icons::repeat(18.5, chrome.accent).into(),
-        RepeatMode::None => icons::repeat(18.5, chrome.ink2).into(),
+        RepeatMode::One => icons::REPEAT_ONCE.at(18.5, chrome.accent).into(),
+        RepeatMode::All => icons::REPEAT.at(18.5, chrome.accent).into(),
+        RepeatMode::None => icons::REPEAT.at(18.5, chrome.ink2).into(),
     };
     let repeat_btn = stage_borderless_icon_button(
         repeat_icon,
@@ -1861,15 +1869,16 @@ fn bottom_transport<'a>(
     let sound_active =
         state.sound.open || state.config.sound.equaliser || state.sound.loop_a.is_some();
     let sound_btn = stage_borderless_icon_button(
-        icons::sliders(
-            18.5,
-            if sound_active {
-                chrome.accent
-            } else {
-                chrome.ink2
-            },
-        )
-        .into(),
+        icons::FADERS_HORIZONTAL
+            .at(
+                18.5,
+                if sound_active {
+                    chrome.accent
+                } else {
+                    chrome.ink2
+                },
+            )
+            .into(),
         40.0,
         sound_active,
         chrome,
@@ -1883,11 +1892,11 @@ fn bottom_transport<'a>(
         sanitize_unit(state.player.volume)
     };
     let vol_icon: Element<'a, UiMessage> = if effective_vol <= 0.001 {
-        icons::volume_mute(18.5, chrome.ink2).into()
+        icons::SPEAKER_X.at(18.5, chrome.ink2).into()
     } else if effective_vol < 0.5 {
-        icons::volume_low(18.5, chrome.ink2).into()
+        icons::SPEAKER_LOW.at(18.5, chrome.ink2).into()
     } else {
-        icons::volume_high(18.5, chrome.ink2).into()
+        icons::SPEAKER_HIGH.at(18.5, chrome.ink2).into()
     };
     let mute_btn = stage_borderless_icon_button(
         vol_icon,
@@ -2020,7 +2029,7 @@ fn queue_drawer<'a>(
         .spacing(2.0)
         .width(Length::Fill),
         icon_button(
-            icons::close(17.0, dark.ink2).into(),
+            icons::X.at(17.0, dark.ink2).into(),
             36.0,
             false,
             dark,
@@ -2034,7 +2043,7 @@ fn queue_drawer<'a>(
     let body: Element<'a, UiMessage> = if queue.is_empty() {
         container(
             column![
-                icons::list_music(28.0, dark.ink3),
+                icons::QUEUE.at(28.0, dark.ink3),
                 text("Queue is empty")
                     .size(14.5)
                     .font(FONT_SEMIBOLD)

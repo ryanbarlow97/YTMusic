@@ -1,249 +1,145 @@
-use iced::widget::{Text, container};
-use iced::{Color, Element, Padding, Theme};
-use lucide_icons::iced as lc;
+//! The icons of the app, which are Phosphor's, as in Electron.
+//!
+//! `assets/fonts/icons.py` puts those that are listed here into the fonts.
 
-/// Render a Lucide icon with exact pixel size and color.
-pub fn styled<'a>(icon: Text<'a, Theme>, size: f32, color: Color) -> Text<'a, Theme> {
-    icon.size(size).color(color)
+use iced::widget::{Text, container, text};
+use iced::{Color, Element, Font, Padding, Theme};
+
+const REGULAR: Font = Font::with_name("Phosphor");
+const BOLD: Font = Font::with_name("Phosphor-Bold");
+const FILL: Font = Font::with_name("Phosphor-Fill");
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Icon {
+    glyph: &'static str,
+    font: Font,
 }
 
-/// Optically centered Play glyph (+1.5px left optical nudge inside circular buttons).
-pub fn play_optical<'a, M: 'a>(size: f32, color: Color) -> Element<'a, M> {
-    container(lc::icon_play().size(size).color(color))
-        .padding(Padding {
-            top: 0.0,
-            right: 0.0,
-            bottom: 0.0,
-            left: (size * 0.08).round().max(1.0),
-        })
+impl Icon {
+    const fn new(glyph: &'static str) -> Self {
+        Self {
+            glyph,
+            font: REGULAR,
+        }
+    }
+
+    #[must_use]
+    pub const fn bold(self) -> Self {
+        Self { font: BOLD, ..self }
+    }
+
+    #[must_use]
+    pub const fn fill(self) -> Self {
+        Self { font: FILL, ..self }
+    }
+
+    /// Filled for what is on, such as a song that is liked.
+    #[must_use]
+    pub const fn fill_if(self, is_on: bool) -> Self {
+        if is_on { self.fill() } else { self }
+    }
+
+    /// In the colour of the text around it.
+    pub fn size<'a>(self, size: f32) -> Text<'a, Theme> {
+        text(self.glyph)
+            .font(self.font)
+            .size(size)
+            .line_height(1.0)
+            .shaping(text::Shaping::Basic)
+            .wrapping(text::Wrapping::None)
+    }
+
+    pub fn at<'a>(self, size: f32, color: Color) -> Text<'a, Theme> {
+        self.size(size).color(color)
+    }
+}
+
+/// What a round button in the middle of a cover or of the player shows.
+pub fn play_or_pause<'a, Message: 'a>(
+    is_playing: bool,
+    size: f32,
+    color: Color,
+) -> Element<'a, Message> {
+    if is_playing {
+        return PAUSE.fill().at(size, color).into();
+    }
+    // The triangle is already to the right in its square
+    container(PLAY.fill().at(size, color))
+        .padding(Padding::ZERO.right(2.0))
         .into()
 }
 
-pub fn play<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_play(), size, color)
-}
-pub fn pause<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_pause(), size, color)
-}
-pub fn skip_back<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_skip_back(), size, color)
-}
-pub fn skip_forward<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_skip_forward(), size, color)
-}
-pub fn shuffle<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_shuffle(), size, color)
-}
-pub fn repeat<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_repeat(), size, color)
-}
-pub fn repeat_one<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_repeat_1(), size, color)
-}
-pub fn heart<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_heart(), size, color)
-}
-pub fn thumbs_up<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_thumbs_up(), size, color)
-}
-pub fn thumbs_down<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_thumbs_down(), size, color)
-}
-pub fn search<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_search(), size, color)
-}
-pub fn home<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_home(), size, color)
-}
-pub fn compass<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_compass(), size, color)
-}
-pub fn library<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_library(), size, color)
-}
-pub fn clock<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_clock(), size, color)
-}
-pub fn download<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_download(), size, color)
-}
-pub fn circle_arrow_down<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_circle_arrow_down(), size, color)
-}
-pub fn check_circle<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_check_circle_2(), size, color)
-}
-pub fn settings<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_settings(), size, color)
-}
-pub fn list_music<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_list_music(), size, color)
-}
-pub fn list_plus<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_list_plus(), size, color)
-}
-pub fn music<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_music(), size, color)
-}
-pub fn lyrics<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_mic_2(), size, color)
-}
-pub fn radio<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_radio(), size, color)
-}
-pub fn sliders<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_sliders_horizontal(), size, color)
-}
-pub fn disc<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_disc_3(), size, color)
-}
-pub fn maximize<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_maximize_2(), size, color)
-}
-pub fn minimize<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_minimize_2(), size, color)
-}
-pub fn window_maximize<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_square(), size, color)
-}
-pub fn close<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_x(), size, color)
-}
-pub fn check<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_check(), size, color)
-}
-pub fn plus<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_plus(), size, color)
-}
-pub fn minus<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_minus(), size, color)
-}
-pub fn chevron_left<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_chevron_left(), size, color)
-}
-pub fn chevron_right<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_chevron_right(), size, color)
-}
-pub fn chevron_down<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_chevron_down(), size, color)
-}
-pub fn chevron_up<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_chevron_up(), size, color)
-}
-pub fn pin<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_pin(), size, color)
-}
-pub fn pin_off<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_pin_off(), size, color)
-}
-pub fn more<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_ellipsis(), size, color)
-}
-pub fn trash<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_trash_2(), size, color)
-}
-pub fn folder<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_folder_open(), size, color)
-}
-pub fn external<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_external_link(), size, color)
-}
-pub fn wifi<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_wifi(), size, color)
-}
-pub fn wifi_off<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_wifi_off(), size, color)
-}
-pub fn moon<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_moon(), size, color)
-}
-pub fn sun<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_sun(), size, color)
-}
-pub fn monitor<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_monitor(), size, color)
-}
-pub fn sparkles<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_sparkles(), size, color)
-}
-pub fn flame<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_flame(), size, color)
-}
-pub fn chart<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_bar_chart_2(), size, color)
-}
-pub fn user<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_user(), size, color)
-}
-pub fn log_in<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_log_in(), size, color)
-}
-pub fn log_out<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_log_out(), size, color)
-}
-pub fn key<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_key(), size, color)
-}
-pub fn keyboard<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_keyboard(), size, color)
-}
-pub fn bell<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_bell(), size, color)
-}
-pub fn video<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_video(), size, color)
-}
-pub fn pip<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_picture_in_picture_2(), size, color)
-}
-pub fn share<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_share_2(), size, color)
-}
-pub fn link<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_link(), size, color)
-}
-pub fn copy<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_copy(), size, color)
-}
-pub fn refresh<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_refresh_cw(), size, color)
-}
-pub fn panel_right<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_panel_right(), size, color)
-}
-pub fn panel_left<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_panel_left(), size, color)
-}
-pub fn headphones<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_headphones(), size, color)
-}
-pub fn grip<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_grip_vertical(), size, color)
-}
-pub fn pencil<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_pencil(), size, color)
-}
-pub fn sort<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_arrow_up_down(), size, color)
-}
-pub fn volume_high<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_volume_2(), size, color)
-}
-pub fn volume_low<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_volume_1(), size, color)
-}
-pub fn volume_mute<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_volume_x(), size, color)
-}
-pub fn alert<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_alert_circle(), size, color)
-}
-pub fn info<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_info(), size, color)
-}
-pub fn bookmark<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_bookmark(), size, color)
-}
-pub fn bookmark_check<'a>(size: f32, color: Color) -> Text<'a, Theme> {
-    styled(lc::icon_bookmark_check(), size, color)
-}
+pub const ARROWS_OUT_SIMPLE: Icon = Icon::new("\u{e0a6}");
+pub const ARROW_CIRCLE_DOWN: Icon = Icon::new("\u{e028}");
+pub const ARROW_CLOCKWISE: Icon = Icon::new("\u{e036}");
+pub const ARROW_COUNTER_CLOCKWISE: Icon = Icon::new("\u{e038}");
+pub const ARROW_SQUARE_OUT: Icon = Icon::new("\u{e5de}");
+pub const BOOKMARK_SIMPLE: Icon = Icon::new("\u{e0ea}");
+pub const BOOKS: Icon = Icon::new("\u{e758}");
+pub const BROADCAST: Icon = Icon::new("\u{e0f2}");
+pub const CARET_DOWN: Icon = Icon::new("\u{e136}");
+pub const CARET_LEFT: Icon = Icon::new("\u{e138}");
+pub const CARET_RIGHT: Icon = Icon::new("\u{e13a}");
+pub const CARET_UP: Icon = Icon::new("\u{e13c}");
+pub const CHART_BAR: Icon = Icon::new("\u{e150}");
+pub const CHECK: Icon = Icon::new("\u{e182}");
+pub const CHECK_CIRCLE: Icon = Icon::new("\u{e184}");
+pub const CLOCK_COUNTER_CLOCKWISE: Icon = Icon::new("\u{e1a0}");
+pub const CLOUD_SLASH: Icon = Icon::new("\u{e1b6}");
+pub const COMPASS: Icon = Icon::new("\u{e1c8}");
+pub const COPY_SIMPLE: Icon = Icon::new("\u{e1cc}");
+pub const DOTS_THREE: Icon = Icon::new("\u{e1fe}");
+pub const DOWNLOAD_SIMPLE: Icon = Icon::new("\u{e20c}");
+pub const EAR: Icon = Icon::new("\u{e70c}");
+pub const FADERS_HORIZONTAL: Icon = Icon::new("\u{e22a}");
+pub const FLOPPY_DISK: Icon = Icon::new("\u{e248}");
+pub const FOLDER_OPEN: Icon = Icon::new("\u{e256}");
+pub const FUNNEL_SIMPLE: Icon = Icon::new("\u{e268}");
+pub const GEAR_SIX: Icon = Icon::new("\u{e272}");
+pub const HEART: Icon = Icon::new("\u{e2a8}");
+pub const HOUSE: Icon = Icon::new("\u{e2c2}");
+pub const INFO: Icon = Icon::new("\u{e2ce}");
+pub const KEY: Icon = Icon::new("\u{e2d6}");
+pub const KEYBOARD: Icon = Icon::new("\u{e2d8}");
+pub const LINK_SIMPLE: Icon = Icon::new("\u{e2e6}");
+pub const LIST_PLUS: Icon = Icon::new("\u{e2f8}");
+pub const MAGNIFYING_GLASS: Icon = Icon::new("\u{e30c}");
+pub const MASK_HAPPY: Icon = Icon::new("\u{e9f4}");
+pub const MICROPHONE_STAGE: Icon = Icon::new("\u{e75c}");
+pub const MINUS: Icon = Icon::new("\u{e32a}");
+pub const MONITOR: Icon = Icon::new("\u{e32e}");
+pub const MOON: Icon = Icon::new("\u{e330}");
+pub const MUSIC_NOTES: Icon = Icon::new("\u{e340}");
+pub const PAUSE: Icon = Icon::new("\u{e39e}");
+pub const PICTURE_IN_PICTURE: Icon = Icon::new("\u{e64c}");
+pub const PLAY: Icon = Icon::new("\u{e3d0}");
+pub const PLUS: Icon = Icon::new("\u{e3d4}");
+pub const PLUS_CIRCLE: Icon = Icon::new("\u{e3d6}");
+pub const PUSH_PIN: Icon = Icon::new("\u{e3e2}");
+pub const QUEUE: Icon = Icon::new("\u{e6ac}");
+pub const QUOTES: Icon = Icon::new("\u{e660}");
+pub const REPEAT: Icon = Icon::new("\u{e3f6}");
+pub const REPEAT_ONCE: Icon = Icon::new("\u{e3f8}");
+pub const SHUFFLE: Icon = Icon::new("\u{e422}");
+pub const SIDEBAR_SIMPLE: Icon = Icon::new("\u{ec24}");
+pub const SIDEBAR_SIMPLE_MIRRORED: Icon = Icon::new("\u{f000}");
+pub const SIGN_IN: Icon = Icon::new("\u{e428}");
+pub const SIGN_OUT: Icon = Icon::new("\u{e42a}");
+pub const SKIP_BACK: Icon = Icon::new("\u{e5a4}");
+pub const SKIP_FORWARD: Icon = Icon::new("\u{e5a6}");
+pub const SPARKLE: Icon = Icon::new("\u{e6a2}");
+pub const SPEAKER_HIGH: Icon = Icon::new("\u{e44a}");
+pub const SPEAKER_LOW: Icon = Icon::new("\u{e44c}");
+pub const SPEAKER_NONE: Icon = Icon::new("\u{e44e}");
+pub const SPEAKER_X: Icon = Icon::new("\u{e45c}");
+pub const SPEEDOMETER: Icon = Icon::new("\u{ee74}");
+pub const SQUARE: Icon = Icon::new("\u{e45e}");
+pub const SUN: Icon = Icon::new("\u{e472}");
+pub const TRASH: Icon = Icon::new("\u{e4a6}");
+pub const TREND_UP: Icon = Icon::new("\u{e4ae}");
+pub const USER: Icon = Icon::new("\u{e4c2}");
+pub const VIDEO_CAMERA: Icon = Icon::new("\u{e4da}");
+pub const VINYL_RECORD: Icon = Icon::new("\u{ecac}");
+pub const WARNING_CIRCLE: Icon = Icon::new("\u{e4e2}");
+pub const WIFI_HIGH: Icon = Icon::new("\u{e4ea}");
+pub const X: Icon = Icon::new("\u{e4f6}");

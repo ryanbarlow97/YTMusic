@@ -77,9 +77,8 @@ mdns-sd = "0.23"
 wry = "0.58"
 tao = "0.38"
 
-# Native GPU UI (Iced 0.14 + wgpu WGSL shaders + canvas + crisp Lucide icons)
+# Native GPU UI (Iced 0.14 + wgpu WGSL shaders + canvas)
 iced = { version = "0.14.0", features = ["wgpu", "tiny-skia", "tokio", "canvas", "image", "svg", "advanced", "crisp", "linux-theme-detection", "x11", "wayland", "markdown", "fira-sans"] }
-lucide-icons = { version = "1.97", features = ["iced"] }
 
 [profile.release]
 lto = "thin"

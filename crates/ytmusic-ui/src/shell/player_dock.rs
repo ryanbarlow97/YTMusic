@@ -27,18 +27,17 @@ use iced::{
     Alignment, Background, Border, Color, Element, Event, Length, Padding, Pixels, Point,
     Rectangle, Renderer, Shadow, Size, Theme, Vector, border, mouse, touch,
 };
-use lucide_icons::iced as lc;
 use ytmusic_core::{
     BrowseTarget, ItemKind, LikeStatus, PanelTab, RepeatMode, Track, best_thumbnail, clock,
 };
 
-use crate::icons;
+use crate::icons::{self, Icon};
 use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{self, Palette};
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::clip_text::clip_text;
-use crate::widgets::controls::{self, SeekBarProps, dock_play_button, icon_button, seek_bar};
+use crate::widgets::controls::{SeekBarProps, dock_play_button, icon_button, seek_bar};
 use crate::widgets::media::cover;
 
 /// Fixed height of the floating detached player dock pill in logical pixels.
@@ -329,17 +328,21 @@ fn build_left_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<'
                 palette,
             );
             let grow_icon_size = if metrics.ultra_compact { 18.0 } else { 20.0 };
-            let grow_overlay = container(icons::maximize(grow_icon_size, Color::WHITE))
-                .center(Length::Fill)
-                .style(|_theme: &Theme| container::Style {
-                    background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.50))),
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: COVER_RADIUS.into(),
-                    },
-                    ..container::Style::default()
-                });
+            let grow_overlay = container(
+                icons::ARROWS_OUT_SIMPLE
+                    .bold()
+                    .at(grow_icon_size, Color::WHITE),
+            )
+            .center(Length::Fill)
+            .style(|_theme: &Theme| container::Style {
+                background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.50))),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: COVER_RADIUS.into(),
+                },
+                ..container::Style::default()
+            });
 
             let cover_btn = button(hover(art_widget, grow_overlay))
                 .width(Length::Fixed(cover_size))
@@ -352,7 +355,7 @@ fn build_left_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<'
 
             let is_liked = state.effective_like(&track.id, track.like_status) == LikeStatus::Like;
             let heart_btn = icon_button(
-                dock_icon(lc::icon_heart(), 20.0),
+                dock_icon(icons::HEART.fill_if(is_liked), 20.0),
                 btn_size,
                 is_liked,
                 palette,
@@ -366,7 +369,7 @@ fn build_left_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<'
 
             if metrics.show_add_playlist {
                 let add_btn = icon_button(
-                    dock_icon(lc::icon_circle_plus(), 20.0),
+                    dock_icon(icons::PLUS_CIRCLE, 20.0),
                     btn_size,
                     false,
                     palette,
@@ -389,7 +392,7 @@ fn build_left_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<'
                 .into()
         }
         None => {
-            let empty_sleeve = container(icons::music(22.0, palette.ink3))
+            let empty_sleeve = container(icons::MUSIC_NOTES.at(22.0, palette.ink3))
                 .center_x(Length::Fixed(cover_size))
                 .center_y(Length::Fixed(cover_size))
                 .style(move |_theme: &Theme| container::Style {
@@ -441,7 +444,7 @@ fn build_track_metadata<'a>(
     let mut title_row = Row::new().spacing(5.0).align_y(Vertical::Center).clip(true);
 
     if is_local {
-        title_row = title_row.push(icons::circle_arrow_down(14.0, palette.accent));
+        title_row = title_row.push(icons::ARROW_CIRCLE_DOWN.fill().at(14.0, palette.accent));
     }
 
     title_row = title_row.push(
@@ -556,7 +559,7 @@ fn build_center_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element
 
     let shuffle_active = state.player.shuffle;
     let shuffle_btn = icon_button(
-        dock_icon(lc::icon_shuffle(), 18.0),
+        dock_icon(icons::SHUFFLE.bold(), 18.0),
         transport_btn_size,
         shuffle_active,
         palette,
@@ -564,7 +567,7 @@ fn build_center_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element
     );
 
     let prev_btn = icon_button(
-        controls::solid_skip_prev_glyph(20.0, skip_color),
+        icons::SKIP_BACK.fill().at(20.0, skip_color).into(),
         transport_btn_size,
         false,
         palette,
@@ -580,7 +583,7 @@ fn build_center_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element
     .padding(Padding::from([0.0_f32, 4.0_f32]));
 
     let next_btn = icon_button(
-        controls::solid_skip_next_glyph(20.0, skip_color),
+        icons::SKIP_FORWARD.fill().at(20.0, skip_color).into(),
         transport_btn_size,
         false,
         palette,
@@ -589,9 +592,9 @@ fn build_center_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element
 
     let repeat_active = state.player.repeat != RepeatMode::None;
     let repeat_icon = if state.player.repeat == RepeatMode::One {
-        dock_icon(lc::icon_repeat_1(), 18.0)
+        dock_icon(icons::REPEAT_ONCE.bold(), 18.0)
     } else {
-        dock_icon(lc::icon_repeat(), 18.0)
+        dock_icon(icons::REPEAT.bold(), 18.0)
     };
     let repeat_btn = icon_button(
         repeat_icon,
@@ -740,7 +743,7 @@ fn build_right_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<
         UiMessage::SelectPanelTab(PanelTab::Lyrics)
     };
     let lyrics_btn = icon_button(
-        dock_icon(lc::icon_mic_2(), icon_size),
+        dock_icon(icons::MICROPHONE_STAGE, icon_size),
         btn_size,
         lyrics_active,
         palette,
@@ -755,7 +758,7 @@ fn build_right_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<
         UiMessage::SelectPanelTab(PanelTab::Queue)
     };
     let queue_btn = icon_button(
-        dock_icon(lc::icon_list_music(), icon_size),
+        dock_icon(icons::QUEUE, icon_size),
         btn_size,
         queue_active,
         palette,
@@ -773,7 +776,7 @@ fn build_right_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<
         UiMessage::SelectPanelTab(PanelTab::Playing)
     };
     let side_panel_btn = icon_button(
-        dock_icon(lc::icon_panel_right(), icon_size),
+        dock_icon(icons::SIDEBAR_SIMPLE_MIRRORED, icon_size),
         btn_size,
         side_panel_active,
         palette,
@@ -801,7 +804,7 @@ fn build_right_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<
         .into()
     } else if sleeping {
         icon_button(
-            dock_icon(lc::icon_moon(), icon_size),
+            dock_icon(icons::MOON.fill(), icon_size),
             btn_size,
             true,
             palette,
@@ -809,7 +812,7 @@ fn build_right_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<
         )
     } else {
         icon_button(
-            dock_icon(lc::icon_sliders_horizontal(), icon_size),
+            dock_icon(icons::FADERS_HORIZONTAL, icon_size),
             btn_size,
             sound_active,
             palette,
@@ -857,7 +860,7 @@ fn build_right_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<
 
     let stage_active = state.stage.open;
     let stage_btn = icon_button(
-        dock_icon(lc::icon_maximize_2(), icon_size),
+        dock_icon(icons::ARROWS_OUT_SIMPLE, icon_size),
         btn_size,
         stage_active,
         palette,
@@ -1208,7 +1211,7 @@ fn volume_x_to_ratio(point_x: f32, bounds: Rectangle) -> f32 {
 // ---------------------------------------------------------------------------
 
 #[inline]
-fn dock_icon<'a>(icon: iced::widget::Text<'a, Theme>, size: f32) -> Element<'a, UiMessage> {
+fn dock_icon<'a>(icon: Icon, size: f32) -> Element<'a, UiMessage> {
     icon.size(size).into()
 }
 
@@ -1255,13 +1258,13 @@ fn volume_percent(effective_vol: f32) -> u8 {
 
 fn volume_icon<'a>(effective_vol: f32, muted: bool, size: f32) -> Element<'a, UiMessage> {
     if muted {
-        dock_icon(lc::icon_volume_x(), size)
+        dock_icon(icons::SPEAKER_X, size)
     } else if effective_vol <= 0.001 {
-        dock_icon(lc::icon_volume(), size)
+        dock_icon(icons::SPEAKER_NONE, size)
     } else if effective_vol < 0.5 {
-        dock_icon(lc::icon_volume_1(), size)
+        dock_icon(icons::SPEAKER_LOW, size)
     } else {
-        dock_icon(lc::icon_volume_2(), size)
+        dock_icon(icons::SPEAKER_HIGH, size)
     }
 }
 

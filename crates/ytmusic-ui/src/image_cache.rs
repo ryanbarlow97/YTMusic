@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use crate::theme::{Seed, seed_from_rgba};
+use crate::theme::{Seed, seed_of};
 use ytmusic_core::picture_base;
 
 /// Width of pre-blurred ambient backdrop textures (`128x80`, matching Electron's
@@ -80,7 +80,7 @@ impl Light {
         let picture = ::image::load_from_memory(picture).ok()?.to_rgba8();
         let (width, height) = picture.dimensions();
         Some(Self {
-            seed: seed_from_rgba(&picture, width, height),
+            seed: seed_of(&picture),
             ambient: AmbientEntry::of_rgba(&picture, width, height)?,
         })
     }

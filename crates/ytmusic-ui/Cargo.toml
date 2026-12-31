@@ -10,7 +10,6 @@ authors.workspace = true
 ytmusic-core.workspace = true
 ytmusic-audio.workspace = true
 iced.workspace = true
-lucide-icons.workspace = true
 image.workspace = true
 bytemuck.workspace = true
 chrono.workspace = true

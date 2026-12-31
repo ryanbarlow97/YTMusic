@@ -15,7 +15,6 @@ use iced::{
     Alignment, Background, Border, Color, Element, Event, Length, Padding, Point, Rectangle,
     Renderer, Shadow, Size, Theme, Vector, mouse, touch,
 };
-use lucide_icons::iced as lc;
 use ytmusic_core::{
     Item, ItemKind, Route, SearchSuggestion, SettingsTab, best_thumbnail, fold_search,
 };
@@ -158,7 +157,7 @@ pub fn search_dropdown<'a>(state: &'a UiState) -> Option<Element<'a, UiMessage>>
 
 fn left_cluster<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {
     let back_btn = icon_button(
-        lc::icon_chevron_left().size(20.0).into(),
+        icons::CARET_LEFT.bold().size(20.0).into(),
         36.0,
         false,
         palette,
@@ -166,7 +165,7 @@ fn left_cluster<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessa
     );
 
     let forward_btn = icon_button(
-        lc::icon_chevron_right().size(20.0).into(),
+        icons::CARET_RIGHT.bold().size(20.0).into(),
         36.0,
         false,
         palette,
@@ -203,7 +202,7 @@ fn center_cluster<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMes
 fn home_button<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {
     let active = matches!(state.route, Route::Home);
 
-    let home = button(container(lc::icon_home().size(22.0)).center(Length::Fill))
+    let home = button(container(icons::HOUSE.fill_if(active).size(22.0)).center(Length::Fill))
         .width(Length::Fixed(HOME_BUTTON_SIZE))
         .height(Length::Fixed(HOME_BUTTON_SIZE))
         .padding(0.0)
@@ -216,7 +215,9 @@ fn search_box<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage
     let focused = state.search.focused;
     let is_empty = state.search.input.is_empty();
 
-    let search_icon = icons::search(20.0, if focused { palette.ink } else { palette.ink2 });
+    let search_icon = icons::MAGNIFYING_GLASS
+        .bold()
+        .at(20.0, if focused { palette.ink } else { palette.ink2 });
 
     let input = text_input("Songs, albums, artists or lyrics", &state.search.input)
         .id(SEARCH_INPUT_ID)
@@ -228,15 +229,11 @@ fn search_box<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage
         .on_input(UiMessage::SearchInputChanged)
         .on_submit(UiMessage::SearchSubmit);
 
-    let mut focus_row = row![search_icon, input]
+    let focus_row = row![search_icon, input]
         .spacing(10.0)
         .align_y(Alignment::Center)
         .width(Length::Fill)
         .height(Length::Fill);
-
-    if is_empty && !focused {
-        focus_row = focus_row.push(slash_keycap_hint(palette));
-    }
 
     let focus_trigger: Element<'a, UiMessage> =
         SearchFocusTrigger::new(focus_row, focused, UiMessage::SearchFocusChanged(true)).into();
@@ -249,7 +246,7 @@ fn search_box<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage
 
     if !is_empty {
         let clear_btn = icon_button(
-            lc::icon_x().size(14.0).into(),
+            icons::X.size(14.0).into(),
             32.0,
             false,
             palette,
@@ -293,7 +290,7 @@ fn right_cluster<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMess
     if show_extra {
         let mini_active = state.miniplayer_open;
         items.push(icon_button(
-            lc::icon_picture_in_picture_2().size(20.0).into(),
+            icons::PICTURE_IN_PICTURE.size(20.0).into(),
             36.0,
             mini_active,
             palette,
@@ -302,7 +299,7 @@ fn right_cluster<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMess
 
         let on_settings = matches!(state.route, Route::Settings { .. });
         items.push(icon_button(
-            lc::icon_settings().size(20.0).into(),
+            icons::GEAR_SIX.size(20.0).into(),
             36.0,
             on_settings,
             palette,
@@ -326,7 +323,7 @@ fn right_cluster<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMess
 }
 
 fn window_controls<'a>(maximized: bool, palette: Palette) -> Element<'a, UiMessage> {
-    let minimize_btn = button(container(lc::icon_minus().size(14.0)).center(Length::Fill))
+    let minimize_btn = button(container(icons::MINUS.size(14.0)).center(Length::Fill))
         .width(Length::Fixed(WINDOW_CONTROL_WIDTH))
         .height(Length::Fixed(WINDOW_CONTROL_HEIGHT))
         .padding(0.0)
@@ -334,9 +331,9 @@ fn window_controls<'a>(maximized: bool, palette: Palette) -> Element<'a, UiMessa
         .style(window_control_button_style(palette));
 
     let max_icon: Element<'a, UiMessage> = if maximized {
-        lc::icon_copy().size(14.0).into()
+        icons::COPY_SIMPLE.size(14.0).into()
     } else {
-        lc::icon_square().size(14.0).into()
+        icons::SQUARE.size(14.0).into()
     };
     let maximize_btn = button(container(max_icon).center(Length::Fill))
         .width(Length::Fixed(WINDOW_CONTROL_WIDTH))
@@ -345,7 +342,7 @@ fn window_controls<'a>(maximized: bool, palette: Palette) -> Element<'a, UiMessa
         .on_press(UiMessage::WindowToggleMaximize)
         .style(window_control_button_style(palette));
 
-    let close_btn = button(container(lc::icon_x().size(16.0)).center(Length::Fill))
+    let close_btn = button(container(icons::X.size(16.0)).center(Length::Fill))
         .width(Length::Fixed(WINDOW_CONTROL_WIDTH))
         .height(Length::Fixed(WINDOW_CONTROL_HEIGHT))
         .padding(0.0)
@@ -368,7 +365,7 @@ fn window_controls<'a>(maximized: bool, palette: Palette) -> Element<'a, UiMessa
 
 fn offline_pill<'a>(palette: Palette) -> Element<'a, UiMessage> {
     let content = row![
-        icons::wifi_off(14.0, palette.ink),
+        icons::CLOUD_SLASH.at(14.0, palette.ink),
         text("Offline")
             .size(13.0)
             .font(FONT_SEMIBOLD)
@@ -396,7 +393,7 @@ fn offline_pill<'a>(palette: Palette) -> Element<'a, UiMessage> {
 
 fn update_pill<'a>(palette: Palette) -> Element<'a, UiMessage> {
     let content = row![
-        icons::refresh(15.0, palette.well),
+        icons::ARROW_CLOCKWISE.bold().at(15.0, palette.well),
         text("Update")
             .size(13.0)
             .font(FONT_SEMIBOLD)
@@ -434,7 +431,7 @@ fn account_control<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMe
         {
             cover(Some(url), 28.0, 14.0, true, &state.images, palette)
         } else {
-            container(icons::user(16.0, palette.ink))
+            container(icons::USER.at(16.0, palette.ink))
                 .center_x(Length::Fixed(28.0))
                 .center_y(Length::Fixed(28.0))
                 .style(move |_| container::Style {
@@ -480,27 +477,6 @@ fn account_control<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMe
         })
         .into()
     }
-}
-
-fn slash_keycap_hint<'a>(palette: Palette) -> Element<'a, UiMessage> {
-    container(
-        text("/")
-            .size(11.5)
-            .font(FONT_MEDIUM)
-            .color(palette.ink3)
-            .wrapping(text::Wrapping::None),
-    )
-    .padding([2.0, 7.0])
-    .style(move |_| container::Style {
-        background: Some(Background::Color(palette.ink.scale_alpha(0.08))),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 6.0.into(),
-        },
-        ..container::Style::default()
-    })
-    .into()
 }
 
 // ---------------------------------------------------------------------------
@@ -572,7 +548,7 @@ fn suggestions_body<'a>(
 
     for suggestion in text_completions {
         let label = ellipsize_chars(suggestion.text.trim(), SUGGESTION_TITLE_MAX_CHARS);
-        let glyph = container(icons::search(16.0, palette.ink3))
+        let glyph = container(icons::MAGNIFYING_GLASS.at(16.0, palette.ink3))
             .center_x(Length::Fixed(40.0))
             .center_y(Length::Fill);
         let row_btn = button(
@@ -605,7 +581,7 @@ fn suggestions_body<'a>(
 
     if rows.is_empty() && !trimmed_input.is_empty() {
         let query_label = ellipsize_chars(trimmed_input, SUGGESTION_TITLE_MAX_CHARS);
-        let glyph = container(icons::search(16.0, palette.accent))
+        let glyph = container(icons::MAGNIFYING_GLASS.at(16.0, palette.accent))
             .center_x(Length::Fixed(40.0))
             .center_y(Length::Fill);
         let submit_row = button(
@@ -662,7 +638,7 @@ fn suggestions_body<'a>(
 }
 
 fn history_row<'a>(raw_entry: &str, trimmed: &str, palette: Palette) -> Element<'a, UiMessage> {
-    let glyph = container(icons::clock(16.0, palette.ink3))
+    let glyph = container(icons::CLOCK_COUNTER_CLOCKWISE.at(16.0, palette.ink3))
         .center_x(Length::Fixed(40.0))
         .center_y(Length::Fill);
     let pick_btn = button(
@@ -692,7 +668,7 @@ fn history_row<'a>(raw_entry: &str, trimmed: &str, palette: Palette) -> Element<
     .on_press(UiMessage::SearchPickSuggestion(raw_entry.to_owned()));
 
     let remove_btn = icon_button(
-        lc::icon_x().size(12.0).into(),
+        icons::X.size(12.0).into(),
         26.0,
         false,
         palette,
@@ -2291,6 +2267,7 @@ mod tests {
             like_status: None,
             in_library: None,
             library_tokens: None,
+            colour: None,
         }
     }
 

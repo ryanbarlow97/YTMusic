@@ -112,9 +112,9 @@ fn nothing<'a, Message: 'a>(
     let side = size.width.min(size.height);
     let glyph = ((side * 0.3).clamp(16.0, 40.0) / 2.0).round() * 2.0;
     let glyph = if round {
-        icons::user(glyph, blank.glyph)
+        icons::USER.at(glyph, blank.glyph)
     } else {
-        icons::music(glyph, blank.glyph)
+        icons::MUSIC_NOTES.at(glyph, blank.glyph)
     };
     container(glyph)
         .center_x(Length::Fixed(size.width))

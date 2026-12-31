@@ -12,26 +12,24 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     Column, Row, button, column, container, hover, mouse_area, row, scrollable, space, stack, text,
 };
-use iced::{
-    Background, Border, Color, Element, Gradient, Length, Padding, Radians, Size, Theme, border,
-    gradient,
-};
+use iced::{Background, Border, Color, Element, Length, Padding, Size, Theme, border};
 use ytmusic_core::{
     BrowseTarget, Item, ItemKind, LikeStatus, Page, Route, Section, SectionLayout, WatchEndpoint,
-    best_thumbnail, normalize_playlist_id,
+    best_thumbnail, light_source, normalize_playlist_id,
 };
 
 use crate::icons;
 use crate::shell::{side_panel, sidebar};
 use crate::state::{UiMessage, UiState};
-use crate::theme::{self, Palette, oklch_to_color};
+use crate::theme::{self, Palette};
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::cards::{
-    CardActions, card, card_grid, feature_card, vertical_feature_card, wide_card,
+    CardActions, card, card_grid, feature_card, feature_lines, vertical_feature_card, wide_card,
 };
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::play_disc_button;
-use crate::widgets::media::{chips_bar, empty_state, skeleton_cards, skeleton_rows};
+use crate::widgets::media::{chips_bar, empty_state, skeleton_shelves};
+use crate::widgets::mood_tile::mood_tile;
 use crate::widgets::shelf::{Rail, shelf};
 use crate::widgets::sleeve::{Blank, sleeve};
 use crate::widgets::track_table::{
@@ -64,20 +62,12 @@ const FEATURE_GAP: f32 = 18.0;
 const GRID_SPACING: f32 = 12.0;
 const TILE_SPACING: f32 = 12.0;
 
-/// Unified browse view for `Home`, `Explore`, `NewReleases`, `Charts`, `Moods`,
-/// and `History`.
-///
-/// Mirrors Electron's `BrowseView.vue`, `JumpBack.vue`, `Sections.vue`, and
-/// `PageFrame.vue` with responsive padding (`clamp(18px, 3cqw, 36px)` horizontal,
-/// `28px` top, `132px` bottom clearance above `PlayerDock`), tight greeting ->
-/// 2/4-column `JumpBack` grid, horizontal `Chips` strip, Home `Tile` rails &
-/// `Feature` lead cards, and spacious `46px` section rhythm.
+/// Home, Explore, New releases, Charts, Moods and genres, the listening history and the pages that they
+/// lead to, as Electron's `BrowseView.vue`.
 pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     let p = state.palette;
     let pad_x = page_pad_x(state);
     let is_home_root = matches!(state.route, Route::Home);
-    let is_filtered_home =
-        matches!(&state.route, Route::Browse { target } if target.id == "FEmusic_home");
     let show_page_h1 = should_show_page_h1(state);
     let heading = page_heading(state);
 
@@ -85,7 +75,7 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     if state.config.downloads.offline_mode && state.current_page.is_none() {
         let open_downloads_btn = button(
             row![
-                icons::download(15.0, p.on_accent),
+                icons::DOWNLOAD_SIMPLE.at(15.0, p.on_accent),
                 text("Open Downloads")
                     .size(14.0)
                     .font(theme::FONT_SEMIBOLD)
@@ -103,7 +93,7 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
 
         let go_online_btn = button(
             row![
-                icons::wifi(15.0, p.ink),
+                icons::WIFI_HIGH.at(15.0, p.ink),
                 text("Turn off Offline mode")
                     .size(14.0)
                     .font(theme::FONT_SEMIBOLD)
@@ -125,7 +115,7 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             .into();
 
         let offline_body = empty_state(
-            icons::wifi_off(28.0, p.ink2),
+            icons::CLOUD_SLASH.at(28.0, p.ink2),
             "You're offline",
             "Turn off Offline mode to browse YouTube Music, or listen to your Downloads.",
             Some(actions),
@@ -134,8 +124,7 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
 
         let mut offline_col = Column::new().width(Length::Fill).height(Length::Fill);
         if show_page_h1 {
-            offline_col =
-                offline_col.push(padded_header(build_page_header(state, heading, p), pad_x));
+            offline_col = offline_col.push(padded_header(page_title(state, heading).into(), pad_x));
         }
         return offline_col.push(offline_body).into();
     }
@@ -144,7 +133,7 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     if matches!(state.route, Route::History) && !state.account.signed_in {
         let sign_in_btn = button(
             row![
-                icons::log_in(15.0, p.well),
+                icons::SIGN_IN.at(15.0, p.well),
                 text("Sign in")
                     .size(14.0)
                     .font(theme::FONT_SEMIBOLD)
@@ -173,7 +162,7 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         let content = Column::new()
             .width(Length::Fill)
             .spacing(24.0)
-            .push(build_page_header(state, heading, p))
+            .push(page_title(state, heading))
             .push(invite);
 
         return wrap_page_scrollable(content.into(), pad_x, p);
@@ -193,7 +182,7 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
 
                 if show_page_h1 {
                     full_col =
-                        full_col.push(padded_header(build_page_header(state, heading, p), pad_x));
+                        full_col.push(padded_header(page_title(state, heading).into(), pad_x));
                 }
 
                 if !page.chips.is_empty() {
@@ -218,7 +207,7 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
                 let mut full_col = Column::new().width(Length::Fill).height(Length::Fill);
                 if show_page_h1 {
                     full_col =
-                        full_col.push(padded_header(build_page_header(state, heading, p), pad_x));
+                        full_col.push(padded_header(page_title(state, heading).into(), pad_x));
                 }
                 return full_col.push(build_empty_browse_state(state, p)).into();
             }
@@ -240,7 +229,7 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         let jump_back_block = Column::new()
             .width(Length::Fill)
             .spacing(24.0)
-            .push(build_page_header(state, heading, p))
+            .push(page_title(state, heading))
             .push(render_jump_back_grid(state, jump_back_entries, p));
 
         content = content.push(
@@ -255,7 +244,7 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
         );
     } else if show_page_h1 {
         content = content.push(
-            container(build_page_header(state, heading, p))
+            container(page_title(state, heading))
                 .width(Length::Fill)
                 .padding(Padding {
                     top: 0.0,
@@ -311,31 +300,16 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
             }
 
             if page.sections.is_empty() && state.page_loading {
-                content = content.push(build_loading_skeleton(state.skeleton_palette()));
+                content = content.push(build_loading_skeleton(state));
             } else if matches!(state.route, Route::History) {
                 content = content.push(render_history_sections(state, &page.sections, p));
             } else if !page.sections.is_empty() {
-                // Home & filtered-Home render Sections in `home` mode (Tiles + Feature lead cards).
-                let home_mode = is_home_root || is_filtered_home;
-                content = content.push(render_sections_inner(state, &page.sections, home_mode));
-            }
-
-            if page.continuation.is_some() {
-                content = content.push(
-                    container(build_load_more_button(state.collection.loading_more, p))
-                        .width(Length::Fill)
-                        .padding(Padding {
-                            top: 28.0,
-                            right: 0.0,
-                            bottom: 0.0,
-                            left: 0.0,
-                        }),
-                );
+                content = content.push(render_sections(state, &page.sections, true));
             }
         }
         None => {
             if state.page_loading {
-                content = content.push(build_loading_skeleton(state.skeleton_palette()));
+                content = content.push(build_loading_skeleton(state));
             }
         }
     }
@@ -343,35 +317,17 @@ pub fn home_browse_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     wrap_page_scrollable(content.into(), pad_x, p)
 }
 
-/// Renders an ordered list of catalog [`Section`] values using the appropriate
-/// layout for each [`SectionLayout`] variant.
-///
-/// Designed for reuse across Home/Explore/Charts/Moods/History as well as
-/// Artist, Library, and Search views. When `compact_first_tracks` is `true`
-/// (`home` mode, matching `Sections.vue`), track sections render as 3-row
-/// horizontal `Tile` rails and the first qualifying playlist/album card shelf
-/// renders as dark editorial `Feature` lead cards; otherwise (`browse` mode)
-/// track sections render using [`track_table`] and card shelves render as
-/// responsive horizontal carousels.
+/// The parts of a page, as Electron's `Sections.vue`. With `home`, songs are tiles and the first shelf of
+/// albums or playlists has large cards.
 pub fn render_sections<'a>(
     state: &'a UiState,
     sections: &'a [Section],
-    compact_first_tracks: bool,
-) -> Element<'a, UiMessage> {
-    render_sections_inner(state, sections, compact_first_tracks)
-}
-
-fn render_sections_inner<'a>(
-    state: &'a UiState,
-    sections: &'a [Section],
-    home_mode: bool,
+    home: bool,
 ) -> Element<'a, UiMessage> {
     let p = state.palette;
     let mut blocks: Vec<Element<'a, UiMessage>> = Vec::with_capacity(sections.len());
 
-    // Sections.vue: on Home, promote the first card shelf (> 3 items, all playlists/albums)
-    // into a horizontal Feature lead-card shelf.
-    let lead_idx = if home_mode {
+    let lead = if home {
         sections.iter().position(|section| {
             section.layout == SectionLayout::Cards
                 && section.items.len() > 3
@@ -384,14 +340,14 @@ fn render_sections_inner<'a>(
         None
     };
 
-    for (section_idx, section) in sections.iter().enumerate() {
+    for (at, section) in sections.iter().enumerate() {
         let block = match section.layout {
             SectionLayout::Message => render_message_section(section, p),
             SectionLayout::Feature => render_feature_section(state, section, p),
             SectionLayout::Tracks => {
                 if section.items.is_empty() {
                     None
-                } else if home_mode {
+                } else if home {
                     Some(render_home_tiles_shelf(state, section, p))
                 } else {
                     Some(render_tracks_section(state, section, p))
@@ -400,7 +356,7 @@ fn render_sections_inner<'a>(
             SectionLayout::Cards => {
                 if section.items.is_empty() {
                     None
-                } else if lead_idx == Some(section_idx) {
+                } else if lead == Some(at) {
                     Some(render_lead_feature_shelf(state, section, p))
                 } else {
                     Some(render_cards_shelf_section(state, section, p))
@@ -414,11 +370,9 @@ fn render_sections_inner<'a>(
                 }
             }
             SectionLayout::Moods => {
-                if section.items.is_empty() {
-                    None
-                } else {
-                    Some(render_moods_section(state, section, section_idx, p))
-                }
+                // Shortcuts to other pages, which the sidebar already has, have no colour
+                let is_shown = section.items.iter().any(|item| item.colour.is_some());
+                is_shown.then(|| render_moods_section(state, section, p))
             }
         };
 
@@ -529,6 +483,7 @@ fn collect_jump_back_entries(state: &UiState) -> Vec<JumpBackEntry> {
             like_status: None,
             in_library: Some(true),
             library_tokens: None,
+            colour: None,
         };
         push_unique(JumpBackEntry {
             title: pin.title.clone(),
@@ -606,6 +561,7 @@ fn collect_jump_back_entries(state: &UiState) -> Vec<JumpBackEntry> {
             like_status: None,
             in_library: Some(true),
             library_tokens: None,
+            colour: None,
         };
         push_unique(JumpBackEntry {
             title: col.title.clone(),
@@ -653,6 +609,7 @@ fn collect_jump_back_entries(state: &UiState) -> Vec<JumpBackEntry> {
             like_status: None,
             in_library: Some(true),
             library_tokens: None,
+            colour: None,
         };
         push_unique(JumpBackEntry {
             title: ranked.title.clone(),
@@ -720,7 +677,7 @@ fn build_jump_back_tile<'a>(
         let bg = iced::gradient::Linear::new(iced::Radians(140.0_f32.to_radians()))
             .add_stop(0.0, p.accent)
             .add_stop(1.0, grad_end);
-        container(icons::heart(26.0, p.on_accent))
+        container(icons::HEART.fill().at(26.0, p.on_accent))
             .width(Length::Fixed(JUMP_BACK_HEIGHT))
             .height(Length::Fixed(JUMP_BACK_HEIGHT))
             .center(Length::Fixed(JUMP_BACK_HEIGHT))
@@ -828,7 +785,8 @@ fn build_jump_back_tile<'a>(
         tile_btn.into()
     };
 
-    ahead(mouse_area(interactive).on_right_press(menu_msg), hint)
+    let tile = ahead(mouse_area(interactive).on_right_press(menu_msg), hint);
+    lights_page(&entry.item, tile)
 }
 
 fn is_jump_back_current(state: &UiState, entry: &JumpBackEntry) -> bool {
@@ -937,7 +895,7 @@ fn page_heading(state: &UiState) -> &str {
         Route::NewReleases => "New releases",
         Route::Charts => "Charts",
         Route::Moods => "Moods and genres",
-        Route::History => "History",
+        Route::History => "Listening history",
         _ => state
             .current_page
             .as_ref()
@@ -948,51 +906,17 @@ fn page_heading(state: &UiState) -> &str {
     }
 }
 
-fn editorial_heading_size(heading: &str) -> f32 {
-    const MAX_SIZE: f32 = 34.0;
-    const MIN_SIZE: f32 = 26.0;
-
-    let chars = heading.trim().chars().count();
-    if chars <= 26 {
-        return MAX_SIZE;
-    }
-
-    let t = ((chars - 26) as f32 / 48.0).clamp(0.0, 1.0);
-    let eased = 1.0 - (1.0 - t).powf(1.3);
-    let raw = MAX_SIZE - (MAX_SIZE - MIN_SIZE) * eased;
-    ((raw * 2.0).round() * 0.5).clamp(MIN_SIZE, MAX_SIZE)
-}
-
-fn build_page_header<'a>(
-    state: &'a UiState,
-    heading: &'a str,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    let title_el = text(heading)
-        .size(editorial_heading_size(heading))
-        .font(theme::FONT_EXTRABOLD)
-        .line_height(1.04_f32)
-        .color(p.ink)
-        .shaping(text::Shaping::Auto)
-        .wrapping(text::Wrapping::WordOrGlyph);
-
-    if state.page_loading && state.current_page.is_some() {
-        return Row::new()
-            .spacing(12.0)
-            .align_y(Vertical::Bottom)
-            .width(Length::Fill)
-            .push(container(title_el).width(Length::Fill))
-            .push(
-                text("Updating…")
-                    .size(12.5)
-                    .color(p.ink3)
-                    .shaping(text::Shaping::Auto)
-                    .wrapping(text::Wrapping::None),
-            )
-            .into();
-    }
-
-    container(title_el).width(Length::Fill).into()
+/// The title at the top of a page.
+pub(crate) fn page_title<'a>(
+    state: &UiState,
+    title: impl text::IntoFragment<'a>,
+) -> text::Text<'a, Theme> {
+    text(title)
+        .size((main_pane_width(state) * 0.045).clamp(32.0, 46.0))
+        .font(theme::FONT_TITLE)
+        .line_height(1.0)
+        .color(state.palette.ink)
+        .wrapping(text::Wrapping::WordOrGlyph)
 }
 
 fn padded_header<'a>(header: Element<'a, UiMessage>, pad_x: f32) -> Element<'a, UiMessage> {
@@ -1030,19 +954,14 @@ fn wrap_page_scrollable<'a>(
     .into()
 }
 
-fn build_loading_skeleton<'a>(p: Palette) -> Element<'a, UiMessage> {
-    Column::new()
-        .width(Length::Fill)
-        .spacing(32.0)
-        .push(skeleton_cards(6, p))
-        .push(skeleton_rows(4, p))
-        .into()
+fn build_loading_skeleton<'a>(state: &UiState) -> Element<'a, UiMessage> {
+    skeleton_shelves(inner_pane_width(state), state.skeleton_palette())
 }
 
 fn build_error_banner<'a>(err: &'a str, p: Palette) -> Element<'a, UiMessage> {
     let try_again_btn = button(
         row![
-            icons::refresh(13.0, p.ink),
+            icons::ARROW_CLOCKWISE.bold().at(13.0, p.ink),
             text("Try again")
                 .size(13.0)
                 .font(theme::FONT_SEMIBOLD)
@@ -1073,10 +992,14 @@ fn build_error_banner<'a>(err: &'a str, p: Palette) -> Element<'a, UiMessage> {
     .spacing(3.0)
     .width(Length::Fill);
 
-    let content = row![icons::alert(18.0, p.danger), copy, try_again_btn]
-        .spacing(12.0)
-        .align_y(Vertical::Center)
-        .width(Length::Fill);
+    let content = row![
+        icons::WARNING_CIRCLE.fill().at(18.0, p.danger),
+        copy,
+        try_again_btn
+    ]
+    .spacing(12.0)
+    .align_y(Vertical::Center)
+    .width(Length::Fill);
 
     container(content)
         .width(Length::Fill)
@@ -1124,7 +1047,7 @@ fn build_offline_cached_banner<'a>(p: Palette) -> Element<'a, UiMessage> {
     }));
 
     let content = row![
-        icons::wifi_off(16.0, p.ink2),
+        icons::CLOUD_SLASH.at(16.0, p.ink2),
         text("Offline mode — showing cached content.")
             .size(13.5)
             .color(p.ink2)
@@ -1158,7 +1081,7 @@ fn build_empty_browse_state<'a>(state: &'a UiState, p: Palette) -> Element<'a, U
         if !state.account.signed_in {
             let sign_in_btn = button(
                 row![
-                    icons::log_in(15.0, p.on_accent),
+                    icons::SIGN_IN.at(15.0, p.on_accent),
                     text("Sign in")
                         .size(14.0)
                         .font(theme::FONT_SEMIBOLD)
@@ -1173,7 +1096,7 @@ fn build_empty_browse_state<'a>(state: &'a UiState, p: Palette) -> Element<'a, U
             .on_press(UiMessage::OpenSignInModal);
 
             return empty_state(
-                icons::clock(28.0, p.ink2),
+                icons::CLOCK_COUNTER_CLOCKWISE.at(28.0, p.ink2),
                 "Sign in to see your history",
                 "Your recently played songs and videos across YouTube Music appear here when signed in.",
                 Some(sign_in_btn.into()),
@@ -1182,7 +1105,7 @@ fn build_empty_browse_state<'a>(state: &'a UiState, p: Palette) -> Element<'a, U
         }
 
         return empty_state(
-            icons::clock(28.0, p.ink2),
+            icons::CLOCK_COUNTER_CLOCKWISE.at(28.0, p.ink2),
             "No listening history yet",
             "Tracks you play on YouTube Music will show up here.",
             None,
@@ -1192,7 +1115,7 @@ fn build_empty_browse_state<'a>(state: &'a UiState, p: Palette) -> Element<'a, U
 
     let refresh_btn = button(
         row![
-            icons::refresh(14.0, p.ink),
+            icons::ARROW_CLOCKWISE.bold().at(14.0, p.ink),
             text("Refresh")
                 .size(14.0)
                 .font(theme::FONT_SEMIBOLD)
@@ -1207,47 +1130,12 @@ fn build_empty_browse_state<'a>(state: &'a UiState, p: Palette) -> Element<'a, U
     .on_press(UiMessage::RefreshPage);
 
     empty_state(
-        icons::music(28.0, p.ink2),
+        icons::MUSIC_NOTES.at(28.0, p.ink2),
         "Nothing to show here yet",
         "Try refreshing this page or picking another category.",
         Some(refresh_btn.into()),
         p,
     )
-}
-
-fn build_load_more_button<'a>(loading_more: bool, p: Palette) -> Element<'a, UiMessage> {
-    let label = if loading_more {
-        "Loading…"
-    } else {
-        "Load more"
-    };
-
-    let pill = button(
-        container(
-            text(label)
-                .size(14.0)
-                .font(theme::FONT_SEMIBOLD)
-                .shaping(text::Shaping::Auto)
-                .wrapping(text::Wrapping::None),
-        )
-        .height(Length::Fill)
-        .align_y(Vertical::Center),
-    )
-    .height(Length::Fixed(38.0))
-    .padding(Padding::from([0.0_f32, 24.0_f32]))
-    .style(theme::secondary_button_style(p))
-    .on_press_maybe((!loading_more).then_some(UiMessage::LoadMorePage));
-
-    container(pill)
-        .width(Length::Fill)
-        .align_x(Horizontal::Center)
-        .padding(Padding {
-            top: 8.0,
-            right: 0.0,
-            bottom: 4.0,
-            left: 0.0,
-        })
-        .into()
 }
 
 // ---------------------------------------------------------------------------
@@ -1308,7 +1196,7 @@ pub(crate) fn calm_section_title_and_strap(section: &Section) -> (Option<String>
     }
 }
 
-/// Renders an Electron `Shelf.vue` header (`25px` Bold `line_height: 1.15`,
+/// Renders an Electron `Shelf.vue` header (`25px` `line_height: 1.15`,
 /// optional calm `14px` `ink2` strapline underneath, and quiet `"Show all"` button).
 pub(crate) fn shelf_header<'a>(
     title: impl Into<String>,
@@ -1323,7 +1211,7 @@ pub(crate) fn shelf_header<'a>(
     if !title_str.is_empty() {
         let title_text = text(title_str)
             .size(25.0)
-            .font(theme::FONT_EXTRABOLD)
+            .font(theme::FONT_HEADING)
             .line_height(1.15_f32)
             .color(p.ink)
             .shaping(text::Shaping::Auto);
@@ -1372,8 +1260,8 @@ pub(crate) fn shelf_header<'a>(
             .height(Length::Fill)
             .align_y(Vertical::Center),
         )
-        .height(Length::Fixed(36.0))
-        .padding(Padding::from([0.0_f32, 16.0_f32]))
+        .height(Length::Fixed(38.0))
+        .padding(Padding::from([0.0_f32, 18.0_f32]))
         .style(quiet_pill_button_style(p))
         .on_press(msg);
 
@@ -1405,7 +1293,7 @@ pub(crate) fn quiet_pill_button_style(
         let border = Border {
             color: Color::TRANSPARENT,
             width: 0.0,
-            radius: 18.0.into(),
+            radius: 19.0.into(),
         };
         match status {
             button::Status::Active => button::Style {
@@ -1459,6 +1347,29 @@ fn section_heading<'a>(section: &'a Section, p: Palette) -> Option<Element<'a, U
         .map(|target| UiMessage::OpenBrowse(target.clone()));
     (title.is_some() || strap.is_some() || on_more.is_some())
         .then(|| shelf_header(title.unwrap_or_default(), strap, None, on_more, p))
+}
+
+/// The heading of what does not move sideways.
+fn plain_heading<'a>(section: &'a Section, p: Palette) -> Option<Element<'a, UiMessage>> {
+    let (title, _) = calm_section_title_and_strap(section);
+    let title = text(title?)
+        .size(25.0)
+        .font(theme::FONT_HEADING)
+        .line_height(1.4)
+        .color(p.ink);
+    Some(title.into())
+}
+
+fn with_plain_heading<'a>(
+    section: &'a Section,
+    body: Element<'a, UiMessage>,
+    p: Palette,
+) -> Element<'a, UiMessage> {
+    match plain_heading(section, p) {
+        Some(heading) if section.more.is_none() => column![heading, body].spacing(14.0).into(),
+        Some(_) => wrap_with_section_header(section, body, p),
+        None => body,
+    }
 }
 
 /// History view day-grouped sections (`BrowseView.vue` `.day`).
@@ -1603,6 +1514,19 @@ fn render_home_tiles_shelf<'a>(
             columns.push(col.into());
         }
         section_shelf(section, columns, TILE_SPACING, Rail::PLAIN, p)
+    }
+}
+
+/// Its sleeve lights the page once the pointer is on it.
+fn lights_page<'a>(
+    item: &Item,
+    content: impl Into<Element<'a, UiMessage>>,
+) -> Element<'a, UiMessage> {
+    match light_source(&item.thumbs) {
+        Some(sleeve) => mouse_area(content)
+            .on_enter(UiMessage::LightPage(sleeve))
+            .into(),
+        None => content.into(),
     }
 }
 
@@ -1751,7 +1675,7 @@ fn build_home_tile<'a>(
         hover(tile_btn, disc_overlay)
     };
 
-    mouse_area(interactive).on_right_press(on_menu).into()
+    lights_page(item, mouse_area(interactive).on_right_press(on_menu))
 }
 
 fn home_tile_style(
@@ -1804,6 +1728,7 @@ fn render_lead_feature_shelf<'a>(
     p: Palette,
 ) -> Element<'a, UiMessage> {
     let card_w = feature_card_width(state);
+    let lines = feature_lines(&section.items, card_w);
     let context_items = playable_context(&section.items);
     let fallback_pl = page_header_playlist_id(state.current_page.as_ref());
 
@@ -1817,10 +1742,11 @@ fn render_lead_feature_shelf<'a>(
             let hint = on_open.hint();
             let on_play = play_action_for_item(item, &context_items, fallback_pl, is_current);
 
-            ahead(
+            let card = ahead(
                 vertical_feature_card(
                     item,
                     card_w,
+                    lines,
                     is_current,
                     is_playing,
                     &state.images,
@@ -1832,7 +1758,8 @@ fn render_lead_feature_shelf<'a>(
                     },
                 ),
                 hint,
-            )
+            );
+            lights_page(item, card)
         })
         .collect();
 
@@ -2014,7 +1941,7 @@ fn render_cards_grid_section<'a>(
     let wide = is_wide_video_items(&section.items);
     let refs: Vec<&'a Item> = section.items.iter().collect();
     let grid = render_cards_grid_refs(state, &refs, wide, p);
-    wrap_with_section_header(section, grid, p)
+    with_plain_heading(section, grid, p)
 }
 
 pub(crate) fn render_cards_grid_refs<'a>(
@@ -2028,132 +1955,57 @@ pub(crate) fn render_cards_grid_refs<'a>(
     } else {
         grid_columns(state)
     };
-    let width = grid_card_width(state, cols);
+    let width = fitting_width(inner_pane_width(state) + CARD_BLEED, cols as f32, 0.0);
     let context_items = playable_context_refs(items);
     let fallback_pl = page_header_playlist_id(state.current_page.as_ref());
 
-    let cards: Vec<Element<'a, UiMessage>> = items
-        .iter()
-        .map(|&item| {
-            if wide {
-                build_wide_video_card(state, item, width, &context_items, fallback_pl, p)
-            } else {
-                build_item_card(state, item, width, &context_items, fallback_pl, p)
-            }
-        })
-        .collect();
-
-    card_grid(cards, cols, GRID_SPACING)
-}
-
-/// Rich 92px OKLCH-gradient mood cards matching `Sections.vue` `.mood` / `.moods-shelf`.
-fn render_moods_section<'a>(
-    state: &'a UiState,
-    section: &'a Section,
-    section_idx: usize,
-    p: Palette,
-) -> Element<'a, UiMessage> {
-    let fallback_pl = page_header_playlist_id(state.current_page.as_ref());
-
-    if section.more.is_some() {
-        // 2-row horizontal scrollable shelf (`grid-template-rows: repeat(2, auto); grid-auto-columns: 210px; gap: 12px`).
-        let mut columns: Vec<Element<'a, UiMessage>> =
-            Vec::with_capacity(section.items.len().div_ceil(2));
-
-        for (col_idx, pair) in section.items.chunks(2).enumerate() {
-            let mut col = Column::with_capacity(pair.len())
-                .spacing(TILE_SPACING)
-                .width(Length::Fixed(210.0));
-            for (row_idx, item) in pair.iter().enumerate() {
-                let color_idx = section_idx.saturating_mul(7) + col_idx * 2 + row_idx;
-                let on_open = open_message_for_item(item, &Arc::default(), fallback_pl, false);
-                col = col.push(build_gradient_mood_tile(item, color_idx, on_open));
-            }
-            columns.push(col.into());
+    let mut cards = items.iter().map(|&item| {
+        if wide {
+            build_wide_video_card(state, item, width, &context_items, fallback_pl, p)
+        } else {
+            build_item_card(state, item, width, &context_items, fallback_pl, p)
         }
-
-        return section_shelf(section, columns, TILE_SPACING, Rail::PLAIN, p);
-    }
-
-    let cols = mood_columns(state);
-    let tiles: Vec<Element<'a, UiMessage>> = section
-        .items
-        .iter()
-        .enumerate()
-        .map(|(item_idx, item)| {
-            let on_open = open_message_for_item(item, &Arc::default(), fallback_pl, false);
-            build_gradient_mood_tile(item, section_idx.saturating_mul(7) + item_idx, on_open)
-        })
-        .collect();
-
-    let grid = card_grid(tiles, cols, TILE_SPACING);
-    wrap_with_section_header(section, grid, p)
-}
-
-fn build_gradient_mood_tile<'a>(
-    item: &'a Item,
-    color_idx: usize,
-    on_open: UiMessage,
-) -> Element<'a, UiMessage> {
-    let hue = (24.0 + (color_idx as f32) * 137.508).rem_euclid(360.0);
-
-    let label = container(
-        text(item.title.as_str())
-            .size(17.0)
-            .font(theme::FONT_BOLD)
-            .line_height(1.12_f32)
-            .color(Color::WHITE)
-            .shaping(text::Shaping::Auto)
-            .wrapping(text::Wrapping::WordOrGlyph),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .align_x(Horizontal::Left)
-    .align_y(Vertical::Bottom)
-    .padding(Padding::from([14.0_f32, 16.0_f32]))
-    .clip(true);
-
-    button(label)
+    });
+    let rows = (0..items.len().div_ceil(cols))
+        .map(|_| Row::with_children(cards.by_ref().take(cols)).into())
+        .collect::<Vec<_>>();
+    // The cards have room around them, so the covers line up with the headings
+    container(Column::with_children(rows).spacing(GRID_SPACING))
+        .padding(
+            Padding::ZERO
+                .left(-CARD_BLEED / 2.0)
+                .right(-CARD_BLEED / 2.0),
+        )
         .width(Length::Fill)
-        .height(Length::Fixed(92.0))
-        .padding(Padding::ZERO)
-        .clip(true)
-        .style(gradient_mood_tile_style(hue))
-        .on_press(on_open)
         .into()
 }
 
-fn gradient_mood_tile_style(hue: f32) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let angle = Radians(150.0_f32.to_radians());
-    let rest_grad = gradient::Linear::new(angle)
-        .add_stop(0.0, oklch_to_color(0.56, 0.16, hue, 1.0))
-        .add_stop(1.0, oklch_to_color(0.32, 0.13, hue, 1.0));
-    let hover_grad = gradient::Linear::new(angle)
-        .add_stop(0.0, oklch_to_color(0.64, 0.17, hue, 1.0))
-        .add_stop(1.0, oklch_to_color(0.38, 0.14, hue, 1.0));
-    let press_grad = gradient::Linear::new(angle)
-        .add_stop(0.0, oklch_to_color(0.50, 0.15, hue, 1.0))
-        .add_stop(1.0, oklch_to_color(0.28, 0.12, hue, 1.0));
+fn render_moods_section<'a>(
+    state: &'a UiState,
+    section: &'a Section,
+    p: Palette,
+) -> Element<'a, UiMessage> {
+    let mut tiles = section.items.iter().filter_map(|item| {
+        Some(mood_tile(
+            item,
+            p,
+            UiMessage::OpenBrowse(item.browse.clone()?),
+        ))
+    });
 
-    move |_theme, status| {
-        let border = Border {
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.12),
-            width: 1.0,
-            radius: 14.0.into(),
-        };
-        let bg = match status {
-            button::Status::Active => rest_grad,
-            button::Status::Hovered => hover_grad,
-            button::Status::Pressed => press_grad,
-            button::Status::Disabled => press_grad,
-        };
-        button::Style {
-            background: Some(Background::Gradient(Gradient::Linear(bg))),
-            text_color: Color::WHITE,
-            border,
-            ..button::Style::default()
-        }
+    if section.more.is_none() {
+        let grid = card_grid(tiles.collect(), mood_columns(state), TILE_SPACING);
+        return with_plain_heading(section, grid, p);
     }
+    let columns = (0..section.items.len().div_ceil(2))
+        .map(|_| {
+            Column::with_children(tiles.by_ref().take(2))
+                .spacing(TILE_SPACING)
+                .width(210.0)
+                .into()
+        })
+        .collect();
+    section_shelf(section, columns, TILE_SPACING, Rail::PLAIN, p)
 }
 
 fn render_feature_section<'a>(
@@ -2239,8 +2091,8 @@ fn render_message_section<'a>(section: &'a Section, p: Palette) -> Option<Elemen
             col = col.push(
                 text(heading)
                     .size(25.0)
-                    .font(theme::FONT_BOLD)
-                    .line_height(1.15_f32)
+                    .font(theme::FONT_HEADING)
+                    .line_height(1.4)
                     .color(p.ink)
                     .shaping(text::Shaping::Auto),
             );
@@ -2314,9 +2166,9 @@ fn render_message_section<'a>(section: &'a Section, p: Palette) -> Option<Elemen
     }
 
     let banner_row = row![
-        icons::info(17.0, p.ink2),
+        icons::INFO.at(17.0, p.ink2),
         copy,
-        icons::chevron_right(16.0, p.accent),
+        icons::CARET_RIGHT.at(16.0, p.accent),
     ]
     .spacing(12.0)
     .align_y(Vertical::Center)
@@ -2728,10 +2580,6 @@ fn wide_grid_columns(state: &UiState) -> usize {
     auto_fill(inner_pane_width(state) + CARD_BLEED, 280.0, 0.0)
 }
 
-fn grid_card_width(state: &UiState, cols: usize) -> f32 {
-    fitting_width(inner_pane_width(state), cols as f32, GRID_SPACING)
-}
-
 #[allow(dead_code)]
 fn quick_picks_columns(state: &UiState) -> usize {
     let inner_w = (main_pane_width(state) - PAGE_PAD_X * 2.0).max(280.0);
@@ -2790,6 +2638,7 @@ mod tests {
             like_status: Some(LikeStatus::Indifferent),
             in_library: None,
             library_tokens: None,
+            colour: None,
         }
     }
 
@@ -2828,6 +2677,7 @@ mod tests {
             like_status: None,
             in_library: None,
             library_tokens: None,
+            colour: None,
         }
     }
 
@@ -2858,6 +2708,7 @@ mod tests {
             like_status: None,
             in_library: None,
             library_tokens: None,
+            colour: None,
         }
     }
 
@@ -3011,7 +2862,7 @@ mod tests {
         assert_eq!(page_heading(&state), "Moods and genres");
 
         state.route = Route::History;
-        assert_eq!(page_heading(&state), "History");
+        assert_eq!(page_heading(&state), "Listening history");
 
         state.route = Route::Browse {
             target: BrowseTarget {
@@ -3146,6 +2997,7 @@ mod tests {
             like_status: None,
             in_library: None,
             library_tokens: None,
+            colour: None,
         };
 
         assert!(matches!(

@@ -1358,6 +1358,7 @@ mod tests {
             like_status: None,
             in_library: None,
             library_tokens: None,
+            colour: None,
         }
     }
 

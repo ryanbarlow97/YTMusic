@@ -39,8 +39,7 @@ use ytmusic_ui::widgets::picture_loader::picture_loader;
 use ytmusic_ui::widgets::track_table::{SortDir, TrackSort};
 use ytmusic_ui::{
     ContextMenuState, HotkeySlot, MAIN_SCROLLABLE_ID, Palette, Seed, UiMessage, UiState,
-    color_to_f32, filtered_palette_commands, glow_moves, main_window_view, miniplayer_view,
-    seed_from_rgba,
+    color_to_f32, filtered_palette_commands, main_window_view, miniplayer_view, seed_of,
 };
 
 const MAX_HISTORY_LEN: usize = 64;
@@ -110,6 +109,8 @@ pub struct YtMusicApp {
     /// What gives the page its light and colours, or those that may, until all of them are known.
     page_lights: Vec<String>,
     is_page_lit: bool,
+    /// The sleeve that the pointer was on last, if the page takes its light from that.
+    spotlight: Option<String>,
     track_light: Option<String>,
     lights_on_their_way: HashSet<String>,
     shell_tint: Tint,
@@ -243,6 +244,7 @@ impl YtMusicApp {
             pages: Pages::default(),
             page_lights: Vec::new(),
             is_page_lit: false,
+            spotlight: None,
             track_light: None,
             lights_on_their_way: HashSet::new(),
             shell_tint: Tint::default(),
@@ -399,14 +401,11 @@ impl YtMusicApp {
     fn is_animating(&self) -> bool {
         self.ui.stage.open
             || self.ui.stage.glow_blend < 1.0
-            || self.ui.page_ambient_blend < 1.0
             || self.ui.room_ambient_blend < 1.0
             || self.shell_tint.is_sliding()
             || self.page_tint.is_sliding()
             || (self.ui.page_loading && self.ui.page_waited < SKELETON_SETTLED)
-            || (self.ui.is_playing()
-                && self.verify_dir.is_none()
-                && (self.mini_window.is_some() || glow_moves(&self.ui)))
+            || (self.ui.is_playing() && self.verify_dir.is_none() && self.mini_window.is_some())
     }
 
     pub fn view(&self, window_id: window::Id) -> Element<'_, AppMessage> {
@@ -864,6 +863,7 @@ impl YtMusicApp {
             UiMessage::GoBack => self.go_back(),
             UiMessage::GoForward => self.go_forward(),
             UiMessage::Hint(route) => self.get_ahead(route),
+            UiMessage::LightPage(sleeve) => self.handle_light_page(sleeve),
 
             UiMessage::RefreshPage => {
                 self.ui.images.clear_failures();
@@ -2739,13 +2739,6 @@ impl YtMusicApp {
         if self.ui.stage.glow_blend < 1.0 {
             self.ui.stage.glow_blend =
                 (self.ui.stage.glow_blend + dt / GLOW_CROSSFADE_SECS).min(1.0);
-        }
-
-        if self.ui.page_ambient_blend < 1.0 {
-            self.ui.page_ambient_blend = (self.ui.page_ambient_blend + dt / 0.65_f32).min(1.0);
-            if self.ui.page_ambient_blend >= 1.0 {
-                self.ui.prev_page_ambient_url = None;
-            }
         }
 
         if self.ui.room_ambient_blend < 1.0 {
@@ -5243,7 +5236,8 @@ impl YtMusicApp {
         for (idx, (key, c0, c1, c2)) in cover_specs.iter().enumerate() {
             let rgba = generate_procedural_cover(160, 160, *c0, *c1, *c2, idx as f32 * 0.9);
             if idx == 0 {
-                primary_seed = seed_from_rgba(&rgba, 160, 160);
+                let cover = image::RgbaImage::from_raw(160, 160, rgba.clone());
+                primary_seed = cover.map_or(Seed::DEFAULT, |cover| seed_of(&cover));
             }
             self.ui
                 .images
@@ -5343,6 +5337,7 @@ impl YtMusicApp {
                 like_status: None,
                 in_library: Some(true),
                 library_tokens: None,
+                colour: None,
             },
             Item {
                 key: "lib_recap_2026".to_owned(),
@@ -5377,6 +5372,7 @@ impl YtMusicApp {
                 like_status: None,
                 in_library: Some(true),
                 library_tokens: None,
+                colour: None,
             },
         ];
 
@@ -6201,6 +6197,7 @@ fn build_verify_home_page() -> Page {
         like_status: Some(like),
         in_library: Some(true),
         library_tokens: None,
+        colour: None,
     })
     .collect();
 
@@ -6278,6 +6275,7 @@ fn build_verify_home_page() -> Page {
         like_status: None,
         in_library: Some(true),
         library_tokens: None,
+        colour: None,
     })
     .collect();
 
@@ -6343,6 +6341,7 @@ fn build_verify_home_page() -> Page {
         like_status: None,
         in_library: None,
         library_tokens: None,
+        colour: None,
     })
     .collect();
 

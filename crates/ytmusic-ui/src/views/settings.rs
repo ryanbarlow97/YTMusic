@@ -24,7 +24,8 @@ use ytmusic_core::{
 
 use crate::icons;
 use crate::state::{HotkeySlot, UiMessage, UiState};
-use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
+use crate::theme::{self, FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
+use crate::views::home_browse::page_title;
 use crate::widgets::controls::{keybind_chip, toggle_switch};
 
 const REPO_URL: &str = "https://github.com/ryanbarlow97/YTMusic";
@@ -65,12 +66,7 @@ const VIDEO_QUALITIES: [VideoQuality; 11] = [
 pub fn settings_view<'a>(state: &'a UiState, active_tab: SettingsTab) -> Element<'a, UiMessage> {
     let p = state.palette;
 
-    let heading = text("Settings")
-        .size(34.0)
-        .font(FONT_EXTRABOLD)
-        .line_height(1.04)
-        .color(p.ink)
-        .shaping(text::Shaping::Auto);
+    let heading = page_title(state, "Settings");
 
     let tabs = settings_tab_bar(active_tab, state.viewport_w, p);
 
@@ -254,7 +250,7 @@ fn look_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
         vec![
             (
                 row![
-                    icons::moon(
+                    icons::MOON.at(
                         13.0,
                         if scheme == AppearanceScheme::Dark {
                             p.well
@@ -279,7 +275,7 @@ fn look_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
             ),
             (
                 row![
-                    icons::sun(
+                    icons::SUN.at(
                         13.0,
                         if scheme == AppearanceScheme::Light {
                             p.well
@@ -304,7 +300,7 @@ fn look_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
             ),
             (
                 row![
-                    icons::monitor(
+                    icons::MONITOR.at(
                         13.0,
                         if scheme == AppearanceScheme::System {
                             p.well
@@ -459,7 +455,7 @@ fn account_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage>
             })
             .into()
     } else {
-        container(icons::user(
+        container(icons::USER.at(
             20.0,
             if state.account.signed_in {
                 p.accent
@@ -540,7 +536,7 @@ fn account_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage>
         let sign_out_btn = button(
             container(
                 row![
-                    icons::log_out(14.0, p.ink),
+                    icons::SIGN_OUT.at(14.0, p.ink),
                     text("Sign out")
                         .size(13.5)
                         .font(FONT_SEMIBOLD)
@@ -579,7 +575,7 @@ fn account_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage>
         let sign_in_btn = button(
             container(
                 row![
-                    icons::log_in(14.0, p.well),
+                    icons::SIGN_IN.at(14.0, p.well),
                     text("Sign in")
                         .size(13.5)
                         .font(FONT_SEMIBOLD)
@@ -915,7 +911,7 @@ fn downloads_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
     let open_folder_btn = button(
         container(
             row![
-                icons::folder(14.0, p.ink2),
+                icons::FOLDER_OPEN.at(14.0, p.ink2),
                 text("Open folder")
                     .size(13.0)
                     .font(FONT_SEMIBOLD)
@@ -977,20 +973,20 @@ fn download_engine_block<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMe
                 None => "Ready".to_owned(),
             };
             (
-                icons::check_circle(15.0, p.success).into(),
+                icons::CHECK_CIRCLE.fill().at(15.0, p.success).into(),
                 label,
                 p.success,
                 None,
             )
         }
         EngineStatus::Updating => (
-            icons::refresh(14.0, p.accent).into(),
+            icons::ARROW_CLOCKWISE.bold().at(14.0, p.accent).into(),
             "Updating…".to_owned(),
             p.accent,
             Some("Checking for the latest fallback download engine."),
         ),
         EngineStatus::Missing => (
-            icons::alert(15.0, p.danger).into(),
+            icons::WARNING_CIRCLE.fill().at(15.0, p.danger).into(),
             "Not installed".to_owned(),
             p.danger,
             Some(
@@ -1178,7 +1174,7 @@ fn lastfm_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> 
 
         container(
             row![
-                icons::check_circle(16.0, p.success),
+                icons::CHECK_CIRCLE.fill().at(16.0, p.success),
                 text(connected_label)
                     .size(14.5)
                     .font(FONT_MEDIUM)
@@ -1239,7 +1235,7 @@ fn lastfm_section<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> 
         let connect_btn = button(
             container(
                 row![
-                    icons::external(14.0, p.well),
+                    icons::ARROW_SQUARE_OUT.at(14.0, p.well),
                     text("Connect Last.fm")
                         .size(13.5)
                         .font(FONT_SEMIBOLD)
@@ -1497,7 +1493,7 @@ fn shortcuts_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
         header_notes = header_notes.push(
             container(
                 row![
-                    icons::keyboard(15.0, p.accent),
+                    icons::KEYBOARD.at(15.0, p.accent),
                     text("Recording shortcut — press your desired key combination, or press Esc to cancel.")
                         .size(13.0)
                         .color(p.accent)
@@ -1551,7 +1547,7 @@ fn shortcuts_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
     let open_sheet_btn = button(
         container(
             row![
-                icons::keyboard(14.0, p.ink),
+                icons::KEYBOARD.at(14.0, p.ink),
                 text("Open keyboard shortcuts")
                     .size(13.0)
                     .font(FONT_SEMIBOLD)
@@ -1605,7 +1601,7 @@ fn hotkey_binding(hotkeys: &HotkeysSettings, slot: HotkeySlot) -> Option<&str> {
 // ---------------------------------------------------------------------------
 
 fn about_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
-    let app_badge = container(icons::music(22.0, p.on_accent))
+    let app_badge = container(icons::MUSIC_NOTES.at(22.0, p.on_accent))
         .width(Length::Fixed(46.0))
         .height(Length::Fixed(46.0))
         .center(Length::Fixed(46.0))
@@ -1640,7 +1636,7 @@ fn about_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
     let repo_btn = button(
         container(
             row![
-                icons::external(14.0, p.ink),
+                icons::ARROW_SQUARE_OUT.at(14.0, p.ink),
                 text("GitHub repository")
                     .size(13.0)
                     .font(FONT_SEMIBOLD)
@@ -1696,7 +1692,9 @@ fn about_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
     let check_now_btn = button(
         container(
             row![
-                icons::refresh(13.5, if checking { p.ink3 } else { p.ink }),
+                icons::ARROW_CLOCKWISE
+                    .bold()
+                    .at(13.5, if checking { p.ink3 } else { p.ink }),
                 text(if checking { "Checking…" } else { "Check now" })
                     .size(13.0)
                     .font(FONT_SEMIBOLD)
@@ -1815,7 +1813,7 @@ fn update_info_panel<'a>(info: &'a UpdateInfo, p: Palette) -> Element<'a, UiMess
     let open_release_btn = button(
         container(
             row![
-                icons::external(14.0, p.well),
+                icons::ARROW_SQUARE_OUT.at(14.0, p.well),
                 text("Open release page")
                     .size(13.0)
                     .font(FONT_SEMIBOLD)
@@ -1986,9 +1984,9 @@ fn setting_row_with_notes<'a>(
 fn inline_note<'a>(message: &'a str, is_error: bool, p: Palette) -> Element<'a, UiMessage> {
     let tone = if is_error { p.danger } else { p.ink2 };
     let icon = if is_error {
-        icons::alert(14.0, p.danger)
+        icons::WARNING_CIRCLE.fill().at(14.0, p.danger)
     } else {
-        icons::info(14.0, p.ink2)
+        icons::INFO.at(14.0, p.ink2)
     };
 
     row![
@@ -2048,9 +2046,9 @@ fn status_callout<'a>(message: &'a str, is_error: bool, p: Palette) -> Element<'
         p.ink.scale_alpha(0.05)
     };
     let icon = if is_error {
-        icons::alert(15.0, p.danger)
+        icons::WARNING_CIRCLE.fill().at(15.0, p.danger)
     } else {
-        icons::info(15.0, p.ink2)
+        icons::INFO.at(15.0, p.ink2)
     };
 
     container(

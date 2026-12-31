@@ -18,7 +18,7 @@ pub struct Frame<'a, Message> {
     pub surface: Box<dyn Fn(bool, bool) -> Option<Color> + 'a>,
     /// Nothing for a row that cannot be played.
     pub on_play: Option<Box<dyn Fn() -> Message + 'a>>,
-    pub on_menu: Box<dyn Fn() -> Message + 'a>,
+    pub on_menu: Option<Box<dyn Fn() -> Message + 'a>>,
 }
 
 /// `content` makes what is in the row, by whether it is hovered.
@@ -179,8 +179,10 @@ impl<Message> Widget<Message, Theme, Renderer> for HoverRow<'_, Message> {
                 shell.request_redraw();
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) if hovered => {
-                shell.publish((self.frame.on_menu)());
-                shell.capture_event();
+                if let Some(menu) = &self.frame.on_menu {
+                    shell.publish(menu());
+                    shell.capture_event();
+                }
             }
             _ => {}
         }

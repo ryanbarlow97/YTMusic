@@ -12,7 +12,6 @@
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::border;
-use iced::font;
 use iced::gradient;
 use iced::mouse;
 use iced::widget::{
@@ -20,8 +19,8 @@ use iced::widget::{
     space, stack, text,
 };
 use iced::{
-    Alignment, Background, Border, Color, Element, Font, Gradient, Length, Padding, Radians,
-    Shadow, Theme, Vector,
+    Alignment, Background, Border, Color, Element, Gradient, Length, Padding, Radians, Shadow,
+    Theme, Vector,
 };
 use image::codecs::png::PngEncoder;
 use image::imageops::{self, FilterType};
@@ -31,7 +30,7 @@ use ytmusic_core::{Lyrics, Track, best_thumbnail};
 use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
-use crate::theme::{self, Palette};
+use crate::theme::{self, FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::widgets::media::cover;
 use crate::widgets::smooth_scroll::smooth;
 
@@ -42,21 +41,6 @@ const CARD_PNG_W: u32 = 1080;
 const CARD_PNG_H: u32 = 1350;
 
 const MODAL_SCRIM: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.62);
-
-const FONT_MEDIUM: Font = Font {
-    weight: font::Weight::Medium,
-    ..Font::DEFAULT
-};
-
-const FONT_SEMIBOLD: Font = Font {
-    weight: font::Weight::Semibold,
-    ..Font::DEFAULT
-};
-
-const FONT_BOLD: Font = Font {
-    weight: font::Weight::Bold,
-    ..Font::DEFAULT
-};
 
 // ---------------------------------------------------------------------------
 // 1. Lyric Card Modal Overlay
@@ -210,7 +194,7 @@ fn build_modal_header<'a>(selected_count: usize, palette: Palette) -> Element<'a
 
     let title_block = column![
         row![
-            icons::sparkles(18.0, palette.accent),
+            icons::SPARKLE.at(18.0, palette.accent),
             text("Share lyric card")
                 .size(18.0)
                 .font(FONT_SEMIBOLD)
@@ -227,7 +211,7 @@ fn build_modal_header<'a>(selected_count: usize, palette: Palette) -> Element<'a
     .spacing(4.0)
     .width(Length::Fill);
 
-    let close_btn = button(center(icons::close(16.0, palette.ink2)))
+    let close_btn = button(center(icons::X.at(16.0, palette.ink2)))
         .width(Length::Fixed(32.0))
         .height(Length::Fixed(32.0))
         .padding(0.0)
@@ -252,7 +236,7 @@ fn build_line_picker<'a>(
     if loading && lines.is_empty() {
         return container(
             column![
-                icons::lyrics(24.0, palette.ink3),
+                icons::MICROPHONE_STAGE.at(24.0, palette.ink3),
                 text("Loading lyrics…").size(13.5).color(palette.ink3),
             ]
             .spacing(8.0)
@@ -268,7 +252,7 @@ fn build_line_picker<'a>(
     if lines.is_empty() {
         return container(
             column![
-                icons::lyrics(24.0, palette.ink3),
+                icons::MICROPHONE_STAGE.at(24.0, palette.ink3),
                 text("No lyrics available")
                     .size(14.0)
                     .font(FONT_SEMIBOLD)
@@ -300,7 +284,7 @@ fn build_line_picker<'a>(
         let disabled = exporting || (at_limit && !is_selected);
 
         let checkbox: Element<'a, UiMessage> = if is_selected {
-            container(icons::check(13.0, palette.on_accent))
+            container(icons::CHECK.bold().at(13.0, palette.on_accent))
                 .width(Length::Fixed(22.0))
                 .height(Length::Fixed(22.0))
                 .center(Length::Fixed(22.0))
@@ -610,7 +594,7 @@ fn build_modal_footer<'a>(
     let export_label = if exporting { "Saving…" } else { "Export PNG" };
 
     let export_content: Row<'a, UiMessage> = row![
-        icons::download(
+        icons::DOWNLOAD_SIMPLE.at(
             15.0,
             if can_export {
                 palette.on_accent
@@ -2412,11 +2396,7 @@ mod tests {
 
     #[test]
     fn render_lyric_card_png_produces_valid_1080x1350_png_with_and_without_artwork() {
-        let dark = Palette::forced_dark(Seed {
-            hue: 220.0,
-            chroma: 0.16,
-            vivid: true,
-        });
+        let dark = Palette::forced_dark(Seed::plain(220.0, 0.16));
 
         let lines = vec![
             "Midnight city lights drift past the glass".to_owned(),

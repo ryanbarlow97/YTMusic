@@ -25,21 +25,17 @@
 
 use crate::icons;
 use crate::state::{UiMessage, UiState};
-use crate::theme::Palette;
+use crate::theme::{FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::widgets::canvas::{EqCurve, EqCurveProps};
 use crate::widgets::controls::{icon_button, styled_slider, toggle_switch};
 use crate::widgets::smooth_scroll::smooth;
 use iced::alignment;
-use iced::font;
 use iced::mouse;
 use iced::widget::{
     button, canvas, column, container, mouse_area, opaque, row, rule, scrollable, space, stack,
     text, text_input,
 };
-use iced::{
-    Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow, Theme, Vector,
-};
-use lucide_icons::iced as lc;
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Theme, Vector};
 use ytmusic_core::{AudioQuality, EqPreset, clock};
 
 /// Nominal width of the floating Sound & DSP popover in logical pixels.
@@ -66,22 +62,6 @@ const SPEED_RESET_EPSILON: f32 = 0.01;
 const KEEP_PITCH_DISABLE_EPSILON: f32 = 0.005;
 const SPEED_PRESETS: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
 const SLEEP_MINUTE_PRESETS: [u32; 4] = [15, 30, 45, 60];
-
-const FONT_MEDIUM: Font = Font {
-    family: font::Family::Name("Mona Sans"),
-    weight: font::Weight::Medium,
-    ..Font::DEFAULT
-};
-const FONT_SEMIBOLD: Font = Font {
-    family: font::Family::Name("Mona Sans"),
-    weight: font::Weight::Semibold,
-    ..Font::DEFAULT
-};
-const FONT_BOLD: Font = Font {
-    family: font::Family::Name("Mona Sans"),
-    weight: font::Weight::Bold,
-    ..Font::DEFAULT
-};
 
 /// Computes the maximum allowed height of the floating Sound Panel for a given
 /// window viewport height so it never overlaps the 56px TopBar on short windows.
@@ -200,12 +180,12 @@ pub fn sound_panel_overlay<'a>(state: &'a UiState) -> Option<Element<'a, UiMessa
 fn panel_header<'a>(p: Palette, is_short: bool) -> Element<'a, UiMessage> {
     let title = text("Sound")
         .size(21.0)
-        .font(FONT_BOLD)
+        .font(FONT_HEADING)
         .color(p.ink)
         .wrapping(text::Wrapping::None);
 
     let close_btn = icon_button(
-        icons::close(16.0, p.ink2).into(),
+        icons::X.at(16.0, p.ink2).into(),
         32.0,
         false,
         p,
@@ -297,7 +277,7 @@ fn equaliser_section<'a>(state: &'a UiState, p: Palette, is_short: bool) -> Elem
         .style(chip_pill_style(p, true))
         .on_press_maybe(can_save.then_some(UiMessage::ConfirmSaveEqPreset));
 
-        let cancel_btn = button(container(icons::close(12.0, p.ink2)).center(Length::Fill))
+        let cancel_btn = button(container(icons::X.at(12.0, p.ink2)).center(Length::Fill))
             .width(Length::Fixed(PILL_HEIGHT))
             .height(Length::Fixed(PILL_HEIGHT))
             .padding(0.0)
@@ -314,7 +294,7 @@ fn equaliser_section<'a>(state: &'a UiState, p: Palette, is_short: bool) -> Elem
         let save_pill = button(
             container(
                 row![
-                    lc::icon_save().size(13.0),
+                    icons::FLOPPY_DISK.size(13.0),
                     text("Save preset")
                         .size(12.5)
                         .font(FONT_SEMIBOLD)
@@ -337,7 +317,7 @@ fn equaliser_section<'a>(state: &'a UiState, p: Palette, is_short: bool) -> Elem
         let reset_pill = button(
             container(
                 row![
-                    lc::icon_rotate_ccw().size(13.0),
+                    icons::ARROW_COUNTER_CLOCKWISE.size(13.0),
                     text("Reset")
                         .size(12.5)
                         .font(FONT_SEMIBOLD)
@@ -433,7 +413,7 @@ fn eq_preset_chip<'a>(preset: &'a EqPreset, is_active: bool, p: Palette) -> Elem
         p.ink2
     };
 
-    let delete_btn = button(container(icons::close(11.0, delete_icon_color)).center(Length::Fill))
+    let delete_btn = button(container(icons::X.at(11.0, delete_icon_color)).center(Length::Fill))
         .width(Length::Fixed(22.0))
         .height(Length::Fixed(22.0))
         .padding(0.0)
@@ -512,7 +492,7 @@ fn speed_section<'a>(
     };
 
     let left = row![
-        icons::styled(lc::icon_gauge(), 17.0, p.ink),
+        icons::SPEEDOMETER.at(17.0, p.ink),
         column![
             text("Playback speed")
                 .size(14.5)
@@ -638,7 +618,7 @@ fn ab_loop_section<'a>(
     };
 
     let left = row![
-        icons::repeat(17.0, if has_loop { p.accent } else { p.ink }),
+        icons::REPEAT.at(17.0, if has_loop { p.accent } else { p.ink }),
         column![
             text("Loop section")
                 .size(14.5)
@@ -804,7 +784,7 @@ fn sleep_timer_section<'a>(
     }
 
     let left = row![
-        icons::moon(17.0, if is_active { p.accent } else { p.ink }),
+        icons::MOON.at(17.0, if is_active { p.accent } else { p.ink }),
         label_col,
     ]
     .spacing(9.0)

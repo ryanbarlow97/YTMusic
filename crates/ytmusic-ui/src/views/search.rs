@@ -31,12 +31,12 @@ use crate::glow::Made;
 use crate::icons;
 use crate::state::{UiMessage, UiState};
 use crate::theme::{
-    self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette, oklch_to_color,
+    self, FONT_BOLD, FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, Palette, oklch_to_color,
 };
 use crate::views::home_browse::{
     ROW_REACH, inner_pane_width, is_item_current, is_wide_video_item_refs, item_video_id,
-    main_pane_width, open_message_for_item, page_pad_x, play_action_for_item, reach_out,
-    render_cards_grid_refs, render_cards_shelf, shelf_header,
+    main_pane_width, open_message_for_item, page_pad_x, page_title, play_action_for_item,
+    reach_out, render_cards_grid_refs, render_cards_shelf, shelf_header,
 };
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::fit_title::{fit_title, fitted_height};
@@ -74,14 +74,7 @@ pub fn search_view<'a>(state: &'a UiState, query: &'a str) -> Element<'a, UiMess
 
     if trimmed.is_empty() {
         let mut landing = Column::new().spacing(24.0).width(Length::Fill);
-        landing = landing.push(
-            text("Search")
-                .size(34.0)
-                .font(FONT_EXTRABOLD)
-                .line_height(1.04_f32)
-                .color(p.ink)
-                .shaping(text::Shaping::Auto),
-        );
+        landing = landing.push(page_title(state, "Search"));
 
         if offline {
             landing = landing.push(offline_compact_banner(
@@ -103,7 +96,7 @@ pub fn search_view<'a>(state: &'a UiState, query: &'a str) -> Element<'a, UiMess
         }
 
         landing = landing.push(empty_state(
-            icons::search(26.0, p.ink2),
+            icons::MAGNIFYING_GLASS.at(26.0, p.ink2),
             "Search YouTube Music",
             "Find songs, albums, artists, playlists, and podcasts.",
             None,
@@ -242,7 +235,7 @@ pub fn search_view<'a>(state: &'a UiState, query: &'a str) -> Element<'a, UiMess
         .filter(|msg| !msg.is_empty())
     {
         content = content.push(empty_state(
-            icons::alert(26.0, p.danger),
+            icons::WARNING_CIRCLE.fill().at(26.0, p.danger),
             "Couldn't load search results",
             err,
             Some(retry_button(p)),
@@ -250,7 +243,7 @@ pub fn search_view<'a>(state: &'a UiState, query: &'a str) -> Element<'a, UiMess
         ));
     } else {
         content = content.push(empty_state(
-            icons::search(26.0, p.ink2),
+            icons::MAGNIFYING_GLASS.at(26.0, p.ink2),
             "No results yet",
             "Refresh to search YouTube Music for this query.",
             Some(retry_button(p)),
@@ -713,7 +706,7 @@ fn build_lead_spotlight_card<'a>(
 
         let primary_content: Element<'a, UiMessage> = if is_current && is_playing {
             row![
-                icons::pause(15.0, Color::BLACK),
+                icons::PAUSE.fill().at(15.0, Color::BLACK),
                 text("Pause")
                     .size(14.0)
                     .font(FONT_SEMIBOLD)
@@ -725,7 +718,7 @@ fn build_lead_spotlight_card<'a>(
             .into()
         } else if is_shuffle_only {
             row![
-                icons::shuffle(15.0, Color::BLACK),
+                icons::SHUFFLE.bold().at(15.0, Color::BLACK),
                 text("Shuffle")
                     .size(14.0)
                     .font(FONT_SEMIBOLD)
@@ -737,7 +730,7 @@ fn build_lead_spotlight_card<'a>(
             .into()
         } else {
             row![
-                icons::play(15.0, Color::BLACK),
+                icons::PLAY.fill().at(15.0, Color::BLACK),
                 text("Play")
                     .size(14.0)
                     .font(FONT_SEMIBOLD)
@@ -822,12 +815,12 @@ fn build_lead_spotlight_card<'a>(
 }
 
 fn lead_spotlight_card_style(dark: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let tint_chroma = if dark.seed.vivid {
-        dark.seed.chroma.clamp(0.06, 0.12)
+    let tint_chroma = if dark.seed.is_vivid() {
+        dark.seed.ground.c.clamp(0.06, 0.12)
     } else {
-        (dark.seed.chroma * 0.9).clamp(0.025, 0.055)
+        (dark.seed.ground.c * 0.9).clamp(0.025, 0.055)
     };
-    let hue = dark.seed.hue;
+    let hue = dark.seed.ground.h;
     let angle = Radians(160.0_f32.to_radians());
 
     let rest_grad = gradient::Linear::new(angle)
@@ -1119,7 +1112,7 @@ fn render_message_sections<'a>(messages: &[&'a Section], p: Palette) -> Element<
 
         if let Some(target) = section.more.as_ref() {
             let btn = button(
-                row![copy, icons::chevron_right(16.0, p.accent)]
+                row![copy, icons::CARET_RIGHT.at(16.0, p.accent)]
                     .spacing(12.0)
                     .align_y(Vertical::Center)
                     .width(Length::Fill),
@@ -1145,7 +1138,7 @@ fn nothing_found_block<'a>(query: &'a str, p: Palette) -> Element<'a, UiMessage>
             .push(
                 text(format!("Nothing found for “{query}”"))
                     .size(25.0)
-                    .font(FONT_BOLD)
+                    .font(FONT_HEADING)
                     .color(p.ink)
                     .shaping(text::Shaping::Auto)
                     .wrapping(text::Wrapping::WordOrGlyph),
@@ -1168,7 +1161,7 @@ fn nothing_found_block<'a>(query: &'a str, p: Palette) -> Element<'a, UiMessage>
 
 fn recent_history_section<'a>(history: &[&'a str], p: Palette) -> Element<'a, UiMessage> {
     let title_row = row![
-        icons::clock(14.0, p.ink3),
+        icons::CLOCK_COUNTER_CLOCKWISE.at(14.0, p.ink3),
         text("Recent searches")
             .size(13.5)
             .font(FONT_SEMIBOLD)
@@ -1178,7 +1171,7 @@ fn recent_history_section<'a>(history: &[&'a str], p: Palette) -> Element<'a, Ui
         space().width(Length::Fill),
         button(
             row![
-                icons::trash(13.0, p.ink3),
+                icons::TRASH.at(13.0, p.ink3),
                 text("Clear")
                     .size(13.0)
                     .font(FONT_MEDIUM)
@@ -1219,7 +1212,7 @@ fn history_chip<'a>(term: &'a str, p: Palette) -> Element<'a, UiMessage> {
 
     let pick_btn = button(
         row![
-            icons::clock(12.5, p.ink3),
+            icons::CLOCK_COUNTER_CLOCKWISE.at(12.5, p.ink3),
             text(display_label)
                 .size(13.5)
                 .font(FONT_MEDIUM)
@@ -1238,7 +1231,7 @@ fn history_chip<'a>(term: &'a str, p: Palette) -> Element<'a, UiMessage> {
     .style(history_pick_button_style(p))
     .on_press(UiMessage::SearchPickSuggestion(term.to_owned()));
 
-    let remove_btn = button(icons::close(12.0, p.ink3))
+    let remove_btn = button(icons::X.at(12.0, p.ink3))
         .padding(Padding::from([6.0_f32, 8.0_f32]))
         .style(history_remove_button_style(p))
         .on_press(UiMessage::SearchRemoveHistory(term.to_owned()));
@@ -1349,7 +1342,7 @@ fn history_remove_button_style(p: Palette) -> impl Fn(&Theme, button::Status) ->
 }
 
 fn offline_full_banner<'a>(p: Palette) -> Element<'a, UiMessage> {
-    let icon_badge = container(icons::wifi_off(22.0, p.accent))
+    let icon_badge = container(icons::CLOUD_SLASH.at(22.0, p.accent))
         .center_x(Length::Fixed(48.0))
         .center_y(Length::Fixed(48.0))
         .style(move |_theme: &Theme| container::Style {
@@ -1388,7 +1381,7 @@ fn offline_full_banner<'a>(p: Palette) -> Element<'a, UiMessage> {
 
     let downloads_btn = button(
         row![
-            icons::download(15.0, p.well),
+            icons::DOWNLOAD_SIMPLE.at(15.0, p.well),
             text("Open Downloads")
                 .size(13.5)
                 .font(FONT_SEMIBOLD)
@@ -1434,7 +1427,7 @@ fn offline_full_banner<'a>(p: Palette) -> Element<'a, UiMessage> {
 fn offline_compact_banner<'a>(message: &'a str, p: Palette) -> Element<'a, UiMessage> {
     let downloads_btn = button(
         row![
-            icons::download(13.5, p.ink),
+            icons::DOWNLOAD_SIMPLE.at(13.5, p.ink),
             text("Open Downloads")
                 .size(12.5)
                 .font(FONT_SEMIBOLD)
@@ -1451,7 +1444,7 @@ fn offline_compact_banner<'a>(message: &'a str, p: Palette) -> Element<'a, UiMes
     }));
 
     let strip = row![
-        icons::wifi_off(15.0, p.ink2),
+        icons::CLOUD_SLASH.at(15.0, p.ink2),
         text(message)
             .size(13.0)
             .font(FONT_MEDIUM)
@@ -1475,7 +1468,7 @@ fn offline_compact_banner<'a>(message: &'a str, p: Palette) -> Element<'a, UiMes
 fn inline_error_banner<'a>(error: &'a str, p: Palette) -> Element<'a, UiMessage> {
     let retry_btn = button(
         row![
-            icons::refresh(13.0, p.ink),
+            icons::ARROW_CLOCKWISE.bold().at(13.0, p.ink),
             text("Retry")
                 .size(12.5)
                 .font(FONT_SEMIBOLD)
@@ -1490,7 +1483,7 @@ fn inline_error_banner<'a>(error: &'a str, p: Palette) -> Element<'a, UiMessage>
     .on_press(UiMessage::RefreshPage);
 
     let strip = row![
-        icons::alert(15.0, p.danger),
+        icons::WARNING_CIRCLE.fill().at(15.0, p.danger),
         text(error)
             .size(13.0)
             .color(p.ink)
@@ -1539,7 +1532,7 @@ fn subtle_strip_style(p: Palette, radius: f32) -> container::Style {
 fn retry_button<'a>(p: Palette) -> Element<'a, UiMessage> {
     button(
         row![
-            icons::refresh(14.0, p.well),
+            icons::ARROW_CLOCKWISE.bold().at(14.0, p.well),
             text("Try again")
                 .size(13.5)
                 .font(FONT_SEMIBOLD)
@@ -1579,7 +1572,7 @@ fn load_more_footer<'a>(loading: bool, offline: bool, p: Palette) -> Element<'a,
                 .font(FONT_SEMIBOLD)
                 .shaping(text::Shaping::Auto)
                 .wrapping(text::Wrapping::None),
-            icons::chevron_down(14.0, if offline { p.ink3 } else { p.ink2 }),
+            icons::CARET_DOWN.at(14.0, if offline { p.ink3 } else { p.ink2 }),
         ]
         .spacing(6.0)
         .align_y(Alignment::Center)
@@ -1679,6 +1672,7 @@ mod tests {
             like_status: None,
             in_library: None,
             library_tokens: None,
+            colour: None,
         }
     }
 

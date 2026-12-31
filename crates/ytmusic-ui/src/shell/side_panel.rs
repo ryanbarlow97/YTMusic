@@ -19,7 +19,6 @@ use iced::{
     Background, Border, Color, ContentFit, Element, Event, Length, Padding, Rectangle, Renderer,
     Shadow, Size, Theme, Vector, border, mouse,
 };
-use lucide_icons::iced as lc;
 use ytmusic_audio::VideoFrame;
 use ytmusic_core::{
     BrowseTarget, Item, ItemKind, LikeStatus, Lyrics, PanelTab, QueueItem, Route, Section,
@@ -29,13 +28,14 @@ use ytmusic_core::{
 use crate::icons;
 use crate::image_cache::ImageCache;
 use crate::state::{UiMessage, UiState};
-use crate::theme::{self, FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
+use crate::theme::{self, FONT_BOLD, FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::widgets::ahead::{Hints, ahead};
 use crate::widgets::cards::{self, CardActions};
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::long_list::long_list;
 use crate::widgets::lyrics_follow::{Follow, lyrics_follow};
 use crate::widgets::media::{cover, cover_rect, empty_state, skeleton_rows};
+use crate::widgets::mood_tile::mood_tile;
 use crate::widgets::playing_bars::playing_bars;
 use crate::widgets::smooth_scroll::smooth;
 
@@ -287,7 +287,7 @@ fn panel_header<'a>(
     }
 
     let close_btn = borderless_icon_button(
-        lc::icon_x().size(16.0).into(),
+        icons::X.size(16.0).into(),
         36.0,
         false,
         palette,
@@ -323,7 +323,7 @@ fn playing_tab<'a>(
 ) -> Element<'a, UiMessage> {
     let Some(track) = state.player.track.as_ref() else {
         return empty_state(
-            icons::music(26.0, palette.ink3),
+            icons::MUSIC_NOTES.at(26.0, palette.ink3),
             "Nothing playing yet",
             "Play something and its sleeve, lyrics and what comes next show up here.",
             None,
@@ -422,7 +422,7 @@ fn playing_tab<'a>(
     };
     let title_text = text(track.title.as_str())
         .size(title_size)
-        .font(FONT_EXTRABOLD)
+        .font(FONT_HEADING)
         .line_height(1.16_f32)
         .shaping(text::Shaping::Auto)
         .wrapping(text::Wrapping::WordOrGlyph);
@@ -609,7 +609,7 @@ fn clickable_album_row<'a>(track: &'a Track, palette: Palette) -> Option<Element
     };
 
     Some(
-        row![icons::disc(12.5, palette.ink3), album_el]
+        row![icons::VINYL_RECORD.at(12.5, palette.ink3), album_el]
             .spacing(5.0)
             .align_y(Vertical::Center)
             .width(Length::Fill)
@@ -631,7 +631,7 @@ fn playing_title_actions<'a>(
     if has_video_toggle {
         let showing_video = state.show_inline_video;
         actions = actions.push(borderless_icon_button(
-            lc::icon_video().size(19.0).into(),
+            icons::VIDEO_CAMERA.fill_if(showing_video).size(22.0).into(),
             36.0,
             showing_video,
             palette,
@@ -640,7 +640,7 @@ fn playing_title_actions<'a>(
     }
 
     let heart_btn = borderless_icon_button(
-        lc::icon_heart().size(19.0).into(),
+        icons::HEART.fill_if(is_liked).size(22.0).into(),
         36.0,
         is_liked,
         palette,
@@ -648,7 +648,7 @@ fn playing_title_actions<'a>(
     );
 
     let add_playlist_btn = borderless_icon_button(
-        lc::icon_list_plus().size(18.0).into(),
+        icons::LIST_PLUS.size(18.0).into(),
         36.0,
         false,
         palette,
@@ -689,7 +689,7 @@ fn playing_utility_row<'a>(
         // (transparent at rest, soft hover wash, zero pill outline or saturated green box).
         let downloaded_btn = button(
             row![
-                lc::icon_circle_check().size(13.0),
+                icons::CHECK_CIRCLE.fill().size(13.0),
                 text("Downloaded")
                     .size(12.0)
                     .font(FONT_MEDIUM)
@@ -710,7 +710,7 @@ fn playing_utility_row<'a>(
     } else if let Some(progress) = state.track_download_progress(&track.id) {
         let progress_btn = button(
             row![
-                lc::icon_download().size(13.0),
+                icons::DOWNLOAD_SIMPLE.size(13.0),
                 text(format!("{}%", progress.min(100)))
                     .size(12.0)
                     .font(FONT_MEDIUM)
@@ -727,7 +727,7 @@ fn playing_utility_row<'a>(
         utility = utility.push(progress_btn);
     } else if !track.is_live {
         utility = utility.push(borderless_icon_button(
-            lc::icon_circle_arrow_down().size(15.5).into(),
+            icons::ARROW_CIRCLE_DOWN.size(15.5).into(),
             28.0,
             false,
             palette,
@@ -736,7 +736,7 @@ fn playing_utility_row<'a>(
     }
 
     let stage_btn = borderless_icon_button(
-        lc::icon_maximize_2().size(14.0).into(),
+        icons::ARROWS_OUT_SIMPLE.size(14.0).into(),
         28.0,
         false,
         palette,
@@ -891,7 +891,7 @@ fn up_next_preview_section<'a>(
 fn queue_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessage> {
     if state.player.queue.is_empty() {
         return empty_state(
-            icons::list_music(26.0, palette.ink3),
+            icons::QUEUE.at(26.0, palette.ink3),
             "Queue is empty",
             "Play something and the tracks after it line up here. Right click any track to add it.",
             None,
@@ -1046,7 +1046,7 @@ fn queue_section_header<'a>(
 
     if show_clear {
         let clear_btn = borderless_icon_button(
-            lc::icon_trash_2().size(15.5).into(),
+            icons::TRASH.size(15.5).into(),
             28.0,
             false,
             palette,
@@ -1083,7 +1083,7 @@ fn autoplay_section_header<'a>(palette: Palette, show_clear: bool) -> Element<'a
 
     if show_clear {
         header_row = header_row.push(borderless_icon_button(
-            lc::icon_trash_2().size(15.5).into(),
+            icons::TRASH.size(15.5).into(),
             28.0,
             false,
             palette,
@@ -1203,7 +1203,7 @@ fn queue_row<'a>(
     let can_down = idx + 1 < total;
 
     let up_btn = compact_row_action_btn(
-        lc::icon_chevron_up().size(12.5).into(),
+        icons::CARET_UP.bold().size(12.5).into(),
         palette,
         can_up.then_some(UiMessage::QueueMoveItem {
             from: idx,
@@ -1212,7 +1212,7 @@ fn queue_row<'a>(
     );
 
     let down_btn = compact_row_action_btn(
-        lc::icon_chevron_down().size(12.5).into(),
+        icons::CARET_DOWN.bold().size(12.5).into(),
         palette,
         can_down.then_some(UiMessage::QueueMoveItem {
             from: idx,
@@ -1221,7 +1221,7 @@ fn queue_row<'a>(
     );
 
     let remove_btn = compact_row_action_btn(
-        lc::icon_x().size(12.5).into(),
+        icons::X.size(12.5).into(),
         palette,
         Some(UiMessage::QueueRemoveIndex(idx)),
     );
@@ -1318,7 +1318,7 @@ fn lyrics_sync_toolbar<'a>(
         let offset_label = sync_pill_label(state.lyrics.offset_secs);
         let lining_up = state.lyrics.lining_up;
 
-        let minus_btn = button(container(lc::icon_minus().size(13.5)).center(Length::Fill))
+        let minus_btn = button(container(icons::MINUS.size(13.5)).center(Length::Fill))
             .width(Length::Fixed(26.0))
             .height(Length::Fixed(28.0))
             .padding(0.0)
@@ -1344,14 +1344,14 @@ fn lyrics_sync_toolbar<'a>(
             UiMessage::LyricsToggleLineUp
         });
 
-        let plus_btn = button(container(lc::icon_plus().size(13.5)).center(Length::Fill))
+        let plus_btn = button(container(icons::PLUS.size(13.5)).center(Length::Fill))
             .width(Length::Fixed(26.0))
             .height(Length::Fixed(28.0))
             .padding(0.0)
             .style(sync_inner_button_style(palette, false))
             .on_press(UiMessage::LyricsNudgeOffset(0.25));
 
-        let line_up_btn = button(container(lc::icon_ear().size(13.5)).center(Length::Fill))
+        let line_up_btn = button(container(icons::EAR.size(13.5)).center(Length::Fill))
             .width(Length::Fixed(26.0))
             .height(Length::Fixed(28.0))
             .padding(0.0)
@@ -1375,7 +1375,7 @@ fn lyrics_sync_toolbar<'a>(
 
     let make_card_btn = button(
         row![
-            lc::icon_quote().size(15.0),
+            icons::QUOTES.fill().size(15.0),
             text("Make a card")
                 .size(14.0)
                 .font(FONT_SEMIBOLD)
@@ -1401,7 +1401,7 @@ fn synced_lyrics_list<'a>(
     large: bool,
 ) -> Element<'a, UiMessage> {
     let font_size = if large { 34.0 } else { 25.0 };
-    let line_font = FONT_EXTRABOLD;
+    let line_font = FONT_HEADING;
     let pad_left = if large { 8.0 } else { 20.0 };
     let pad_right = if large { 16.0 } else { 20.0 };
     let pad_top = if large { 84.0 } else { 8.0 };
@@ -1625,7 +1625,7 @@ fn lyrics_hint_banner<'a>(
         row![
             hint_text,
             borderless_icon_button(
-                lc::icon_x().size(13.0).into(),
+                icons::X.size(13.0).into(),
                 26.0,
                 false,
                 palette,
@@ -1687,7 +1687,7 @@ fn card_picker_banner<'a>(
     .on_press_maybe(can_export.then_some(UiMessage::LyricsExportCardPng));
 
     let cancel_btn = borderless_icon_button(
-        lc::icon_x().size(13.0).into(),
+        icons::X.size(13.0).into(),
         26.0,
         false,
         palette,
@@ -1791,7 +1791,7 @@ fn related_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessag
     let Some(page) = state.related_page.as_ref() else {
         if state.player.track.is_none() {
             return empty_state(
-                icons::compass(26.0, palette.ink3),
+                icons::COMPASS.at(26.0, palette.ink3),
                 "Nothing playing yet",
                 "Music like the current track shows up here.",
                 None,
@@ -1799,7 +1799,7 @@ fn related_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessag
             );
         }
         return empty_state(
-            icons::compass(26.0, palette.ink3),
+            icons::COMPASS.at(26.0, palette.ink3),
             "No related music yet",
             "Nothing related was found for this track.",
             None,
@@ -1817,7 +1817,7 @@ fn related_tab<'a>(state: &'a UiState, palette: Palette) -> Element<'a, UiMessag
 
     if visible_sections.is_empty() {
         return empty_state(
-            icons::compass(26.0, palette.ink3),
+            icons::COMPASS.at(26.0, palette.ink3),
             "No related music yet",
             "Nothing related was found for this track.",
             None,
@@ -1881,7 +1881,7 @@ fn related_section<'a>(
             heading_col = heading_col.push(
                 text(title)
                     .size(17.0)
-                    .font(FONT_EXTRABOLD)
+                    .font(FONT_HEADING)
                     .color(palette.ink)
                     .shaping(text::Shaping::Auto)
                     .wrapping(text::Wrapping::WordOrGlyph),
@@ -1901,7 +1901,7 @@ fn related_section<'a>(
                         .size(12.5)
                         .font(FONT_SEMIBOLD)
                         .wrapping(text::Wrapping::None),
-                    icons::chevron_right(13.0, palette.ink3),
+                    icons::CARET_RIGHT.at(13.0, palette.ink3),
                 ]
                 .spacing(3.0)
                 .align_y(Vertical::Center),
@@ -1957,15 +1957,9 @@ fn related_section<'a>(
             let tiles: Vec<Element<'a, UiMessage>> = section
                 .items
                 .iter()
-                .enumerate()
-                .filter_map(|(idx, item)| {
+                .filter_map(|item| {
                     let target = item.browse.clone()?;
-                    Some(cards::mood_tile(
-                        item,
-                        idx,
-                        palette,
-                        UiMessage::OpenBrowse(target),
-                    ))
+                    Some(mood_tile(item, palette, UiMessage::OpenBrowse(target)))
                 })
                 .collect();
 
@@ -2106,7 +2100,7 @@ fn related_tracks_list<'a>(
 
         let row_el: Element<'a, UiMessage> = if item.kind.is_playable_track() && !item.unavailable {
             let add_pill = container(compact_row_action_btn(
-                lc::icon_plus().size(13.0).into(),
+                icons::PLUS.size(13.0).into(),
                 palette,
                 Some(UiMessage::AddToQueueItem(item.clone())),
             ))
@@ -2464,6 +2458,7 @@ fn item_from_track(track: &Track) -> Item {
         like_status: Some(track.like_status),
         in_library: None,
         library_tokens: None,
+        colour: None,
     }
 }
 

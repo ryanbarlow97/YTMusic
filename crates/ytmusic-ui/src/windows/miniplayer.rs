@@ -40,13 +40,10 @@ use crate::root::frameless_resize_handles;
 use crate::shaders::{FlowShader, color_to_f32, flow_widget_with_grids};
 use crate::state::{UiMessage, UiState};
 use crate::theme::{
-    FONT_BOLD, FONT_EXTRABOLD, FONT_MEDIUM, FONT_SEMIBOLD, Palette, Seed, oklch_to_color,
+    FONT_BOLD, FONT_HEADING, FONT_MEDIUM, FONT_SEMIBOLD, FONT_TITLE, Palette, Seed, oklch_to_color,
 };
 use crate::widgets::clip_text::clip_text;
-use crate::widgets::controls::{
-    SeekBarProps, seek_bar, solid_pause_glyph, solid_play_glyph, solid_skip_next_glyph,
-    solid_skip_prev_glyph,
-};
+use crate::widgets::controls::{SeekBarProps, seek_bar};
 
 const STRIP_MAX_HEIGHT: f32 = 140.0;
 const COMPACT_MAX_WIDTH: f32 = 270.0;
@@ -312,12 +309,12 @@ fn miniplayer_glow_triad(state: &UiState, dark: Palette, has_track: bool) -> [[f
     }
 
     let seed = dark.seed;
-    let h = if seed.hue.is_finite() {
-        seed.hue.rem_euclid(360.0)
+    let h = if seed.ground.h.is_finite() {
+        seed.ground.h.rem_euclid(360.0)
     } else {
         18.0
     };
-    let neutral = !state.config.appearance.colour_from_artwork || seed.chroma < 0.012;
+    let neutral = !state.config.appearance.colour_from_artwork || seed.ground.c < 0.012;
 
     if neutral {
         let c0 = oklch_to_color(0.32, 0.028, 18.0, 1.0);
@@ -325,7 +322,7 @@ fn miniplayer_glow_triad(state: &UiState, dark: Palette, has_track: bool) -> [[f
         let c2 = oklch_to_color(0.24, 0.020, 350.0, 1.0);
         [color_to_f32(c0), color_to_f32(c1), color_to_f32(c2)]
     } else {
-        let glow_c = (seed.chroma * 1.45).clamp(0.11, 0.22);
+        let glow_c = (seed.ground.c * 1.45).clamp(0.11, 0.22);
         let c0 = oklch_to_color(0.58, glow_c, h, 1.0);
         let c1 = oklch_to_color(0.52, glow_c * 0.90, (h + 30.0).rem_euclid(360.0), 1.0);
         let c2 = oklch_to_color(0.46, glow_c * 0.82, (h - 30.0).rem_euclid(360.0), 1.0);
@@ -476,7 +473,7 @@ fn rounded_cover_box<'a>(
             .into()
     } else {
         let glyph_size = (side * 0.34).clamp(16.0, 52.0);
-        container(icons::music(glyph_size, dark.ink3))
+        container(icons::MUSIC_NOTES.at(glyph_size, dark.ink3))
             .center_x(Length::Fixed(side))
             .center_y(Length::Fixed(side))
             .clip(true)
@@ -571,11 +568,7 @@ fn mini_play_button<'a>(
         Color::from_rgba(0.0, 0.0, 0.0, 0.45)
     };
 
-    let glyph: Element<'a, UiMessage> = if playing {
-        solid_pause_glyph(icon_size, icon_color)
-    } else {
-        solid_play_glyph(icon_size, icon_color)
-    };
+    let glyph = icons::play_or_pause(playing, icon_size, icon_color);
 
     button(container(glyph).center(Length::Fill))
         .width(Length::Fixed(diameter))
@@ -642,9 +635,11 @@ fn pin_window_button<'a>(
     dark: Palette,
 ) -> Element<'a, UiMessage> {
     let glyph: Element<'a, UiMessage> = if pinned {
-        icons::pin(icon_size, dark.accent).into()
+        icons::PUSH_PIN.fill().at(icon_size, dark.accent).into()
     } else {
-        icons::pin_off(icon_size, Color::from_rgba(1.0, 1.0, 1.0, 0.84)).into()
+        icons::PUSH_PIN
+            .at(icon_size, Color::from_rgba(1.0, 1.0, 1.0, 0.84))
+            .into()
     };
 
     mini_icon_button(
@@ -657,8 +652,10 @@ fn pin_window_button<'a>(
 }
 
 fn expand_window_button<'a>(size: f32, icon_size: f32, dark: Palette) -> Element<'a, UiMessage> {
-    let glyph: Element<'a, UiMessage> =
-        icons::maximize(icon_size, Color::from_rgba(1.0, 1.0, 1.0, 0.86)).into();
+    let glyph: Element<'a, UiMessage> = icons::ARROWS_OUT_SIMPLE
+        .bold()
+        .at(icon_size, Color::from_rgba(1.0, 1.0, 1.0, 0.86))
+        .into();
 
     mini_icon_button(glyph, size, false, dark, Some(UiMessage::ToggleMiniplayer))
 }
@@ -687,7 +684,7 @@ fn corner_controls_pill<'a>(pinned: bool, dark: Palette) -> Element<'a, UiMessag
 }
 
 fn offline_mode_badge<'a>(dark: Palette) -> Element<'a, UiMessage> {
-    container(icons::wifi_off(12.0, dark.accent))
+    container(icons::CLOUD_SLASH.at(12.0, dark.accent))
         .center_x(Length::Fixed(28.0))
         .center_y(Length::Fixed(28.0))
         .style(move |_theme: &Theme| container::Style {
@@ -741,9 +738,11 @@ fn mute_transport_button<'a>(
     dark: Palette,
 ) -> Element<'a, UiMessage> {
     let glyph: Element<'a, UiMessage> = if muted {
-        icons::volume_mute(icon_size, dark.accent).into()
+        icons::SPEAKER_X.at(icon_size, dark.accent).into()
     } else {
-        icons::volume_high(icon_size, Color::from_rgba(1.0, 1.0, 1.0, 0.86)).into()
+        icons::SPEAKER_HIGH
+            .at(icon_size, Color::from_rgba(1.0, 1.0, 1.0, 0.86))
+            .into()
     };
 
     mini_icon_button(glyph, size, muted, dark, Some(UiMessage::ToggleMute))
@@ -868,7 +867,7 @@ fn strip_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
             .width(Length::Fill);
 
         if ctx.offline_mode {
-            artist_row = artist_row.push(icons::wifi_off(11.0, dark.accent));
+            artist_row = artist_row.push(icons::CLOUD_SLASH.at(11.0, dark.accent));
         }
 
         artist_row = artist_row.push(
@@ -889,7 +888,10 @@ fn strip_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
         .spacing(2.0)
         .align_y(Alignment::Center)
         .push(mini_icon_button(
-            solid_skip_prev_glyph(skip_icon_size, icon_white),
+            icons::SKIP_BACK
+                .fill()
+                .at(skip_icon_size, icon_white)
+                .into(),
             transport_btn_size,
             false,
             dark,
@@ -901,7 +903,10 @@ fn strip_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
             Some(UiMessage::TogglePlayPause),
         ))
         .push(mini_icon_button(
-            solid_skip_next_glyph(skip_icon_size, icon_white),
+            icons::SKIP_FORWARD
+                .fill()
+                .at(skip_icon_size, icon_white)
+                .into(),
             transport_btn_size,
             false,
             dark,
@@ -980,7 +985,7 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
     } else {
         let glow = miniplayer_ambient_backdrop(ctx.state, dark, true);
         let placeholder: Element<'a, UiMessage> =
-            container(icons::music(48.0, dark.ink3.scale_alpha(0.55)))
+            container(icons::MUSIC_NOTES.at(48.0, dark.ink3.scale_alpha(0.55)))
                 .center(Length::Fill)
                 .into();
         stack![glow, placeholder]
@@ -1009,7 +1014,7 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
     let title_el = container(
         clip_text(ctx.track.title.clone())
             .size(16.5)
-            .font(FONT_EXTRABOLD)
+            .font(FONT_HEADING)
             .line_height(1.18_f32)
             .color(Color::WHITE),
     )
@@ -1040,15 +1045,17 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
             .width(Length::Fill)
             .align_y(Alignment::Center)
             .push(mini_icon_button(
-                icons::heart(
-                    18.0,
-                    if ctx.liked {
-                        dark.accent
-                    } else {
-                        control_white
-                    },
-                )
-                .into(),
+                icons::HEART
+                    .fill_if(ctx.liked)
+                    .at(
+                        18.0,
+                        if ctx.liked {
+                            dark.accent
+                        } else {
+                            control_white
+                        },
+                    )
+                    .into(),
                 34.0,
                 ctx.liked,
                 dark,
@@ -1056,7 +1063,7 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
             ))
             .push(space().width(Length::Fill))
             .push(mini_icon_button(
-                solid_skip_prev_glyph(18.5, control_white),
+                icons::SKIP_BACK.fill().at(18.5, control_white).into(),
                 34.0,
                 false,
                 dark,
@@ -1070,7 +1077,7 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
             ))
             .push(space().width(Length::Fill))
             .push(mini_icon_button(
-                solid_skip_next_glyph(18.5, control_white),
+                icons::SKIP_FORWARD.fill().at(18.5, control_white).into(),
                 34.0,
                 false,
                 dark,
@@ -1085,7 +1092,7 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
                 .spacing(12.0)
                 .align_y(Alignment::Center)
                 .push(mini_icon_button(
-                    solid_skip_prev_glyph(17.5, control_white),
+                    icons::SKIP_BACK.fill().at(17.5, control_white).into(),
                     34.0,
                     false,
                     dark,
@@ -1097,7 +1104,7 @@ fn compact_square_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
                     Some(UiMessage::TogglePlayPause),
                 ))
                 .push(mini_icon_button(
-                    solid_skip_next_glyph(17.5, control_white),
+                    icons::SKIP_FORWARD.fill().at(17.5, control_white).into(),
                     34.0,
                     false,
                     dark,
@@ -1174,7 +1181,7 @@ fn standard_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
     let title_el = container(
         clip_text(ctx.track.title.clone())
             .size(17.5)
-            .font(FONT_EXTRABOLD)
+            .font(FONT_HEADING)
             .line_height(1.18_f32)
             .color(Color::WHITE),
     )
@@ -1206,14 +1213,17 @@ fn standard_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
     let icon_bright = Color::from_rgba(1.0, 1.0, 1.0, 0.92);
 
     let like_btn = mini_icon_button(
-        icons::heart(18.5, if ctx.liked { dark.accent } else { icon_muted }).into(),
+        icons::HEART
+            .fill_if(ctx.liked)
+            .at(18.5, if ctx.liked { dark.accent } else { icon_muted })
+            .into(),
         36.0,
         ctx.liked,
         dark,
         Some(UiMessage::ToggleLikeCurrent),
     );
     let prev_btn = mini_icon_button(
-        solid_skip_prev_glyph(19.0, icon_bright),
+        icons::SKIP_BACK.fill().at(19.0, icon_bright).into(),
         36.0,
         false,
         dark,
@@ -1221,7 +1231,7 @@ fn standard_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
     );
     let play_btn = mini_play_button(ctx.playing, 42.0, Some(UiMessage::TogglePlayPause));
     let next_btn = mini_icon_button(
-        solid_skip_next_glyph(19.0, icon_bright),
+        icons::SKIP_FORWARD.fill().at(19.0, icon_bright).into(),
         36.0,
         false,
         dark,
@@ -1301,7 +1311,7 @@ fn wide_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
     let title_el = container(
         text(title_str)
             .size(title_size)
-            .font(FONT_EXTRABOLD)
+            .font(FONT_TITLE)
             .line_height(1.08_f32)
             .color(Color::WHITE)
             .shaping(text::Shaping::Auto)
@@ -1337,14 +1347,17 @@ fn wide_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
         .spacing(transport_gap)
         .align_y(Alignment::Center)
         .push(mini_icon_button(
-            icons::heart(19.0, if ctx.liked { dark.accent } else { icon_muted }).into(),
+            icons::HEART
+                .fill_if(ctx.liked)
+                .at(19.0, if ctx.liked { dark.accent } else { icon_muted })
+                .into(),
             36.0,
             ctx.liked,
             dark,
             Some(UiMessage::ToggleLikeCurrent),
         ))
         .push(mini_icon_button(
-            solid_skip_prev_glyph(19.5, icon_bright),
+            icons::SKIP_BACK.fill().at(19.5, icon_bright).into(),
             36.0,
             false,
             dark,
@@ -1356,7 +1369,7 @@ fn wide_card_view<'a>(ctx: MiniContext<'a>) -> Element<'a, UiMessage> {
             Some(UiMessage::TogglePlayPause),
         ))
         .push(mini_icon_button(
-            solid_skip_next_glyph(19.5, icon_bright),
+            icons::SKIP_FORWARD.fill().at(19.5, icon_bright).into(),
             36.0,
             false,
             dark,
@@ -1429,7 +1442,7 @@ fn empty_view(
     .style(inverted_cta_button_style(dark));
 
     let foreground: Element<'_, UiMessage> = if mode == MiniplayerMode::Strip {
-        let icon_badge = container(icons::music(20.0, dark.ink3))
+        let icon_badge = container(icons::MUSIC_NOTES.at(20.0, dark.ink3))
             .center_x(Length::Fixed(44.0))
             .center_y(Length::Fixed(44.0))
             .style(move |_theme: &Theme| container::Style {
@@ -1476,7 +1489,7 @@ fn empty_view(
         } else {
             58.0
         };
-        let icon_badge = container(icons::music(badge_side * 0.44, dark.ink3))
+        let icon_badge = container(icons::MUSIC_NOTES.at(badge_side * 0.44, dark.ink3))
             .center_x(Length::Fixed(badge_side))
             .center_y(Length::Fixed(badge_side))
             .style(move |_theme: &Theme| container::Style {
@@ -1745,11 +1758,7 @@ mod tests {
 
     #[test]
     fn miniplayer_always_forces_dark_palette_even_in_light_mode() {
-        let seed = Seed {
-            hue: 210.0,
-            chroma: 0.16,
-            vivid: true,
-        };
+        let seed = Seed::plain(210.0, 0.16);
         let mut state = UiState {
             track_seed: seed,
             system_dark: false,
@@ -1772,11 +1781,7 @@ mod tests {
 
     #[test]
     fn ambient_glow_triad_is_luminous_and_never_pitch_black() {
-        let seed = Seed {
-            hue: 18.0,
-            chroma: 0.16,
-            vivid: true,
-        };
+        let seed = Seed::plain(18.0, 0.16);
         let mut state = UiState {
             track_seed: seed,
             ..UiState::default()
