@@ -2451,11 +2451,8 @@ pub(crate) fn play_action_for_item(
         return Some(UiMessage::TogglePlayPause);
     }
     if item.kind.is_playable_track() || item.video_id.is_some() {
-        return Some(play_message_for_track(
-            item,
-            Arc::clone(context_items),
-            fallback_playlist_id,
-        ));
+        let play = play_message_for_track(item, Arc::clone(context_items), fallback_playlist_id);
+        return Some(play.watching(false));
     }
     if let Some(ep) = item.play.as_ref() {
         return Some(UiMessage::PlayWatchEndpoint(ep.clone()));
@@ -2499,11 +2496,12 @@ pub(crate) fn open_message_for_item(
     if item.unavailable {
         return UiMessage::Noop;
     }
-    if is_current {
+    if is_current && item.kind != ItemKind::Video {
         return UiMessage::TogglePlayPause;
     }
     if item.kind.is_playable_track() || item.video_id.is_some() {
-        return play_message_for_track(item, Arc::clone(context_items), fallback_playlist_id);
+        return play_message_for_track(item, Arc::clone(context_items), fallback_playlist_id)
+            .watching(true);
     }
     if let Some(ep) = item.play.as_ref() {
         return UiMessage::PlayWatchEndpoint(ep.clone());

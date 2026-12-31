@@ -74,10 +74,54 @@ impl DownloadPersistence for Storage {
 #[derive(Debug, Clone, Copy)]
 pub struct StreamResolveOptions<'a> {
     pub audio_quality: AudioQuality,
-    pub video_quality: VideoQuality,
-    pub want_video: bool,
     pub bin_dir: &'a std::path::Path,
     pub temp_dir: &'a std::path::Path,
+}
+
+struct NotDirect {
+    reason: String,
+    /// Asking again would not help.
+    for_good: bool,
+}
+
+async fn resolve_directly(
+    client: &InnertubeClient,
+    video_id: &str,
+    audio_quality: AudioQuality,
+) -> Result<ResolvedStream, NotDirect> {
+    let not_yet = |reason: String| NotDirect {
+        reason,
+        for_good: false,
+    };
+    let _ = client.ensure_visitor_data().await;
+    let answer = client
+        .player(ClientKind::VisionOs, video_id, None, true)
+        .await
+        .map_err(|error| not_yet(error.to_string()))?;
+    let Some(mut stream) = extract_from_player_json(&answer, audio_quality) else {
+        let said = |key: &str| {
+            answer
+                .pointer(&format!("/playabilityStatus/{key}"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+        };
+        return Err(NotDirect {
+            reason: format!("{} {}", said("status"), said("reason")),
+            for_good: said("status") == "UNPLAYABLE",
+        });
+    };
+    if !stream
+        .headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
+    {
+        let agent = ClientKind::VisionOs.user_agent().to_string();
+        stream.headers.push(("User-Agent".to_string(), agent));
+    }
+    probe_stream_url(client.http_client(), &stream)
+        .await
+        .map_err(|status| not_yet(format!("its address answers with {status}")))?;
+    Ok(stream)
 }
 
 /// Multi-tier stream resolution helper combining direct Innertube `/player` (Tier 1)
@@ -92,12 +136,7 @@ pub async fn resolve_stream_multi_tier(
         return Err(CoreError::Offline);
     }
 
-    let key = CacheKey::new(
-        video_id,
-        opts.audio_quality,
-        opts.video_quality,
-        opts.want_video,
-    );
+    let key = CacheKey::new(video_id, opts.audio_quality);
     if let Some(hit) = cache.get(&key).await {
         return Ok(hit);
     }
@@ -109,49 +148,31 @@ pub async fn resolve_stream_multi_tier(
     // with zero JS challenge or `available_at` ad warmup delay.
     // Always verify the returned URL with a lightweight Range / HLS-segment probe before
     // accepting or caching so restricted/age-gated/403 tracks fall through cleanly to Tier 2.
-    let _ = client.ensure_visitor_data().await;
-    if let Ok(json) = client
-        .player(ClientKind::VisionOs, video_id, None, true)
-        .await
-        && let Some(mut stream) = extract_from_player_json(
-            &json,
-            opts.audio_quality,
-            opts.video_quality,
-            opts.want_video,
-        )
-    {
-        if !stream
-            .headers
-            .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
-        {
-            stream.headers.push((
-                "User-Agent".to_string(),
-                ClientKind::VisionOs.user_agent().to_string(),
-            ));
+    // It is worth a second try, as the way around it takes seconds.
+    for last_try in [false, true] {
+        match resolve_directly(client, video_id, opts.audio_quality).await {
+            Ok(stream) => {
+                tracing::info!(
+                    video_id,
+                    tier = ClientKind::VisionOs.client_name(),
+                    ext = %stream.ext,
+                    codec = %stream.codec,
+                    bitrate_kbps = ?stream.bitrate_kbps,
+                    is_live = stream.is_live,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "resolved audio stream via Tier 1"
+                );
+                cache.insert(key, stream.clone()).await;
+                return Ok(stream);
+            }
+            Err(NotDirect { reason, for_good }) => {
+                tracing::info!(video_id, "no stream from YouTube itself: {reason}");
+                if for_good || last_try {
+                    break;
+                }
+                client.forget_visitor_data();
+            }
         }
-        if probe_stream_url(client.http_client(), &stream)
-            .await
-            .is_ok()
-        {
-            tracing::info!(
-                video_id,
-                tier = ClientKind::VisionOs.client_name(),
-                ext = %stream.ext,
-                codec = %stream.codec,
-                bitrate_kbps = ?stream.bitrate_kbps,
-                is_live = stream.is_live,
-                elapsed_ms = started.elapsed().as_millis() as u64,
-                "resolved audio stream via Tier 1"
-            );
-            cache.insert(key, stream.clone()).await;
-            return Ok(stream);
-        }
-        tracing::debug!(
-            client = ClientKind::VisionOs.client_name(),
-            video_id,
-            "Tier 1 stream URL failed probe; falling back to Tier 2"
-        );
     }
 
     // Tier 2: yt-dlp fallback (managed binary in bin_dir first, then system PATH;
@@ -169,8 +190,6 @@ pub async fn resolve_stream_multi_tier(
             &ytdlp,
             video_id,
             opts.audio_quality,
-            opts.video_quality,
-            opts.want_video,
             cookie.as_deref(),
             opts.temp_dir,
         )

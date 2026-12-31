@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::sync::Arc;
 use ytmusic_core::{LEVEL_BANDS, PlaybackState, SoundSettings};
 
 /// Input source for the native audio engine.
@@ -36,13 +35,24 @@ pub struct LoopBounds {
     pub b_secs: f64,
 }
 
-/// Decoded RGBA video frame ready for Iced GPU display (`image::Handle::from_rgba`).
-#[derive(Debug, Clone)]
-pub struct VideoFrame {
-    pub width: u32,
-    pub height: u32,
-    pub pts_secs: f64,
-    pub rgba: Arc<Vec<u8>>,
+/// Where the pictures of a video come from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VideoSource {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    /// More than 1080 lines.
+    pub tall: bool,
+    /// The address of a small size, which is there sooner. It fills in until the other one has caught up.
+    pub quick: Option<String>,
+}
+
+/// Why there is no video.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VideoTrouble {
+    NoFfmpeg,
+    /// It takes longer to read than it lasts.
+    TooSlow,
+    Stream(String),
 }
 
 /// Live spectrum & onset energy pushed from the audio engine for RecordPlayer / Stage / SoundPanel.
@@ -85,7 +95,14 @@ pub enum AudioEvent {
         video_id: String,
     },
     Spectrum(SpectrumFrame),
-    VideoFrame(VideoFrame),
+    /// A video has its first picture, at the start and after each jump.
+    VideoReady {
+        generation: u64,
+    },
+    VideoLost {
+        generation: u64,
+        trouble: VideoTrouble,
+    },
     Error {
         generation: u64,
         message: String,
@@ -98,8 +115,7 @@ pub enum AudioCommand {
     Load {
         generation: u64,
         source: AudioSource,
-        video_url: Option<String>,
-        video_headers: Vec<(String, String)>,
+        video: Option<VideoSource>,
         autoplay: bool,
         start_secs: f64,
     },
@@ -114,4 +130,9 @@ pub enum AudioCommand {
     SetLoop(Option<LoopBounds>),
     SetSpectrumActive(bool),
     SetVideoActive(bool),
+    /// Another video for the song that plays, or its first. The sound goes on.
+    SetVideo {
+        generation: u64,
+        video: Option<VideoSource>,
+    },
 }

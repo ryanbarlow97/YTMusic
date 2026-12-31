@@ -18,7 +18,7 @@ pub const DEFAULT_FLOW_DIM: f32 = 0.62;
 
 static NEXT_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
-fn next_instance_id() -> u64 {
+pub(crate) fn next_instance_id() -> u64 {
     NEXT_INSTANCE_ID.fetch_add(1, Ordering::Relaxed)
 }
 
@@ -173,7 +173,7 @@ fn align_up(value: u32, alignment: u32) -> u32 {
 }
 
 #[inline]
-fn physical_dimensions(bounds: &Rectangle, viewport: &shader::Viewport) -> [f32; 2] {
+pub(crate) fn physical_dimensions(bounds: &Rectangle, viewport: &shader::Viewport) -> [f32; 2] {
     let scale = viewport.scale_factor();
     let scale = if scale.is_finite() && scale > 0.0 {
         scale
@@ -191,10 +191,10 @@ fn physical_dimensions(bounds: &Rectangle, viewport: &shader::Viewport) -> [f32;
 /// Dynamic uniform buffer pool allowing multiple shader instances in the same
 /// frame or across windows to bind independent uniforms without overwriting
 /// each other between `prepare` and `draw`.
-struct UniformPool<U: Pod> {
+pub(crate) struct UniformPool<U: Pod> {
     buffer: wgpu::Buffer,
-    bind_group_layout: wgpu::BindGroupLayout,
-    bind_group: wgpu::BindGroup,
+    pub(crate) bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) bind_group: wgpu::BindGroup,
     stride: u32,
     capacity: usize,
     staged: Vec<U>,
@@ -203,7 +203,7 @@ struct UniformPool<U: Pod> {
 }
 
 impl<U: Pod> UniformPool<U> {
-    fn new(device: &wgpu::Device, label: &'static str) -> Self {
+    pub(crate) fn new(device: &wgpu::Device, label: &'static str) -> Self {
         let uniform_size = std::mem::size_of::<U>() as u32;
         let min_align = device.limits().min_uniform_buffer_offset_alignment;
         let stride = align_up(uniform_size, min_align);
@@ -271,7 +271,7 @@ impl<U: Pod> UniformPool<U> {
         (buffer, bind_group)
     }
 
-    fn prepare_slot(
+    pub(crate) fn prepare_slot(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -316,17 +316,17 @@ impl<U: Pod> UniformPool<U> {
         self.offsets.insert(instance_id, byte_offset);
     }
 
-    fn offset_for(&self, instance_id: u64) -> Option<u32> {
+    pub(crate) fn offset_for(&self, instance_id: u64) -> Option<u32> {
         self.offsets.get(&instance_id).copied()
     }
 
-    fn trim(&mut self) {
+    pub(crate) fn trim(&mut self) {
         self.staged.clear();
         self.offsets.clear();
     }
 }
 
-fn build_fullscreen_pipeline(
+pub(crate) fn build_fullscreen_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     bind_group_layouts: &[&wgpu::BindGroupLayout],

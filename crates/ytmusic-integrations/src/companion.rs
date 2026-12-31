@@ -1817,6 +1817,7 @@ mod tests {
             stream_codec: Some("opus".into()),
             stream_bitrate_kbps: Some(160),
             stream_video_quality: None,
+            video_sizes: Vec::new(),
         }
     }
 

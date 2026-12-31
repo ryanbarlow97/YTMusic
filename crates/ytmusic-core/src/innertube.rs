@@ -473,6 +473,11 @@ impl InnertubeClient {
         Some(vd)
     }
 
+    /// Has [`Self::ensure_visitor_data`] get a new one, for when YouTube has had enough of this one.
+    pub(crate) fn forget_visitor_data(&self) {
+        *self.visitor_data.write().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     fn cached_visitor_data(&self) -> Option<String> {
         self.visitor_data
             .read()

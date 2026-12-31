@@ -3019,13 +3019,12 @@ mod tests {
             Box::pin(async move {
                 Ok(ResolvedStream {
                     audio_url: url,
-                    video_url: None,
+                    video_sizes: Vec::new(),
                     mime_type: "audio/mp4".to_string(),
                     codec: "aac".to_string(),
                     ext: "m4a".to_string(),
                     bitrate_kbps: Some(256),
                     content_length: Some(4096),
-                    video_quality_label: None,
                     headers: vec![],
                     is_local: false,
                     is_live: false,
@@ -3263,13 +3262,12 @@ mod tests {
                 }
                 Ok(ResolvedStream {
                     audio_url: format!("{base_clone}/audio/{vid}"),
-                    video_url: None,
+                    video_sizes: Vec::new(),
                     mime_type: "audio/mp4".to_string(),
                     codec: "aac".to_string(),
                     ext: "m4a".to_string(),
                     bitrate_kbps: Some(128),
                     content_length: Some(2048),
-                    video_quality_label: None,
                     headers: vec![],
                     is_local: false,
                     is_live: false,

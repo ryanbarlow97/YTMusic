@@ -13,12 +13,11 @@ use iced::advanced::widget::tree::{self, Tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, overlay, renderer};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, button, column, container, hover, image, mouse_area, opaque, row, scrollable,
-    space, text,
+    Column, Row, button, column, container, hover, mouse_area, opaque, row, scrollable, space, text,
 };
 use iced::{
-    Background, Border, Color, ContentFit, Element, Event, Length, Padding, Rectangle, Renderer,
-    Shadow, Size, Theme, Vector, border, mouse,
+    Background, Border, Color, Element, Event, Length, Padding, Rectangle, Renderer, Shadow, Size,
+    Theme, Vector, border, mouse,
 };
 use ytmusic_core::{
     AppearanceSettings, BrowseTarget, Item, ItemKind, LikeStatus, Lyrics, PanelTab, QueueItem,
@@ -46,6 +45,7 @@ use crate::widgets::mood_tile::mood_tile;
 use crate::widgets::playing_bars::playing_bars;
 use crate::widgets::scroll_bar;
 use crate::widgets::smooth_scroll::smooth;
+use crate::widgets::video::video;
 
 /// Stable scrollable widget ID for the side-panel Lyrics viewport so smooth
 /// active-line auto-scroll can target it reliably.
@@ -385,35 +385,10 @@ fn playing_tab<'a>(
 
     // 1. Full-width square sleeve (14px radius, --shadow-sleeve elevation, opens Stage on click)
     //    or 16:9 live video / widescreen music video frame.
-    let media_stage: Element<'a, UiMessage> = if state.shows_video()
-        && let Some(picture) = &state.video
-    {
-        let video_w = content_w;
-        let video_h = (video_w * 9.0 / 16.0).round().max(112.0);
-        let video_img = image(picture.clone())
-            .width(Length::Fixed(video_w))
-            .height(Length::Fixed(video_h))
-            .content_fit(ContentFit::Contain)
-            .border_radius(border::radius(SLEEVE_RADIUS));
-
-        container(video_img)
-            .width(Length::Fixed(video_w))
-            .height(Length::Fixed(video_h))
-            .clip(true)
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(Color::BLACK)),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: border::radius(SLEEVE_RADIUS),
-                },
-                shadow: sleeve_shadow(palette),
-                ..container::Style::default()
-            })
-            .into()
-    } else {
+    let watching = state.shows_video();
+    let media_stage: Element<'a, UiMessage> = {
         let cover_url = track_cover_url(track, &state.images, 544);
-        let is_wide = is_wide_thumbnail(track);
+        let is_wide = watching || is_wide_thumbnail(track);
         let (art_w, art_h, art): (f32, f32, Element<'a, UiMessage>) = if is_wide {
             let h = (content_w * 9.0 / 16.0).round().max(112.0);
             (
@@ -441,6 +416,12 @@ fn playing_tab<'a>(
                     palette,
                 ),
             )
+        };
+
+        // The picture of the song stands in for its video until that is there
+        let art = match state.video.as_ref().filter(|_| watching) {
+            Some(screen) => video(screen, Size::new(art_w, art_h), SLEEVE_RADIUS),
+            None => art,
         };
 
         button(art)
@@ -491,17 +472,19 @@ fn playing_tab<'a>(
     .align_y(Vertical::Center)
     .width(Length::Fill);
 
+    let sides = Padding::ZERO.horizontal(PAD_X);
     let mut body = Column::new()
         .width(Length::Fill)
         .spacing(16.0)
-        .padding(Padding {
-            top: 0.0,
-            right: PAD_X,
-            bottom: PLAYING_CLEARANCE,
-            left: PAD_X,
-        })
-        .push(media_centered)
-        .push(titles_row);
+        .padding(sides.bottom(PLAYING_CLEARANCE));
+    // A video stays in view while the rest scrolls
+    let above = if watching {
+        Some(container(media_centered).padding(sides.bottom(16.0)))
+    } else {
+        body = body.push(media_centered);
+        None
+    };
+    body = body.push(titles_row);
 
     let lines = state.lyrics.preview(state.effective_position());
     if !lines.is_empty() {
@@ -513,13 +496,14 @@ fn playing_tab<'a>(
         body = body.push(up_next_preview_section(&upcoming, state, palette));
     }
 
-    smooth(
+    let rest = smooth(
         scrollable(body)
             .width(Length::Fill)
             .height(Length::Fill)
             .direction(scroll_bar::over())
             .style(scroll_bar::style(palette)),
-    )
+    );
+    column![above, rest].into()
 }
 
 fn clickable_artists_row<'a>(track: &'a Track, palette: Palette) -> Option<Element<'a, UiMessage>> {
@@ -2040,21 +2024,14 @@ fn related_card<'a>(
     let on_open = if let Some(target) = item.browse.as_ref() {
         UiMessage::OpenBrowse(target.clone())
     } else if let Some(msg) = related_item_primary_action(item, section_items) {
-        msg
+        msg.watching(true)
     } else {
         UiMessage::Noop
     };
 
     let hint = on_open.hint();
     let on_play = if item.kind.is_playable_track() {
-        Some(UiMessage::PlayItem {
-            item: item.clone(),
-            context_items: Arc::clone(section_items),
-            playlist_id: item
-                .playlist_id
-                .clone()
-                .or_else(|| item.play.as_ref().and_then(|ep| ep.playlist_id.clone())),
-        })
+        related_item_primary_action(item, section_items).map(|play| play.watching(false))
     } else {
         item.play
             .as_ref()
@@ -2967,9 +2944,7 @@ fn lyric_line_button_style(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::frame_picture;
-    use std::sync::Arc;
-    use ytmusic_audio::VideoFrame;
+    use ytmusic_audio::VideoScreen;
     use ytmusic_core::{Link, LyricLine, Page, PlaybackState, Thumbnail};
 
     fn sample_track() -> Track {
@@ -3086,12 +3061,7 @@ mod tests {
             state.player.stream_codec = Some("opus".to_owned());
             state.player.stream_bitrate_kbps = Some(256);
             state.player.stream_video_quality = Some("1080p".to_owned());
-            state.video = frame_picture(VideoFrame {
-                width: 4,
-                height: 2,
-                pts_secs: 1.0,
-                rgba: Arc::new(vec![255_u8; 4 * 2 * 4]),
-            });
+            state.video = Some(VideoScreen::still(4, 2, vec![128; 12]));
 
             state.player.queue = vec![
                 QueueItem {

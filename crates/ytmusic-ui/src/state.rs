@@ -6,17 +6,16 @@ use crate::widgets::overlays::ModalKind;
 use crate::widgets::page_scroll::Places;
 use crate::widgets::track_table::{SortDir, TrackSort};
 use iced::Point;
-use iced::widget::image;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
-use ytmusic_audio::{SpectrumFrame, VideoFrame};
+use ytmusic_audio::{SpectrumFrame, VideoScreen};
 use ytmusic_core::{
     AccountInfo, AppConfig, AppearanceScheme, AudioQuality, BrowseTarget, DownloadQuality,
-    DownloadSnapshot, EqPreset, Item, LibraryTab, LikeStatus, ListeningSummary, Lyrics, Page,
-    PanelTab, PinnedItem, PlayerSnapshot, Route, SearchSuggestion, SettingsTab, SidebarLibraryTab,
-    StatsRange, TrayIconStyle, UpdateInfo, VideoQuality, VideoType, WatchEndpoint,
-    active_line_index,
+    DownloadSnapshot, EqPreset, Item, ItemKind, LibraryTab, LikeStatus, ListeningSummary, Lyrics,
+    Page, PanelTab, PinnedItem, PlayerSnapshot, Route, SearchSuggestion, SettingsTab,
+    SidebarLibraryTab, StatsRange, TrayIconStyle, UpdateInfo, VideoQuality, VideoType,
+    WatchEndpoint, active_line_index,
 };
 
 /// Active right-hand or global floating drawer/overlay state.
@@ -151,6 +150,8 @@ pub struct StageState {
     pub show_queue_drawer: bool,
     /// Someone reads along for a while without giving up on videos.
     pub reading: bool,
+    /// The sizes of the video are there to choose from.
+    pub choosing: bool,
     pub record_angle: f32,
     /// How fast the record turns, as a share of its full speed.
     pub record_speed: f32,
@@ -174,6 +175,7 @@ impl Default for StageState {
             has_words: false,
             show_queue_drawer: false,
             reading: false,
+            choosing: false,
             record_angle: 0.0,
             record_speed: 0.0,
             prev_glow: [[0.12, 0.10, 0.10, 1.0]; 3],
@@ -344,8 +346,8 @@ pub struct UiState {
     pub scrub_preview_secs: Option<f64>,
     pub volume_popover_open: bool,
     pub spectrum: SpectrumFrame,
-    /// What the video shows now. It has to be on the graphics card already, or it would not show in time.
-    pub video: Option<image::Handle>,
+    /// The video of the song, once it has a picture.
+    pub video: Option<VideoScreen>,
 
     // Sub-states
     pub sidebar_library: SidebarLibraryState,
@@ -439,18 +441,6 @@ impl Default for UiState {
     }
 }
 
-/// The picture of a video frame, if all of it is there.
-pub fn frame_picture(frame: VideoFrame) -> Option<image::Handle> {
-    let VideoFrame {
-        width,
-        height,
-        rgba,
-        ..
-    } = frame;
-    (width > 0 && rgba.len() == width as usize * height as usize * 4)
-        .then(|| image::Handle::from_rgba(width, height, Arc::unwrap_or_clone(rgba)))
-}
-
 impl UiState {
     /// Returns effective like status for a video (respecting optimistic overrides).
     pub fn effective_like(&self, video_id: &str, fallback: LikeStatus) -> LikeStatus {
@@ -530,6 +520,26 @@ impl UiState {
 
     pub fn effective_position(&self) -> f64 {
         self.scrub_preview_secs.unwrap_or(self.player.position_secs)
+    }
+}
+
+impl UiMessage {
+    /// What a click that plays something does when that is a music video. `large` is for a click on the card,
+    /// and not on its play button.
+    pub fn watching(self, large: bool) -> Self {
+        match self {
+            Self::PlayItem {
+                item,
+                context_items,
+                playlist_id,
+            } if item.kind == ItemKind::Video => Self::WatchVideo {
+                item,
+                context_items,
+                playlist_id,
+                large,
+            },
+            other => other,
+        }
     }
 }
 
@@ -616,6 +626,13 @@ pub enum UiMessage {
         /// Shared, as every row of a list carries it.
         context_items: Arc<[Item]>,
         playlist_id: Option<String>,
+    },
+    /// Plays a music video where it can be seen: large, or in the side panel.
+    WatchVideo {
+        item: Item,
+        context_items: Arc<[Item]>,
+        playlist_id: Option<String>,
+        large: bool,
     },
     PlayWatchEndpoint(WatchEndpoint),
     PlayCollection {
@@ -709,6 +726,9 @@ pub enum UiMessage {
     StageToggleQueueDrawer,
     StageToggleRecord,
     StageToggleFull,
+    StageToggleSizes,
+    StagePressVideo,
+    StageDoublePressVideo,
     StagePointerActivity,
 
     // Listening Stats (Note: NO Clear mechanic!)

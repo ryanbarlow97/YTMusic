@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use ytmusic_audio::{AudioCommand, AudioEvent, AudioSource, LoopBounds, SpectrumFrame};
+use ytmusic_audio::{
+    AudioCommand, AudioEvent, AudioSource, LoopBounds, SpectrumFrame, VideoSource, VideoTrouble,
+};
 use ytmusic_auth::AuthCookies;
 use ytmusic_core::{
     AbLoop, AccountInfo, AppPaths, AppearanceScheme, BarPoint, BrowseTarget, Chip,
@@ -19,9 +21,9 @@ use ytmusic_core::{
     LEVEL_BANDS, LikeStatus, Link, ListeningSummary, LyricLine, Lyrics, Page, PanelTab,
     ParsedQueue, PinnedItem, PlayRecord, PlaybackState, PrevAction, QueueItem, QueueManager,
     RankedItem, RepeatMode, Route, Section, SectionLayout, Segment, SettingsTab, Settler,
-    SidebarLibraryTab, SleepTick, SleepTimer, StatsRange, Thumbnail, Track, VideoType,
-    WatchEndpoint, best_thumbnail, builtin_eq_presets, clock, fast_endpoint, is_podcast_track,
-    line_up_video_offset, load_config, normalize_playlist_id, nudge_offset_wide,
+    SidebarLibraryTab, SleepTick, SleepTimer, StatsRange, Thumbnail, Track, VideoQuality,
+    VideoType, WatchEndpoint, best_thumbnail, builtin_eq_presets, clock, fast_endpoint,
+    is_podcast_track, line_up_video_offset, load_config, normalize_playlist_id, nudge_offset_wide,
     parse_duration_str, parse_ytm_url, safe_filename, save_config,
 };
 use ytmusic_integrations::{IntegrationEvent, IntegrationManager, PairingDecision};
@@ -40,8 +42,7 @@ use ytmusic_ui::widgets::picture_loader::picture_loader;
 use ytmusic_ui::widgets::track_table::{SortDir, TrackSort};
 use ytmusic_ui::{
     ContextMenuState, HotkeySlot, MAIN_SCROLLABLE_ID, Palette, Seed, UiMessage, UiState,
-    color_to_f32, filtered_palette_commands, frame_picture, main_window_view, miniplayer_view,
-    seed_of,
+    color_to_f32, filtered_palette_commands, main_window_view, miniplayer_view, seed_of,
 };
 
 const MAX_HISTORY_LEN: usize = 64;
@@ -52,7 +53,6 @@ const SKELETON_SETTLED: f32 = 0.5;
 const SEEK_BAR_STEPS: f64 = 800.0;
 const STAGE_IDLE_TIMEOUT: Duration = Duration::from_millis(3200);
 const BARS_FADE_SECS: f32 = 0.5;
-const FRAME_WAIT: Duration = Duration::from_secs(1);
 /// 33⅓ turns a minute, in radians a second.
 const RECORD_TURN: f32 = 3.49;
 const TOAST_LIFETIME: Duration = Duration::from_millis(4500);
@@ -135,14 +135,21 @@ pub struct YtMusicApp {
     pending_playlist_start: Option<String>,
     current_lyrics_browse_id: Option<String>,
     current_related_browse_id: Option<String>,
-    current_video_url: Option<String>,
-    current_video_headers: Vec<(String, String)>,
+    /// What the addresses of its video have to be asked with.
+    video_headers: Vec<(String, String)>,
     preloaded_next_video_id: Option<String>,
-    /// The song that was asked for with its video, so that one without is only asked for once.
+    /// It is known where the song is played from.
+    sound_found: bool,
+    /// The video of this song was asked for by itself, which happens once.
     video_asked_for: Option<String>,
-    /// Keeps the frame that is shown on the graphics card.
-    frame: Option<iced_image::Allocation>,
-    frame_asked_for: Option<Instant>,
+    /// How often its address had to be asked for again, and when it last broke.
+    video_repairs: u32,
+    video_broke: Option<Instant>,
+    /// This many lines or more turned out to be too much for the video of this song.
+    video_ceiling: Option<u32>,
+    /// Counts the clicks on the video, to tell one from two, and when one of them stopped or started it.
+    video_presses: u64,
+    video_pressed: Option<Instant>,
     last_integration_push: Option<Instant>,
     config_dirty: bool,
     toast_actions: HashMap<u64, ToastActionKind>,
@@ -271,12 +278,15 @@ impl YtMusicApp {
             pending_playlist_start: None,
             current_lyrics_browse_id: None,
             current_related_browse_id: None,
-            current_video_url: None,
-            current_video_headers: Vec::new(),
+            video_headers: Vec::new(),
             preloaded_next_video_id: None,
+            sound_found: false,
             video_asked_for: None,
-            frame: None,
-            frame_asked_for: None,
+            video_repairs: 0,
+            video_broke: None,
+            video_ceiling: None,
+            video_presses: 0,
+            video_pressed: None,
             last_integration_push: None,
             config_dirty: false,
             toast_actions: HashMap::new(),
@@ -630,13 +640,15 @@ impl YtMusicApp {
 
             AppMessage::ImageFetched { url, bytes } => self.handle_image_fetched(url, bytes),
 
-            AppMessage::FrameReady { generation, frame } => {
-                self.frame_asked_for = None;
-                if let Ok(frame) = frame
-                    && generation == self.playback_gen
-                {
-                    self.ui.video = Some(frame.handle().clone());
-                    self.frame = Some(frame);
+            AppMessage::VideoFound { generation, result } => {
+                self.handle_video_found(generation, result);
+                Task::none()
+            }
+
+            AppMessage::VideoPressed(press) => {
+                if press == self.video_presses {
+                    self.video_pressed = Some(Instant::now());
+                    return self.toggle_play_pause();
                 }
                 Task::none()
             }
@@ -1137,11 +1149,12 @@ impl YtMusicApp {
             UiMessage::SearchPickItem(item) => {
                 self.ui.search.focused = false;
                 if item.kind.is_playable_track() && !item.unavailable {
-                    return self.handle_ui(UiMessage::PlayItem {
+                    let play = UiMessage::PlayItem {
                         context_items: [item.clone()].into(),
                         playlist_id: item.playlist_id.clone(),
                         item,
-                    });
+                    };
+                    return self.handle_ui(play.watching(true));
                 }
                 if let Some(target) = item.browse {
                     return self.navigate_to(Route::Browse { target }, true);
@@ -1257,6 +1270,13 @@ impl YtMusicApp {
                 playlist_id,
             } => self.play_catalog_item(item, context_items, playlist_id),
 
+            UiMessage::WatchVideo {
+                item,
+                context_items,
+                playlist_id,
+                large,
+            } => self.watch_video(item, context_items, playlist_id, large),
+
             UiMessage::PlayWatchEndpoint(ep) => self.play_watch_endpoint(ep, true),
 
             UiMessage::PlayCollection { shuffle } => self.play_current_collection(shuffle),
@@ -1324,10 +1344,7 @@ impl YtMusicApp {
                 self.ui.config.playback.show_video_by_default = show;
                 self.persist_config();
                 self.sync_audio_spectrum_and_video();
-                if self.ui.shows_video() && self.current_video_url.is_none() {
-                    return self.reload_current_with_video();
-                }
-                Task::none()
+                self.fetch_video_if_missing()
             }
 
             // -- Library, Likes, Subscriptions & Pins --
@@ -1828,6 +1845,31 @@ impl YtMusicApp {
                 Task::batch([open, self.fill_screen(full)])
             }
 
+            UiMessage::StageToggleSizes => {
+                self.ui.stage.choosing = !self.ui.stage.choosing;
+                Task::none()
+            }
+
+            UiMessage::StagePressVideo => {
+                const SECOND_CLICK: Duration = Duration::from_millis(220);
+                self.video_presses += 1;
+                let press = self.video_presses;
+                Task::perform(tokio::time::sleep(SECOND_CLICK), move |()| {
+                    AppMessage::VideoPressed(press)
+                })
+            }
+
+            UiMessage::StageDoublePressVideo => {
+                /// The first of two slow clicks has done its work already.
+                const SLOW: Duration = Duration::from_millis(300);
+                self.video_presses += 1;
+                let undo = match self.video_pressed.take() {
+                    Some(at) if at.elapsed() < SLOW => self.toggle_play_pause(),
+                    _ => Task::none(),
+                };
+                Task::batch([undo, self.handle_ui(UiMessage::StageToggleFull)])
+            }
+
             UiMessage::StagePointerActivity => {
                 self.stage_last_activity = Instant::now();
                 self.ui.stage.resting = false;
@@ -2176,7 +2218,13 @@ impl YtMusicApp {
 
             UiMessage::SetVideoQuality(q) => {
                 self.ui.config.quality.video = q;
+                self.video_ceiling = None;
                 self.persist_config();
+                let before = self.ui.player.stream_video_quality.clone();
+                let video = self.video_source();
+                if video.is_some() && self.ui.player.stream_video_quality != before {
+                    self.send_video(video);
+                }
                 Task::none()
             }
 
@@ -2222,7 +2270,7 @@ impl YtMusicApp {
                 self.ui.config.playback.show_video_by_default = on;
                 self.persist_config();
                 self.sync_audio_spectrum_and_video();
-                Task::none()
+                self.fetch_video_if_missing()
             }
 
             UiMessage::ToggleMediaControls(on) => {
@@ -2866,6 +2914,7 @@ impl YtMusicApp {
         self.ui.stage.resting = false;
         self.ui.stage.bars = 1.0;
         self.ui.stage.reading = false;
+        self.ui.stage.choosing = false;
         self.ui.stage.show_queue_drawer = false;
         self.stage_last_activity = Instant::now();
         self.sync_audio_spectrum_and_video();
@@ -2938,6 +2987,7 @@ impl YtMusicApp {
         if self.ui.stage.open && self.verify_dir.is_none() {
             let busy = !self.ui.is_playing()
                 || self.ui.stage.show_queue_drawer
+                || (self.ui.stage.choosing && self.ui.stage_watching())
                 || self.ui.lyrics.card_picker_open
                 || self.ui.lyrics.lining_up
                 || self.ui.sound.open;
@@ -3590,8 +3640,11 @@ impl YtMusicApp {
         self.pending_playlist_start = None;
         self.current_lyrics_browse_id = None;
         self.current_related_browse_id = None;
-        self.current_video_url = None;
-        self.current_video_headers.clear();
+        self.sound_found = false;
+        self.video_headers.clear();
+        self.video_asked_for = None;
+        self.video_repairs = 0;
+        self.video_ceiling = None;
         self.preloaded_next_video_id = None;
 
         self.ab_loop.clear();
@@ -3619,6 +3672,7 @@ impl YtMusicApp {
         self.ui.player.stream_codec = None;
         self.ui.player.stream_bitrate_kbps = None;
         self.ui.player.stream_video_quality = None;
+        self.ui.player.video_sizes.clear();
         self.sync_queue_to_ui();
 
         self.ui.config.window.last_video_id = Some(track.id.clone());
@@ -3638,30 +3692,14 @@ impl YtMusicApp {
         let mut tasks = Vec::new();
         self.enqueue_track_cover_and_queue_images(&mut tasks);
 
-        // 1. Resolve audio (and optional video) stream
-        let want_video = self.wants_video_for_track(&track);
-        self.video_asked_for = want_video.then(|| track.id.clone());
-        let vid_for_stream = track.id.clone();
-        let client_s = self.services.client.clone();
-        let cache_s = self.services.stream_cache.clone();
-        let dl_s = self.services.downloads.clone();
-        let bin_dir = self.services.paths.bin_dir();
-        let temp_dir = self.services.paths.cache_dir.clone();
-        let cfg_s = self.ui.config.clone();
+        // 1. Where to stream it from
+        let finder = self.stream_finder();
+        let (vid, wanted) = (track.id.clone(), track.id.clone());
         tasks.push(Task::perform(
-            services::resolve_playback_source(
-                client_s,
-                cache_s,
-                dl_s,
-                bin_dir,
-                temp_dir,
-                cfg_s,
-                vid_for_stream.clone(),
-                want_video,
-            ),
+            async move { finder.sound(wanted).await },
             move |result| AppMessage::StreamResolved {
                 generation,
-                video_id: vid_for_stream,
+                video_id: vid,
                 result,
             },
         ));
@@ -3699,52 +3737,178 @@ impl YtMusicApp {
         batch_tasks(tasks)
     }
 
-    /// Whether the song turned out to have a video after it was asked for without.
-    fn lacks_video(&self) -> bool {
-        self.ui.shows_video()
-            && self.current_video_url.is_none()
-            && !self.ui.player.is_local
-            && !self.ui.config.downloads.offline_mode
-            && self.video_asked_for != self.ui.player.track.as_ref().map(|track| track.id.clone())
+    fn stream_finder(&self) -> services::StreamFinder {
+        services::StreamFinder {
+            client: self.services.client.clone(),
+            cache: self.services.stream_cache.clone(),
+            downloads: self.services.downloads.clone(),
+            bin_dir: self.services.paths.bin_dir(),
+            temp_dir: self.services.paths.cache_dir.clone(),
+            config: self.ui.config.clone(),
+        }
     }
 
-    fn reload_current_with_video(&mut self) -> Task<AppMessage> {
-        let Some(track) = self.ui.player.track.clone() else {
-            return Task::none();
+    /// Plays a music video where it is seen.
+    fn watch_video(
+        &mut self,
+        item: Item,
+        context_items: Arc<[Item]>,
+        playlist_id: Option<String>,
+        large: bool,
+    ) -> Task<AppMessage> {
+        let id = QueueManager::track_from_item(&item).map(|track| track.id);
+        let is_current =
+            |app: &Self| app.ui.player.track.as_ref().map(|track| &track.id) == id.as_ref();
+
+        self.ui.config.playback.show_video_by_default = true;
+        self.ui.stage.reading = false;
+        let mut tasks = Vec::new();
+        if !large {
+            tasks.push(self.handle_ui(UiMessage::SelectPanelTab(PanelTab::Playing)));
+        }
+        if !is_current(self) {
+            tasks.push(self.play_catalog_item(item, context_items, playlist_id));
+        } else if !self.ui.is_playing() && self.ui.player.state != PlaybackState::Loading {
+            tasks.push(self.toggle_play_pause());
+        }
+        if large && is_current(self) {
+            tasks.push(self.open_stage());
+        }
+        self.persist_config();
+        self.sync_audio_spectrum_and_video();
+        tasks.push(self.fetch_video_if_missing());
+        batch_tasks(tasks)
+    }
+
+    /// The video of the song in the size that was chosen, where it is known.
+    fn video_source(&mut self) -> Option<VideoSource> {
+        let player = &mut self.ui.player;
+        let lines = self.ui.viewport_h.max(1.0).ceil() as u32;
+        let size = self
+            .ui
+            .config
+            .quality
+            .video
+            .pick(&player.video_sizes, lines)?;
+        // One that comes too slowly is of no use
+        let sizes = &player.video_sizes;
+        let size = self
+            .video_ceiling
+            .and_then(|ceiling| sizes.iter().find(|size| size.lines < ceiling))
+            .filter(|below| below.lines < size.lines)
+            .unwrap_or(size);
+        let quick = if size.lines > 1080 {
+            VideoQuality::P720
+        } else {
+            VideoQuality::P480
         };
-        self.video_asked_for = Some(track.id.clone());
-        if self.ui.config.downloads.offline_mode {
+        let quick = quick
+            .pick(sizes, 0)
+            .filter(|quick| size.lines > 720 && quick.lines < size.lines);
+        player.stream_video_quality = Some(size.label.clone());
+        Some(VideoSource {
+            url: size.url.clone(),
+            headers: self.video_headers.clone(),
+            tall: size.lines > 1080,
+            quick: quick.map(|quick| quick.url.clone()),
+        })
+    }
+
+    fn send_video(&self, video: Option<VideoSource>) {
+        self.services.audio.send(AudioCommand::SetVideo {
+            generation: self.playback_gen,
+            video,
+        });
+    }
+
+    /// Asks for the video of a song that plays from its file, once its sound is there.
+    fn fetch_video_if_missing(&mut self) -> Task<AppMessage> {
+        let missing = self.ui.shows_video()
+            && self.ui.player.video_sizes.is_empty()
+            && self.sound_found
+            && !self.ui.config.downloads.offline_mode;
+        let id = self.ui.player.track.as_ref().map(|track| track.id.clone());
+        if !missing || self.video_asked_for == id {
             return Task::none();
         }
-        // One that has yet to start is meant to play as well
-        self.pending_stream_autoplay =
-            self.ui.is_playing() || self.ui.player.state == PlaybackState::Loading;
-        self.pending_stream_start_secs = self.ui.effective_position();
+        self.video_asked_for = id;
+        self.fetch_video(false)
+    }
+
+    fn fetch_video(&self, again: bool) -> Task<AppMessage> {
+        let Some(id) = self.ui.player.track.as_ref().map(|track| track.id.clone()) else {
+            return Task::none();
+        };
+        let finder = self.stream_finder();
         let generation = self.playback_gen;
-        let vid = track.id.clone();
-        let client_s = self.services.client.clone();
-        let cache_s = self.services.stream_cache.clone();
-        let dl_s = self.services.downloads.clone();
-        let bin_dir = self.services.paths.bin_dir();
-        let temp_dir = self.services.paths.cache_dir.clone();
-        let cfg_s = self.ui.config.clone();
         Task::perform(
-            services::resolve_playback_source(
-                client_s,
-                cache_s,
-                dl_s,
-                bin_dir,
-                temp_dir,
-                cfg_s,
-                vid.clone(),
-                true,
-            ),
-            move |result| AppMessage::StreamResolved {
-                generation,
-                video_id: vid,
-                result,
+            async move {
+                if again {
+                    finder.stream_again(&id).await
+                } else {
+                    finder.stream(&id).await
+                }
             },
+            move |result| AppMessage::VideoFound { generation, result },
         )
+    }
+
+    fn handle_video_found(
+        &mut self,
+        generation: u64,
+        result: Result<ytmusic_core::ResolvedStream, String>,
+    ) {
+        if generation != self.playback_gen {
+            return;
+        }
+        match result {
+            Ok(stream) if !stream.video_sizes.is_empty() => {
+                self.ui.player.video_sizes = stream.video_sizes;
+                self.video_headers = stream.headers;
+                let video = self.video_source();
+                self.send_video(video);
+            }
+            Ok(_) => tracing::warn!("there is no video in what was found"),
+            Err(error) => self.push_error_toast(format!("Couldn't show the video: {error}")),
+        }
+    }
+
+    fn handle_video_lost(&mut self, trouble: VideoTrouble) -> Task<AppMessage> {
+        const REPAIRS: u32 = 3;
+        /// One that breaks this long after the last time was fine in between.
+        const FINE: Duration = Duration::from_secs(120);
+        let reason = match trouble {
+            VideoTrouble::NoFfmpeg => {
+                self.push_error_toast("Music videos need ffmpeg, which is not installed.");
+                return Task::none();
+            }
+            VideoTrouble::TooSlow => {
+                let shown = self.ui.player.stream_video_quality.as_deref();
+                let mut sizes = self.ui.player.video_sizes.iter();
+                let lines = sizes
+                    .find(|size| shown == Some(size.label.as_str()))
+                    .map(|size| size.lines);
+                tracing::warn!("the video comes too slowly at {lines:?} lines");
+                if lines.is_some_and(|lines| lines > 480) {
+                    self.video_ceiling = lines;
+                    let video = self.video_source();
+                    self.send_video(video);
+                }
+                return Task::none();
+            }
+            VideoTrouble::Stream(reason) => reason,
+        };
+        tracing::warn!("the video broke: {reason}");
+        if self.video_broke.is_none_or(|at| at.elapsed() > FINE) {
+            self.video_repairs = 0;
+        }
+        self.video_broke = Some(Instant::now());
+        if self.video_repairs >= REPAIRS {
+            self.push_error_toast("The video stopped. The song plays on without it.");
+            return Task::none();
+        }
+        self.video_repairs += 1;
+        self.fetch_video(true)
     }
 
     fn handle_stream_resolved(
@@ -3758,13 +3922,13 @@ impl YtMusicApp {
         }
         match result {
             Ok((source, resolved_opt)) => {
+                self.sound_found = true;
                 self.ui.player.is_local = source.is_local();
                 if let Some(ref resolved) = resolved_opt {
                     self.ui.player.stream_codec = Some(resolved.codec.clone());
                     self.ui.player.stream_bitrate_kbps = resolved.bitrate_kbps;
-                    self.ui.player.stream_video_quality = resolved.video_quality_label.clone();
-                    self.current_video_url = resolved.video_url.clone();
-                    self.current_video_headers = resolved.headers.clone();
+                    self.ui.player.video_sizes = resolved.video_sizes.clone();
+                    self.video_headers = resolved.headers.clone();
                     if resolved.is_live {
                         if let Some(track) = self.ui.player.track.as_mut() {
                             track.is_live = true;
@@ -3781,29 +3945,23 @@ impl YtMusicApp {
                     self.ui.player.stream_bitrate_kbps = dl.bitrate_kbps;
                 }
 
-                if self.lacks_video() {
-                    let (autoplay, start_secs) =
-                        (self.pending_stream_autoplay, self.pending_stream_start_secs);
-                    let reload = self.reload_current_with_video();
-                    self.pending_stream_autoplay = autoplay;
-                    self.pending_stream_start_secs = start_secs;
-                    return reload;
-                }
-
                 let start_secs = self.pending_stream_start_secs;
                 self.pending_stream_start_secs = 0.0;
 
+                let video = self.video_source();
                 self.services.audio.send(AudioCommand::Load {
                     generation,
                     source,
-                    video_url: self.current_video_url.clone(),
-                    video_headers: self.current_video_headers.clone(),
+                    video,
                     autoplay: self.pending_stream_autoplay,
                     start_secs,
                 });
                 self.sync_audio_spectrum_and_video();
                 self.maybe_preload_next_local();
-                self.push_integration_snapshot()
+                Task::batch([
+                    self.fetch_video_if_missing(),
+                    self.push_integration_snapshot(),
+                ])
             }
             Err(err) => {
                 self.ui.player.state = PlaybackState::Stopped;
@@ -3869,7 +4027,15 @@ impl YtMusicApp {
             {
                 if cur.title == "Loading track…" || cur.title.is_empty() {
                     cur.title = rich.track.title.clone();
+                }
+                // A link or a list may not have told whether it is a video
+                if rich.track.video_type != VideoType::Unknown {
                     cur.video_type = rich.track.video_type;
+                    if let Some(queued) = self.queue.current_mut()
+                        && queued.track.id == *vid
+                    {
+                        queued.track.video_type = rich.track.video_type;
+                    }
                 }
                 if cur.author.is_empty() {
                     cur.author = rich.track.author.clone();
@@ -3925,10 +4091,8 @@ impl YtMusicApp {
                 self.sync_queue_to_ui();
             }
 
-            // Without a stream yet, this is seen to when that arrives
-            if self.ui.player.stream_codec.is_some() && self.lacks_video() {
-                tasks.push(self.reload_current_with_video());
-            }
+            self.sync_audio_spectrum_and_video();
+            tasks.push(self.fetch_video_if_missing());
             self.enqueue_track_cover_and_queue_images(&mut tasks);
             self.maybe_preload_next_local();
             tasks.push(self.push_integration_snapshot());
@@ -4117,21 +4281,21 @@ impl YtMusicApp {
                 Task::none()
             }
 
-            AudioEvent::VideoFrame(frame) => {
-                // One at a time, so that they cannot pile up. Without a window there is no answer.
-                let waiting = self
-                    .frame_asked_for
-                    .is_some_and(|at| at.elapsed() < FRAME_WAIT);
-                if waiting {
+            AudioEvent::VideoReady { generation } => {
+                if generation == self.playback_gen {
+                    self.ui.video = Some(self.services.audio.screen());
+                }
+                Task::none()
+            }
+
+            AudioEvent::VideoLost {
+                generation,
+                trouble,
+            } => {
+                if generation != self.playback_gen {
                     return Task::none();
                 }
-                let Some(picture) = frame_picture(frame) else {
-                    return Task::none();
-                };
-                self.frame_asked_for = Some(Instant::now());
-                let generation = self.playback_gen;
-                iced_image::allocate(picture)
-                    .map(move |frame| AppMessage::FrameReady { generation, frame })
+                self.handle_video_lost(trouble)
             }
 
             AudioEvent::Error {
@@ -4316,19 +4480,10 @@ impl YtMusicApp {
             return None;
         }
 
-        let client = self.services.client.clone();
-        let cache = self.services.stream_cache.clone();
-        let dl = self.services.downloads.clone();
-        let bin_dir = self.services.paths.bin_dir();
-        let temp_dir = self.services.paths.cache_dir.clone();
-        let cfg = self.ui.config.clone();
-
+        let finder = self.stream_finder();
         Some(Task::perform(
             async move {
-                let _ = services::resolve_playback_source(
-                    client, cache, dl, bin_dir, temp_dir, cfg, next_vid, false,
-                )
-                .await;
+                let _ = finder.sound(next_vid).await;
             },
             |()| AppMessage::Ui(UiMessage::Noop),
         ))
@@ -5242,10 +5397,6 @@ impl YtMusicApp {
         self.services
             .audio
             .send(AudioCommand::SetVideoActive(want_video));
-    }
-
-    fn wants_video_for_track(&self, track: &Track) -> bool {
-        track.video_type == VideoType::MusicVideo && self.ui.config.playback.show_video_by_default
     }
 
     fn sync_queue_to_ui(&mut self) {

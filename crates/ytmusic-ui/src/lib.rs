@@ -19,7 +19,7 @@ pub use shaders::{
 };
 pub use state::{
     CollectionUiState, ContextMenuState, HotkeySlot, IntegrationsUiState, ListeningUiState,
-    LyricsState, SearchUiState, SoundUiState, StageState, UiMessage, UiState, frame_picture,
+    LyricsState, SearchUiState, SoundUiState, StageState, UiMessage, UiState,
 };
 pub use theme::{
     Palette, Seed, Swatch, contrast_ratio, floating_dock_style, hidden_scrollable_style,

@@ -53,7 +53,7 @@ YTMusic is organized as a six-crate Cargo workspace (`edition = "2024"`):
 | Crate | Responsibility |
 | --- | --- |
 | [`ytmusic-core`](crates/ytmusic-core) | YouTube Music Innertube API client, response parsers, stream resolution, SQLite storage, offline downloads manager, timed lyrics & SponsorBlock helpers, player/queue state, and configuration/keyring storage. |
-| [`ytmusic-audio`](crates/ytmusic-audio) | Pure-Rust audio decoding (`symphonia`) and playback (`cpal`), 10-band parametric EQ, WSOLA time-stretching, loudness normalization, 48-band FFT analyzer, and optional `ffmpeg` synchronized video frame decoder. |
+| [`ytmusic-audio`](crates/ytmusic-audio) | Pure-Rust audio decoding (`symphonia`) and playback (`cpal`), 10-band parametric EQ, WSOLA time-stretching, loudness normalization, 48-band FFT analyzer, and music videos through `ffmpeg`. |
 | [`ytmusic-auth`](crates/ytmusic-auth) | Cross-platform Google / YouTube Music session authentication: native browser cookie import, Netscape cookie jar support, and optional one-shot WebView sign-in. |
 | [`ytmusic-integrations`](crates/ytmusic-integrations) | OS media controls (MPRIS/SMTC/MediaRemote), system tray, desktop notifications, Discord Rich Presence, Last.fm scrobbling, global hotkeys, launch-on-boot, update checks, and the optional Companion HTTP/WebSocket API. |
 | [`ytmusic-ui`](crates/ytmusic-ui) | Iced views, shell navigation, OKLCH theming, WGSL shaders, custom canvas visualizers, lyric card exporter, command palette, overlays, and the floating Miniplayer window. |
@@ -124,7 +124,7 @@ YTMUSIC_NO_KEYRING=1 cargo test --workspace
 YTMusic works out of the box for direct audio streaming and offline downloads without external binaries. Two optional tools unlock extra capabilities when installed on your `PATH`:
 
 - **`yt-dlp`** *(optional)* — Provides fallback stream resolution for restricted tracks and enables automatic cookie import from Chromium-family browsers.
-- **`ffmpeg`** *(optional)* — Enables synchronized music video playback (stays safely idle in audio-only mode when not installed).
+- **`ffmpeg`** *(optional)* — Shows music videos. Without it only their sound plays.
 
 ## Keyboard Shortcuts
 

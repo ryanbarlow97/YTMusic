@@ -1,5 +1,5 @@
 use crate::error::{CoreError, CoreResult};
-use crate::types::{AudioQuality, DownloadQuality, ResolvedStream, VideoQuality};
+use crate::types::{AudioQuality, DownloadQuality, ResolvedStream, VideoSize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -47,8 +47,10 @@ struct FormatCandidate {
     has_video: bool,
     bitrate_kbps: Option<u32>,
     content_length: Option<u64>,
+    width: Option<u32>,
     height: Option<u32>,
     fps: Option<u32>,
+    is_hdr: bool,
     quality_label: Option<String>,
     headers: Vec<(String, String)>,
     is_direct_http: bool,
@@ -73,14 +75,31 @@ impl FormatCandidate {
         infer_audio_codec(&self.mime_type, &self.ext).to_string()
     }
 
-    fn resolved_video_label(&self) -> Option<String> {
-        if let Some(label) = &self.quality_label {
-            let trimmed = label.trim();
-            if !trimmed.is_empty() && trimmed.as_bytes()[0].is_ascii_digit() {
-                return Some(trimmed.to_string());
-            }
-        }
-        self.height.map(|h| format!("{h}p"))
+    /// The size in YouTube's words, such as 1080 for a video of 1920 by 800.
+    fn video_lines(&self) -> u32 {
+        self.quality_label
+            .as_deref()
+            .and_then(|label| {
+                let digits = label.trim().bytes().take_while(u8::is_ascii_digit).count();
+                label.trim()[..digits].parse().ok()
+            })
+            .or_else(|| self.height.map(|h| self.width.map_or(h, |w| w.min(h))))
+            .unwrap_or(0)
+    }
+
+    fn resolved_video_label(&self) -> String {
+        self.quality_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| label.starts_with(|c: char| c.is_ascii_digit()))
+            .map_or_else(|| format!("{}p", self.video_lines()), str::to_owned)
+    }
+
+    /// The one with more detail in it than another of the same size.
+    fn is_premium(&self) -> bool {
+        self.quality_label
+            .as_deref()
+            .is_some_and(|label| label.to_ascii_lowercase().contains("premium"))
     }
 }
 
@@ -98,8 +117,6 @@ impl FormatCandidate {
 pub fn extract_from_player_json(
     player_json: &Value,
     audio_quality: AudioQuality,
-    video_quality: VideoQuality,
-    want_video: bool,
 ) -> Option<ResolvedStream> {
     let status = player_json
         .pointer("/playabilityStatus/status")
@@ -150,8 +167,10 @@ pub fn extract_from_player_json(
             has_video: false,
             bitrate_kbps: Some(128),
             content_length: None,
+            width: None,
             height: None,
             fps: None,
+            is_hdr: false,
             quality_label: None,
             headers: Vec::new(),
             is_direct_http: false,
@@ -174,13 +193,7 @@ pub fn extract_from_player_json(
                 .and_then(Value::as_str)
                 .is_some_and(|s| s == "0"));
 
-    select_best_stream(
-        &candidates,
-        audio_quality,
-        video_quality,
-        want_video,
-        is_live,
-    )
+    select_best_stream(&candidates, audio_quality, is_live)
 }
 
 fn parse_innertube_format(fmt: &Value, is_muxed_list: bool) -> Option<FormatCandidate> {
@@ -255,7 +268,12 @@ fn parse_innertube_format(fmt: &Value, is_muxed_list: bool) -> Option<FormatCand
     let bitrate_kbps = bps.map(bps_to_kbps);
 
     let content_length = json_u64(fmt.get("contentLength")).filter(|&v| v > 0);
+    let width = json_u32(fmt.get("width")).filter(|&v| v > 0);
     let height = json_u32(fmt.get("height")).filter(|&v| v > 0);
+    let is_hdr = fmt
+        .pointer("/colorInfo/primaries")
+        .and_then(Value::as_str)
+        .is_some_and(|primaries| primaries.contains("BT2020"));
     let fps = json_u32(fmt.get("fps")).filter(|&v| v > 0);
     let itag = json_u32(fmt.get("itag"));
     let quality_label = fmt
@@ -282,8 +300,10 @@ fn parse_innertube_format(fmt: &Value, is_muxed_list: bool) -> Option<FormatCand
         has_video,
         bitrate_kbps,
         content_length,
+        width,
         height,
         fps,
+        is_hdr,
         quality_label,
         headers: Vec::new(),
         is_direct_http: true,
@@ -300,18 +320,10 @@ fn parse_innertube_format(fmt: &Value, is_muxed_list: bool) -> Option<FormatCand
 fn select_best_stream(
     candidates: &[FormatCandidate],
     audio_quality: AudioQuality,
-    video_quality: VideoQuality,
-    want_video: bool,
     is_live: bool,
 ) -> Option<ResolvedStream> {
-    select_best_stream_with_availability(
-        candidates,
-        audio_quality,
-        video_quality,
-        want_video,
-        is_live,
-    )
-    .map(|(stream, _)| stream)
+    select_best_stream_with_availability(candidates, audio_quality, is_live)
+        .map(|(stream, _)| stream)
 }
 
 fn is_manifest_url(url: &str) -> bool {
@@ -338,8 +350,6 @@ fn is_live_dash_stub_url(url: &str) -> bool {
 fn select_best_stream_with_availability(
     candidates: &[FormatCandidate],
     audio_quality: AudioQuality,
-    video_quality: VideoQuality,
-    want_video: bool,
     is_live: bool,
 ) -> Option<(ResolvedStream, Option<f64>)> {
     // 1. Prefer direct HTTP(S) progressive audio-only streams, then direct muxed streams.
@@ -392,34 +402,6 @@ fn select_best_stream_with_availability(
         select_best_audio(&audio_pool, audio_quality)?
     };
 
-    let mut available_at = chosen_audio.available_at;
-
-    let (video_url, video_quality_label) = if want_video {
-        let video_only: Vec<&FormatCandidate> =
-            candidates.iter().filter(|c| c.is_video_only()).collect();
-        let chosen_video = if !video_only.is_empty() {
-            select_best_video(&video_only, video_quality)
-        } else if chosen_audio.has_video {
-            Some(chosen_audio)
-        } else {
-            let any_video: Vec<&FormatCandidate> =
-                candidates.iter().filter(|c| c.has_video).collect();
-            select_best_video(&any_video, video_quality)
-        };
-
-        match chosen_video {
-            Some(v) => {
-                if let Some(v_at) = v.available_at {
-                    available_at = Some(available_at.map_or(v_at, |a| a.max(v_at)));
-                }
-                (Some(v.url.clone()), v.resolved_video_label())
-            }
-            None => (None, None),
-        }
-    } else {
-        (None, None)
-    };
-
     let (final_mime, final_ext, final_codec) = if using_hls {
         (
             "application/vnd.apple.mpegurl".to_string(),
@@ -443,7 +425,7 @@ fn select_best_stream_with_availability(
     Some((
         ResolvedStream {
             audio_url: chosen_audio.url.clone(),
-            video_url,
+            video_sizes: video_sizes(candidates),
             mime_type: final_mime,
             codec: final_codec,
             ext: final_ext,
@@ -453,12 +435,11 @@ fn select_best_stream_with_availability(
             } else {
                 chosen_audio.content_length
             },
-            video_quality_label,
             headers: chosen_audio.headers.clone(),
             is_local: false,
             is_live: stream_is_live,
         },
-        available_at,
+        chosen_audio.available_at,
     ))
 }
 
@@ -543,57 +524,37 @@ fn select_best_audio<'a>(
     }
 }
 
-fn select_best_video<'a>(
-    pool: &[&'a FormatCandidate],
-    quality: VideoQuality,
-) -> Option<&'a FormatCandidate> {
-    if pool.is_empty() {
-        return None;
-    }
-
-    let direct: Vec<&FormatCandidate> = pool.iter().copied().filter(|c| c.is_direct_http).collect();
-    let pool = if direct.is_empty() {
-        pool
-    } else {
-        direct.as_slice()
-    };
-
-    if let Some(max_height) = quality.max_height() {
-        let within_cap: Vec<&FormatCandidate> = pool
-            .iter()
-            .copied()
-            .filter(|c| c.height.is_some_and(|h| h <= max_height))
-            .collect();
-
-        if !within_cap.is_empty() {
-            return within_cap.into_iter().max_by_key(|c| {
-                (
-                    c.height.unwrap_or(0),
-                    video_codec_rank(c),
-                    c.fps.unwrap_or(0),
-                    c.bitrate_kbps.unwrap_or(0),
-                )
-            });
+/// The best format for each size that a video comes in, from the best size down.
+fn video_sizes(candidates: &[FormatCandidate]) -> Vec<VideoSize> {
+    let mut pool: Vec<&FormatCandidate> = candidates.iter().filter(|c| c.has_video).collect();
+    let keeps: [fn(&FormatCandidate) -> bool; 3] = [
+        |c| c.is_direct_http,
+        |c| c.is_video_only(),
+        // Its colours are made for other screens
+        |c| !c.is_hdr,
+    ];
+    for keep in keeps {
+        if pool.iter().any(|c| keep(c)) {
+            pool.retain(|c| keep(c));
         }
-
-        // All available formats exceed the requested cap: choose the lowest resolution available.
-        return pool.iter().copied().min_by_key(|c| {
-            (
-                c.height.unwrap_or(u32::MAX),
-                u8::MAX - video_codec_rank(c),
-                c.bitrate_kbps.unwrap_or(u32::MAX),
-            )
-        });
     }
-
-    pool.iter().copied().max_by_key(|c| {
-        (
-            c.height.unwrap_or(0),
+    pool.sort_by_key(|c| {
+        std::cmp::Reverse((
+            c.video_lines(),
+            c.is_premium(),
             video_codec_rank(c),
             c.fps.unwrap_or(0),
             c.bitrate_kbps.unwrap_or(0),
-        )
-    })
+        ))
+    });
+    pool.dedup_by_key(|c| c.video_lines());
+    pool.into_iter()
+        .map(|c| VideoSize {
+            lines: c.video_lines(),
+            label: c.resolved_video_label(),
+            url: c.url.clone(),
+        })
+        .collect()
 }
 
 fn audio_codec_rank(codec: &str) -> u8 {
@@ -873,18 +834,13 @@ pub fn write_netscape_cookies_file(cookie_header: &str, dir: &Path) -> CoreResul
 pub fn extract_from_ytdlp_json(
     info_json: &Value,
     audio_quality: AudioQuality,
-    video_quality: VideoQuality,
-    want_video: bool,
 ) -> Option<ResolvedStream> {
-    extract_from_ytdlp_json_with_availability(info_json, audio_quality, video_quality, want_video)
-        .map(|(stream, _)| stream)
+    extract_from_ytdlp_json_with_availability(info_json, audio_quality).map(|(stream, _)| stream)
 }
 
 fn extract_from_ytdlp_json_with_availability(
     info_json: &Value,
     audio_quality: AudioQuality,
-    video_quality: VideoQuality,
-    want_video: bool,
 ) -> Option<(ResolvedStream, Option<f64>)> {
     let root_headers = extract_http_headers(info_json.get("http_headers"));
     let raw_formats: Vec<&Value> = match info_json.get("formats").and_then(Value::as_array) {
@@ -912,13 +868,7 @@ fn extract_from_ytdlp_json_with_availability(
         .filter_map(|fmt| parse_ytdlp_format(fmt, &root_headers, has_preferred_language))
         .collect();
 
-    select_best_stream_with_availability(
-        &candidates,
-        audio_quality,
-        video_quality,
-        want_video,
-        is_live,
-    )
+    select_best_stream_with_availability(&candidates, audio_quality, is_live)
 }
 
 fn parse_ytdlp_format(
@@ -1077,6 +1027,10 @@ fn parse_ytdlp_format(
     };
 
     let available_at = json_f64(fmt.get("available_at")).filter(|&v| v > 0.0);
+    let is_hdr = fmt
+        .get("dynamic_range")
+        .and_then(Value::as_str)
+        .is_some_and(|range| !range.eq_ignore_ascii_case("SDR"));
 
     Some(FormatCandidate {
         url: url.to_string(),
@@ -1089,8 +1043,10 @@ fn parse_ytdlp_format(
         has_video,
         bitrate_kbps,
         content_length,
+        width,
         height,
         fps,
+        is_hdr,
         quality_label: format_note,
         headers,
         is_direct_http,
@@ -1421,8 +1377,6 @@ pub async fn resolve_via_ytdlp(
     ytdlp: &Path,
     video_id: &str,
     audio_quality: AudioQuality,
-    video_quality: VideoQuality,
-    want_video: bool,
     cookie_header: Option<&str>,
     temp_dir: &Path,
 ) -> CoreResult<ResolvedStream> {
@@ -1464,8 +1418,6 @@ pub async fn resolve_via_ytdlp(
             &watch_url,
             cookie_guard.as_ref().map(TempCookieFile::path),
             audio_quality,
-            video_quality,
-            want_video,
         )
         .await;
         drop(cookie_guard);
@@ -1497,8 +1449,6 @@ async fn run_ytdlp_json_attempt(
     watch_url: &str,
     cookies_path: Option<&Path>,
     audio_quality: AudioQuality,
-    video_quality: VideoQuality,
-    want_video: bool,
 ) -> Result<ResolvedStream, AttemptFailure> {
     let runtimes = detect_js_runtimes();
     let mut use_js_runtimes = !runtimes.is_empty();
@@ -1560,17 +1510,12 @@ async fn run_ytdlp_json_attempt(
     let info_json: Value = serde_json::from_slice(&output.stdout)
         .map_err(|e| AttemptFailure::Retryable(CoreError::Json(e)))?;
 
-    let (stream, available_at) = extract_from_ytdlp_json_with_availability(
-        &info_json,
-        audio_quality,
-        video_quality,
-        want_video,
-    )
-    .ok_or_else(|| {
-        AttemptFailure::Retryable(CoreError::Stream(
-            "yt-dlp returned no usable playable formats".into(),
-        ))
-    })?;
+    let (stream, available_at) =
+        extract_from_ytdlp_json_with_availability(&info_json, audio_quality).ok_or_else(|| {
+            AttemptFailure::Retryable(CoreError::Stream(
+                "yt-dlp returned no usable playable formats".into(),
+            ))
+        })?;
 
     // YouTube's sefc=1 streams return HTTP 403 until `available_at` (typically ~5s after extraction).
     let now_unix = SystemTime::now()
@@ -1669,22 +1614,13 @@ fn summarize_stderr(raw: &[u8]) -> String {
 pub struct CacheKey {
     pub video_id: String,
     pub audio_quality: AudioQuality,
-    pub video_quality: VideoQuality,
-    pub want_video: bool,
 }
 
 impl CacheKey {
-    pub fn new(
-        video_id: impl Into<String>,
-        audio_quality: AudioQuality,
-        video_quality: VideoQuality,
-        want_video: bool,
-    ) -> Self {
+    pub fn new(video_id: impl Into<String>, audio_quality: AudioQuality) -> Self {
         Self {
             video_id: video_id.into(),
             audio_quality,
-            video_quality,
-            want_video,
         }
     }
 }
@@ -1693,8 +1629,6 @@ impl Hash for CacheKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.video_id.hash(state);
         audio_quality_discriminant(self.audio_quality).hash(state);
-        video_quality_discriminant(self.video_quality).hash(state);
-        self.want_video.hash(state);
     }
 }
 
@@ -1703,22 +1637,6 @@ fn audio_quality_discriminant(quality: AudioQuality) -> u8 {
         AudioQuality::Low => 0,
         AudioQuality::Normal => 1,
         AudioQuality::High => 2,
-    }
-}
-
-fn video_quality_discriminant(quality: VideoQuality) -> u8 {
-    match quality {
-        VideoQuality::Auto => 0,
-        VideoQuality::P4320 => 1,
-        VideoQuality::P2880 => 2,
-        VideoQuality::P2160 => 3,
-        VideoQuality::P1440 => 4,
-        VideoQuality::P1080 => 5,
-        VideoQuality::P720 => 6,
-        VideoQuality::P480 => 7,
-        VideoQuality::P360 => 8,
-        VideoQuality::P240 => 9,
-        VideoQuality::P144 => 10,
     }
 }
 
@@ -2012,6 +1930,7 @@ fn json_f64(val: Option<&Value>) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::VideoQuality;
     use serde_json::json;
 
     fn sample_player_json() -> Value {
@@ -2114,64 +2033,94 @@ mod tests {
     fn extract_player_audio_quality_tiers() {
         let player = sample_player_json();
 
-        let high = extract_from_player_json(&player, AudioQuality::High, VideoQuality::Auto, false)
-            .expect("high stream");
+        let high = extract_from_player_json(&player, AudioQuality::High).expect("high stream");
         assert_eq!(high.audio_url, "https://cdn.example/audio-160.webm");
         assert_eq!(high.mime_type, "audio/webm");
         assert_eq!(high.codec, "opus");
         assert_eq!(high.ext, "webm");
         assert_eq!(high.bitrate_kbps, Some(160));
         assert_eq!(high.content_length, Some(3_400_000));
-        assert_eq!(high.video_url, None);
-        assert_eq!(high.video_quality_label, None);
         assert!(!high.is_local);
 
         let normal =
-            extract_from_player_json(&player, AudioQuality::Normal, VideoQuality::Auto, false)
-                .expect("normal stream");
+            extract_from_player_json(&player, AudioQuality::Normal).expect("normal stream");
         assert_eq!(normal.audio_url, "https://cdn.example/audio-128.m4a");
         assert_eq!(normal.mime_type, "audio/mp4");
         assert_eq!(normal.codec, "aac");
         assert_eq!(normal.ext, "m4a");
         assert_eq!(normal.bitrate_kbps, Some(129));
 
-        let low = extract_from_player_json(&player, AudioQuality::Low, VideoQuality::Auto, false)
-            .expect("low stream");
+        let low = extract_from_player_json(&player, AudioQuality::Low).expect("low stream");
         assert_eq!(low.audio_url, "https://cdn.example/audio-50.webm");
         assert_eq!(low.bitrate_kbps, Some(50));
     }
 
     #[test]
-    fn extract_player_video_quality_cap_and_codec_preference() {
-        let player = sample_player_json();
-
-        // 1080p cap prefers H.264 MP4 over VP9 WebM at the same height.
-        let p1080 =
-            extract_from_player_json(&player, AudioQuality::High, VideoQuality::P1080, true)
-                .expect("1080p stream");
+    fn a_video_has_one_format_for_each_size() {
+        let stream =
+            extract_from_player_json(&sample_player_json(), AudioQuality::High).expect("a stream");
+        let sizes: Vec<_> = stream
+            .video_sizes
+            .iter()
+            .map(|size| (size.lines, size.label.as_str(), size.url.as_str()))
+            .collect();
+        // H.264 goes before VP9, which is the only one for the largest
         assert_eq!(
-            p1080.video_url.as_deref(),
-            Some("https://cdn.example/video-1080-h264.mp4")
+            sizes,
+            [
+                (2160, "2160p", "https://cdn.example/video-2160-vp9.webm"),
+                (1080, "1080p", "https://cdn.example/video-1080-h264.mp4"),
+                (720, "720p", "https://cdn.example/video-720-h264.mp4"),
+            ]
         );
-        assert_eq!(p1080.video_quality_label.as_deref(), Some("1080p"));
 
-        // 720p cap excludes 1080p and 2160p formats.
-        let p720 = extract_from_player_json(&player, AudioQuality::High, VideoQuality::P720, true)
-            .expect("720p stream");
-        assert_eq!(
-            p720.video_url.as_deref(),
-            Some("https://cdn.example/video-720-h264.mp4")
-        );
-        assert_eq!(p720.video_quality_label.as_deref(), Some("720p"));
+        let picked = |quality: VideoQuality, window| {
+            quality
+                .pick(&stream.video_sizes, window)
+                .map(|size| size.lines)
+        };
+        assert_eq!(picked(VideoQuality::Auto, 1080), Some(2160));
+        assert_eq!(picked(VideoQuality::P1440, 1080), Some(1080));
+        assert_eq!(picked(VideoQuality::P720, 1080), Some(720));
+        assert_eq!(picked(VideoQuality::P144, 1080), Some(720));
+        assert_eq!(picked(VideoQuality::Fitting, 900), Some(1080));
+        assert_eq!(picked(VideoQuality::Fitting, 4000), Some(2160));
+        assert_eq!(VideoQuality::Auto.pick(&[], 1080), None);
+    }
 
-        // Auto falls back to VP9 when 2160p is only available in VP9.
-        let auto = extract_from_player_json(&player, AudioQuality::High, VideoQuality::Auto, true)
-            .expect("auto stream");
-        assert_eq!(
-            auto.video_url.as_deref(),
-            Some("https://cdn.example/video-2160-vp9.webm")
-        );
-        assert_eq!(auto.video_quality_label.as_deref(), Some("2160p"));
+    #[test]
+    fn sizes_go_by_their_names_and_leave_out_hdr() {
+        let format = |itag: u32, codec: &str, size: [u32; 2], label: &str, primaries: &str| {
+            json!({
+                "itag": itag,
+                "url": format!("https://cdn.example/{itag}"),
+                "mimeType": format!("video/webm; codecs=\"{codec}\""),
+                "bitrate": 1_000_000,
+                "width": size[0],
+                "height": size[1],
+                "fps": 24,
+                "qualityLabel": label,
+                "colorInfo": { "primaries": primaries },
+            })
+        };
+        let bt709 = "COLOR_PRIMARIES_BT709";
+        let player = json!({
+            "playabilityStatus": { "status": "OK" },
+            "streamingData": { "adaptiveFormats": [
+                { "itag": 251, "url": "https://cdn.example/sound", "mimeType": "audio/webm; codecs=\"opus\"" },
+                format(337, "vp9.2", [3840, 1600], "2160p HDR", "COLOR_PRIMARIES_BT2020"),
+                format(271, "vp9", [2560, 1066], "1440p", bt709),
+                format(248, "vp9", [1920, 800], "1080p", bt709),
+                format(999, "vp9", [1080, 1920], "1080p Premium", bt709),
+            ] }
+        });
+        let stream = extract_from_player_json(&player, AudioQuality::High).expect("a stream");
+        let sizes: Vec<_> = stream
+            .video_sizes
+            .iter()
+            .map(|size| (size.lines, size.url.rsplit('/').next().unwrap_or_default()))
+            .collect();
+        assert_eq!(sizes, [(1440, "271"), (1080, "999")]);
     }
 
     #[test]
@@ -2195,10 +2144,7 @@ mod tests {
                 ]
             }
         });
-        assert!(
-            extract_from_player_json(&cipher_only, AudioQuality::High, VideoQuality::Auto, false)
-                .is_none()
-        );
+        assert!(extract_from_player_json(&cipher_only, AudioQuality::High).is_none());
 
         let unplayable = json!({
             "playabilityStatus": { "status": "LOGIN_REQUIRED" },
@@ -2213,10 +2159,7 @@ mod tests {
                 ]
             }
         });
-        assert!(
-            extract_from_player_json(&unplayable, AudioQuality::High, VideoQuality::Auto, false)
-                .is_none()
-        );
+        assert!(extract_from_player_json(&unplayable, AudioQuality::High).is_none());
     }
 
     #[test]
@@ -2246,17 +2189,19 @@ mod tests {
         });
 
         let stream =
-            extract_from_player_json(&muxed_only, AudioQuality::High, VideoQuality::P720, true)
-                .expect("muxed fallback");
+            extract_from_player_json(&muxed_only, AudioQuality::High).expect("muxed fallback");
         assert_eq!(stream.audio_url, "https://cdn.example/muxed-360.mp4");
         assert_eq!(
-            stream.video_url.as_deref(),
+            stream.video_sizes.first().map(|size| size.url.as_str()),
             Some("https://cdn.example/muxed-360.mp4")
         );
         assert_eq!(stream.mime_type, "video/mp4");
         assert_eq!(stream.codec, "aac");
         assert_eq!(stream.ext, "mp4");
-        assert_eq!(stream.video_quality_label.as_deref(), Some("360p"));
+        assert_eq!(
+            stream.video_sizes.first().map(|size| size.label.as_str()),
+            Some("360p")
+        );
     }
 
     #[test]
@@ -2300,14 +2245,16 @@ mod tests {
             ]
         });
 
-        let stream = extract_from_ytdlp_json(&info, AudioQuality::High, VideoQuality::P1080, true)
-            .expect("ytdlp stream");
+        let stream = extract_from_ytdlp_json(&info, AudioQuality::High).expect("ytdlp stream");
         assert_eq!(stream.audio_url, "https://cdn.example/ytdlp-opus.webm");
         assert_eq!(
-            stream.video_url.as_deref(),
+            stream.video_sizes.first().map(|size| size.url.as_str()),
             Some("https://cdn.example/ytdlp-1080.mp4")
         );
-        assert_eq!(stream.video_quality_label.as_deref(), Some("1080p"));
+        assert_eq!(
+            stream.video_sizes.first().map(|size| size.label.as_str()),
+            Some("1080p")
+        );
         assert_eq!(stream.mime_type, "audio/webm");
         assert_eq!(stream.codec, "opus");
         assert_eq!(stream.ext, "webm");
@@ -2378,21 +2325,20 @@ mod tests {
         let cache = StreamCache::with_ttl(Duration::from_secs(60));
         let sample = ResolvedStream {
             audio_url: "https://cdn.example/a.webm".into(),
-            video_url: None,
+            video_sizes: Vec::new(),
             mime_type: "audio/webm".into(),
             codec: "opus".into(),
             ext: "webm".into(),
             bitrate_kbps: Some(160),
             content_length: Some(1024),
-            video_quality_label: None,
             headers: Vec::new(),
             is_local: false,
             is_live: false,
         };
 
-        let key_a_audio = CacheKey::new("vidA", AudioQuality::High, VideoQuality::Auto, false);
-        let key_a_video = CacheKey::new("vidA", AudioQuality::High, VideoQuality::P1080, true);
-        let key_b = CacheKey::new("vidB", AudioQuality::Normal, VideoQuality::Auto, false);
+        let key_a_audio = CacheKey::new("vidA", AudioQuality::High);
+        let key_a_video = CacheKey::new("vidA", AudioQuality::High);
+        let key_b = CacheKey::new("vidB", AudioQuality::Normal);
 
         cache.insert(key_a_audio.clone(), sample.clone()).await;
         cache.insert(key_a_video.clone(), sample.clone()).await;
@@ -2457,8 +2403,6 @@ mod tests {
             &mock_bin,
             "test123",
             AudioQuality::High,
-            VideoQuality::Auto,
-            false,
             Some("SAPISID=stale"),
             &dir,
         )
@@ -2494,8 +2438,6 @@ mod tests {
             &net_bin,
             "test123",
             AudioQuality::High,
-            VideoQuality::Auto,
-            false,
             Some("SAPISID=stale"),
             &dir,
         )
@@ -2528,13 +2470,9 @@ mod tests {
             ]
         });
 
-        let (stream, available_at) = extract_from_ytdlp_json_with_availability(
-            &payload,
-            AudioQuality::High,
-            VideoQuality::Auto,
-            false,
-        )
-        .expect("should parse format with available_at");
+        let (stream, available_at) =
+            extract_from_ytdlp_json_with_availability(&payload, AudioQuality::High)
+                .expect("should parse format with available_at");
         assert_eq!(stream.audio_url, "https://cdn.example/delayed.webm");
         assert_eq!(available_at, Some(1_800_000_010.0));
 
@@ -2577,9 +2515,8 @@ mod tests {
             ]
         });
 
-        let stream =
-            extract_from_ytdlp_json(&payload, AudioQuality::High, VideoQuality::Auto, false)
-                .expect("live HLS audio stream should resolve");
+        let stream = extract_from_ytdlp_json(&payload, AudioQuality::High)
+            .expect("live HLS audio stream should resolve");
         assert!(stream.is_live);
         assert_eq!(stream.ext, "m3u8");
         assert_eq!(stream.codec, "aac");

@@ -341,7 +341,11 @@ pub struct PlayerSnapshot {
     pub is_local: bool,
     pub stream_codec: Option<String>,
     pub stream_bitrate_kbps: Option<u32>,
+    /// The size of the video that is shown.
     pub stream_video_quality: Option<String>,
+    /// The sizes it can be shown in, from the best down.
+    #[serde(default)]
+    pub video_sizes: Vec<VideoSize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -422,8 +426,11 @@ pub enum AudioQuality {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum VideoQuality {
+    /// The best there is.
     #[default]
     Auto,
+    /// As sharp as the window can show.
+    Fitting,
     P4320,
     P2880,
     P2160,
@@ -439,7 +446,8 @@ pub enum VideoQuality {
 impl VideoQuality {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Best available",
+            Self::Auto => "Highest",
+            Self::Fitting => "Automatic",
             Self::P4320 => "4320p (8K)",
             Self::P2880 => "2880p (5K)",
             Self::P2160 => "2160p (4K)",
@@ -455,7 +463,7 @@ impl VideoQuality {
 
     pub fn max_height(self) -> Option<u32> {
         match self {
-            Self::Auto => None,
+            Self::Auto | Self::Fitting => None,
             Self::P4320 => Some(4320),
             Self::P2880 => Some(2880),
             Self::P2160 => Some(2160),
@@ -467,6 +475,45 @@ impl VideoQuality {
             Self::P240 => Some(240),
             Self::P144 => Some(144),
         }
+    }
+
+    /// Its name without how else such a size is known.
+    pub fn short_label(self) -> &'static str {
+        self.label().split(" (").next().unwrap_or_default()
+    }
+
+    /// The one that is called by this many lines.
+    pub fn of_lines(lines: u32) -> Option<Self> {
+        [
+            Self::P4320,
+            Self::P2880,
+            Self::P2160,
+            Self::P1440,
+            Self::P1080,
+            Self::P720,
+            Self::P480,
+            Self::P360,
+            Self::P240,
+            Self::P144,
+        ]
+        .into_iter()
+        .find(|quality| quality.max_height() == Some(lines))
+    }
+
+    /// The size to show out of `sizes`, which go from the best down, in a window of `window_lines`.
+    pub fn pick(self, sizes: &[VideoSize], window_lines: u32) -> Option<&VideoSize> {
+        // Past this no screen shows more, and it is a lot of work
+        const ENOUGH: u32 = 2160;
+        let no_larger_than = |lines| sizes.iter().find(|size| size.lines <= lines);
+        match self {
+            Self::Auto => no_larger_than(ENOUGH),
+            Self::Fitting => sizes.iter().rev().find(|size| size.lines >= window_lines),
+            _ => no_larger_than(self.max_height()?),
+        }
+        .or(match self {
+            Self::Fitting => sizes.first(),
+            _ => sizes.last(),
+        })
     }
 }
 
@@ -1029,16 +1076,26 @@ impl SettingsTab {
     }
 }
 
+/// One of the sizes that a video comes in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoSize {
+    /// What it is called by, such as 1080. A wide or tall video has another height.
+    pub lines: u32,
+    pub label: String,
+    pub url: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedStream {
     pub audio_url: String,
-    pub video_url: Option<String>,
+    /// The sizes that its video comes in, from the best down.
+    #[serde(default)]
+    pub video_sizes: Vec<VideoSize>,
     pub mime_type: String,
     pub codec: String,
     pub ext: String,
     pub bitrate_kbps: Option<u32>,
     pub content_length: Option<u64>,
-    pub video_quality_label: Option<String>,
     pub headers: Vec<(String, String)>,
     pub is_local: bool,
     #[serde(default)]

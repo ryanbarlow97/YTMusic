@@ -85,11 +85,13 @@ pub enum AppMessage {
         url: String,
         bytes: Result<Vec<u8>, services::NoPicture>,
     },
-    /// The next frame of the video is on the graphics card.
-    FrameReady {
+    /// The sizes of a video, for a song that plays already.
+    VideoFound {
         generation: u64,
-        frame: Result<image::Allocation, image::Error>,
+        result: Result<ytmusic_core::ResolvedStream, String>,
     },
+    /// No second click has followed on the first.
+    VideoPressed(u64),
     /// A picture is on the graphics card, or there is no window for it.
     PictureReady {
         url: String,

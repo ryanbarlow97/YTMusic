@@ -9,7 +9,7 @@ use ytmusic_core::{
     AccountInfo, AppConfig, AppPaths, AudioQuality, CoreError, DownloadManager, DownloadQuality,
     DownloadSnapshot, InnertubeClient, Lyrics, Page, ParsedQueue, PlaylistOption, ResolvedStream,
     Route, SearchSuggestion, Segment, SponsorBlockResult, Storage, StreamCache,
-    StreamResolveOptions, Track, VideoQuality, VideoType, fetch_sponsorblock_skips, find_ytdlp,
+    StreamResolveOptions, Track, VideoType, fetch_sponsorblock_skips, find_ytdlp,
     match_song_candidate_with_duration, parse_account_info, parse_browse_page, parse_continuation,
     parse_playlist_options, parse_queue, parse_search_page, parse_suggestions, parse_timed_lyrics,
     place_lines, resolve_stream_multi_tier, resolve_video_alignment, song_search_query,
@@ -118,8 +118,6 @@ impl Services {
                         &video_id,
                         StreamResolveOptions {
                             audio_quality: aq,
-                            video_quality: VideoQuality::Auto,
-                            want_video: false,
                             bin_dir: &bd,
                             temp_dir: &td,
                         },
@@ -454,59 +452,61 @@ pub async fn fetch_playlist_options_for_video(
     Ok(parse_playlist_options(&raw))
 }
 
-/// Resolves playback audio source: local downloaded file first when preferred or offline,
-/// otherwise multi-tier Innertube `/player` + `yt-dlp` fallback.
-#[allow(clippy::too_many_arguments)]
-pub async fn resolve_playback_source(
-    client: InnertubeClient,
-    cache: StreamCache,
-    downloads: DownloadManager,
-    bin_dir: PathBuf,
-    temp_dir: PathBuf,
-    config: AppConfig,
-    video_id: String,
-    want_video: bool,
-) -> Result<(AudioSource, Option<ResolvedStream>), String> {
-    // Prefer local downloaded audio when offline OR prefer_downloaded (and video isn't explicitly requested)
-    if (config.downloads.offline_mode || (config.downloads.prefer_downloaded && !want_video))
-        && let Some(local_path) = downloads.resolve_local_file(&video_id)
-    {
-        return Ok((
-            AudioSource::LocalFile {
-                path: local_path,
-                video_id,
-            },
-            None,
-        ));
+/// What it takes to find out where a song can be streamed from.
+#[derive(Clone)]
+pub struct StreamFinder {
+    pub client: InnertubeClient,
+    pub cache: StreamCache,
+    pub downloads: DownloadManager,
+    pub bin_dir: PathBuf,
+    pub temp_dir: PathBuf,
+    pub config: AppConfig,
+}
+
+impl StreamFinder {
+    /// Where to play a song from: a downloaded one from its file, where that is wanted.
+    pub async fn sound(
+        &self,
+        video_id: String,
+    ) -> Result<(AudioSource, Option<ResolvedStream>), String> {
+        let downloads = &self.config.downloads;
+        if (downloads.offline_mode || downloads.prefer_downloaded)
+            && let Some(path) = self.downloads.resolve_local_file(&video_id)
+        {
+            return Ok((AudioSource::LocalFile { path, video_id }, None));
+        }
+        if downloads.offline_mode {
+            return Err("This track is not downloaded for offline playback.".into());
+        }
+
+        let resolved = self.stream(&video_id).await?;
+        let source = AudioSource::RemoteUrl {
+            url: resolved.audio_url.clone(),
+            headers: resolved.headers.clone(),
+            content_length: resolved.content_length,
+            ext_hint: Some(resolved.ext.clone()),
+            video_id,
+        };
+        Ok((source, Some(resolved)))
     }
 
-    if config.downloads.offline_mode {
-        return Err("This track is not downloaded for offline playback.".into());
+    /// The addresses of its sound and its video.
+    pub async fn stream(&self, video_id: &str) -> Result<ResolvedStream, String> {
+        let options = StreamResolveOptions {
+            audio_quality: self.config.quality.audio,
+            bin_dir: &self.bin_dir,
+            temp_dir: &self.temp_dir,
+        };
+        resolve_stream_multi_tier(&self.client, &self.cache, video_id, options)
+            .await
+            .map_err(|error| error.to_string())
     }
 
-    let resolved = resolve_stream_multi_tier(
-        &client,
-        &cache,
-        &video_id,
-        StreamResolveOptions {
-            audio_quality: config.quality.audio,
-            video_quality: config.quality.video,
-            want_video,
-            bin_dir: &bin_dir,
-            temp_dir: &temp_dir,
-        },
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-
-    let source = AudioSource::RemoteUrl {
-        url: resolved.audio_url.clone(),
-        headers: resolved.headers.clone(),
-        content_length: resolved.content_length,
-        ext_hint: Some(resolved.ext.clone()),
-        video_id,
-    };
-    Ok((source, Some(resolved)))
+    /// The same, for a video whose address is no longer good.
+    pub async fn stream_again(&self, video_id: &str) -> Result<ResolvedStream, String> {
+        self.cache.invalidate(video_id).await;
+        self.stream(video_id).await
+    }
 }
 
 /// Complete timed + plain lyrics pipeline with music-video studio borrowing,
@@ -907,7 +907,7 @@ mod live_tests {
     use super::*;
     use std::time::Instant;
     use ytmusic_audio::open_audio_source;
-    use ytmusic_core::{AudioQuality, VideoQuality};
+    use ytmusic_core::AudioQuality;
 
     /// Live network smoke test (`cargo test -p ytmusic-app -- --ignored --nocapture`)
     /// verifying fast Tier 1 (`VISIONOS`) stream resolution + full `open_audio_source` +
@@ -939,8 +939,6 @@ mod live_tests {
                 vid,
                 StreamResolveOptions {
                     audio_quality: AudioQuality::High,
-                    video_quality: VideoQuality::Auto,
-                    want_video: false,
                     bin_dir: &bin_dir,
                     temp_dir: &temp_dir,
                 },
@@ -1009,6 +1007,66 @@ mod live_tests {
                 "track {vid} took {total_ms}ms (>2.5s budget!)"
             );
         }
+    }
+
+    /// Finds the videos in `VIDEOS`, a list of ids with commas between them, and tells which ones have no
+    /// picture (`VIDEOS=... cargo test -p ytmusic-app live_videos -- --ignored --nocapture`).
+    #[tokio::test]
+    #[ignore]
+    async fn live_videos_have_a_picture() {
+        use futures_util::StreamExt;
+        let client = InnertubeClient::new(None, false).expect("a client");
+        let cache = StreamCache::default();
+        let dir = std::env::temp_dir().join("ytmusic-live-test-bin");
+        let _ = std::fs::create_dir_all(&dir);
+        let videos = std::env::var("VIDEOS").unwrap_or_else(|_| "W3q8Od5qJio".to_owned());
+
+        let found = futures_util::stream::iter(videos.split(',').map(|id| {
+            let (client, cache, dir) = (&client, &cache, &dir);
+            async move {
+                let started = Instant::now();
+                let options = StreamResolveOptions {
+                    audio_quality: AudioQuality::High,
+                    bin_dir: dir,
+                    temp_dir: dir,
+                };
+                let stream = match resolve_stream_multi_tier(client, cache, id, options).await {
+                    Ok(stream) => stream,
+                    Err(error) => return Err(format!("{id}: {error}")),
+                };
+                let Some(size) = stream.video_sizes.first() else {
+                    return Err(format!("{id}: no sizes"));
+                };
+                let mut request = client
+                    .http_client()
+                    .get(&size.url)
+                    .header("Range", "bytes=0-99");
+                for (name, value) in &stream.headers {
+                    request = request.header(name, value);
+                }
+                match request.send().await {
+                    Ok(answer) if answer.status().is_success() => {
+                        Ok((size.label.clone(), started.elapsed().as_millis()))
+                    }
+                    Ok(answer) => Err(format!("{id} {}: {}", size.label, answer.status())),
+                    Err(error) => Err(format!("{id}: {error}")),
+                }
+            }
+        }))
+        .buffer_unordered(4)
+        .collect::<Vec<_>>()
+        .await;
+
+        let mut times: Vec<_> = found.iter().flatten().map(|(_, time)| *time).collect();
+        times.sort_unstable();
+        let missing: Vec<_> = found.iter().filter_map(|one| one.as_ref().err()).collect();
+        println!(
+            "{} of {} have a picture, half within {:?} ms, the slowest {:?} ms; without: {missing:#?}",
+            times.len(),
+            found.len(),
+            times.get(times.len() / 2),
+            times.last()
+        );
     }
 
     /// Live network smoke test verifying music-video synced lyrics borrowing & alignment on

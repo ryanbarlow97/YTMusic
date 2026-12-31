@@ -14,8 +14,8 @@ use ytmusic_core::PlaybackState;
 
 use crate::dsp::{AudioDsp, StereoHermiteResampler};
 use crate::source::{AudioError, OpenedTrack, open_audio_source};
-use crate::types::{AudioCommand, AudioEvent, AudioSource, LoopBounds};
-use crate::video::{PlaybackClock, VideoDecoder};
+use crate::types::{AudioCommand, AudioEvent, AudioSource, LoopBounds, VideoSource};
+use crate::video::{PlaybackClock, VideoDecoder, VideoScreen};
 
 /// Power-of-two ring buffer sample capacity (131072 samples = 65536 stereo frames ~= 1.36 s @ 48 kHz).
 const RING_CAPACITY: usize = 131_072;
@@ -277,8 +277,7 @@ enum EngineMsg {
     TrackOpened {
         generation: u64,
         video_id: String,
-        video_url: Option<String>,
-        video_headers: Vec<(String, String)>,
+        video: Option<VideoSource>,
         autoplay: bool,
         start_secs: f64,
         result: Result<OpenedTrack, AudioError>,
@@ -295,8 +294,7 @@ struct ActiveTrack {
     generation: u64,
     video_id: String,
     opened: OpenedTrack,
-    video_url: Option<String>,
-    video_headers: Vec<(String, String)>,
+    video: Option<VideoSource>,
     decoded_pos_secs: f64,
     seek_discard_frames: usize,
     eof: bool,
@@ -393,6 +391,7 @@ pub struct AudioEngine {
     event_tx: broadcast::Sender<AudioEvent>,
     latest_load_gen: Arc<AtomicU64>,
     clock: Arc<PlaybackClock>,
+    screen: VideoScreen,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -413,11 +412,13 @@ impl AudioEngine {
         let (event_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         let latest_load_gen = Arc::new(AtomicU64::new(0));
         let clock = Arc::new(PlaybackClock::new());
+        let screen = VideoScreen::new(Arc::clone(&clock));
 
         let worker_tx = cmd_tx.clone();
         let worker_events = event_tx.clone();
         let worker_gen = Arc::clone(&latest_load_gen);
         let worker_clock = Arc::clone(&clock);
+        let worker_screen = screen.clone();
 
         let worker = thread::Builder::new()
             .name("ytmusic-audio-engine".into())
@@ -428,6 +429,7 @@ impl AudioEngine {
                     worker_events,
                     worker_gen,
                     worker_clock,
+                    worker_screen,
                     force_software_clock,
                 );
                 inner.run();
@@ -439,6 +441,7 @@ impl AudioEngine {
             event_tx,
             latest_load_gen,
             clock,
+            screen,
             worker: Some(worker),
         }
     }
@@ -452,9 +455,14 @@ impl AudioEngine {
     }
 
     /// Subscribes to live `AudioEvent` notifications (`StateChanged`, `Progress`, `TrackEnded`,
-    /// `Spectrum`, `VideoFrame`, `Error`).
+    /// `Spectrum`, `VideoReady`, `VideoLost`, `Error`).
     pub fn subscribe(&self) -> broadcast::Receiver<AudioEvent> {
         self.event_tx.subscribe()
+    }
+
+    /// Where the pictures of a video are, once there has been a `VideoReady`.
+    pub fn screen(&self) -> VideoScreen {
+        self.screen.clone()
     }
 
     /// Returns the latest playback position in seconds from the shared atomic clock.
@@ -484,6 +492,7 @@ struct EngineWorker {
     events: broadcast::Sender<AudioEvent>,
     latest_load_gen: Arc<AtomicU64>,
     clock: Arc<PlaybackClock>,
+    screen: VideoScreen,
     force_software_clock: bool,
 
     ring: Arc<AudioRingBuffer>,
@@ -495,6 +504,8 @@ struct EngineWorker {
     state: PlaybackState,
     current_generation: u64,
     pending_load_autoplay: Option<bool>,
+    /// A video for the song that is being opened.
+    pending_video: Option<VideoSource>,
     track: Option<ActiveTrack>,
     preloaded: Option<(AudioSource, OpenedTrack)>,
     preload_seq: u64,
@@ -519,6 +530,7 @@ impl EngineWorker {
         events: broadcast::Sender<AudioEvent>,
         latest_load_gen: Arc<AtomicU64>,
         clock: Arc<PlaybackClock>,
+        screen: VideoScreen,
         force_software_clock: bool,
     ) -> Self {
         let now = Instant::now();
@@ -528,6 +540,7 @@ impl EngineWorker {
             events,
             latest_load_gen,
             clock,
+            screen,
             force_software_clock,
             ring: Arc::new(AudioRingBuffer::new()),
             device_error: Arc::new(AtomicBool::new(false)),
@@ -537,6 +550,7 @@ impl EngineWorker {
             state: PlaybackState::Stopped,
             current_generation: 0,
             pending_load_autoplay: None,
+            pending_video: None,
             track: None,
             preloaded: None,
             preload_seq: 0,
@@ -654,8 +668,7 @@ impl EngineWorker {
             EngineMsg::TrackOpened {
                 generation,
                 video_id,
-                video_url,
-                video_headers,
+                video,
                 autoplay,
                 start_secs,
                 result,
@@ -671,8 +684,7 @@ impl EngineWorker {
                 self.finish_load(
                     generation,
                     video_id,
-                    video_url,
-                    video_headers,
+                    video,
                     final_autoplay,
                     start_secs,
                     result,
@@ -698,8 +710,7 @@ impl EngineWorker {
             AudioCommand::Load {
                 generation,
                 source,
-                video_url,
-                video_headers,
+                video,
                 autoplay,
                 start_secs,
             } => {
@@ -713,10 +724,12 @@ impl EngineWorker {
                 self.ring.flush();
                 self.clock.set_playing(false);
                 self.video_decoder = None;
+                self.screen.clear();
                 self.track = None;
                 self.dsp.reset();
                 self.src_resampler.reset();
                 self.pending_load_autoplay = Some(autoplay);
+                self.pending_video = None;
                 self.set_state(generation, PlaybackState::Loading);
 
                 let video_id = source.video_id().to_string();
@@ -729,8 +742,7 @@ impl EngineWorker {
                     self.finish_load(
                         generation,
                         video_id,
-                        video_url,
-                        video_headers,
+                        video,
                         final_autoplay,
                         start_secs,
                         Ok(pre_opened),
@@ -754,8 +766,7 @@ impl EngineWorker {
                         let _ = tx.send(EngineMsg::TrackOpened {
                             generation,
                             video_id,
-                            video_url,
-                            video_headers,
+                            video,
                             autoplay,
                             start_secs,
                             result,
@@ -828,6 +839,7 @@ impl EngineWorker {
                 self.clock.set_playing(false);
                 self.clock.set_position(0.0);
                 self.video_decoder = None;
+                self.screen.clear();
                 self.track = None;
                 self.dsp.reset();
                 self.src_resampler.reset();
@@ -879,6 +891,18 @@ impl EngineWorker {
                     self.restart_video_if_active();
                 }
             }
+
+            AudioCommand::SetVideo { generation, video } => {
+                if generation != self.current_generation {
+                    return;
+                }
+                if let Some(track) = self.track.as_mut() {
+                    track.video = video;
+                    self.restart_video_if_active();
+                } else {
+                    self.pending_video = video;
+                }
+            }
         }
     }
 
@@ -887,8 +911,7 @@ impl EngineWorker {
         &mut self,
         generation: u64,
         video_id: String,
-        video_url: Option<String>,
-        video_headers: Vec<(String, String)>,
+        video: Option<VideoSource>,
         autoplay: bool,
         start_secs: f64,
         result: Result<OpenedTrack, AudioError>,
@@ -917,8 +940,7 @@ impl EngineWorker {
             generation,
             video_id,
             opened,
-            video_url,
-            video_headers,
+            video: self.pending_video.take().or(video),
             decoded_pos_secs: 0.0,
             seek_discard_frames: 0,
             eof: false,
@@ -971,15 +993,19 @@ impl EngineWorker {
         let Some(track) = self.track.as_ref() else {
             return;
         };
-        let Some(ref url) = track.video_url else {
+        let Some(source) = track.video.clone() else {
             return;
         };
-        let pos = self.current_playback_position(track);
+        let duration_secs = if track.opened.is_live {
+            0.0
+        } else {
+            track.opened.duration_secs
+        };
         self.video_decoder = Some(VideoDecoder::spawn(
-            url.clone(),
-            track.video_headers.clone(),
-            pos,
-            Arc::clone(&self.clock),
+            track.generation,
+            source,
+            duration_secs,
+            self.screen.clone(),
             self.events.clone(),
         ));
     }
@@ -1529,8 +1555,7 @@ mod tests {
                 path: wav_path.clone(),
                 video_id: "test-wav-1".into(),
             },
-            video_url: None,
-            video_headers: Vec::new(),
+            video: None,
             autoplay: false,
             start_secs: 0.0,
         });
@@ -1613,8 +1638,7 @@ mod tests {
                 path: wav_path.clone(),
                 video_id: "stale".into(),
             },
-            video_url: None,
-            video_headers: Vec::new(),
+            video: None,
             autoplay: false,
             start_secs: 0.0,
         });
@@ -1624,8 +1648,7 @@ mod tests {
                 path: wav_path.clone(),
                 video_id: "fresh".into(),
             },
-            video_url: None,
-            video_headers: Vec::new(),
+            video: None,
             autoplay: false,
             start_secs: 0.0,
         });
@@ -1690,8 +1713,7 @@ mod tests {
                 path: wav_a.clone(),
                 video_id: "track-a".into(),
             },
-            video_url: None,
-            video_headers: Vec::new(),
+            video: None,
             autoplay: true,
             start_secs: 0.05,
         });
@@ -1729,8 +1751,7 @@ mod tests {
                 path: wav_b.clone(),
                 video_id: "track-b".into(),
             },
-            video_url: None,
-            video_headers: Vec::new(),
+            video: None,
             autoplay: true,
             start_secs: 0.0,
         });

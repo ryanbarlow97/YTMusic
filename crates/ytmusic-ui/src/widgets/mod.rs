@@ -25,3 +25,4 @@ pub mod shelf;
 pub mod sleeve;
 pub mod smooth_scroll;
 pub mod track_table;
+pub mod video;

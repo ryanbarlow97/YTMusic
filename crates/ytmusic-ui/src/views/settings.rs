@@ -48,7 +48,7 @@ const SETTINGS_TABS: [(SettingsTab, &str); 7] = [
     (SettingsTab::About, "About"),
 ];
 
-const VIDEO_QUALITIES: [VideoQuality; 11] = [
+const VIDEO_QUALITIES: [VideoQuality; 12] = [
     VideoQuality::Auto,
     VideoQuality::P4320,
     VideoQuality::P2880,
@@ -60,6 +60,7 @@ const VIDEO_QUALITIES: [VideoQuality; 11] = [
     VideoQuality::P360,
     VideoQuality::P240,
     VideoQuality::P144,
+    VideoQuality::Fitting,
 ];
 
 /// Renders the Settings view for the selected `active_tab`.
@@ -696,7 +697,7 @@ fn playback_tab<'a>(state: &'a UiState, p: Palette) -> Element<'a, UiMessage> {
                 .font(FONT_MEDIUM)
                 .line_height(1.3)
                 .color(p.ink),
-            text("Maximum resolution used when playing music videos.")
+            text("Videos that were not made in this size are shown in the best one they have.")
                 .size(13.0)
                 .line_height(1.42)
                 .color(p.ink2)

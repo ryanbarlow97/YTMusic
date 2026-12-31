@@ -9,16 +9,16 @@ use iced::advanced::widget::tree::{self, Tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, overlay, renderer};
 use iced::border;
 use iced::widget::{
-    Stack, button, column, container, image, mouse_area, opaque, rich_text, row, space, span,
+    MouseArea, Stack, button, column, container, mouse_area, opaque, rich_text, row, space, span,
     stack, text,
 };
 use iced::{
-    Alignment, Background, Border, Color, ContentFit, Element, Event, Font, Length, Padding, Point,
-    Rectangle, Renderer, Shadow, Size, Theme, Vector, mouse,
+    Alignment, Background, Border, Color, Element, Event, Font, Length, Padding, Point, Rectangle,
+    Renderer, Shadow, Size, Theme, Vector, mouse,
 };
 use ytmusic_core::{
-    BrowseTarget, LikeStatus, Link, QueueItem, RepeatMode, Track, best_thumbnail, clock,
-    sized_picture,
+    BrowseTarget, LikeStatus, Link, QueueItem, RepeatMode, Track, VideoQuality, best_thumbnail,
+    clock, sized_picture,
 };
 
 use crate::icons::{self, Icon};
@@ -27,6 +27,7 @@ use crate::shaders::{FlowShader, flow_widget_with_grids};
 use crate::shell::side_panel::{lyrics_pane, queue_list};
 use crate::state::{UiMessage, UiState};
 use crate::theme::{FONT_BOLD, FONT_REGULAR, FONT_SEMIBOLD, Palette};
+use crate::widgets;
 use crate::widgets::canvas::{LABEL_SHARE, RECORD_SHARE, RecordPlayer, record_player};
 use crate::widgets::clip_text::clip_text;
 use crate::widgets::controls::{
@@ -41,6 +42,8 @@ const TOP_BAR_HEIGHT: f32 = 56.0;
 const BOTTOM_BAR_HEIGHT: f32 = 146.0;
 /// What the bottom bar grows by when its buttons take two rows.
 const SECOND_ROW: f32 = 54.0;
+/// And by this when the sizes of the video are there to choose from.
+const SIZES_ROW: f32 = 48.0;
 const QUEUE_DRAWER_WIDTH: f32 = 360.0;
 const BUTTON: f32 = 42.0;
 /// How far the icon of a button is from its edge, to line it up with what is above.
@@ -111,7 +114,10 @@ impl Plan {
 
 pub fn stage_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     let dark = Palette::forced_dark(state.track_seed);
-    let plan = Plan::new(state.viewport_w, state.viewport_h);
+    let mut plan = Plan::new(state.viewport_w, state.viewport_h);
+    if state.stage.choosing && state.stage_watching() {
+        plan.body.height = (plan.body.height - SIZES_ROW).max(1.0);
+    }
     let resting = state.stage.resting;
 
     let room = flow_widget_with_grids(
@@ -150,10 +156,13 @@ pub fn stage_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     if state.stage.show_queue_drawer && !state.stage_watching() {
         layers = layers.push(queue_drawer(state, dark, plan));
     } else if resting {
-        layers = layers.push(
-            mouse_area(space().width(Length::Fill).height(Length::Fill))
-                .interaction(mouse::Interaction::Hidden),
-        );
+        let still = mouse_area(space().width(Length::Fill).height(Length::Fill))
+            .interaction(mouse::Interaction::Hidden);
+        layers = layers.push(if state.stage_watching() {
+            on_video(still)
+        } else {
+            still
+        });
     }
     pointer_moves(
         layers.width(Length::Fill).height(Length::Fill),
@@ -442,26 +451,24 @@ fn video<'a>(
     size: Size,
     radius: f32,
 ) -> Element<'a, UiMessage> {
-    let Some(picture) = &state.video else {
-        return large_sleeve(
+    let picture = match &state.video {
+        Some(screen) => widgets::video::video(screen, size, radius),
+        None => large_sleeve(
             large_cover(track).as_deref(),
             track_cover_url(track, &state.images),
             size,
             border::radius(radius),
             &state.images,
             Blank::ON_BLACK,
-        );
+        ),
     };
-    image(picture.clone())
-        .width(Length::Fixed(size.width))
-        .height(Length::Fixed(size.height))
-        .content_fit(if radius > 0.0 {
-            ContentFit::Cover
-        } else {
-            ContentFit::Contain
-        })
-        .border_radius(border::radius(radius))
-        .into()
+    on_video(mouse_area(picture).interaction(mouse::Interaction::Pointer)).into()
+}
+
+/// A click on the video stops and starts it, two fill the screen with it.
+fn on_video(area: MouseArea<'_, UiMessage>) -> MouseArea<'_, UiMessage> {
+    area.on_press(UiMessage::StagePressVideo)
+        .on_double_click(UiMessage::StageDoublePressVideo)
 }
 
 /// Title, artists and album, where there are no lyrics.
@@ -633,7 +640,7 @@ fn bottom_bar<'a>(
         .player
         .current_index
         .and_then(|now| state.player.queue.get(now + 1));
-    if let Some(next) = following.filter(|_| !plan.two_rows) {
+    if let Some(next) = following.filter(|_| !plan.two_rows && there > 0.0) {
         tools = tools.push(
             container(next_up(next, watching, chrome))
                 .align_right(Length::Fill)
@@ -654,6 +661,22 @@ fn bottom_bar<'a>(
                 state.config.appearance.record,
                 UiMessage::StageToggleRecord,
             ));
+    }
+    let size = state.player.stream_video_quality.as_deref();
+    if let Some(size) = size.filter(|_| watching && !state.player.video_sizes.is_empty()) {
+        tools = tools.push(size_button(
+            size,
+            12.0,
+            FONT_BOLD,
+            if state.stage.choosing {
+                SizeLook::On
+            } else {
+                SizeLook::Quiet
+            },
+            chrome,
+            there,
+            UiMessage::StageToggleSizes,
+        ));
     }
     if state.stage.has_words {
         tools = tools.push(button(
@@ -696,8 +719,24 @@ fn bottom_bar<'a>(
             .into()
     };
 
+    let sizes = (state.stage.choosing && watching).then(|| {
+        let choices = sizes(state).into_iter().map(|(name, quality, chosen)| {
+            let look = if chosen {
+                SizeLook::Chosen
+            } else {
+                SizeLook::Choice
+            };
+            let choose = UiMessage::SetVideoQuality(quality);
+            size_button(name, 14.0, FONT_SEMIBOLD, look, chrome, there, choose)
+        });
+        container(row(choices).spacing(6.0))
+            .align_right(Length::Fill)
+            .padding(Padding::new(0.0).top(14.0).horizontal(plan.pad))
+    });
+
     column![
         container(seek).padding([0.0, plan.pad - SEEK_TRACK_INSET]),
+        sizes,
         container(buttons).padding(Padding {
             top: 10.0,
             right: plan.pad - BUTTON_REACH,
@@ -709,8 +748,84 @@ fn bottom_bar<'a>(
     .into()
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum SizeLook {
+    /// The size that is shown, which opens the others.
+    Quiet,
+    On,
+    /// One of those to choose from.
+    Choice,
+    Chosen,
+}
+
+fn size_button<'a>(
+    name: impl text::IntoFragment<'a>,
+    pad: f32,
+    font: Font,
+    look: SizeLook,
+    chrome: Palette,
+    there: f32,
+    message: UiMessage,
+) -> Element<'a, UiMessage> {
+    const HEIGHT: f32 = 34.0;
+    let name = text(name)
+        .size(14.0)
+        .font(font)
+        .wrapping(text::Wrapping::None);
+    button(container(name).center_y(Length::Fill))
+        .height(HEIGHT)
+        .padding([0.0, pad])
+        .on_press(message)
+        .style(move |_, status| {
+            let under = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            let (white, text_color) = match look {
+                SizeLook::Quiet if under => (0.12, chrome.ink),
+                SizeLook::Quiet => (0.0, chrome.ink2),
+                SizeLook::On => (0.12, chrome.ink),
+                SizeLook::Choice if under => (0.18, chrome.ink),
+                SizeLook::Choice => (0.1, chrome.ink),
+                SizeLook::Chosen => (1.0, Color::BLACK.scale_alpha(there)),
+            };
+            button::Style {
+                background: Some(Color::WHITE.scale_alpha(white * there).into()),
+                text_color,
+                border: border::rounded(HEIGHT / 2.0),
+                ..button::Style::default()
+            }
+        })
+        .into()
+}
+
+/// The sizes that the video can be shown in, and which one is chosen.
+fn sizes(state: &UiState) -> Vec<(&str, VideoQuality, bool)> {
+    let all = &state.player.video_sizes;
+    let wanted = state.config.quality.video;
+    let picked = match wanted {
+        VideoQuality::Auto | VideoQuality::Fitting => None,
+        _ => wanted.pick(all, 0).map(|size| size.lines),
+    };
+    // Nobody picks the small ones when there is anything better
+    let large = all.iter().any(|size| size.lines > 240);
+    let sizes = all
+        .iter()
+        .filter(|size| !large || size.lines > 240)
+        .filter_map(|size| {
+            let quality = VideoQuality::of_lines(size.lines)?;
+            Some((quality.short_label(), quality, picked == Some(size.lines)))
+        });
+    let either = |quality: VideoQuality| (quality.short_label(), quality, wanted == quality);
+    std::iter::once(either(VideoQuality::Auto))
+        .chain(sizes)
+        .chain(std::iter::once(either(VideoQuality::Fitting)))
+        .collect()
+}
+
 /// The name of the song where it is nowhere else, or how far it is.
 fn about<'a>(state: &'a UiState, track: &'a Track, chrome: Palette) -> Element<'a, UiMessage> {
+    // Little pictures in a name do not fade with it
+    if state.stage.bars <= 0.0 {
+        return space().into();
+    }
     if state.stage_words() || state.stage_watching() {
         return row![
             clip_text(&track.title)
@@ -1213,9 +1328,9 @@ fn track_artist_line(track: &Track) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::frame_picture;
-    use ytmusic_audio::VideoFrame;
-    use ytmusic_core::{LyricLine, Lyrics, Thumbnail, VideoType};
+    use iced::widget::image;
+    use ytmusic_audio::VideoScreen;
+    use ytmusic_core::{LyricLine, Lyrics, Thumbnail, VideoSize, VideoType};
 
     /// Measured in Electron.
     #[test]
@@ -1237,15 +1352,31 @@ mod tests {
     }
 
     #[test]
-    fn only_whole_frames_are_shown() {
-        let frame = |bytes| VideoFrame {
-            width: 4,
-            height: 2,
-            pts_secs: 0.0,
-            rgba: std::sync::Arc::new(vec![255; bytes]),
+    fn sizes_are_offered_as_in_electron() {
+        let mut state = UiState::default();
+        state.player.video_sizes = [1080, 720, 360, 240, 144]
+            .map(|lines| VideoSize {
+                lines,
+                label: format!("{lines}p"),
+                url: String::new(),
+            })
+            .into();
+        let offered = |state: &UiState| -> Vec<(String, bool)> {
+            sizes(state)
+                .into_iter()
+                .map(|(name, _, chosen)| (name.to_owned(), chosen))
+                .collect()
         };
-        assert!(frame_picture(frame(8)).is_none());
-        assert!(frame_picture(frame(4 * 2 * 4)).is_some());
+        let names = |offered: Vec<(String, bool)>, chosen: bool| -> Vec<String> {
+            let kept = offered.into_iter().filter(|(_, is)| !chosen || *is);
+            kept.map(|(name, _)| name).collect()
+        };
+        let all = ["Highest", "1080p", "720p", "360p", "Automatic"];
+        assert_eq!(names(offered(&state), false), all);
+        assert_eq!(names(offered(&state), true), ["Highest"]);
+        // One it does not come in is the next one down
+        state.config.quality.video = VideoQuality::P480;
+        assert_eq!(names(offered(&state), true), ["360p"]);
     }
 
     #[test]
@@ -1362,6 +1493,22 @@ mod tests {
         }
         state.stage.resting = false;
         state.stage.words = true;
-        let _live_plain = stage_view(&state);
+        drop(stage_view(&state));
+
+        if let Some(track) = state.player.track.as_mut() {
+            track.video_type = VideoType::MusicVideo;
+        }
+        state.player.stream_video_quality = Some("1080p".to_owned());
+        for (screen, choosing, full) in [
+            (None, false, false),
+            (Some(VideoScreen::still(4, 2, vec![128; 12])), true, false),
+            (Some(VideoScreen::still(4, 2, vec![128; 12])), false, true),
+        ] {
+            state.video = screen;
+            state.stage.choosing = choosing;
+            state.stage.full = full;
+            state.stage.resting = full;
+            let _video = stage_view(&state);
+        }
     }
 }
