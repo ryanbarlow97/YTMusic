@@ -821,7 +821,7 @@ fn build_right_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<
 
     let sound_active = is_sound_button_active(state);
     let speed_modified = is_speed_modified(state);
-    let sleeping = state.sound.sleep_label.is_some() || state.sound.sleep_end_of_track;
+    let sleeping = state.sound.sleep_left.is_some() || state.sound.sleep_end_of_track;
     let sound_btn: Element<'a, UiMessage> = if speed_modified {
         button(
             container(
@@ -1348,8 +1348,8 @@ fn sound_hint(state: &UiState) -> Cow<'static, str> {
     let mut on = Vec::new();
     if state.sound.sleep_end_of_track {
         on.push("Stops after this track".to_owned());
-    } else if let Some(left) = state.sound.sleep_label.as_deref() {
-        on.push(format!("Stops in {left}"));
+    } else if let Some(left) = state.sound.sleep_left {
+        on.push(format!("Stops in {left} min"));
     }
     if is_speed_modified(state) {
         on.push(format!(
@@ -1388,7 +1388,7 @@ fn is_sound_button_active(state: &UiState) -> bool {
         || state.config.sound.equaliser
         || state.config.sound.even_loudness
         || is_speed_modified(state)
-        || state.sound.sleep_label.is_some()
+        || state.sound.sleep_left.is_some()
         || state.sound.sleep_end_of_track
         || state.sound.loop_a.is_some()
         || state.sound.loop_b.is_some()
@@ -1781,9 +1781,9 @@ pub(crate) mod tests {
         assert!(is_sound_button_active(&state));
         state.config.sound.speed = 1.0;
 
-        state.sound.sleep_label = Some("15m".to_owned());
+        state.sound.sleep_left = Some(15);
         assert!(is_sound_button_active(&state));
-        state.sound.sleep_label = None;
+        state.sound.sleep_left = None;
 
         state.sound.loop_a = Some(10.0);
         state.sound.loop_b = Some(40.0);
@@ -1863,7 +1863,7 @@ pub(crate) mod tests {
             state.config.sound.speed = 1.25;
             let _ = player_dock(&state);
             state.config.sound.speed = 1.0;
-            state.sound.sleep_label = Some("15m".to_owned());
+            state.sound.sleep_left = Some(15);
             let _ = player_dock(&state);
         }
     }

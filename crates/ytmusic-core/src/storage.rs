@@ -1,3 +1,4 @@
+use crate::equaliser::builtin_eq_presets;
 use crate::error::{CoreError, CoreResult};
 use crate::types::{
     BarPoint, BrowseTarget, DownloadedCollection, DownloadedTrack, EQ_FREQUENCIES, EqPreset,
@@ -1045,63 +1046,6 @@ impl Storage {
         )?;
         Ok(())
     }
-}
-
-/// Returns the built-in 10-band graphic EQ presets aligned with `EQ_FREQUENCIES`
-/// (`32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000` Hz).
-pub fn builtin_eq_presets() -> Vec<EqPreset> {
-    const _: () = assert!(EQ_FREQUENCIES.len() == 10);
-
-    vec![
-        EqPreset {
-            id: "flat".into(),
-            name: "Flat".into(),
-            gains: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-            custom: false,
-        },
-        EqPreset {
-            id: "bass_boost".into(),
-            name: "Bass Boost".into(),
-            gains: [5.5, 4.5, 3.0, 1.5, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0],
-            custom: false,
-        },
-        EqPreset {
-            id: "vocal".into(),
-            name: "Vocal".into(),
-            gains: [-2.0, -1.5, -0.5, 1.0, 2.5, 3.5, 3.0, 1.5, 0.0, -1.0],
-            custom: false,
-        },
-        EqPreset {
-            id: "acoustic".into(),
-            name: "Acoustic".into(),
-            gains: [2.0, 1.5, 1.0, 0.5, 1.0, 1.0, 2.0, 2.5, 2.0, 1.0],
-            custom: false,
-        },
-        EqPreset {
-            id: "electronic".into(),
-            name: "Electronic".into(),
-            gains: [4.5, 3.5, 1.5, 0.0, -1.5, 1.0, 1.5, 2.5, 3.5, 4.0],
-            custom: false,
-        },
-        EqPreset {
-            id: "rock".into(),
-            name: "Rock".into(),
-            gains: [4.0, 3.0, 1.5, 0.0, -1.0, -0.5, 1.5, 3.0, 3.5, 3.0],
-            custom: false,
-        },
-        EqPreset {
-            id: "late_night".into(),
-            name: "Late Night".into(),
-            gains: [-3.0, -2.0, 0.0, 1.0, 1.5, 1.5, 1.0, 0.0, -1.5, -2.5],
-            custom: false,
-        },
-        EqPreset {
-            id: "podcast".into(),
-            name: "Podcast".into(),
-            gains: [-4.0, -3.0, -1.0, 1.5, 3.0, 3.5, 3.0, 1.5, -1.0, -2.5],
-            custom: false,
-        },
-    ]
 }
 
 // ---------------------------------------------------------------------------
@@ -2595,13 +2539,13 @@ mod tests {
             builtins.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
             vec![
                 "Flat",
-                "Bass Boost",
-                "Vocal",
-                "Acoustic",
+                "Bass",
+                "Treble",
+                "Vocals",
                 "Electronic",
                 "Rock",
-                "Late Night",
-                "Podcast",
+                "Acoustic",
+                "Small speakers"
             ]
         );
         assert!(builtins.iter().all(|p| !p.custom));

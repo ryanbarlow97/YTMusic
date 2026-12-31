@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
+use ytmusic_core::equaliser::{FILTER_WIDTH, filters_for};
 use ytmusic_core::{EQ_FREQUENCIES, LEVEL_BANDS, SoundSettings};
 
 use crate::types::SpectrumFrame;
@@ -16,9 +17,6 @@ pub const SPECTRUM_MIN_HZ: f32 = 36.0;
 
 /// Highest log-spaced spectrum band edge in Hz.
 pub const SPECTRUM_MAX_HZ: f32 = 15_000.0;
-
-/// Peaking EQ quality factor for 10-band octave spacing.
-const EQ_Q: f64 = 1.41;
 
 /// Safety limiter soft-knee onset (~ -1.4 dBFS).
 const LIMITER_KNEE: f32 = 0.85;
@@ -348,7 +346,7 @@ impl StereoBiquad {
 
     /// Configures Robert Bristow-Johnson (RBJ) peaking EQ coefficients.
     fn configure_peaking(&mut self, sample_rate: u32, freq_hz: f64, q: f64, gain_db: f64) {
-        let clamped_db = gain_db.clamp(-12.0, 12.0);
+        let clamped_db = gain_db.clamp(-30.0, 30.0);
         let fs = sample_rate.max(8_000) as f64;
         if clamped_db.abs() < 0.05 || freq_hz <= 0.0 || freq_hz >= fs * 0.48 {
             self.b0 = 1.0;
@@ -400,11 +398,81 @@ impl StereoBiquad {
     }
 }
 
-/// Soft-knee stereo-linked dynamics compressor + transparent -0.5 dBFS safety limiter.
+/// The curve of a Web Audio `DynamicsCompressorNode`: as it is up to the threshold, then ever flatter, then
+/// a straight line in decibels.
+#[derive(Debug, Clone, Copy)]
+struct Squeeze {
+    /// How fast the knee bends.
+    bend: f32,
+    makeup: f32,
+}
+
+impl Squeeze {
+    const THRESHOLD: f32 = -30.0;
+    const KNEE: f32 = 24.0;
+    const SLOPE: f32 = 1.0 / 5.0;
+
+    fn new() -> Self {
+        let end = Self::level(Self::THRESHOLD + Self::KNEE);
+        // How steep the knee is where it ends, which is to be as steep as the line that follows
+        let slope = |bend: f32| {
+            let db = |level: f32| 20.0 * level.log10();
+            let near = end * 1.001;
+            (db(Self::knee(near, bend)) - db(Self::knee(end, bend))) / (db(near) - db(end))
+        };
+        let (mut least, mut most) = (0.1_f32, 10_000.0_f32);
+        let mut bend = 5.0;
+        for _ in 0..30 {
+            if slope(bend) < Self::SLOPE {
+                most = bend;
+            } else {
+                least = bend;
+            }
+            bend = (least * most).sqrt();
+        }
+        let mut squeeze = Self { bend, makeup: 1.0 };
+        squeeze.makeup = squeeze.squeezed(1.0).recip().powf(0.6);
+        squeeze
+    }
+
+    fn level(db: f32) -> f32 {
+        10.0_f32.powf(db / 20.0)
+    }
+
+    fn knee(level: f32, bend: f32) -> f32 {
+        let start = Self::level(Self::THRESHOLD);
+        if level < start {
+            level
+        } else {
+            start + (1.0 - (-bend * (level - start)).exp()) / bend
+        }
+    }
+
+    fn squeezed(self, level: f32) -> f32 {
+        let end = Self::level(Self::THRESHOLD + Self::KNEE);
+        if level < end {
+            Self::knee(level, self.bend)
+        } else {
+            Self::knee(end, self.bend) * (level / end).powf(Self::SLOPE)
+        }
+    }
+
+    /// By how much a sound of this level is turned down.
+    fn gain(self, level: f32) -> f32 {
+        if level <= 1e-6 {
+            1.0
+        } else {
+            self.squeezed(level) / level
+        }
+    }
+}
+
+/// Evens out the volume, and keeps everything under -0.5 dBFS.
 struct DynamicsStage {
-    comp_env_db: f32,
-    comp_attack: f32,
-    comp_release: f32,
+    squeeze: Squeeze,
+    squeeze_gain: f32,
+    squeeze_attack: f32,
+    squeeze_release: f32,
     lim_gain: f32,
     lim_attack: f32,
     lim_release: f32,
@@ -413,9 +481,10 @@ struct DynamicsStage {
 impl DynamicsStage {
     fn new(sample_rate: u32) -> Self {
         let mut stage = Self {
-            comp_env_db: -60.0,
-            comp_attack: 0.0,
-            comp_release: 0.0,
+            squeeze: Squeeze::new(),
+            squeeze_gain: 1.0,
+            squeeze_attack: 0.0,
+            squeeze_release: 0.0,
             lim_gain: 1.0,
             lim_attack: 0.0,
             lim_release: 0.0,
@@ -426,50 +495,40 @@ impl DynamicsStage {
 
     fn set_sample_rate(&mut self, sample_rate: u32) {
         let sr = sample_rate.max(8_000) as f32;
-        self.comp_attack = 1.0 - (-1.0 / (0.010 * sr)).exp();
-        self.comp_release = 1.0 - (-1.0 / (0.160 * sr)).exp();
+        self.squeeze_attack = 1.0 - (-1.0 / (0.008 * sr)).exp();
+        self.squeeze_release = 1.0 - (-1.0 / (0.300 * sr)).exp();
         self.lim_attack = 1.0 - (-1.0 / (0.0005 * sr)).exp();
         self.lim_release = 1.0 - (-1.0 / (0.060 * sr)).exp();
     }
 
     fn reset(&mut self) {
-        self.comp_env_db = -60.0;
+        self.squeeze_gain = 1.0;
         self.lim_gain = 1.0;
     }
 
+    /// `room` is how much quieter it is to be before it is limited.
     #[inline]
-    fn process_stereo(&mut self, mut left: f32, mut right: f32, even_loudness: bool) -> (f32, f32) {
+    fn process_stereo(
+        &mut self,
+        mut left: f32,
+        mut right: f32,
+        even_loudness: bool,
+        room: f32,
+    ) -> (f32, f32) {
         if even_loudness {
-            const THRESH_DB: f32 = -18.0;
-            const RATIO: f32 = 3.5;
-            const KNEE_DB: f32 = 10.0;
-            const MAKEUP_GAIN: f32 = 1.584_893_2; // +4.0 dB
-
-            let peak = left.abs().max(right.abs()).max(1e-6);
-            let level_db = 20.0 * peak.log10();
-
-            let coeff = if level_db > self.comp_env_db {
-                self.comp_attack
+            let wanted = self.squeeze.gain(left.abs().max(right.abs()));
+            let speed = if wanted < self.squeeze_gain {
+                self.squeeze_attack
             } else {
-                self.comp_release
+                self.squeeze_release
             };
-            self.comp_env_db += coeff * (level_db - self.comp_env_db);
-
-            let diff = self.comp_env_db - THRESH_DB;
-            let out_db = if 2.0 * diff < -KNEE_DB {
-                self.comp_env_db
-            } else if 2.0 * diff.abs() <= KNEE_DB {
-                let x = diff + KNEE_DB * 0.5;
-                self.comp_env_db + ((1.0 / RATIO - 1.0) * x * x) / (2.0 * KNEE_DB)
-            } else {
-                THRESH_DB + diff / RATIO
-            };
-
-            let gr_db = (out_db - self.comp_env_db).min(0.0);
-            let gain = 10.0_f32.powf(gr_db / 20.0) * MAKEUP_GAIN;
+            self.squeeze_gain += speed * (wanted - self.squeeze_gain);
+            let gain = self.squeeze_gain * self.squeeze.makeup;
             left *= gain;
             right *= gain;
         }
+        left *= room;
+        right *= room;
 
         // Fast stereo peak-limiting envelope targeting LIMITER_CEILING (-0.5 dBFS).
         let peak = left.abs().max(right.abs());
@@ -738,6 +797,8 @@ pub struct AudioDsp {
     volume: f32,
     muted: bool,
     current_gain: f32,
+    /// See `wanted_room`.
+    room: f32,
     gain_ramp_step: f32,
     eq_active: bool,
     eq_bands: [StereoBiquad; 10],
@@ -759,6 +820,7 @@ impl AudioDsp {
             volume: 1.0,
             muted: false,
             current_gain: 1.0,
+            room: 1.0,
             gain_ramp_step,
             eq_active: false,
             eq_bands: std::array::from_fn(|_| StereoBiquad::identity()),
@@ -840,6 +902,7 @@ impl AudioDsp {
         self.spectrum.reset();
         // Snap gain cleanly to target on load/seek while avoiding harsh jump on mute toggle.
         self.current_gain = self.target_gain();
+        self.room = self.wanted_room();
     }
 
     #[inline]
@@ -847,19 +910,38 @@ impl AudioDsp {
         effective_volume_gain(self.volume, self.muted, self.sound.ratio_volume)
     }
 
+    /// Only as much quieter as it takes for the loudest boost not to clip. What is evened out comes out
+    /// equally loud for every track.
+    fn wanted_room(&self) -> f32 {
+        if self.sound.even_loudness {
+            return 0.7;
+        }
+        if !self.eq_active {
+            return 1.0;
+        }
+        let gains = self.sound.gains.iter().copied();
+        let most = gains.filter(|gain| gain.is_finite()).fold(0.0, f32::max);
+        10.0_f32.powf(-most.min(12.0) / 20.0)
+    }
+
     fn update_eq_coefficients(&mut self) {
         if !self.sound.equaliser {
             self.eq_active = false;
             for band in &mut self.eq_bands {
-                band.configure_peaking(self.sample_rate, 1000.0, EQ_Q, 0.0);
+                band.configure_peaking(self.sample_rate, 1000.0, FILTER_WIDTH, 0.0);
             }
             return;
         }
 
         let mut any_active = false;
-        for (idx, &freq) in EQ_FREQUENCIES.iter().enumerate() {
-            let gain = self.sound.gains[idx];
-            self.eq_bands[idx].configure_peaking(self.sample_rate, freq as f64, EQ_Q, gain as f64);
+        let filters = filters_for(&self.sound.gains, f64::from(self.sample_rate));
+        for (idx, (&freq, gain)) in EQ_FREQUENCIES.iter().zip(filters).enumerate() {
+            self.eq_bands[idx].configure_peaking(
+                self.sample_rate,
+                f64::from(freq),
+                FILTER_WIDTH,
+                gain,
+            );
             if self.eq_bands[idx].active {
                 any_active = true;
             }
@@ -892,6 +974,7 @@ impl AudioDsp {
         }
 
         let target_gain = self.target_gain();
+        let wanted_room = self.wanted_room();
         let ramp_step = self.gain_ramp_step;
         let even_loudness = self.sound.even_loudness;
         let eq_active = self.eq_active;
@@ -913,7 +996,8 @@ impl AudioDsp {
             }
 
             // Stage 3: Soft-knee dynamics compressor (`even_loudness`) + -0.5 dBFS safety limiter.
-            (l, r) = self.dynamics.process_stereo(l, r, even_loudness);
+            self.room += (wanted_room - self.room).clamp(-ramp_step, ramp_step);
+            (l, r) = self.dynamics.process_stereo(l, r, even_loudness, self.room);
 
             // Stage 4: Pre-volume FFT capture so visualizer responds even at low volume.
             if spectrum_enabled {
@@ -995,16 +1079,12 @@ mod tests {
         let high_rms = rms_of_interleaved(&high_out[half..]);
         let input_rms = rms_of_interleaved(&low_in[half..]);
 
-        // +10 dB ~= 3.16x amplitude; 8 kHz should remain near unity (~1.0x).
+        // What is lifted is as loud as it was, and the rest makes room for it
         assert!(
-            low_rms > input_rms * 2.5,
-            "expected strong 32 Hz boost: low_rms={low_rms}, input_rms={input_rms}"
+            (low_rms / input_rms - 1.0).abs() < 0.12,
+            "low_rms={low_rms}, input_rms={input_rms}"
         );
-        assert!(
-            (high_rms / input_rms - 1.0).abs() < 0.08,
-            "expected 8 kHz near unity: high_rms={high_rms}, input_rms={input_rms}"
-        );
-        assert!(low_rms > high_rms * 2.4);
+        assert!(low_rms > high_rms * 2.6, "{low_rms} over {high_rms}");
     }
 
     #[test]
@@ -1031,6 +1111,26 @@ mod tests {
             "expected limited non-zero peak <= 1.0, got {peak}"
         );
         assert!(out.iter().all(|s| s.is_finite()));
+    }
+
+    #[test]
+    fn evening_out_brings_loud_and_quiet_together() {
+        let sr = 48_000;
+        let loudness = |amp: f32| {
+            let mut dsp = AudioDsp::new(sr);
+            dsp.set_sound(SoundSettings {
+                even_loudness: true,
+                ..Default::default()
+            });
+            let mut out = Vec::new();
+            dsp.process(&generate_stereo_sine(1_000.0, sr, 48_000, amp), &mut out);
+            rms_of_interleaved(&out[out.len() / 2..])
+        };
+        let (quiet, loud) = (loudness(0.05), loudness(0.8));
+        // 24 dB apart before
+        let apart = 20.0 * (loud / quiet).log10();
+        assert!((3.0..16.0).contains(&apart), "{apart} dB apart");
+        assert!(quiet > 0.05 * 0.707, "the quiet one is lifted: {quiet}");
     }
 
     #[test]

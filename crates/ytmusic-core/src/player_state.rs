@@ -14,6 +14,9 @@ pub const DEFAULT_SETTLE_TIMEOUT: Duration = Duration::from_secs(8);
 /// Minimum guard window after an A-B loop seek to suppress duplicate jump triggers.
 pub const AB_LOOP_SEEK_GUARD: Duration = Duration::from_millis(500);
 
+/// No loop is shorter, in seconds.
+const LEAST_LOOP: f64 = 0.5;
+
 /// Final countdown window (in seconds) during which [`SleepTimer`] smoothly fades playback volume.
 pub const FADE_WINDOW_SECS: f64 = 20.0;
 
@@ -747,40 +750,23 @@ impl AbLoop {
         let pos = pos.max(0.0);
         self.a = Some(pos);
         if let Some(b) = self.b
-            && b <= pos
+            && b <= pos + LEAST_LOOP
         {
             self.b = None;
         }
     }
 
-    /// Sets the loop end point `B` in seconds and arms the 500ms seek guard.
-    ///
-    /// - If `pos < a`, swaps `(pos, a)` cleanly so `a < b` always holds.
-    /// - If `pos == a` (zero-width loop) or `a` is unset and `pos == 0.0`, rejects without arming.
-    /// - If `a` is unset and `pos > 0.0`, anchors `a` at `0.0`.
-    pub fn set_b(&mut self, pos: f64, now: Instant) {
-        if !pos.is_finite() {
-            return;
+    /// Sets the end of the loop, from the start of the song if there is no other. Says whether it is far
+    /// enough after the start.
+    pub fn set_b(&mut self, pos: f64, now: Instant) -> bool {
+        let start = self.a.unwrap_or(0.0);
+        if !pos.is_finite() || pos <= start + LEAST_LOOP {
+            return false;
         }
-        let pos = pos.max(0.0);
-        match self.a {
-            Some(a) if (pos - a).abs() < f64::EPSILON => {}
-            Some(a) if pos < a => {
-                self.a = Some(pos);
-                self.b = Some(a);
-                self.guard_until = Some(now + AB_LOOP_SEEK_GUARD);
-            }
-            Some(_) => {
-                self.b = Some(pos);
-                self.guard_until = Some(now + AB_LOOP_SEEK_GUARD);
-            }
-            None if pos > 0.0 => {
-                self.a = Some(0.0);
-                self.b = Some(pos);
-                self.guard_until = Some(now + AB_LOOP_SEEK_GUARD);
-            }
-            None => {}
-        }
+        self.a = Some(start);
+        self.b = Some(pos);
+        self.guard_until = Some(now + AB_LOOP_SEEK_GUARD);
+        true
     }
 
     /// Records a manual or programmatic seek at `now`, suppressing loop re-triggers for 500ms.
@@ -965,29 +951,13 @@ impl SleepTimer {
         }
     }
 
-    /// Formats a human-readable label for the remaining sleep state at `now`.
-    pub fn format_remaining(&self, now: Instant) -> Option<String> {
-        match self.mode {
-            SleepMode::Off => None,
-            SleepMode::EndOfTrack => Some("End of track".to_string()),
-            SleepMode::Countdown { ends_at } => {
-                let remaining = ends_at.saturating_duration_since(now);
-                let secs = remaining.as_secs();
-                if secs < 60 {
-                    return Some("Stopping shortly".to_string());
-                }
-                let total_mins = secs.div_ceil(60);
-                let hours = total_mins / 60;
-                let mins = total_mins % 60;
-                if hours == 0 {
-                    Some(format!("{mins} min"))
-                } else if mins == 0 {
-                    Some(format!("{hours}h"))
-                } else {
-                    Some(format!("{hours}h {mins}m"))
-                }
-            }
-        }
+    /// How many minutes are left, the last of which counts as a whole one.
+    pub fn minutes_left(&self, now: Instant) -> Option<u32> {
+        let SleepMode::Countdown { ends_at } = self.mode else {
+            return None;
+        };
+        let left = ends_at.saturating_duration_since(now).as_secs_f64();
+        Some((left / 60.0).ceil() as u32)
     }
 }
 
@@ -1887,9 +1857,8 @@ mod tests {
         let mut ab = AbLoop::new();
         let t0 = Instant::now();
 
-        ab.set_a(30.0);
-        // Setting B < A swaps cleanly and arms the 500ms guard.
-        ab.set_b(10.0, t0);
+        ab.set_a(10.0);
+        assert!(ab.set_b(30.0, t0));
         assert_eq!(ab.bounds(), Some((10.0, 30.0)));
 
         // Within 500ms guard right after set_b, should_loop must NOT fire.
@@ -1915,7 +1884,8 @@ mod tests {
         // Zero-length loop is rejected cleanly.
         ab.clear();
         ab.set_a(15.0);
-        ab.set_b(15.0, t3);
+        assert!(!ab.set_b(15.0, t3));
+        assert!(!ab.set_b(12.0, t3));
         assert_eq!(ab.bounds(), None);
     }
 
@@ -1926,10 +1896,7 @@ mod tests {
         // 1. Muted player must NEVER receive a fade_volume (prevents unmuting!).
         let mut muted_timer = SleepTimer::new();
         muted_timer.start_duration(Duration::from_secs(30), t0);
-        assert_eq!(
-            muted_timer.format_remaining(t0),
-            Some("Stopping shortly".to_string())
-        );
+        assert_eq!(muted_timer.minutes_left(t0), Some(1));
 
         match muted_timer.tick(t0 + Duration::from_secs(20), 0.8, true) {
             SleepTick::Remaining { secs, fade_volume } => {
@@ -1947,7 +1914,7 @@ mod tests {
         // 2. Unmuted player fades linearly over the final 20s and preserves saved_volume.
         let mut timer = SleepTimer::new();
         timer.start_minutes(12, t0);
-        assert_eq!(timer.format_remaining(t0), Some("12 min".to_string()));
+        assert_eq!(timer.minutes_left(t0), Some(12));
         assert_eq!(
             timer.tick(t0 + Duration::from_secs(60), 0.8, false),
             SleepTick::Remaining {
@@ -1958,10 +1925,7 @@ mod tests {
 
         // At 10s left (halfway through 20s fade), fade volume is 0.4 and saved_volume is 0.8.
         let at_10s_left = t0 + Duration::from_secs(12 * 60 - 10);
-        assert_eq!(
-            timer.format_remaining(at_10s_left),
-            Some("Stopping shortly".to_string())
-        );
+        assert_eq!(timer.minutes_left(at_10s_left), Some(1));
         match timer.tick(at_10s_left, 0.8, false) {
             SleepTick::Remaining { secs, fade_volume } => {
                 assert!((secs - 10.0).abs() < 0.01);
@@ -1984,9 +1948,9 @@ mod tests {
 
         // 3. Hour formatting and EndOfTrack mode.
         timer.start_minutes(65, t0);
-        assert_eq!(timer.format_remaining(t0), Some("1h 5m".to_string()));
+        assert_eq!(timer.minutes_left(t0), Some(65));
         timer.start_after_track();
-        assert_eq!(timer.format_remaining(t0), Some("End of track".to_string()));
+        assert_eq!(timer.minutes_left(t0), None);
         assert!(timer.on_track_ended());
         assert!(!timer.is_active());
     }

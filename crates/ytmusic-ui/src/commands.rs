@@ -624,7 +624,7 @@ fn of_sound(state: &UiState) -> Vec<Command> {
         )
         .detail((speed == 1.0).then(|| "Normal speed".to_owned()))
     }));
-    if state.sound.sleep_label.is_some() || state.sound.sleep_end_of_track {
+    if state.sound.sleep_left.is_some() || state.sound.sleep_end_of_track {
         all.push(command(
             "sleep-cancel",
             GROUP,

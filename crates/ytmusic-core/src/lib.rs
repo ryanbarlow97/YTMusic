@@ -1,5 +1,6 @@
 pub mod config;
 pub mod downloads;
+pub mod equaliser;
 pub mod error;
 pub mod innertube;
 pub mod lyrics;
@@ -14,6 +15,7 @@ pub use downloads::{
     DownloadManager, DownloadPersistence, DownloadResolver, ResolveStreamFn, collection_progress,
     humanize_download_error, safe_filename,
 };
+pub use equaliser::builtin_eq_presets;
 pub use error::{CoreError, CoreResult};
 pub use innertube::{ClientKind, InnertubeClient, compute_sapisidhash, extract_sapisid};
 pub use lyrics::{
@@ -33,7 +35,7 @@ pub use player_state::{
     duration_text, fold_search, is_podcast_play, is_podcast_track, normalize_playlist_id,
     parse_duration_str, parse_ytm_url, sized_thumb, track_from_item,
 };
-pub use storage::{MAX_CACHED_PAGES, Storage, builtin_eq_presets};
+pub use storage::{MAX_CACHED_PAGES, Storage};
 pub use streams::{
     CacheKey, MUXED_FALLBACK_SELECTOR, StreamCache, TempCookieFile, download_managed_ytdlp,
     extract_from_player_json, extract_from_ytdlp_json, find_ytdlp, format_selector_for,

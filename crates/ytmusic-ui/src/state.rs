@@ -129,7 +129,8 @@ pub struct SoundUiState {
     pub new_preset_name: String,
     pub loop_a: Option<f64>,
     pub loop_b: Option<f64>,
-    pub sleep_label: Option<String>,
+    /// So many minutes until the music stops.
+    pub sleep_left: Option<u32>,
     pub sleep_end_of_track: bool,
 }
 
@@ -775,6 +776,7 @@ pub enum UiMessage {
     SetEqBand(usize, f32),
     CommitEq,
     ApplyEqPreset(String),
+    ResetEq,
     StartSaveEqPreset,
     CancelSaveEqPreset,
     NewEqPresetNameChanged(String),

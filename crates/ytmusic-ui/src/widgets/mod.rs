@@ -7,6 +7,7 @@ pub mod click_away;
 pub mod clip_text;
 pub mod controls;
 pub mod drag;
+pub mod equaliser;
 pub mod fade;
 pub mod fit_title;
 pub mod frost;

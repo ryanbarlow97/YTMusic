@@ -2082,6 +2082,13 @@ impl YtMusicApp {
                 Task::none()
             }
 
+            UiMessage::ResetEq => {
+                self.ui.config.sound.gains = [0.0; 10];
+                self.send_sound_settings();
+                self.persist_config();
+                Task::none()
+            }
+
             UiMessage::StartSaveEqPreset => {
                 self.ui.sound.saving_preset = true;
                 self.ui.sound.new_preset_name.clear();
@@ -2100,12 +2107,21 @@ impl YtMusicApp {
             }
 
             UiMessage::ConfirmSaveEqPreset => {
-                let name = self.ui.sound.new_preset_name.trim().to_owned();
-                if name.is_empty() {
+                let name = self.ui.sound.new_preset_name.trim();
+                let name: String = name.chars().take(32).collect();
+                let of_that_name =
+                    |preset: &&EqPreset| preset.name.to_lowercase() == name.to_lowercase();
+                // One of the own is replaced
+                let known = self.ui.sound.presets.iter().find(of_that_name);
+                if name.is_empty() || known.is_some_and(|preset| !preset.custom) {
+                    self.push_info_toast("Pick a new name for this preset");
                     return Task::none();
                 }
+                let id = known.map(|preset| preset.id.clone());
+                let id = id
+                    .unwrap_or_else(|| format!("custom-{}", chrono::Utc::now().timestamp_millis()));
                 let preset = EqPreset {
-                    id: format!("custom-{}", chrono::Utc::now().timestamp_millis()),
+                    id,
                     name: name.clone(),
                     gains: self.ui.config.sound.gains,
                     custom: true,
@@ -2119,7 +2135,7 @@ impl YtMusicApp {
                             .unwrap_or_else(|_| builtin_eq_presets());
                         self.ui.sound.saving_preset = false;
                         self.ui.sound.new_preset_name.clear();
-                        self.push_info_toast(format!("Saved preset \"{name}\""));
+                        self.push_info_toast(format!("Saved preset {name}"));
                     }
                     Err(err) => {
                         self.push_error_toast(format!("Could not save preset: {err}"));
@@ -2190,20 +2206,34 @@ impl YtMusicApp {
             }
 
             UiMessage::LoopSetA => {
-                let pos = self.ui.effective_position();
-                self.ab_loop.set_a(pos);
-                self.sync_ab_loop();
+                if self.can_loop() {
+                    let pos = self.ui.effective_position();
+                    self.ab_loop.set_a(pos);
+                    self.sync_ab_loop();
+                    self.push_info_toast(format!("Loop start set at {}", clock(pos)));
+                }
                 Task::none()
             }
 
             UiMessage::LoopSetB => {
+                if !self.can_loop() {
+                    return Task::none();
+                }
                 let pos = self.ui.effective_position();
-                self.ab_loop.set_b(pos, Instant::now());
+                if !self.ab_loop.set_b(pos, Instant::now()) {
+                    self.push_info_toast("Loop end must be after loop start");
+                    return Task::none();
+                }
                 self.sync_ab_loop();
-                Task::none()
+                let start = self.ab_loop.a.unwrap_or(0.0);
+                self.push_info_toast(format!("Looping {} to {}", clock(start), clock(pos)));
+                self.seek_to(start)
             }
 
             UiMessage::LoopClear => {
+                if self.ab_loop.a.is_some() || self.ab_loop.b.is_some() {
+                    self.push_info_toast("Loop cleared");
+                }
                 self.ab_loop.clear();
                 self.sync_ab_loop();
                 Task::none()
@@ -2213,24 +2243,24 @@ impl YtMusicApp {
                 self.restore_sleep_saved_volume();
                 let now = Instant::now();
                 self.sleep.start_minutes(u64::from(mins), now);
-                self.ui.sound.sleep_label = self.sleep.format_remaining(now);
+                self.ui.sound.sleep_left = self.sleep.minutes_left(now);
                 self.ui.sound.sleep_end_of_track = false;
-                self.push_info_toast(format!("Sleep timer set for {mins} min"));
+                self.push_info_toast(format!("The music stops in {mins} minutes"));
                 Task::none()
             }
 
             UiMessage::SleepSetEndOfTrack => {
                 self.restore_sleep_saved_volume();
                 self.sleep.start_after_track();
-                self.ui.sound.sleep_label = Some("End of track".to_owned());
+                self.ui.sound.sleep_left = None;
                 self.ui.sound.sleep_end_of_track = true;
-                self.push_info_toast("Playback will stop after the current track");
+                self.push_info_toast("The music stops after this track");
                 Task::none()
             }
 
             UiMessage::SleepCancel => {
                 self.restore_sleep_saved_volume();
-                self.ui.sound.sleep_label = None;
+                self.ui.sound.sleep_left = None;
                 self.ui.sound.sleep_end_of_track = false;
                 Task::none()
             }
@@ -3273,6 +3303,8 @@ impl YtMusicApp {
                 self.cancel_active_signin();
                 self.ui.modal = None;
                 self.pending_confirm = None;
+            } else if self.ui.sound.open && self.ui.sound.saving_preset {
+                self.ui.sound.saving_preset = false;
             } else if self.ui.sound.open {
                 self.ui.sound.open = false;
                 self.sync_audio_spectrum_and_video();
@@ -3615,10 +3647,10 @@ impl YtMusicApp {
                 .tick(now, self.ui.player.volume, self.ui.player.muted)
             {
                 SleepTick::Inactive => {
-                    self.ui.sound.sleep_label = self.sleep.format_remaining(now);
+                    self.ui.sound.sleep_left = self.sleep.minutes_left(now);
                 }
                 SleepTick::Remaining { fade_volume, .. } => {
-                    self.ui.sound.sleep_label = self.sleep.format_remaining(now);
+                    self.ui.sound.sleep_left = self.sleep.minutes_left(now);
                     if let Some(vol) = fade_volume
                         && !self.ui.player.muted
                     {
@@ -3627,7 +3659,7 @@ impl YtMusicApp {
                     }
                 }
                 SleepTick::Expired => {
-                    self.ui.sound.sleep_label = None;
+                    self.ui.sound.sleep_left = None;
                     self.ui.sound.sleep_end_of_track = false;
                     let _ = self.pause();
                     if let Some(saved) = self.sleep.take_saved_volume()
@@ -4648,7 +4680,7 @@ impl YtMusicApp {
                 self.flush_pending_play_record();
 
                 if self.sleep.on_track_ended() {
-                    self.ui.sound.sleep_label = None;
+                    self.ui.sound.sleep_left = None;
                     self.ui.sound.sleep_end_of_track = false;
                     let _ = self.pause();
                     self.push_info_toast("Sleep timer finished — playback paused.");
@@ -5862,6 +5894,11 @@ impl YtMusicApp {
             .send(AudioCommand::ApplySound(self.ui.config.sound.clone()));
     }
 
+    fn can_loop(&self) -> bool {
+        let track = self.ui.player.track.as_ref();
+        track.is_some_and(|track| !track.is_live)
+    }
+
     fn sync_ab_loop(&mut self) {
         self.ui.sound.loop_a = self.ab_loop.a;
         self.ui.sound.loop_b = self.ab_loop.b;
@@ -6397,7 +6434,7 @@ impl YtMusicApp {
         self.ui.sound.presets = builtin_eq_presets();
         self.ui.sound.loop_a = Some(48.0);
         self.ui.sound.loop_b = Some(124.0);
-        self.ui.sound.sleep_label = Some("30 min".to_owned());
+        self.ui.sound.sleep_left = Some(30);
 
         // 5. Home page catalog fixtures
         self.ui.current_page = Some(build_verify_home_page());
