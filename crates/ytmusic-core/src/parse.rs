@@ -1438,33 +1438,25 @@ fn parse_collection_header(
         .find(|w| TYPE_WORD_RE.is_match(w))
         .map(String::as_str);
 
-    let kind = if let Some(tw) = type_word {
-        let lower = tw.to_ascii_lowercase();
-        if matches!(lower.as_str(), "album" | "single" | "ep" | "audiobook") {
-            ItemKind::Album
-        } else if lower.contains("podcast") {
-            ItemKind::Podcast
-        } else if lower.contains("playlist") || editable {
-            ItemKind::Playlist
-        } else {
-            ItemKind::Album
-        }
+    let type_word = type_word.unwrap_or_default().to_ascii_lowercase();
+    let kind = if matches!(type_word.as_str(), "album" | "single" | "ep" | "audiobook") {
+        ItemKind::Album
+    } else if type_word.contains("podcast") {
+        ItemKind::Podcast
     } else if editable
         || subtitle_labels
             .iter()
             .any(|w| w.to_ascii_lowercase().contains("playlist"))
         || find_key(&root["contents"], "musicPlaylistShelfRenderer").is_some()
     {
+        // YouTube has other words for some of them, such as "Chart"
         ItemKind::Playlist
-    } else if let Some(ref pid) = playlist_id {
-        let inferred = kind_of_browse(pid);
-        if inferred == ItemKind::Other {
-            ItemKind::Album
-        } else {
-            inferred
-        }
     } else {
-        ItemKind::Album
+        playlist_id
+            .as_deref()
+            .map(kind_of_browse)
+            .filter(|kind| *kind != ItemKind::Other)
+            .unwrap_or(ItemKind::Album)
     };
 
     let mut by: Vec<Link> = split_run_groups(&node["straplineTextOne"])
@@ -3920,6 +3912,32 @@ mod tests {
         assert_eq!(info.handle.as_deref(), Some("@alexr"));
         assert_eq!(info.avatar.as_deref(), Some("https://img/120"));
         assert!(info.premium);
+    }
+
+    #[test]
+    fn a_chart_is_a_playlist() {
+        let kind = |word: &str, shelf: &str| {
+            let raw = json!({ "contents": { "twoColumnBrowseResultsRenderer": {
+                "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": { "contents": [{
+                    "musicResponsiveHeaderRenderer": {
+                        "title": { "runs": [{ "text": "Top 100" }] },
+                        "subtitle": { "runs": [{ "text": word }, { "text": " • " }, { "text": "2026" }] }
+                    }
+                }] } } } }],
+                "secondaryContents": { "sectionListRenderer": { "contents": [{ shelf: { "contents": [] } }] } }
+            } } });
+            parse_browse_page(&raw).header.expect("header").kind
+        };
+        assert_eq!(
+            kind("Chart", "musicPlaylistShelfRenderer"),
+            ItemKind::Playlist
+        );
+        assert_eq!(
+            kind("Playlist", "musicPlaylistShelfRenderer"),
+            ItemKind::Playlist
+        );
+        assert_eq!(kind("EP", "musicShelfRenderer"), ItemKind::Album);
+        assert_eq!(kind("Album", "musicShelfRenderer"), ItemKind::Album);
     }
 
     #[test]

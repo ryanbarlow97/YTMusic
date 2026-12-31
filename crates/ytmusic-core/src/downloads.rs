@@ -472,14 +472,21 @@ pub fn humanize_download_error(raw: &str) -> String {
 // Collection Download Progress
 // ---------------------------------------------------------------------------
 
-/// Computes aggregate download progress for a collection from the latest [`DownloadSnapshot`].
+/// How far the download of an album or a playlist is. `track_ids` are the songs that its page has loaded,
+/// for when it was never downloaded.
 ///
-/// An empty `track_ids` slice always reports [`CollectionDownloadState::None`] (never `Done`).
+/// Songs can be in several lists, so one only counts as being downloaded once it was asked for itself.
+/// Without songs the state is always [`CollectionDownloadState::None`].
 pub fn collection_progress(
     snapshot: &DownloadSnapshot,
     collection_id: &str,
     track_ids: &[String],
 ) -> CollectionDownloadProgress {
+    let saved = snapshot
+        .collections
+        .get(collection_id)
+        .filter(|collection| !collection.track_ids.is_empty());
+    let track_ids = saved.map_or(track_ids, |collection| &collection.track_ids);
     if track_ids.is_empty() {
         return CollectionDownloadProgress {
             total: 0,
@@ -489,35 +496,32 @@ pub fn collection_progress(
         };
     }
 
+    let active: HashMap<&str, &DownloadJob> = snapshot
+        .jobs
+        .iter()
+        .filter(|job| {
+            matches!(
+                job.status,
+                DownloadJobStatus::Queued | DownloadJobStatus::Downloading
+            )
+        })
+        .map(|job| (job.video_id.as_str(), job))
+        .collect();
+    let any_active = active.values().any(|job| {
+        job.collection_id.as_deref() == Some(collection_id)
+            || job.owners.iter().any(|owner| owner == collection_id)
+    });
+
     let total = track_ids.len();
     let mut done = 0usize;
     let mut progress_sum = 0u64;
-    let mut any_active = false;
-
     for track_id in track_ids {
         if snapshot.tracks.contains_key(track_id) {
             done += 1;
             progress_sum += 100;
-        } else if let Some(job) = snapshot.jobs.iter().find(|j| {
-            j.video_id == *track_id
-                && matches!(
-                    j.status,
-                    DownloadJobStatus::Queued | DownloadJobStatus::Downloading
-                )
-        }) {
-            any_active = true;
+        } else if let Some(job) = active.get(track_id.as_str()) {
             progress_sum += u64::from(job.progress.min(100));
         }
-    }
-
-    if !any_active {
-        any_active = snapshot.jobs.iter().any(|j| {
-            j.collection_id.as_deref() == Some(collection_id)
-                && matches!(
-                    j.status,
-                    DownloadJobStatus::Queued | DownloadJobStatus::Downloading
-                )
-        });
     }
 
     let percent = ((progress_sum as f64) / (total as f64))
@@ -526,6 +530,8 @@ pub fn collection_progress(
 
     let state = if any_active {
         CollectionDownloadState::Downloading
+    } else if saved.is_none() {
+        CollectionDownloadState::None
     } else if done == total {
         CollectionDownloadState::Done
     } else if done > 0 {
@@ -566,6 +572,7 @@ impl InternalJob {
             artist: format_artists(&self.request),
             thumb_url: self.request.thumb_url.clone(),
             collection_id: self.collection_id.clone(),
+            owners: self.pending_refs.iter().cloned().collect(),
             status: self.status,
             progress: self.progress,
             speed: self.speed.clone(),
@@ -1587,7 +1594,19 @@ impl DownloadManager {
         let mut part_guard = PartFileGuard::new(part_path.clone());
 
         // 2. Execute HTTP request and validate status.
-        let mut req_builder = self.inner.http.get(&resolved.audio_url);
+        // YouTube sends a song as slowly as it plays unless a range is asked for, even if that is all of it.
+        let range = resolved
+            .content_length
+            .filter(|length| *length > 0)
+            .map_or_else(
+                || "bytes=0-".to_owned(),
+                |length| format!("bytes=0-{}", length - 1),
+            );
+        let mut req_builder = self
+            .inner
+            .http
+            .get(&resolved.audio_url)
+            .header(reqwest::header::RANGE, range);
         for (name, value) in &resolved.headers {
             req_builder = req_builder.header(name.as_str(), value.as_str());
         }
@@ -2652,6 +2671,21 @@ mod tests {
         assert_eq!(none.done, 0);
         assert_eq!(none.percent, 0);
 
+        snap.collections.insert(
+            "col1".to_string(),
+            DownloadedCollection {
+                id: "col1".to_string(),
+                playlist_id: None,
+                kind: ItemKind::Playlist,
+                title: "Mix".to_string(),
+                subtitle: String::new(),
+                cover: None,
+                track_ids: ids.clone(),
+                added_at_ms: 0,
+                updated_at_ms: 0,
+            },
+        );
+
         // One track done, one downloading at 60%, two queued at 0% -> (100 + 60 + 0 + 0) / 4 = 40%.
         snap.tracks.insert(
             "t1".to_string(),
@@ -2677,6 +2711,7 @@ mod tests {
             artist: "A".to_string(),
             thumb_url: None,
             collection_id: Some("col1".to_string()),
+            owners: vec!["col1".to_string()],
             status: DownloadJobStatus::Downloading,
             progress: 60,
             speed: Some("1.5 MB/s".to_string()),
@@ -2688,6 +2723,7 @@ mod tests {
             artist: "A".to_string(),
             thumb_url: None,
             collection_id: Some("col1".to_string()),
+            owners: vec!["col1".to_string()],
             status: DownloadJobStatus::Queued,
             progress: 0,
             speed: None,
@@ -2749,6 +2785,66 @@ mod tests {
                 state: CollectionDownloadState::Done,
             }
         );
+    }
+
+    fn shared_list(id: &str, tracks: &[&str]) -> DownloadCollectionRequest {
+        DownloadCollectionRequest {
+            id: id.to_string(),
+            playlist_id: None,
+            kind: ItemKind::Playlist,
+            title: id.to_string(),
+            subtitle: String::new(),
+            thumb_url: None,
+            tracks: tracks
+                .iter()
+                .map(|track| sample_track_req(track, track, None))
+                .collect(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_list_that_shares_songs_with_one_being_downloaded_can_be_downloaded_too() {
+        let dir = temp_test_dir("shared");
+        let resolver: ResolveStreamFn = Arc::new(|_, _| Box::pin(std::future::pending()));
+        let manager = DownloadManager::new(dir.clone(), DownloadQuality::Best, resolver, None);
+        let ids = |tracks: &[&str]| tracks.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let (first, second) = (["a", "b", "both"], ["both", "c"]);
+        let state = |id: &str, tracks: &[&str]| {
+            collection_progress(&manager.snapshot(), id, &ids(tracks)).state
+        };
+
+        manager
+            .enqueue_collection(shared_list("first", &first))
+            .unwrap();
+        assert_eq!(state("first", &first), CollectionDownloadState::Downloading);
+        assert_eq!(state("second", &second), CollectionDownloadState::None);
+
+        manager
+            .enqueue_collection(shared_list("second", &second))
+            .unwrap();
+        assert_eq!(
+            state("second", &second),
+            CollectionDownloadState::Downloading
+        );
+
+        // With only the shared song left to load
+        manager.cancel_track("c");
+        assert_eq!(
+            state("second", &second),
+            CollectionDownloadState::Downloading
+        );
+
+        // A page that has only loaded its first songs still counts all of them
+        let whole = collection_progress(&manager.snapshot(), "second", &ids(&["both"]));
+        assert_eq!(whole.total, 2);
+
+        // Cancelling one leaves the other alone, and it can be started again
+        manager.cancel_collection("second");
+        assert_eq!(state("second", &second), CollectionDownloadState::None);
+        assert_eq!(state("first", &first), CollectionDownloadState::Downloading);
+        assert_eq!(manager.snapshot().jobs.len(), 3);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

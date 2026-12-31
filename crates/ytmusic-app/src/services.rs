@@ -313,6 +313,23 @@ pub async fn fetch_continuation_page(
     Ok(parse_continuation(&raw))
 }
 
+/// Loads the rest of an album or a playlist. When that fails on the way, what there is so far comes with the
+/// error.
+pub async fn fetch_whole_list(client: InnertubeClient, mut page: Page) -> (Page, Option<String>) {
+    /// A hundred songs each, and playlists end at 5000.
+    const MOST_PAGES: usize = 50;
+    for _ in 0..MOST_PAGES {
+        let Some((section, token)) = page.more_tracks() else {
+            break;
+        };
+        match fetch_continuation_page(client.clone(), Route::Home, token).await {
+            Ok(more) => page.add(section, more),
+            Err(error) => return (page, Some(error)),
+        }
+    }
+    (page, None)
+}
+
 pub async fn fetch_suggestions_list(
     client: InnertubeClient,
     query: String,

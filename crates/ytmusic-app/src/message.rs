@@ -7,8 +7,9 @@ use std::time::Instant;
 use ytmusic_audio::AudioEvent;
 use ytmusic_auth::AuthCookies;
 use ytmusic_core::{
-    AccountInfo, DownloadSnapshot, ListeningSummary, Lyrics, Page, ParsedQueue, PlaylistOption,
-    ResolvedStream, Route, SearchSuggestion, SidebarLibraryTab, StatsRange, UpdateInfo,
+    AccountInfo, BrowseTarget, DownloadSnapshot, ListeningSummary, Lyrics, Page, ParsedQueue,
+    PlaylistOption, ResolvedStream, Route, SearchSuggestion, SidebarLibraryTab, StatsRange,
+    UpdateInfo,
 };
 use ytmusic_integrations::IntegrationEvent;
 use ytmusic_ui::UiMessage;
@@ -46,6 +47,12 @@ pub enum AppMessage {
         generation: u64,
         section: Option<usize>,
         result: Result<Page, String>,
+    },
+    /// All songs of a list that is being downloaded, and what went wrong if some are missing.
+    WholeListLoaded {
+        target: BrowseTarget,
+        page: Page,
+        error: Option<String>,
     },
     RelatedLoaded {
         video_id: String,

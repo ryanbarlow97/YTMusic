@@ -167,6 +167,23 @@ impl Page {
         of_section.or_else(|| Some((None, self.continuation.clone()?)))
     }
 
+    /// The songs of an album or a playlist, as far as they are loaded.
+    pub fn tracks(&self) -> impl Iterator<Item = &Item> {
+        self.sections
+            .iter()
+            .filter(|section| section.layout == SectionLayout::Tracks)
+            .flat_map(|section| &section.items)
+    }
+
+    /// Like [`Self::more`], for the songs only.
+    pub fn more_tracks(&self) -> Option<(Option<usize>, String)> {
+        self.more().filter(|(section, _)| {
+            section
+                .and_then(|place| self.sections.get(place))
+                .is_some_and(|section| section.layout == SectionLayout::Tracks)
+        })
+    }
+
     /// Adds what came for [`Self::more`], and notes how it goes on. An empty answer is the end.
     pub fn add(&mut self, section: Option<usize>, more: Page) {
         let Some(place) = section else {
@@ -785,6 +802,9 @@ pub struct DownloadJob {
     pub artist: String,
     pub thumb_url: Option<String>,
     pub collection_id: Option<String>,
+    /// Everything that waits for this song: playlists and albums can share it.
+    #[serde(default)]
+    pub owners: Vec<String>,
     pub status: DownloadJobStatus,
     pub progress: u8,
     pub speed: Option<String>,

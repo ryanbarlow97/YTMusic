@@ -2405,6 +2405,7 @@ mod tests {
             artist: "Artist".to_owned(),
             thumb_url: None,
             collection_id: None,
+            owners: Vec::new(),
             status,
             progress: 40,
             speed: Some("1.4 MB/s".to_owned()),

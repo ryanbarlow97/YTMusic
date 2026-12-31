@@ -1866,6 +1866,7 @@ mod tests {
                     artist: "Aurelia".to_owned(),
                     thumb_url: None,
                     collection_id: Some(bid.to_owned()),
+                    owners: Some(bid.to_owned()).into_iter().collect(),
                     status: DownloadJobStatus::Downloading,
                     progress: 55,
                     speed: None,

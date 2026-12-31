@@ -123,6 +123,8 @@ pub struct YtMusicApp {
 
     // Playback, lyrics, related & integration coordination
     pending_stream_autoplay: bool,
+    /// Lists being downloaded whose other songs are still being looked up.
+    growing_downloads: HashSet<String>,
     pending_stream_start_secs: f64,
     pending_playlist_start: Option<String>,
     current_lyrics_browse_id: Option<String>,
@@ -253,6 +255,7 @@ impl YtMusicApp {
             mini_window: None,
             closing_app: false,
             pending_stream_autoplay: true,
+            growing_downloads: HashSet::new(),
             pending_stream_start_secs: 0.0,
             pending_playlist_start: None,
             current_lyrics_browse_id: None,
@@ -509,6 +512,12 @@ impl YtMusicApp {
                 section,
                 result,
             } => self.handle_more_loaded(generation, section, result),
+
+            AppMessage::WholeListLoaded {
+                target,
+                page,
+                error,
+            } => self.download_whole_list(&target, &page, error),
 
             AppMessage::RelatedLoaded { video_id, result } => {
                 if self
@@ -1831,11 +1840,14 @@ impl YtMusicApp {
             }
 
             UiMessage::CancelDownloadCollection(collection_id) => {
+                self.growing_downloads.remove(&collection_id);
                 self.services.downloads.cancel_collection(&collection_id);
+                self.push_info_toast("Download cancelled");
                 Task::none()
             }
 
             UiMessage::CancelAllDownloads => {
+                self.growing_downloads.clear();
                 self.services.downloads.cancel_all();
                 self.push_info_toast("Cancelled active downloads");
                 Task::none()
@@ -4587,6 +4599,7 @@ impl YtMusicApp {
                 collection_id,
                 title,
             } => {
+                self.growing_downloads.remove(&collection_id);
                 let dl = self.services.downloads.clone();
                 let mut tasks = Vec::new();
                 if matches!(
@@ -4910,51 +4923,55 @@ impl YtMusicApp {
         let Route::Browse { target } = self.ui.route.clone() else {
             return Task::none();
         };
-        let req_opt = self.ui.current_page.as_ref().and_then(|page| {
-            let tracks: Vec<DownloadTrackRequest> = page
-                .sections
-                .iter()
-                .flat_map(|s| s.items.iter())
-                .filter_map(download_track_request_from_item)
-                .collect();
-            if tracks.is_empty() {
-                return None;
-            }
-            let header = page.header.as_ref();
-            let title = header
-                .map(|h| h.title.clone())
-                .filter(|t| !t.trim().is_empty())
-                .unwrap_or_else(|| "Collection".to_owned());
-            let subtitle = header
-                .and_then(|h| {
-                    h.subtitle
-                        .clone()
-                        .or_else(|| h.by.first().map(|l| l.text.clone()))
-                })
-                .unwrap_or_default();
-            Some(DownloadCollectionRequest {
-                id: target.id.clone(),
-                playlist_id: header.and_then(|h| h.playlist_id.clone()),
-                kind: header
-                    .map(|h| h.kind)
-                    .or(target.kind)
-                    .unwrap_or(ItemKind::Playlist),
-                title,
-                subtitle,
-                thumb_url: header
-                    .and_then(|h| best_thumbnail(&h.thumbs, 400))
-                    .map(str::to_owned),
-                tracks,
-            })
-        });
-        let Some(req) = req_opt else {
+        let Some(page) = self.ui.current_page.clone() else {
+            return Task::none();
+        };
+        let Some(req) = download_request(&target, &page) else {
             self.push_error_toast("No downloadable tracks found in this collection.");
             return Task::none();
         };
         let title = req.title.clone();
-        match self.services.downloads.enqueue_collection(req) {
-            Ok(()) => self.push_info_toast(format!("Downloading \"{title}\"")),
-            Err(err) => self.push_error_toast(format!("Download failed: {err}")),
+        if let Err(err) = self.services.downloads.enqueue_collection(req) {
+            self.push_error_toast(format!("Download failed: {err}"));
+            return Task::none();
+        }
+        self.push_info_toast(format!("Downloading \"{title}\""));
+
+        // The page has only as much of a long list as was scrolled to
+        if page.more_tracks().is_none() {
+            return Task::none();
+        }
+        self.growing_downloads.insert(target.id.clone());
+        Task::perform(
+            services::fetch_whole_list(self.services.client.clone(), page),
+            move |(page, error)| AppMessage::WholeListLoaded {
+                target: target.clone(),
+                page,
+                error,
+            },
+        )
+    }
+
+    fn download_whole_list(
+        &mut self,
+        target: &BrowseTarget,
+        page: &Page,
+        error: Option<String>,
+    ) -> Task<AppMessage> {
+        // Not if it was cancelled in the meantime
+        if !self.growing_downloads.remove(&target.id) {
+            return Task::none();
+        }
+        let Some(req) = download_request(target, page) else {
+            return Task::none();
+        };
+        let (title, count) = (req.title.clone(), req.tracks.len());
+        if let Err(err) = self.services.downloads.enqueue_collection(req) {
+            self.push_error_toast(format!("Download failed: {err}"));
+        } else if let Some(error) = error {
+            self.push_error_toast(format!(
+                "Only the first {count} songs of \"{title}\" are being downloaded: {error}"
+            ));
         }
         Task::none()
     }
@@ -5761,6 +5778,41 @@ fn current_entropy_seed() -> u64 {
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0x9E37_79B9_7F4A_7C15);
     nanos ^ 0xA076_1D64_78BD_642F
+}
+
+/// Asks for the songs of an album or a playlist, as far as `page` has them.
+fn download_request(target: &BrowseTarget, page: &Page) -> Option<DownloadCollectionRequest> {
+    let tracks: Vec<DownloadTrackRequest> = page
+        .tracks()
+        .filter_map(download_track_request_from_item)
+        .collect();
+    if tracks.is_empty() {
+        return None;
+    }
+    let header = page.header.as_ref();
+    Some(DownloadCollectionRequest {
+        id: target.id.clone(),
+        playlist_id: header.and_then(|h| h.playlist_id.clone()),
+        kind: header
+            .map(|h| h.kind)
+            .or(target.kind)
+            .unwrap_or(ItemKind::Playlist),
+        title: header
+            .map(|h| h.title.clone())
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| "Collection".to_owned()),
+        subtitle: header
+            .and_then(|h| {
+                h.subtitle
+                    .clone()
+                    .or_else(|| h.by.first().map(|link| link.text.clone()))
+            })
+            .unwrap_or_default(),
+        thumb_url: header
+            .and_then(|h| best_thumbnail(&h.thumbs, 400))
+            .map(str::to_owned),
+        tracks,
+    })
 }
 
 fn download_track_request_from_item(item: &Item) -> Option<DownloadTrackRequest> {
@@ -6785,6 +6837,7 @@ fn build_verify_downloads_snapshot() -> ytmusic_core::DownloadSnapshot {
         artist: "Deep Current".to_owned(),
         thumb_url: Some("verify://cover_5".to_owned()),
         collection_id: None,
+        owners: Vec::new(),
         status: DownloadJobStatus::Downloading,
         progress: 68,
         speed: Some("4.2 MB/s".to_owned()),
