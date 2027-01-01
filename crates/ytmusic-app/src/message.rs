@@ -82,6 +82,8 @@ pub enum AppMessage {
         query: String,
         result: Result<Vec<SearchSuggestion>, String>,
     },
+    /// Something that only counts while the account is the one it was asked for with.
+    OfAccount(u64, Box<AppMessage>),
     AccountLoaded(AccountInfo),
     AccountsLoaded(Vec<Account>),
     /// From the window with the YouTube Music page, unless it is to close.

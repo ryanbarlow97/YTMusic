@@ -22,8 +22,8 @@ const FIRST_PAGE_LOOKS: u32 = 50;
 /// How often there may be no page at all before the window counts as closed.
 const EMPTY_LOOKS: u8 = 2;
 /// Nothing until the page has loaded.
-const WHO: &str = "document.readyState === 'complete' && window.ytcfg ? {
-    isIn: !!ytcfg.get('LOGGED_IN'),
+const WHO: &str = "document.readyState === 'complete' && window.ytcfg && typeof ytcfg.get('LOGGED_IN') === 'boolean' ? {
+    isIn: ytcfg.get('LOGGED_IN'),
     account: Number(ytcfg.get('SESSION_INDEX')) || 0,
     page: ytcfg.get('DELEGATED_SESSION_ID') || null
 } : null";
@@ -46,19 +46,12 @@ struct Who {
     page: Option<String>,
 }
 
-/// Shows the page until its window is closed or `cancel` is set. `cookies` is the session of the app. The
-/// page renews it now and then, and an old one stops working, so `tell` hears of every new one.
+/// Shows the page until its window is closed or `cancel` is set. `cookies` is the session of the app, and
+/// `account` the one of its Google accounts to start with. The page renews the session now and then, and an old
+/// one stops working, so `tell` hears of every new one.
 pub async fn run_site_window(
     cookies: Option<String>,
-    tell: impl Fn(SiteSession) + Send,
-    cancel: Arc<AtomicBool>,
-) -> Result<(), AuthError> {
-    run_site(YOUTUBE_MUSIC_URL, cookies, tell, cancel).await
-}
-
-async fn run_site(
-    address: &str,
-    cookies: Option<String>,
+    account: u32,
     tell: impl Fn(SiteSession) + Send,
     cancel: Arc<AtomicBool>,
 ) -> Result<(), AuthError> {
@@ -71,6 +64,7 @@ async fn run_site(
     let first = first_page(&window).await;
     let first = first.ok_or_else(|| AuthError::WebView("the window has no page".into()))?;
     let mut page = CdpClient::connect(&first).await?;
+    let address = format!("{YOUTUBE_MUSIC_URL}?authuser={account}");
     page.call("Page.navigate", json!({ "url": address }))
         .await?;
 
@@ -87,7 +81,7 @@ async fn run_site(
         if empty >= EMPTY_LOOKS {
             break;
         }
-        let Some(now) = look(&mut window, &pages, address).await else {
+        let Some(now) = look(&mut window, &pages).await else {
             continue;
         };
         // A page that has never been signed in says nothing about the app
@@ -123,26 +117,21 @@ async fn first_page(window: &AppWindow) -> Option<String> {
     None
 }
 
-async fn look(
-    window: &mut AppWindow,
-    pages: &[CdpTargetInfo],
-    address: &str,
-) -> Option<SiteSession> {
-    let is_site = |page: &&CdpTargetInfo| {
-        is_youtube_music_url(&page.url) || (cfg!(test) && page.url.starts_with(address))
-    };
-    let page = pages.iter().find(is_site)?;
+async fn look(window: &mut AppWindow, pages: &[CdpTargetInfo]) -> Option<SiteSession> {
+    let page = pages.iter().find(|page| is_youtube_music_url(&page.url))?;
     let page = page.web_socket_debugger_url.as_deref()?;
     let ask = json!({ "expression": WHO, "returnByValue": true });
     let mut asked = CdpClient::connect(page).await.ok()?;
     let who = asked.call("Runtime.evaluate", ask).await.ok()?;
     let who: Who = serde_json::from_value(who["result"]["value"].clone()).ok()?;
-    if !who.is_in {
-        return Some(SiteSession::SignedOut);
-    }
     let cookies = fetch_cdp_cookies(&mut window.cdp, Some(page)).await.ok()?;
+    let cookies = extract_ready_cdp_cookies(&cookies);
+    if !who.is_in {
+        // A page that went wrong says so too, but signing out takes the cookies away
+        return cookies.is_none().then_some(SiteSession::SignedOut);
+    }
     Some(SiteSession::SignedIn {
-        cookies: extract_ready_cdp_cookies(&cookies)?,
+        cookies: cookies?,
         identity: Identity {
             account: who.account,
             page: who.page,

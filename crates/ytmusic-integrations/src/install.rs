@@ -110,9 +110,9 @@ fn unpack(packed: &[u8]) -> io::Result<Vec<u8>> {
     whole(package.by_name(&name)?)
 }
 
-fn whole(program: impl Read) -> io::Result<Vec<u8>> {
+fn whole(mut program: impl Read) -> io::Result<Vec<u8>> {
     let mut all = Vec::new();
-    program.take(LARGEST as u64).read_to_end(&mut all)?;
+    program.read_to_end(&mut all)?;
     Ok(all)
 }
 

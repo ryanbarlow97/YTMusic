@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
@@ -334,6 +334,8 @@ pub struct InnertubeClient {
     http: reqwest::Client,
     cookie_header: Arc<RwLock<Option<String>>>,
     identity: Arc<RwLock<Identity>>,
+    /// Goes up whenever someone else is signed in from then on.
+    session: Arc<AtomicU64>,
     visitor_data: Arc<RwLock<Option<String>>>,
     offline: Arc<AtomicBool>,
     inflight: Arc<StdMutex<InflightMap>>,
@@ -365,6 +367,7 @@ impl InnertubeClient {
             http,
             cookie_header: Arc::new(RwLock::new(normalize_cookie(cookie_header))),
             identity: Arc::default(),
+            session: Arc::default(),
             visitor_data: Arc::new(RwLock::new(None)),
             offline: Arc::new(AtomicBool::new(offline)),
             inflight: Arc::new(StdMutex::new(HashMap::new())),
@@ -401,12 +404,36 @@ impl InnertubeClient {
             .cookie_header
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        *guard = normalize_cookie(cookie);
+        let cookie = normalize_cookie(cookie);
+        let who = |cookie: &Option<String>| cookie.as_deref().and_then(extract_sapisid);
+        let is_other = who(&guard) != who(&cookie);
+        *guard = cookie;
+        if is_other {
+            self.session.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// The same number for as long as the same account is signed in. Renewed cookies change nothing.
+    pub fn session(&self) -> u64 {
+        self.session.load(Ordering::SeqCst)
+    }
+
+    /// What belongs to one account must not turn up in another.
+    fn is_still(&self, session: u64) -> CoreResult<()> {
+        if self.session() == session {
+            Ok(())
+        } else {
+            Err(CoreError::Other("The account was switched".into()))
+        }
     }
 
     /// Which account of the session everything is asked for from now on.
     pub fn set_identity(&self, identity: Identity) {
-        *self.identity.write().unwrap_or_else(|e| e.into_inner()) = identity;
+        let mut now = self.identity.write().unwrap_or_else(|e| e.into_inner());
+        if *now != identity {
+            *now = identity;
+            self.session.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     pub fn identity(&self) -> Identity {
@@ -645,7 +672,7 @@ impl InnertubeClient {
     ) -> CoreResult<Value> {
         self.ensure_online()?;
 
-        let identity = self.identity();
+        let session = self.session();
         let url = self.endpoint_url(client, endpoint);
         let mut payload = attach_context(body, client);
         let client_version = client.client_version();
@@ -723,9 +750,8 @@ impl InnertubeClient {
             });
         }
 
-        // What belongs to one account must not turn up in another
-        if !anonymous && is_coalesceable_endpoint(endpoint) && self.identity() != identity {
-            return Err(CoreError::Other("The account was switched".into()));
+        if !anonymous && only_reads(endpoint) {
+            self.is_still(session)?;
         }
 
         let value: Value = serde_json::from_slice(&bytes)?;
@@ -1230,6 +1256,7 @@ impl InnertubeClient {
     pub async fn accounts(&self) -> CoreResult<Value> {
         self.ensure_online()?;
         self.require_signed_in("list the accounts")?;
+        let session = self.session();
         let client = ClientKind::WebRemix;
         let origin = client.origin();
         #[cfg(test)]
@@ -1242,6 +1269,7 @@ impl InnertubeClient {
             .header("Cookie", self.cookie_header().unwrap_or_default());
         let answer = self.identified(request).send().await?;
         let answer = answer.error_for_status()?.text().await?;
+        self.is_still(session)?;
         // Something that no script can run is in front
         let start = answer.find('{').unwrap_or(answer.len());
         Ok(serde_json::from_str(&answer[start..])?)
@@ -1268,6 +1296,14 @@ impl InnertubeClient {
 
 fn is_coalesceable_endpoint(endpoint: &str) -> bool {
     matches!(endpoint, "browse" | "next" | "search" | "player")
+}
+
+fn only_reads(endpoint: &str) -> bool {
+    is_coalesceable_endpoint(endpoint)
+        || matches!(
+            endpoint,
+            "account/account_menu" | "playlist/get_add_to_playlist"
+        )
 }
 
 fn normalize_cookie(cookie: Option<String>) -> Option<String> {
@@ -1809,6 +1845,15 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         client.set_identity(Identity::default());
         assert!(asked.await.unwrap().is_err());
+
+        // Nor is what was asked for before signing out, while renewed cookies are still the same account
+        for (cookie, is_same) in [(Some("SAPISID=tok; SIDCC=2"), true), (None, false)] {
+            let asks = client.clone();
+            let asked = tokio::spawn(async move { asks.account_menu().await });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            client.set_cookie_header(cookie.map(str::to_owned));
+            assert_eq!(asked.await.unwrap().is_ok(), is_same);
+        }
     }
 
     #[tokio::test]

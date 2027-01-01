@@ -15,7 +15,7 @@ use windows::Win32::UI::Shell::{
     THBN_CLICKED, THUMBBUTTON, TaskbarList,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIcon, HICON, RegisterWindowMessageW, WM_COMMAND, WM_NCDESTROY,
+    CreateIcon, DestroyIcon, HICON, RegisterWindowMessageW, WM_COMMAND, WM_NCDESTROY,
 };
 use windows::core::{Result, w};
 
@@ -61,18 +61,29 @@ struct Buttons {
     now: Cell<Seen>,
     /// Windows takes buttons once for each button in the taskbar.
     are_there: Cell<bool>,
+    /// The window, and its button with it.
+    is_gone: Cell<bool>,
     events: UnboundedSender<IntegrationEvent>,
     /// What Windows says when the button in the taskbar is there, or there again.
     is_made: u32,
     last_error: RefCell<Option<String>>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 struct Icons {
     previous: HICON,
     play: HICON,
     pause: HICON,
     next: HICON,
+}
+
+impl Drop for Icons {
+    fn drop(&mut self) {
+        for icon in [self.previous, self.play, self.pause, self.next] {
+            // SAFETY: nobody else has it
+            let _ = unsafe { DestroyIcon(icon) };
+        }
+    }
 }
 
 impl Buttons {
@@ -95,6 +106,7 @@ impl Buttons {
                 },
                 now: Cell::new(now),
                 are_there: Cell::new(false),
+                is_gone: Cell::new(false),
                 events,
                 is_made: RegisterWindowMessageW(w!("TaskbarButtonCreated")),
                 last_error: RefCell::default(),
@@ -111,6 +123,9 @@ impl Buttons {
     }
 
     fn draw(&self) {
+        if self.is_gone.get() {
+            return;
+        }
         let told = self.tell();
         let why = told.err().map(|why| why.to_string());
         if *self.last_error.borrow() != why {
@@ -195,7 +210,9 @@ unsafe extern "system" fn hear(
     // SAFETY: Windows calls this on the thread of the window, and with what `new` gave it until the window
     // goes, which is the last message
     unsafe {
-        let buttons = &*given;
+        // More messages come while the taskbar is being told something, and the last one may be among them
+        Rc::increment_strong_count(given);
+        let buttons = Rc::from_raw(given);
         if message == buttons.is_made {
             buttons.are_there.set(false);
             buttons.draw();
@@ -204,6 +221,7 @@ unsafe extern "system" fn hear(
                 return LRESULT(0);
             }
         } else if message == WM_NCDESTROY {
+            buttons.is_gone.set(true);
             let _ = RemoveWindowSubclass(window, Some(hear), ID);
             drop(Rc::from_raw(given));
         }

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::time::timeout;
 
 const HELLO: i32 = 0;
 const SELECT_VERSION: i32 = 1;
@@ -80,7 +81,6 @@ async fn talk(program: impl AsyncRead + AsyncWrite, shared: Arc<Shared>) {
     };
     let answer = async {
         let mut now = shared.now.clone();
-        let mut stop = shared.stop.clone();
         let mut listens = false;
         let mut is_there = true;
         let mut checks = tokio::time::interval(PING_WITHIN);
@@ -94,7 +94,7 @@ async fn talk(program: impl AsyncRead + AsyncWrite, shared: Arc<Shared>) {
                     }
                     Some(Said::Ping) => {
                         is_there = true;
-                        say.write_all(&PONG.to_le_bytes()).await?;
+                        timeout(PING_WITHIN, say.write_all(&PONG.to_le_bytes())).await??;
                     }
                     Some(Said::Hello) => {}
                     Some(Said::Version(_)) | None => break,
@@ -104,19 +104,21 @@ async fn talk(program: impl AsyncRead + AsyncWrite, shared: Arc<Shared>) {
                         break;
                     }
                     let state = state_of(&now.borrow_and_update());
-                    say.write_all(&event("state-update", &state)).await?;
+                    timeout(PING_WITHIN, say.write_all(&event("state-update", &state))).await??;
                 }
                 _ = checks.tick() => if !std::mem::take(&mut is_there) {
                     break;
                 },
-                _ = stop.changed() => break,
             }
         }
         say.shutdown().await
     };
+    let mut stop = shared.stop.clone();
     tokio::select! {
         () = async { listen.await; std::future::pending().await } => {}
+        // It may not be listening any more, so nothing waits for it for long
         _ = answer => {}
+        _ = stop.wait_for(|stop| *stop) => {}
     }
 }
 
@@ -245,7 +247,7 @@ mod tests {
     #[tokio::test]
     async fn a_program_hears_every_change() {
         let (now, seen) = watch::channel(PlayerSnapshot::default());
-        let (_stop, stopped) = watch::channel(false);
+        let (stop, stopped) = watch::channel(false);
         let shared = Arc::new(Shared::for_tests(seen, stopped));
         let (mut program, app) = duplex(1 << 16);
         let talking = tokio::spawn(talk(app, Arc::clone(&shared)));
@@ -263,8 +265,19 @@ mod tests {
         talking.await.unwrap();
 
         let (mut program, app) = duplex(1 << 16);
-        tokio::spawn(talk(app, shared));
+        tokio::spawn(talk(app, Arc::clone(&shared)));
         program.write_all(&version("v9")).await.unwrap();
         assert!(program.read_i32_le().await.is_err());
+
+        // One that never reads what it asked for does not keep the server from ending
+        let (mut program, app) = duplex(16);
+        let talking = tokio::spawn(talk(app, shared));
+        program.write_all(&version("v1")).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        stop.send_replace(true);
+        timeout(Duration::from_secs(1), talking)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }

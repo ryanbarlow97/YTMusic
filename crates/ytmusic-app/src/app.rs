@@ -89,6 +89,7 @@ mod selection;
 mod upkeep;
 
 pub use account::SiteNews;
+use account::SiteWindow;
 use pages::is_home_id;
 use pages::{Pages, Tint, Visit};
 use queue::{Growth, Upcoming};
@@ -147,8 +148,7 @@ pub struct YtMusicApp {
     pending_lastfm_token: Option<String>,
     pending_confirm: Option<PendingConfirm>,
     signin_cancel: Option<Arc<AtomicBool>>,
-    /// Closes the window with the YouTube Music page.
-    site_window: Option<Arc<AtomicBool>>,
+    site_window: Option<SiteWindow>,
     stage_last_activity: Instant,
     next_toast_id: u64,
     last_anim_instant: Option<Instant>,
@@ -402,10 +402,10 @@ impl YtMusicApp {
 
         // Fetch signed-in YouTube Music account profile
         let client_for_acct = app.services.client.clone();
-        tasks.push(Task::perform(
+        tasks.push(app.of_account(Task::perform(
             services::fetch_account(client_for_acct),
             AppMessage::AccountLoaded,
-        ));
+        )));
 
         // Optional read-only GitHub Releases update check
         if app.ui.config.integrations.check_for_updates && !app.ui.config.downloads.offline_mode {
@@ -732,6 +732,14 @@ impl YtMusicApp {
                 batch_tasks(tasks)
             }
 
+            AppMessage::OfAccount(session, message) => {
+                if session == self.services.client.session() {
+                    self.handle(*message)
+                } else {
+                    Task::none()
+                }
+            }
+
             AppMessage::Site(closes, _) if closes.load(Ordering::Relaxed) => Task::none(),
             AppMessage::Site(_, news) => self.site_said(news),
 
@@ -755,7 +763,8 @@ impl YtMusicApp {
                 if signed_in {
                     let client = self.services.client.clone();
                     let accounts = services::fetch_accounts(client);
-                    tasks.push(Task::perform(accounts, AppMessage::AccountsLoaded));
+                    let accounts = Task::perform(accounts, AppMessage::AccountsLoaded);
+                    tasks.push(self.of_account(accounts));
                     tasks.push(self.fetch_all_sidebar_library());
                 } else {
                     self.ui.sidebar_library.playlists.clear();
@@ -4047,10 +4056,10 @@ impl YtMusicApp {
             SidebarLibraryTab::Albums => ytmusic_core::LibraryTab::Albums,
             SidebarLibraryTab::Artists => ytmusic_core::LibraryTab::Artists,
         };
-        Task::perform(
+        self.of_account(Task::perform(
             services::fetch_library(client, storage, lib_tab, anew),
             move |result| AppMessage::SidebarLibraryLoaded { tab, result },
-        )
+        ))
     }
 
     fn fetch_all_sidebar_library(&mut self) -> Task<AppMessage> {

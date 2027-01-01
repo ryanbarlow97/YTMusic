@@ -79,7 +79,7 @@ impl Pages {
     }
 
     pub(super) fn clear(&mut self) {
-        self.kept.clear();
+        *self = Self::default();
     }
 }
 
@@ -485,14 +485,14 @@ impl YtMusicApp {
         let generation = self.page_gen;
         let client = self.services.client.clone();
         let storage = self.services.storage.clone();
-        Task::perform(
+        self.of_account(Task::perform(
             services::fetch_page_for_route(client, storage, route.clone(), force_refresh),
             move |result| AppMessage::PageLoaded {
                 generation,
                 route,
                 result,
             },
-        )
+        ))
     }
 
     /// Gets a page and its pictures while the pointer rests on what opens it.
@@ -578,7 +578,7 @@ impl YtMusicApp {
         let client = self.services.client.clone();
         let storage = self.services.storage.clone();
         let fresh = services::fetch_page_for_route(client.clone(), storage, route.clone(), true);
-        Task::perform(
+        self.of_account(Task::perform(
             async move {
                 let fresh = fresh.await?;
                 if !had_all {
@@ -591,7 +591,7 @@ impl YtMusicApp {
                 route: route.clone(),
                 result,
             },
-        )
+        ))
     }
 
     pub(super) fn playlist_renewed(

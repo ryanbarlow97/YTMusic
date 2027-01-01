@@ -11,7 +11,20 @@ pub enum SiteNews {
     Closed(Result<(), String>),
 }
 
+/// The window with the YouTube Music page.
+pub(super) struct SiteWindow {
+    closes: Arc<AtomicBool>,
+    /// Who is signed in there, as far as it has said.
+    who: Option<Identity>,
+}
+
 impl YtMusicApp {
+    /// What comes of it counts only as long as the same account is signed in.
+    pub(super) fn of_account(&self, task: Task<AppMessage>) -> Task<AppMessage> {
+        let session = self.services.client.session();
+        task.map(move |message| AppMessage::OfAccount(session, Box::new(message)))
+    }
+
     /// Nothing that was fetched for one account may be shown for another.
     pub(super) fn forget_account(&mut self) {
         let _ = self.services.storage.clear_page_cache();
@@ -25,6 +38,7 @@ impl YtMusicApp {
         self.ui.sidebar_library.filtering = false;
         self.ui.sidebar_library.filter.clear();
         self.ui.like_overrides.clear();
+        self.services.integrations.set_playlists(Vec::new());
     }
 
     pub(super) fn identify_as(&mut self, identity: Identity) {
@@ -59,8 +73,11 @@ impl YtMusicApp {
         self.ui.account.signed_in = true;
         let client = self.services.client.clone();
         Task::batch([
-            Task::perform(services::fetch_account(client), AppMessage::AccountLoaded),
-            self.refresh_current_route(true),
+            self.of_account(Task::perform(
+                services::fetch_account(client),
+                AppMessage::AccountLoaded,
+            )),
+            self.refresh_current_route(false),
         ])
     }
 
@@ -81,7 +98,11 @@ impl YtMusicApp {
             return Task::none();
         }
         let closes = Arc::new(AtomicBool::new(false));
-        self.site_window = Some(Arc::clone(&closes));
+        self.site_window = Some(SiteWindow {
+            closes: Arc::clone(&closes),
+            who: None,
+        });
+        let account = self.ui.config.identity.account;
         let cookies = self.services.client.cookie_header();
         let (tell, told) = tokio::sync::mpsc::unbounded_channel();
         let told = futures_util::stream::unfold(told, |mut told| async {
@@ -93,7 +114,7 @@ impl YtMusicApp {
             let says = move |session| {
                 let _ = says.send(SiteNews::Session(session));
             };
-            let shown = run_site_window(cookies, says, close).await;
+            let shown = run_site_window(cookies, account, says, close).await;
             let _ = tell.send(SiteNews::Closed(shown.map_err(|why| why.to_string())));
         };
         let told = Task::run(told, move |news| {
@@ -104,8 +125,8 @@ impl YtMusicApp {
 
     /// What someone does in the app goes before what the page says from then on.
     pub(super) fn close_site(&mut self) {
-        if let Some(closes) = self.site_window.take() {
-            closes.store(true, Ordering::Relaxed);
+        if let Some(window) = self.site_window.take() {
+            window.closes.store(true, Ordering::Relaxed);
         }
     }
 
@@ -127,12 +148,16 @@ impl YtMusicApp {
         let before = self.services.client.cookie_header();
         let before = before.as_deref().and_then(ytmusic_core::extract_sapisid);
         let is_same = before.as_ref() == Some(&cookies.sapisid);
+        // The page may start with another channel than the app. Only picking one there counts.
+        let window = self.site_window.as_mut();
+        let was = window.and_then(|window| window.who.replace(identity.clone()));
+        let is_picked = was.is_some_and(|was| was != identity);
         if let Err(why) = cookies.save_to_keyring() {
             tracing::warn!("could not save the renewed session: {why}");
         }
         let client = &self.services.client;
         client.set_cookie_header(Some(cookies.raw_header));
-        if is_same && identity == self.ui.config.identity {
+        if is_same && (!is_picked || identity == self.ui.config.identity) {
             return Task::none();
         }
         self.identify_as(identity);
@@ -146,6 +171,6 @@ impl YtMusicApp {
         self.identify_as(Identity::default());
         self.forget_account();
         self.push_info_toast("Signed out of YouTube Music");
-        self.refresh_current_route(true)
+        self.refresh_current_route(false)
     }
 }

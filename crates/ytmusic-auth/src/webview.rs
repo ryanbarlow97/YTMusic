@@ -254,12 +254,13 @@ pub async fn run_browser_app_signin(cancel: Arc<AtomicBool>) -> Result<AuthCooki
     }
 
     let window = AppWindow::open(GOOGLE_SIGNIN_URL, "500,680", "ytmusic-signin", &cancel).await?;
+    // The profile comes first here, to go last
     let AppWindow {
+        temp_dir,
+        child: mut child_guard,
         mut cdp,
         http,
         targets_url,
-        child: mut child_guard,
-        temp_dir,
     } = window;
 
     let deadline = Instant::now() + SIGNIN_MAX_TIMEOUT;

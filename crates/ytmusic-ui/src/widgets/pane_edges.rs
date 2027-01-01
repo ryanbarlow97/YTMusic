@@ -225,7 +225,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for PaneEdges<'_, Message>
                 key: Key::Named(arrow @ (Named::ArrowLeft | Named::ArrowRight)),
                 modifiers: Modifiers::NONE,
                 ..
-            }) if state.keys.has_keys && self.edges.is_open => {
+            }) if state.keys.has_keys && self.edges.is_open && self.edges.sidebar.is_some() => {
                 let by = if *arrow == Named::ArrowLeft {
                     -STEP
                 } else {
