@@ -788,8 +788,18 @@ impl InnertubeClient {
         continuation: Option<&str>,
     ) -> CoreResult<Value> {
         let body = build_browse_body(browse_id, params, continuation);
-        self.post_raw(ClientKind::WebRemix, "browse", body, false)
-            .await
+        let answer = self
+            .post_raw(ClientKind::WebRemix, "browse", body, false)
+            .await?;
+        if continuation.is_none() && !has_page(&answer) {
+            tracing::warn!(
+                browse_id,
+                logged_in = says_logged_in(&answer),
+                "YouTube has no page for this"
+            );
+            return Err(CoreError::NoPage);
+        }
+        Ok(answer)
     }
 
     /// Fetches a browse page anonymously (no cookies or auth headers) using `WEB_REMIX`.
@@ -1348,6 +1358,22 @@ fn build_browse_body(browse_id: &str, params: Option<&str>, continuation: Option
     Value::Object(map)
 }
 
+/// Of what is gone, or not for this account, YouTube sends no error but an answer without a page.
+fn has_page(answer: &Value) -> bool {
+    answer.get("contents").is_some() || answer.get("header").is_some()
+}
+
+/// Whether YouTube took the request for one of an account, in its own words.
+fn says_logged_in(answer: &Value) -> Option<&str> {
+    answer["responseContext"]["serviceTrackingParams"]
+        .as_array()?
+        .iter()
+        .filter_map(|service| service["params"].as_array())
+        .flatten()
+        .find(|param| param["key"] == "logged_in")?["value"]
+        .as_str()
+}
+
 fn attach_context(body: Value, client: ClientKind) -> Value {
     match body {
         Value::Object(mut map) => {
@@ -1824,8 +1850,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_answer_without_a_page_is_an_error() {
+        // All that YouTube sends for a playlist that is gone or someone else's
+        let answer = json!({
+            "responseContext": { "serviceTrackingParams": [
+                { "service": "CSI", "params": [{ "key": "c", "value": "WEB_REMIX" }] },
+                { "service": "GFEEDBACK", "params": [{ "key": "logged_in", "value": "0" }] },
+            ] },
+            "trackingParams": "CAAQhGciEwib",
+            "microformat": { "microformatDataRenderer": { "noindex": true } },
+        });
+        let (url, ..) = spawn_mock_server(0, 200, answer.to_string()).await;
+        let client = InnertubeClient::with_base_url_override(None, false, url).unwrap();
+        assert!(matches!(
+            client.browse("VLLRYR1", None, None).await,
+            Err(CoreError::NoPage)
+        ));
+        // More of a page never has a page around it
+        assert!(client.browse("", None, Some("token")).await.is_ok());
+    }
+
+    #[tokio::test]
     async fn every_request_says_which_account_it_is_for() {
-        let (url, _, recorded) = spawn_mock_server(150, 200, "{}".to_string()).await;
+        let answer = r#"{"contents":{}}"#.to_string();
+        let (url, _, recorded) = spawn_mock_server(150, 200, answer).await;
         let cookie = Some("SAPISID=tok".into());
         let client = InnertubeClient::with_base_url_override(cookie, false, url).unwrap();
         let band = Identity {

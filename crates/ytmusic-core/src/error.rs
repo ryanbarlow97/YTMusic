@@ -18,6 +18,10 @@ pub enum CoreError {
     AuthRequired(String),
     #[error("api error ({status}): {message}")]
     Api { status: u16, message: String },
+    #[error(
+        "YouTube Music has nothing to show here. It may be gone, or not available to this account."
+    )]
+    NoPage,
     #[error("parse error: {0}")]
     Parse(String),
     #[error("stream unavailable: {0}")]
