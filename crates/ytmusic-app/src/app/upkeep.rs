@@ -114,7 +114,8 @@ impl YtMusicApp {
         let program = restart::program().and_then(|program| program.canonicalize().ok());
         // Cargo leaves a list of what it was built from beside it
         let is_built_here = program.is_none_or(|program| program.with_extension("d").is_file());
-        self.ui.config.integrations.install_updates && !is_built_here
+        let now = &self.ui.config.integrations;
+        now.check_for_updates && now.install_updates && !is_built_here
     }
 
     pub(super) fn toggle_install_updates(&mut self, on: bool) -> Task<AppMessage> {

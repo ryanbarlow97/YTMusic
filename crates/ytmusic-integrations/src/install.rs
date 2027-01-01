@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use ytmusic_core::UpdatePackage;
 
@@ -27,6 +28,7 @@ const PROGRAM: &str = if cfg!(windows) {
 const LARGEST: usize = 256 * 1024 * 1024;
 const LARGEST_LIST: usize = 64 * 1024;
 const WITHIN: Duration = Duration::from_secs(15 * 60);
+static REPLACING: Mutex<()> = Mutex::new(());
 
 /// Downloads the package, compares it with what the release says about it, and replaces `program`. The new
 /// version starts the next time.
@@ -42,6 +44,8 @@ pub async fn install(web: &Client, package: &UpdatePackage, program: &Path) -> R
         return Err("The package is not what the release says it is.".to_owned());
     }
     let replace = move || {
+        // One that was stopped may still be at it
+        let _alone = REPLACING.lock().unwrap_or_else(PoisonError::into_inner);
         let new = unpack(&packed).map_err(words)?;
         swap(&program, &new).map_err(|why| refusal(&program, why))
     };

@@ -57,7 +57,10 @@ jobs:
         shell: bash
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
-        run: grep "^version = \"${TAG#v}\"" Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)".*/\1/p' Cargo.toml)
+          echo "tag $TAG, version $version"
+          [ "$TAG" = "v$version" ]
 
       - name: Install Linux system libraries
         if: runner.os == 'Linux'
