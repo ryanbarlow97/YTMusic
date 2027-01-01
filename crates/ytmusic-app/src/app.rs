@@ -119,6 +119,7 @@ enum PendingConfirm {
 enum ToastActionKind {
     Navigate(Route),
     OpenSignIn,
+    Restart,
     AddAgain(PlaylistAddition),
     ShiftLyricsBack {
         video_id: String,
@@ -214,6 +215,9 @@ pub struct YtMusicApp {
     taskbar: Taskbar,
     left_popovers: Option<Instant>,
     looks_for_youtube: bool,
+    /// Dropping it stops the download.
+    update_on_its_way: Option<iced::task::Handle>,
+    told_of_update: Option<String>,
     /// Songs whose lyrics were looked up before they are played.
     lyrics_ahead: HashSet<String>,
 
@@ -366,6 +370,8 @@ impl YtMusicApp {
             taskbar,
             left_popovers: None,
             looks_for_youtube: false,
+            update_on_its_way: None,
+            told_of_update: None,
             lyrics_ahead: HashSet::new(),
             verify_dir: opts.verify_screenshots.clone(),
             verify_started: false,
@@ -408,14 +414,8 @@ impl YtMusicApp {
         )));
 
         // Optional read-only GitHub Releases update check
-        if app.ui.config.integrations.check_for_updates && !app.ui.config.downloads.offline_mode {
-            let http = app.services.http.clone();
-            tasks.push(Task::perform(
-                async move {
-                    ytmusic_integrations::check_for_updates(&http, env!("CARGO_PKG_VERSION")).await
-                },
-                AppMessage::UpdateCheckFinished,
-            ));
+        if app.ui.config.integrations.check_for_updates {
+            tasks.push(app.look_for_updates());
         }
 
         // Enqueue pinned sidebar artwork
@@ -522,6 +522,7 @@ impl YtMusicApp {
         subscriptions::build_subscriptions(
             self.is_animating(),
             need_periodic_tick,
+            self.ui.config.integrations.check_for_updates && self.verify_dir.is_none(),
             self.stylesheet(),
         )
     }
@@ -1227,22 +1228,15 @@ impl YtMusicApp {
                 Task::none()
             }
 
+            AppMessage::LookForUpdates => self.look_for_updates(),
+
             AppMessage::UpdateCheckFinished(result) => {
                 self.ui.integrations.update_checking = false;
+                if self.is_updating() {
+                    return Task::none();
+                }
                 match result {
-                    Ok(Some(info)) => {
-                        let ver = info.version.clone();
-                        self.ui.integrations.update_info = Some(info);
-                        self.ui.integrations.update_status =
-                            Some(format!("Version {ver} is available."));
-                        self.push_action_toast(
-                            format!("YTMusic {ver} is available"),
-                            "View",
-                            ToastActionKind::Navigate(Route::Settings {
-                                tab: SettingsTab::About,
-                            }),
-                        );
-                    }
+                    Ok(Some(info)) => return self.update_found(info),
                     Ok(None) => {
                         self.ui.integrations.update_info = None;
                         self.ui.integrations.update_status = Some("You're up to date.".into());
@@ -3072,6 +3066,8 @@ impl YtMusicApp {
 
             UiMessage::InstallUpdate => self.install_update(),
 
+            UiMessage::ToggleInstallUpdates(on) => self.toggle_install_updates(on),
+
             UiMessage::RestartApp => self.start_again(),
 
             UiMessage::CheckForUpdatesNow => {
@@ -3082,14 +3078,7 @@ impl YtMusicApp {
                 }
                 self.ui.integrations.update_checking = true;
                 self.ui.integrations.update_status = None;
-                let http = self.services.http.clone();
-                Task::perform(
-                    async move {
-                        ytmusic_integrations::check_for_updates(&http, env!("CARGO_PKG_VERSION"))
-                            .await
-                    },
-                    AppMessage::UpdateCheckFinished,
-                )
+                self.look_for_updates()
             }
 
             // -- Overlays, Context Menu, Modals, Palette, Toasts --
@@ -3282,6 +3271,7 @@ impl YtMusicApp {
                         Task::none()
                     }
                     Some(ToastActionKind::OpenSignIn) => self.handle_ui(UiMessage::OpenSignInModal),
+                    Some(ToastActionKind::Restart) => self.start_again(),
                     None => Task::none(),
                 }
             }

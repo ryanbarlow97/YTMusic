@@ -793,10 +793,17 @@ pub struct IntegrationsSettings {
     pub companion_web_pages: bool,
     pub companion_port: u16,
     pub check_for_updates: bool,
+    /// Whether a version that was found is put in place, or only told of.
+    #[serde(default = "yes")]
+    pub install_updates: bool,
 }
 
 fn half() -> u8 {
     50
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for IntegrationsSettings {
@@ -814,6 +821,7 @@ impl Default for IntegrationsSettings {
             companion_web_pages: false,
             companion_port: 9863,
             check_for_updates: true,
+            install_updates: yes(),
         }
     }
 }

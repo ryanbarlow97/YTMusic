@@ -12,6 +12,8 @@ use ytmusic_ui::UiMessage;
 struct Stylesheet(PathBuf);
 
 const LOOK_AT_STYLESHEET: Duration = Duration::from_secs(1);
+/// The app may stay in the tray for weeks.
+const LOOK_FOR_UPDATES: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 struct StreamKey(u8);
@@ -22,6 +24,7 @@ struct StreamKey(u8);
 pub fn build_subscriptions(
     animate_frames: bool,
     need_periodic_tick: bool,
+    looks_for_updates: bool,
     stylesheet: Option<&str>,
 ) -> Subscription<AppMessage> {
     let mut subs = vec![
@@ -47,6 +50,10 @@ pub fn build_subscriptions(
 
     if need_periodic_tick {
         subs.push(time::every(Duration::from_secs(1)).map(AppMessage::PeriodicTick));
+    }
+
+    if looks_for_updates {
+        subs.push(time::every(LOOK_FOR_UPDATES).map(|_| AppMessage::LookForUpdates));
     }
 
     Subscription::batch(subs)
