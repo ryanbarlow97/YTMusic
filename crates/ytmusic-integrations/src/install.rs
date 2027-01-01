@@ -60,7 +60,7 @@ pub fn tidy(program: &Path) {
 }
 
 fn may_replace(program: &Path) -> io::Result<()> {
-    let beside = program.with_extension("new");
+    let beside = program.with_extension("probe");
     match fs::File::create_new(&beside) {
         Ok(_) => fs::remove_file(beside),
         Err(why) if why.kind() == io::ErrorKind::AlreadyExists => Ok(()),
