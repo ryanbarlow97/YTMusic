@@ -133,6 +133,118 @@ pub async fn run_interactive_signin(cancel: Arc<AtomicBool>) -> Result<AuthCooki
     ))
 }
 
+/// A page in a window of its own, without anything else of the browser. It has a temporary profile.
+pub(crate) struct AppWindow {
+    pub(crate) cdp: CdpClient,
+    http: reqwest::Client,
+    targets_url: String,
+    // Goes before the profile that it uses
+    pub(crate) child: ChildKillGuard,
+    temp_dir: TempSignInDir,
+}
+
+impl AppWindow {
+    pub(crate) async fn open(
+        address: &str,
+        size: &str,
+        class: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Self, AuthError> {
+        let binary = find_chromium_app_binary().ok_or_else(|| {
+            AuthError::Unsupported("No supported Chromium-family browser found.".into())
+        })?;
+
+        let port = allocate_loopback_port()?;
+        let temp_dir = TempSignInDir::new()?;
+
+        let mut cmd = tokio::process::Command::new(&binary);
+        let mut user_data_arg = OsString::from("--user-data-dir=");
+        user_data_arg.push(temp_dir.path().as_os_str());
+
+        cmd.arg(format!("--app={address}"))
+            .arg(user_data_arg)
+            .arg(format!("--remote-debugging-port={port}"))
+            .arg(format!("--window-size={size}"))
+            .arg("--no-first-run")
+            .arg("--no-default-browser-check")
+            .arg("--disable-extensions")
+            .arg("--disable-default-apps")
+            .arg("--disable-sync")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+
+        if cfg!(target_os = "linux") {
+            cmd.arg("--password-store=basic")
+                .arg(format!("--class={class}"));
+            if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                cmd.arg("--ozone-platform-hint=auto");
+            }
+        }
+
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let child = cmd.spawn().map_err(|err| {
+            AuthError::WebView(format!(
+                "failed to launch browser sign-in window `{}`: {err}",
+                binary.display()
+            ))
+        })?;
+        // Declared after `temp_dir` so `child_guard` always kills and reaps the child before
+        // `temp_dir` removes the temporary profile on any exit path.
+        let mut child_guard = ChildKillGuard::new(child);
+
+        tracing::info!(
+            binary = %binary.display(),
+            port,
+            "launched standalone browser sign-in window"
+        );
+
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .map_err(|err| {
+                AuthError::WebView(format!("failed to build localhost CDP HTTP client: {err}"))
+            })?;
+
+        let version_url = format!("http://127.0.0.1:{port}/json/version");
+        let targets_url = format!("http://127.0.0.1:{port}/json/list");
+
+        let ws_url =
+            wait_for_cdp_websocket_url(&http, &version_url, cancel, &mut child_guard).await?;
+        let cdp = CdpClient::connect(&ws_url).await?;
+
+        Ok(Self {
+            cdp,
+            http,
+            targets_url,
+            child: child_guard,
+            temp_dir,
+        })
+    }
+
+    /// The pages that are open, or nothing if the browser has gone.
+    pub(crate) async fn pages(&self) -> Option<Vec<CdpTargetInfo>> {
+        let targets = self.http.get(&self.targets_url).send().await.ok()?;
+        let mut targets: Vec<CdpTargetInfo> = targets.json().await.ok()?;
+        targets.retain(|target| target.target_type == "page");
+        Some(targets)
+    }
+
+    pub(crate) async fn close(mut self) {
+        drop(self.cdp);
+        self.child.wait_or_kill(BROWSER_GRACEFUL_EXIT_TIMEOUT).await;
+        drop(self.child);
+        drop(self.temp_dir);
+    }
+}
+
 /// Launch an installed Chromium-family browser in standalone `--app` mode with an ephemeral
 /// profile, wait for Google Sign-In to redirect to `https://music.youtube.com/`, extract the
 /// authenticated session cookies via localhost CDP WebSocket, and clean up the process and profile.
@@ -141,77 +253,15 @@ pub async fn run_browser_app_signin(cancel: Arc<AtomicBool>) -> Result<AuthCooki
         return Err(AuthError::Cancelled);
     }
 
-    let binary = find_chromium_app_binary().ok_or_else(|| {
-        AuthError::Unsupported(
-            "No supported Chromium-family browser found for Google sign-in window.".into(),
-        )
-    })?;
-
-    let port = allocate_loopback_port()?;
-    let temp_dir = TempSignInDir::new()?;
-
-    let mut cmd = tokio::process::Command::new(&binary);
-    let mut user_data_arg = OsString::from("--user-data-dir=");
-    user_data_arg.push(temp_dir.path().as_os_str());
-
-    cmd.arg(format!("--app={GOOGLE_SIGNIN_URL}"))
-        .arg(user_data_arg)
-        .arg(format!("--remote-debugging-port={port}"))
-        .arg("--window-size=500,680")
-        .arg("--no-first-run")
-        .arg("--no-default-browser-check")
-        .arg("--disable-extensions")
-        .arg("--disable-default-apps")
-        .arg("--disable-sync")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-
-    #[cfg(target_os = "linux")]
-    {
-        cmd.arg("--password-store=basic")
-            .arg("--class=ytmusic-signin");
-        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            cmd.arg("--ozone-platform-hint=auto");
-        }
-    }
-
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let child = cmd.spawn().map_err(|err| {
-        AuthError::WebView(format!(
-            "failed to launch browser sign-in window `{}`: {err}",
-            binary.display()
-        ))
-    })?;
-    // Declared after `temp_dir` so `child_guard` always kills and reaps the child before
-    // `temp_dir` removes the temporary profile on any exit path.
-    let mut child_guard = ChildKillGuard::new(child);
-
-    tracing::info!(
-        binary = %binary.display(),
-        port,
-        "launched standalone browser sign-in window"
-    );
-
-    let http = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(3))
-        .build()
-        .map_err(|err| {
-            AuthError::WebView(format!("failed to build localhost CDP HTTP client: {err}"))
-        })?;
-
-    let version_url = format!("http://127.0.0.1:{port}/json/version");
-    let targets_url = format!("http://127.0.0.1:{port}/json/list");
-
-    let ws_url = wait_for_cdp_websocket_url(&http, &version_url, &cancel, &mut child_guard).await?;
-    let mut cdp = CdpClient::connect(&ws_url).await?;
+    let window = AppWindow::open(GOOGLE_SIGNIN_URL, "500,680", "ytmusic-signin", &cancel).await?;
+    // The profile comes first here, to go last
+    let AppWindow {
+        temp_dir,
+        child: mut child_guard,
+        mut cdp,
+        http,
+        targets_url,
+    } = window;
 
     let deadline = Instant::now() + SIGNIN_MAX_TIMEOUT;
     let mut saw_page_target = false;
@@ -493,7 +543,7 @@ fn try_extract_webview_cookies(webview: &wry::WebView) -> Option<AuthCookies> {
     .ok()
 }
 
-fn is_youtube_music_url(raw_url: &str) -> bool {
+pub(crate) fn is_youtube_music_url(raw_url: &str) -> bool {
     let Ok(parsed) = Url::parse(raw_url) else {
         return false;
     };
@@ -737,7 +787,7 @@ impl Drop for TempSignInDir {
 
 /// Ensures the spawned Chromium sign-in process is always terminated and reaped before the
 /// temporary profile directory is deleted.
-struct ChildKillGuard {
+pub(crate) struct ChildKillGuard {
     child: Option<tokio::process::Child>,
 }
 
@@ -746,7 +796,7 @@ impl ChildKillGuard {
         Self { child: Some(child) }
     }
 
-    fn has_exited(&mut self) -> bool {
+    pub(crate) fn has_exited(&mut self) -> bool {
         let Some(child) = self.child.as_mut() else {
             return true;
         };
@@ -759,7 +809,7 @@ impl ChildKillGuard {
         }
     }
 
-    async fn wait_or_kill(&mut self, grace: Duration) {
+    pub(crate) async fn wait_or_kill(&mut self, grace: Duration) {
         let Some(mut child) = self.child.take() else {
             return;
         };
@@ -800,17 +850,17 @@ struct CdpVersionResponse {
 }
 
 #[derive(Debug, Deserialize)]
-struct CdpTargetInfo {
+pub(crate) struct CdpTargetInfo {
     #[serde(rename = "type", default)]
     target_type: String,
     #[serde(default)]
-    url: String,
+    pub(crate) url: String,
     #[serde(rename = "webSocketDebuggerUrl")]
-    web_socket_debugger_url: Option<String>,
+    pub(crate) web_socket_debugger_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-struct CdpCookie {
+pub(crate) struct CdpCookie {
     #[serde(default)]
     domain: String,
     #[serde(default)]
@@ -854,7 +904,7 @@ async fn wait_for_cdp_websocket_url(
     ))
 }
 
-async fn close_browser_best_effort(cdp: &mut CdpClient) {
+pub(crate) async fn close_browser_best_effort(cdp: &mut CdpClient) {
     let _ = tokio::time::timeout(
         Duration::from_millis(500),
         cdp.call("Browser.close", serde_json::json!({})),
@@ -862,7 +912,7 @@ async fn close_browser_best_effort(cdp: &mut CdpClient) {
     .await;
 }
 
-async fn fetch_cdp_cookies(
+pub(crate) async fn fetch_cdp_cookies(
     cdp: &mut CdpClient,
     page_ws_url: Option<&str>,
 ) -> Result<Vec<CdpCookie>, AuthError> {
@@ -908,7 +958,7 @@ fn parse_cdp_cookies_value(result: serde_json::Value) -> Result<Vec<CdpCookie>, 
         .map_err(|err| AuthError::WebView(format!("failed to parse CDP cookies payload: {err}")))
 }
 
-fn extract_ready_cdp_cookies(cookies: &[CdpCookie]) -> Option<AuthCookies> {
+pub(crate) fn extract_ready_cdp_cookies(cookies: &[CdpCookie]) -> Option<AuthCookies> {
     let has_session_cookie = cookies.iter().any(|cookie| {
         let name = cookie.name.trim();
         let value = cookie.value.trim();
@@ -935,14 +985,14 @@ fn extract_ready_cdp_cookies(cookies: &[CdpCookie]) -> Option<AuthCookies> {
 // Pure-Rust RFC 6455 localhost CDP WebSocket client
 // ---------------------------------------------------------------------------
 
-struct CdpClient {
+pub(crate) struct CdpClient {
     reader: BufReader<OwnedReadHalf>,
     writer: OwnedWriteHalf,
     next_id: u64,
 }
 
 impl CdpClient {
-    async fn connect(ws_url: &str) -> Result<Self, AuthError> {
+    pub(crate) async fn connect(ws_url: &str) -> Result<Self, AuthError> {
         let parsed = Url::parse(ws_url).map_err(|err| {
             AuthError::WebView(format!("invalid CDP WebSocket URL `{ws_url}`: {err}"))
         })?;
@@ -1020,7 +1070,7 @@ impl CdpClient {
         })
     }
 
-    async fn call(
+    pub(crate) async fn call(
         &mut self,
         method: &str,
         params: serde_json::Value,

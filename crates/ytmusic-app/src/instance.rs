@@ -65,6 +65,13 @@ pub fn is_taken_over(data_dir: &Path, link: Option<&str>) -> bool {
     false
 }
 
+/// Lets the next one that starts be the one that runs.
+pub fn leave(data_dir: &Path) {
+    if let Some(door) = door(data_dir) {
+        let _ = std::fs::remove_file(door);
+    }
+}
+
 /// What later starts ask for, once.
 pub fn calls() -> Option<UnboundedReceiver<Option<String>>> {
     CALLS.lock().unwrap_or_else(|e| e.into_inner()).take()

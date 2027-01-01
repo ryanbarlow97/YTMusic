@@ -11,9 +11,9 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::types::{
-    AccountInfo, BrowseTarget, ChannelInfo, Chip, Header, Item, ItemKind, LikeStatus, Link,
-    LyricLine, Lyrics, Page, PlaylistOption, QueueItem, SearchSuggestion, Section, SectionLayout,
-    Segment, Thumbnail, Track, Trend, VideoType, WatchEndpoint,
+    Account, AccountInfo, BrowseTarget, ChannelInfo, Chip, Header, Identity, Item, ItemKind,
+    LikeStatus, Link, LyricLine, Lyrics, Page, PlaylistOption, QueueItem, SearchSuggestion,
+    Section, SectionLayout, Segment, Thumbnail, Track, Trend, VideoType, WatchEndpoint,
 };
 
 const SHUFFLE_PARAMS: &str = "wAEB8gECKAE%3D";
@@ -577,6 +577,62 @@ pub fn parse_account_info(raw: &Value) -> AccountInfo {
         avatar,
         premium,
     }
+}
+
+/// The accounts that a session can switch to, in YouTube's order.
+pub fn parse_accounts(raw: &Value) -> Vec<Account> {
+    let mut found = Vec::new();
+    for section in find_all(raw, "accountSectionListRenderer") {
+        let address = text_of(&section["header"]["googleAccountHeaderRenderer"]["email"]);
+        for item in find_all(section, "accountItem") {
+            let name = text_of(&item["accountName"]).filter(|_| item["isDisabled"] != true);
+            let Some((name, identity)) = name.zip(identity_of(item)) else {
+                continue;
+            };
+            let handle = text_of(&item["channelHandle"]).or_else(|| address.clone());
+            found.push(Account {
+                identity,
+                name,
+                handle,
+            });
+        }
+    }
+    found
+}
+
+fn identity_of(account: &Value) -> Option<Identity> {
+    let address = find_key(account, "accountSigninToken")?["signinUrl"].as_str()?;
+    let address = url::Url::parse("https://www.youtube.com")
+        .ok()?
+        .join(address);
+    let address = address.ok()?;
+    let says = |name: &str| {
+        let mut says = address.query_pairs().filter(|(key, _)| key == name);
+        says.next().map(|(_, value)| value.into_owned())
+    };
+    Some(Identity {
+        account: says("authuser")?.parse().ok()?,
+        page: says("pageid").filter(|page| !page.is_empty()),
+    })
+}
+
+/// Words that are in one piece or in several.
+fn text_of(raw: &Value) -> Option<String> {
+    let simple = raw["simpleText"].as_str().map(str::to_owned);
+    let words = simple.or_else(|| runs_text_opt(raw));
+    words.filter(|words| !words.trim().is_empty())
+}
+
+fn find_all<'a>(raw: &'a Value, name: &str) -> Vec<&'a Value> {
+    let within: Box<dyn Iterator<Item = &Value>> = match raw {
+        Value::Object(all) => match all.get(name) {
+            Some(found) => return vec![found],
+            None => Box::new(all.values()),
+        },
+        Value::Array(all) => Box::new(all.iter()),
+        _ => return Vec::new(),
+    };
+    within.flat_map(|raw| find_all(raw, name)).collect()
 }
 
 /// Parses timed or plain lyrics from an `ANDROID_MUSIC` or `WEB_REMIX` browse response.
@@ -3853,6 +3909,51 @@ mod tests {
             suggestions[2].item.as_ref().map(|i| i.kind),
             Some(ItemKind::Artist)
         );
+    }
+
+    #[test]
+    fn accounts_are_told_apart_by_their_sign_in_address() {
+        let account = |name: &str, address: &str, disabled: bool| {
+            json!({ "accountItem": {
+                "accountName": { "simpleText": name },
+                "isDisabled": disabled,
+                "serviceEndpoint": { "selectActiveIdentityEndpoint": { "supportedTokens": [
+                    { "accountStateToken": { "hasChannel": true } },
+                    { "accountSigninToken": { "signinUrl": address } }
+                ] } }
+            } })
+        };
+        let google = |address: &str, accounts: Value| {
+            json!({ "accountSectionListRenderer": {
+                "header": { "googleAccountHeaderRenderer": { "email": { "simpleText": address } } },
+                "contents": [{ "accountItemSectionRenderer": { "contents": accounts } }]
+            } })
+        };
+        let mut band = account("Band", "/signin?authuser=0&pageid=123&x=1", false);
+        band["accountItem"]["channelHandle"] = json!({ "simpleText": "@band" });
+        let raw = json!({ "data": { "actions": [{ "sections": [
+            google("a@x", json!([account("Alex", "/signin?authuser=0", false), band])),
+            google("b@x", json!([
+                account("Work", "/signin?authuser=1", false),
+                account("Gone", "/signin?authuser=2", true),
+                { "compactLinkRenderer": {} }
+            ])),
+        ] }] } });
+        let found = parse_accounts(&raw);
+        let found: Vec<_> = found
+            .iter()
+            .map(|found| {
+                let Identity { account, page } = &found.identity;
+                let handle = found.handle.as_deref();
+                (found.name.as_str(), handle, *account, page.as_deref())
+            })
+            .collect();
+        let wanted = [
+            ("Alex", Some("a@x"), 0, None),
+            ("Band", Some("@band"), 0, Some("123")),
+            ("Work", Some("b@x"), 1, None),
+        ];
+        assert_eq!(found, wanted);
     }
 
     #[test]

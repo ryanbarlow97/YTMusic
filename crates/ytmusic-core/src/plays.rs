@@ -55,8 +55,7 @@ impl InnertubeClient {
         self.ensure_online()?;
         let client = ClientKind::WebRemix;
         let answer = self
-            .http_client()
-            .get(address)
+            .identified(self.http_client().get(address))
             .header("User-Agent", client.user_agent())
             .header("Origin", client.origin())
             .header("Referer", client.referer())

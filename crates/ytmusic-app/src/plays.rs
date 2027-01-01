@@ -52,8 +52,8 @@ fn is_worth_telling(told: Option<(i64, f64)>, play: i64, secs: f64, is_over: boo
 }
 
 async fn pass_on(client: InnertubeClient, mut all: UnboundedReceiver<Heard>) {
-    // The play, what YouTube calls it and how much of it was told
-    let mut current: Option<(i64, ReportedPlay, f64)> = None;
+    // The play, whose it is, what YouTube calls it and how much of it was told
+    let mut current: Option<(i64, u64, ReportedPlay, f64)> = None;
     while let Some(Heard {
         play,
         video_id,
@@ -65,16 +65,22 @@ async fn pass_on(client: InnertubeClient, mut all: UnboundedReceiver<Heard>) {
             continue;
         }
         let known = current.take().filter(|(known, ..)| *known == play);
-        let (_, reported, from) = match known {
+        let session = client.session();
+        let (_, whose, reported, from) = match known {
             Some(known) => known,
             None => match client.report_play(&video_id).await {
-                Ok(reported) => (play, reported, 0.0),
+                Ok(reported) => (play, session, reported, 0.0),
                 Err(reason) => {
                     tracing::info!("YouTube was not told about a play: {reason}");
                     continue;
                 }
             },
         };
+        // The rest of a play is nothing to an account that was switched to
+        if whose != session {
+            current = Some((play, whose, reported, from));
+            continue;
+        }
         let until = match client.report_heard(&reported, from, secs).await {
             Ok(()) => secs,
             Err(reason) => {
@@ -82,7 +88,7 @@ async fn pass_on(client: InnertubeClient, mut all: UnboundedReceiver<Heard>) {
                 from
             }
         };
-        current = Some((play, reported, until));
+        current = Some((play, whose, reported, until));
     }
 }
 

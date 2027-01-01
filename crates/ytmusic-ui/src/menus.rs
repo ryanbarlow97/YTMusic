@@ -3,7 +3,7 @@
 use iced::widget::text_input;
 use iced::{Element, Point, Size, widget};
 use ytmusic_core::{
-    BrowseTarget, CollectionDownloadState, DownloadJobStatus, Item, ItemKind, LikeStatus,
+    Account, BrowseTarget, CollectionDownloadState, DownloadJobStatus, Item, ItemKind, LikeStatus,
     PlaylistOption, Route, SettingsTab, WatchEndpoint, collection_progress, fold_search,
     normalize_playlist_id,
 };
@@ -559,25 +559,53 @@ fn of_downloaded_list(state: &UiState, id: &str) -> Vec<Entry> {
 fn of_account(state: &UiState) -> Vec<Entry> {
     let own = if state.account.signed_in {
         let history = UiMessage::Navigate(Route::History);
-        vec![
+        let mut own = accounts(state);
+        own.extend([
             MenuEntry::new(None, "Listening history", history),
             MenuEntry::new(None, "Sign out", UiMessage::SignOut),
-        ]
+        ]);
+        own
     } else {
         vec![MenuEntry::new(None, "Sign in", UiMessage::OpenSignInModal)]
     };
     let settings = UiMessage::Navigate(Route::Settings {
         tab: SettingsTab::General,
     });
-    let site = UiMessage::OpenUrlExternal("https://music.youtube.com".to_owned());
+    let site = if state.has_site_window {
+        "Open the YouTube Music page"
+    } else {
+        "Open YouTube Music in the browser"
+    };
     let general = [
         MenuEntry::Divider,
         MenuEntry::new(None, "Settings", settings),
         MenuEntry::new(None, "Command palette", UiMessage::OpenCommandPalette).hint("Ctrl P"),
         MenuEntry::new(None, "Keyboard shortcuts", UiMessage::ToggleShortcutSheet).hint("?"),
-        MenuEntry::new(None, "Open YouTube Music in the browser", site),
+        MenuEntry::new(None, site, UiMessage::OpenSite),
     ];
     own.into_iter().chain(general).collect()
+}
+
+/// The accounts to switch between, if there are several.
+fn accounts(state: &UiState) -> Vec<Entry> {
+    let all = &state.accounts;
+    if all.len() < 2 {
+        return Vec::new();
+    }
+    let entry = |account: &Account| {
+        let is_same_name = |other: &&Account| other.name == account.name;
+        let name = match &account.handle {
+            Some(handle) if all.iter().filter(is_same_name).count() > 1 => {
+                format!("{} ({handle})", account.name)
+            }
+            _ => account.name.clone(),
+        };
+        let is_now = account.identity == state.config.identity;
+        let switch = UiMessage::SwitchAccount(account.identity.clone());
+        MenuEntry::new(is_now.then_some(icons::CHECK), name, switch)
+    };
+    let all = all.iter().map(entry);
+    all.chain([MenuEntry::Divider]).collect()
 }
 
 fn of_lyric_line(state: &UiState, place: usize) -> Vec<Entry> {

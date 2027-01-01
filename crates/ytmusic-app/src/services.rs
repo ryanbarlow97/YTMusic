@@ -7,13 +7,14 @@ use tokio::sync::{Mutex, OnceCell, Semaphore, mpsc, watch};
 use ytmusic_audio::{AudioEngine, AudioEvent, AudioSource};
 use ytmusic_auth::{AuthCookies, DetectedBrowser};
 use ytmusic_core::{
-    AccountInfo, AppConfig, AppPaths, AudioQuality, CoreError, DownloadManager, DownloadQuality,
-    DownloadSnapshot, InnertubeClient, LibraryTab, Lyrics, Page, ParsedQueue, PlaylistOption,
-    ResolvedStream, Route, SearchSuggestion, Segment, SponsorBlockResult, Storage, StreamCache,
-    StreamResolveOptions, Track, VideoType, fetch_sponsorblock_skips, find_ytdlp,
-    match_song_candidate_with_duration, parse_account_info, parse_browse_page, parse_continuation,
-    parse_playlist_options, parse_queue, parse_search_page, parse_suggestions, parse_timed_lyrics,
-    place_lines, resolve_stream_multi_tier, resolve_video_alignment, song_search_query,
+    Account, AccountInfo, AppConfig, AppPaths, AudioQuality, CoreError, DownloadManager,
+    DownloadQuality, DownloadSnapshot, Identity, InnertubeClient, LibraryTab, Lyrics, Page,
+    ParsedQueue, PlaylistOption, ResolvedStream, Route, SearchSuggestion, Segment,
+    SponsorBlockResult, Storage, StreamCache, StreamResolveOptions, Track, VideoType,
+    fetch_sponsorblock_skips, find_ytdlp, match_song_candidate_with_duration, parse_account_info,
+    parse_accounts, parse_browse_page, parse_continuation, parse_playlist_options, parse_queue,
+    parse_search_page, parse_suggestions, parse_timed_lyrics, place_lines,
+    resolve_stream_multi_tier, resolve_video_alignment, song_search_query,
 };
 use ytmusic_integrations::{IntegrationEvent, IntegrationHandle};
 use ytmusic_ui::glow::Made;
@@ -87,6 +88,7 @@ impl Services {
         let saved_cookies = AuthCookies::load_from_keyring().map(|c| c.raw_header);
         let client = InnertubeClient::new(saved_cookies, config.downloads.offline_mode)
             .map_err(|e| format!("failed to initialize HTTP client: {e}"))?;
+        client.set_identity(config.identity.clone());
         let http = client.http_client().clone();
         let stream_cache = StreamCache::new();
 
@@ -239,6 +241,8 @@ pub async fn fetch_page_for_route(
         return Ok(page);
     }
 
+    let session = client.session();
+    let is_same = || client.session() == session;
     let raw_res = match &route {
         Route::Home => client.browse("FEmusic_home", None, None).await,
         Route::Explore => client.browse("FEmusic_explore", None, None).await,
@@ -280,14 +284,19 @@ pub async fn fetch_page_for_route(
             } else {
                 parse_browse_page(&raw)
             };
-            if let Some(key) = cache_key.as_deref() {
+            if let Some(key) = cache_key.as_deref().filter(|_| is_same()) {
                 let _ = storage.save_cached_page(key, &page, now_ms);
+            }
+            // The account may have been switched just before it was saved
+            if !is_same() {
+                let _ = storage.clear_page_cache();
+                return Err("The account was switched".to_owned());
             }
             Ok(page)
         }
         Err(err) => {
             // Fall back to stale cache if network hiccups
-            if let Some(key) = cache_key.as_deref()
+            if let Some(key) = cache_key.as_deref().filter(|_| is_same())
                 && let Ok(Some((page, _))) = storage.get_cached_page(key)
             {
                 return Ok(page);
@@ -386,12 +395,27 @@ pub async fn fetch_account(client: InnertubeClient) -> AccountInfo {
     }
     match client.account_menu().await {
         Ok(raw) => parse_account_info(&raw),
+        // This account is none of the session's
+        Err(CoreError::Api {
+            status: 401 | 403, ..
+        }) if client.identity() != Identity::default() => AccountInfo::default(),
         Err(err) => {
             tracing::warn!("account_menu failed: {err}");
             AccountInfo {
                 signed_in: true,
                 ..AccountInfo::default()
             }
+        }
+    }
+}
+
+/// Which accounts there are to switch between.
+pub async fn fetch_accounts(client: InnertubeClient) -> Vec<Account> {
+    match client.accounts().await {
+        Ok(raw) => parse_accounts(&raw),
+        Err(why) => {
+            tracing::warn!("the accounts are unknown: {why}");
+            Vec::new()
         }
     }
 }

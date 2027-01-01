@@ -2026,6 +2026,14 @@ pub fn resize(look: &mut AppearanceSettings, wanted: f32) {
     }
 }
 
+/// What an arrow key does, as in Electron.
+pub fn nudge(look: &mut AppearanceSettings, by: f32) {
+    resize(
+        look,
+        (look.sidebar_width + by).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH),
+    );
+}
+
 /// How wide the sidebar is at the moment.
 pub(crate) fn current_width(state: &UiState) -> f32 {
     resolved_width(state, is_slim_mode(state))

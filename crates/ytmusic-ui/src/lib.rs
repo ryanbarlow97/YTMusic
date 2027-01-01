@@ -10,6 +10,7 @@ pub mod selection;
 pub mod shaders;
 pub mod shell;
 pub mod state;
+pub mod stylesheet;
 pub mod theme;
 pub mod views;
 pub mod widgets;

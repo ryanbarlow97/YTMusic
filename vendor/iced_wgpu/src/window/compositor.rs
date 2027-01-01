@@ -7,6 +7,15 @@ use crate::graphics::{self, Shell, Viewport};
 use crate::settings::{self, Settings};
 use crate::{Engine, Renderer};
 
+// YTMusic: whether the processor should draw, for graphics cards that do not get it right
+static WITHOUT_CARD: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// YTMusic: draws without the graphics card from now on, if the system has something that can.
+pub fn draw_without_card() {
+    WITHOUT_CARD.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// A window graphics backend for iced powered by `wgpu`.
 pub struct Compositor {
     instance: wgpu::Instance,
@@ -82,15 +91,23 @@ impl Compositor {
         let compatible_surface = compatible_window
             .and_then(|window| instance.create_surface(window).ok());
 
-        let adapter_options = wgpu::RequestAdapterOptions {
+        let mut adapter_options = wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::from_env()
                 .unwrap_or(wgpu::PowerPreference::HighPerformance),
             compatible_surface: compatible_surface.as_ref(),
-            force_fallback_adapter: false,
+            force_fallback_adapter: WITHOUT_CARD
+                .load(std::sync::atomic::Ordering::Relaxed),
         };
 
+        let mut adapter = instance.request_adapter(&adapter_options).await;
+        if adapter.is_err() && adapter_options.force_fallback_adapter {
+            log::warn!("Nothing but the graphics card can draw");
+            adapter_options.force_fallback_adapter = false;
+            adapter = instance.request_adapter(&adapter_options).await;
+        }
+
         let adapter =
-            instance.request_adapter(&adapter_options).await.map_err(
+            adapter.map_err(
                 |_error| Error::NoAdapterFound(format!("{adapter_options:?}")),
             )?;
 

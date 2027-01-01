@@ -1,4 +1,4 @@
-//! Safe, read-only GitHub Releases update checker.
+//! Safe, read-only GitHub Releases update checker. `install` puts a release in place.
 //!
 //! Queries GitHub's latest release endpoint with a strict timeout, compares
 //! semantic versions cleanly, validates release links, and strips raw HTML from
@@ -9,7 +9,7 @@ use reqwest::header::{ACCEPT, USER_AGENT};
 use serde::Deserialize;
 use std::cmp::Ordering;
 use std::time::Duration;
-use ytmusic_core::UpdateInfo;
+use ytmusic_core::{UpdateInfo, UpdatePackage};
 
 /// GitHub Releases API endpoint for checking the latest published YTMusic release.
 pub const LATEST_RELEASE_URL: &str =
@@ -17,6 +17,9 @@ pub const LATEST_RELEASE_URL: &str =
 
 /// Fallback web URL used if a release payload omits or provides an invalid `html_url`.
 const FALLBACK_RELEASE_PAGE_URL: &str = "https://github.com/ryanbarlow97/YTMusic/releases/latest";
+
+/// Where the files of every release are.
+const DOWNLOADS: &str = "https://github.com/ryanbarlow97/YTMusic/releases/download/";
 
 /// Request timeout enforced on update checks so startup never hangs.
 const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(8);
@@ -32,6 +35,29 @@ struct GitHubRelease {
     html_url: Option<String>,
     #[serde(default)]
     draft: bool,
+    #[serde(default)]
+    assets: Vec<GitHubAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+/// What a release has for this system, as long as it comes from this project.
+fn package_of(assets: &[GitHubAsset]) -> Option<UpdatePackage> {
+    let address = |name: &str| {
+        let asset = assets.iter().find(|asset| asset.name == name)?;
+        let address = &asset.browser_download_url;
+        address.starts_with(DOWNLOADS).then(|| address.clone())
+    };
+    let name = crate::install::PACKAGE?;
+    Some(UpdatePackage {
+        name: name.to_owned(),
+        url: address(name)?,
+        sums_url: address("SHA256SUMS.txt")?,
+    })
 }
 
 /// Checks GitHub Releases for a version newer than `current_version`.
@@ -106,6 +132,7 @@ async fn check_for_updates_from_url(
         name,
         notes,
         url,
+        package: package_of(&release.assets),
     }))
 }
 
@@ -702,6 +729,24 @@ mod tests {
         (format!("http://{addr}/releases/latest"), handle)
     }
 
+    #[test]
+    fn packages_come_from_this_project() {
+        let Some(name) = crate::install::PACKAGE else {
+            return;
+        };
+        let assets = |from: &str| {
+            let asset = |name: &str| GitHubAsset {
+                name: name.to_owned(),
+                browser_download_url: format!("{from}v0.2.0/{name}"),
+            };
+            [asset("other"), asset("SHA256SUMS.txt"), asset(name)]
+        };
+        let found = package_of(&assets(DOWNLOADS)).expect("a package");
+        assert_eq!(found.url, format!("{DOWNLOADS}v0.2.0/{name}"));
+        assert_eq!(package_of(&assets("https://example.com/")), None);
+        assert_eq!(package_of(&assets(DOWNLOADS)[..2]), None);
+    }
+
     #[tokio::test]
     async fn check_for_updates_handles_404_as_none() {
         let (url, server) = spawn_mock_server("404 Not Found", r#"{"message":"Not Found"}"#).await;
@@ -736,6 +781,7 @@ mod tests {
                 name: "YTMusic 0.2.0".to_string(),
                 notes: "## Changes\n- Faster startup\nFixed bug".to_string(),
                 url: "https://github.com/ryanbarlow97/YTMusic/releases/tag/v0.2.0".to_string(),
+                package: None,
             })
         );
         let _ = server.await.unwrap();

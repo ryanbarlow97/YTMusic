@@ -1,11 +1,11 @@
 use crate::error::{CoreError, CoreResult};
-use crate::types::LikeStatus;
+use crate::types::{Identity, LikeStatus};
 use chrono::Utc;
 use serde_json::{Map, Value, json};
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
@@ -333,6 +333,9 @@ enum InflightSlot {
 pub struct InnertubeClient {
     http: reqwest::Client,
     cookie_header: Arc<RwLock<Option<String>>>,
+    identity: Arc<RwLock<Identity>>,
+    /// Goes up whenever someone else is signed in from then on.
+    session: Arc<AtomicU64>,
     visitor_data: Arc<RwLock<Option<String>>>,
     offline: Arc<AtomicBool>,
     inflight: Arc<StdMutex<InflightMap>>,
@@ -363,6 +366,8 @@ impl InnertubeClient {
         Ok(Self {
             http,
             cookie_header: Arc::new(RwLock::new(normalize_cookie(cookie_header))),
+            identity: Arc::default(),
+            session: Arc::default(),
             visitor_data: Arc::new(RwLock::new(None)),
             offline: Arc::new(AtomicBool::new(offline)),
             inflight: Arc::new(StdMutex::new(HashMap::new())),
@@ -399,7 +404,51 @@ impl InnertubeClient {
             .cookie_header
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        *guard = normalize_cookie(cookie);
+        let cookie = normalize_cookie(cookie);
+        let who = |cookie: &Option<String>| cookie.as_deref().and_then(extract_sapisid);
+        let is_other = who(&guard) != who(&cookie);
+        *guard = cookie;
+        if is_other {
+            self.session.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// The same number for as long as the same account is signed in. Renewed cookies change nothing.
+    pub fn session(&self) -> u64 {
+        self.session.load(Ordering::SeqCst)
+    }
+
+    /// What belongs to one account must not turn up in another.
+    fn is_still(&self, session: u64) -> CoreResult<()> {
+        if self.session() == session {
+            Ok(())
+        } else {
+            Err(CoreError::Other("The account was switched".into()))
+        }
+    }
+
+    /// Which account of the session everything is asked for from now on.
+    pub fn set_identity(&self, identity: Identity) {
+        let mut now = self.identity.write().unwrap_or_else(|e| e.into_inner());
+        if *now != identity {
+            *now = identity;
+            self.session.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    pub fn identity(&self) -> Identity {
+        let identity = self.identity.read().unwrap_or_else(|e| e.into_inner());
+        identity.clone()
+    }
+
+    /// Says which account of the session is meant.
+    pub(crate) fn identified(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        let Identity { account, page } = self.identity();
+        let request = request.header("X-Goog-AuthUser", account.to_string());
+        match page {
+            Some(page) => request.header("X-Goog-PageId", page),
+            None => request,
+        }
     }
 
     /// Returns a clone of the current `Cookie` header string, if set.
@@ -539,11 +588,12 @@ impl InnertubeClient {
         anonymous: bool,
     ) -> CoreResult<Value> {
         self.ensure_online()?;
+        let session = self.session();
         let normalized_endpoint = endpoint.trim_start_matches('/');
 
         if !is_coalesceable_endpoint(normalized_endpoint) {
             return self
-                .execute_post(client, normalized_endpoint, body, anonymous)
+                .execute_post(client, normalized_endpoint, body, anonymous, session)
                 .await;
         }
 
@@ -557,6 +607,7 @@ impl InnertubeClient {
             normalized_endpoint,
             anonymous,
             cookie_snapshot.as_deref(),
+            session,
             &body,
         );
 
@@ -583,7 +634,7 @@ impl InnertubeClient {
             match slot {
                 InflightSlot::Leader(guard) => {
                     let result = self
-                        .execute_post(client, normalized_endpoint, body, anonymous)
+                        .execute_post(client, normalized_endpoint, body, anonymous, session)
                         .await;
                     guard.finish(&result);
                     return result;
@@ -619,6 +670,7 @@ impl InnertubeClient {
         endpoint: &str,
         body: Value,
         anonymous: bool,
+        session: u64,
     ) -> CoreResult<Value> {
         self.ensure_online()?;
 
@@ -663,13 +715,13 @@ impl InnertubeClient {
                         .unwrap_or_default()
                         .as_secs();
                     let auth = compute_sapisidhash(&sapisid, origin, ts);
-                    req = req
+                    req = self
+                        .identified(req)
                         .header("Authorization", auth)
                         .header("Cookie", cookie)
                         .header("Origin", origin)
                         .header("Referer", client.referer())
-                        .header("X-Origin", origin)
-                        .header("X-Goog-AuthUser", "0");
+                        .header("X-Origin", origin);
                 }
             } else if client == ClientKind::WebRemix {
                 req = req
@@ -697,6 +749,10 @@ impl InnertubeClient {
                 status: status.as_u16(),
                 message,
             });
+        }
+
+        if !anonymous && only_reads(endpoint) {
+            self.is_still(session)?;
         }
 
         let value: Value = serde_json::from_slice(&bytes)?;
@@ -1197,6 +1253,29 @@ impl InnertubeClient {
         .await
     }
 
+    /// Fetches which accounts the session can switch to. Requires sign-in.
+    pub async fn accounts(&self) -> CoreResult<Value> {
+        self.ensure_online()?;
+        self.require_signed_in("list the accounts")?;
+        let session = self.session();
+        let client = ClientKind::WebRemix;
+        let origin = client.origin();
+        #[cfg(test)]
+        let origin = self.base_url_override.as_deref().unwrap_or(origin);
+        let request = self
+            .http
+            .get(format!("{origin}/getAccountSwitcherEndpoint"))
+            .header("User-Agent", client.user_agent())
+            .header("Referer", client.referer())
+            .header("Cookie", self.cookie_header().unwrap_or_default());
+        let answer = self.identified(request).send().await?;
+        let answer = answer.error_for_status()?.text().await?;
+        self.is_still(session)?;
+        // Something that no script can run is in front
+        let start = answer.find('{').unwrap_or(answer.len());
+        Ok(serde_json::from_str(&answer[start..])?)
+    }
+
     /// Fetches the user's playlists and membership status for `video_id`
     /// (`playlist/get_add_to_playlist`). Requires sign-in.
     pub async fn add_to_playlist_options(&self, video_id: &str) -> CoreResult<Value> {
@@ -1218,6 +1297,14 @@ impl InnertubeClient {
 
 fn is_coalesceable_endpoint(endpoint: &str) -> bool {
     matches!(endpoint, "browse" | "next" | "search" | "player")
+}
+
+fn only_reads(endpoint: &str) -> bool {
+    is_coalesceable_endpoint(endpoint)
+        || matches!(
+            endpoint,
+            "account/account_menu" | "playlist/get_add_to_playlist"
+        )
 }
 
 fn normalize_cookie(cookie: Option<String>) -> Option<String> {
@@ -1279,15 +1366,16 @@ fn build_dedup_key(
     endpoint: &str,
     anonymous: bool,
     cookie: Option<&str>,
+    session: u64,
     body: &Value,
 ) -> String {
     let auth_tag = if anonymous {
         "anon".to_string()
     } else if let Some(c) = cookie {
         let digest = Sha1::digest(c.as_bytes());
-        hex::encode(&digest[..8])
+        format!("{}:{session}", hex::encode(&digest[..8]))
     } else {
-        "guest".to_string()
+        format!("guest:{session}")
     };
     let body_serialized = serde_json::to_string(body).unwrap_or_default();
     format!(
@@ -1733,6 +1821,41 @@ mod tests {
         let parsed: Value = serde_json::from_str(req_body).unwrap();
         assert_eq!(parsed["browseId"], "FEmusic_home");
         assert_eq!(parsed["context"]["client"]["clientName"], "WEB_REMIX");
+    }
+
+    #[tokio::test]
+    async fn every_request_says_which_account_it_is_for() {
+        let (url, _, recorded) = spawn_mock_server(150, 200, "{}".to_string()).await;
+        let cookie = Some("SAPISID=tok".into());
+        let client = InnertubeClient::with_base_url_override(cookie, false, url).unwrap();
+        let band = Identity {
+            account: 1,
+            page: Some("123".into()),
+        };
+        client.set_identity(band.clone());
+        client.browse("FEmusic_home", None, None).await.unwrap();
+        let headers = recorded.lock().unwrap()[0].1.to_ascii_lowercase();
+        assert!(headers.contains("x-goog-authuser: 1"));
+        assert!(headers.contains("x-goog-pageid: 123"));
+
+        // What was asked for before a switch is for nobody
+        let asks = client.clone();
+        let asked = tokio::spawn(async move { asks.browse("FEmusic_home", None, None).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        client.set_identity(Identity::default());
+        client.set_identity(band);
+        // Back again, it is asked for anew
+        assert!(client.browse("FEmusic_home", None, None).await.is_ok());
+        assert!(asked.await.unwrap().is_err());
+
+        // Nor is what was asked for before signing out, while renewed cookies are still the same account
+        for (cookie, is_same) in [(Some("SAPISID=tok; SIDCC=2"), true), (None, false)] {
+            let asks = client.clone();
+            let asked = tokio::spawn(async move { asks.account_menu().await });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            client.set_cookie_header(cookie.map(str::to_owned));
+            assert_eq!(asked.await.unwrap().is_ok(), is_same);
+        }
     }
 
     #[tokio::test]

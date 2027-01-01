@@ -43,6 +43,8 @@ struct AudioRingBuffer {
     read_pos: AtomicUsize,
     write_pos: AtomicUsize,
     playing: AtomicBool,
+    /// Every speaker plays, and not only the two in front.
+    fills: AtomicBool,
 }
 
 impl AudioRingBuffer {
@@ -56,6 +58,7 @@ impl AudioRingBuffer {
             read_pos: AtomicUsize::new(0),
             write_pos: AtomicUsize::new(0),
             playing: AtomicBool::new(false),
+            fills: AtomicBool::new(false),
         }
     }
 
@@ -110,6 +113,7 @@ impl AudioRingBuffer {
         }
 
         let ch = device_channels.max(1);
+        let fills = self.fills.load(Ordering::Relaxed);
         let total_frames = output.len() / ch;
         let r = self.read_pos.load(Ordering::Acquire);
         let w = self.write_pos.load(Ordering::Acquire);
@@ -128,10 +132,12 @@ impl AudioRingBuffer {
             } else if ch == 1 {
                 output[out_base] = T::from_sample(0.5 * (l + rv));
             } else {
-                output[out_base] = T::from_sample(l);
-                output[out_base + 1] = T::from_sample(rv);
-                for extra in 2..ch {
-                    output[out_base + extra] = T::EQUILIBRIUM;
+                let frame = &mut output[out_base..out_base + ch];
+                for (speaker, sample) in frame.iter_mut().enumerate() {
+                    *sample = match share_of(speaker, ch, fills) {
+                        Some((left, right)) => T::from_sample(left * l + right * rv),
+                        None => T::EQUILIBRIUM,
+                    };
                 }
             }
         }
@@ -181,6 +187,24 @@ impl AudioRingBuffer {
         } else {
             0
         }
+    }
+}
+
+/// How much of left and right a speaker plays, in the order that Windows, macOS and most others have them:
+/// front, center, subwoofer, and then pairs behind and beside.
+fn share_of(speaker: usize, speakers: usize, fills: bool) -> Option<(f32, f32)> {
+    match (speaker, speakers) {
+        (0, _) => Some((1.0, 0.0)),
+        (1, _) => Some((0.0, 1.0)),
+        _ if !fills => None,
+        // Four speakers are two pairs
+        (_, 4) => share_of(speaker % 2, speakers, fills),
+        // The center, and with six and more the subwoofer
+        (2, _) | (3, 6..) => Some((0.5, 0.5)),
+        // One behind, or alone at the end
+        (4, 7) => Some((0.5, 0.5)),
+        (_, 5 | 7) => share_of((speaker + 1) % 2, speakers, fills),
+        _ => share_of(speaker % 2, speakers, fills),
     }
 }
 
@@ -909,6 +933,8 @@ impl EngineWorker {
 
             AudioCommand::ApplySound(settings) => {
                 self.clock.set_speed(settings.speed);
+                let fills = &self.ring.fills;
+                fills.store(settings.speaker_fill, Ordering::Relaxed);
                 self.dsp.set_sound(settings);
             }
 
@@ -1619,6 +1645,31 @@ mod tests {
         let mut file = std::fs::File::create(&path).expect("create temp wav");
         file.write_all(&buf).expect("write temp wav");
         path
+    }
+
+    #[test]
+    fn stereo_music_fills_every_speaker_when_asked() {
+        let ring = AudioRingBuffer::new();
+        ring.set_playing(true);
+        let heard = |speakers: usize| {
+            ring.push_slice(&[0.8, -0.4]);
+            let mut out = vec![9.0_f32; speakers];
+            ring.pop_into_output(&mut out, speakers);
+            out
+        };
+        let (l, r, m) = (0.8, -0.4, 0.2);
+        let near = |heard: Vec<f32>, wanted: &[f32]| {
+            heard.len() == wanted.len()
+                && heard.iter().zip(wanted).all(|(a, b)| (a - b).abs() < 1e-6)
+        };
+        assert!(near(heard(6), &[l, r, 0.0, 0.0, 0.0, 0.0]));
+        ring.fills.store(true, Ordering::Relaxed);
+        assert!(near(heard(2), &[l, r]));
+        assert!(near(heard(4), &[l, r, l, r]));
+        assert!(near(heard(5), &[l, r, m, l, r]));
+        assert!(near(heard(6), &[l, r, m, m, l, r]));
+        assert!(near(heard(7), &[l, r, m, m, m, l, r]));
+        assert!(near(heard(8), &[l, r, m, m, l, r, l, r]));
     }
 
     #[test]
