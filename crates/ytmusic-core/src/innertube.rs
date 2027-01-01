@@ -588,11 +588,12 @@ impl InnertubeClient {
         anonymous: bool,
     ) -> CoreResult<Value> {
         self.ensure_online()?;
+        let session = self.session();
         let normalized_endpoint = endpoint.trim_start_matches('/');
 
         if !is_coalesceable_endpoint(normalized_endpoint) {
             return self
-                .execute_post(client, normalized_endpoint, body, anonymous)
+                .execute_post(client, normalized_endpoint, body, anonymous, session)
                 .await;
         }
 
@@ -606,7 +607,7 @@ impl InnertubeClient {
             normalized_endpoint,
             anonymous,
             cookie_snapshot.as_deref(),
-            &self.identity(),
+            session,
             &body,
         );
 
@@ -633,7 +634,7 @@ impl InnertubeClient {
             match slot {
                 InflightSlot::Leader(guard) => {
                     let result = self
-                        .execute_post(client, normalized_endpoint, body, anonymous)
+                        .execute_post(client, normalized_endpoint, body, anonymous, session)
                         .await;
                     guard.finish(&result);
                     return result;
@@ -669,10 +670,10 @@ impl InnertubeClient {
         endpoint: &str,
         body: Value,
         anonymous: bool,
+        session: u64,
     ) -> CoreResult<Value> {
         self.ensure_online()?;
 
-        let session = self.session();
         let url = self.endpoint_url(client, endpoint);
         let mut payload = attach_context(body, client);
         let client_version = client.client_version();
@@ -1365,18 +1366,16 @@ fn build_dedup_key(
     endpoint: &str,
     anonymous: bool,
     cookie: Option<&str>,
-    identity: &Identity,
+    session: u64,
     body: &Value,
 ) -> String {
     let auth_tag = if anonymous {
         "anon".to_string()
     } else if let Some(c) = cookie {
         let digest = Sha1::digest(c.as_bytes());
-        let Identity { account, page } = identity;
-        let page = page.as_deref().unwrap_or_default();
-        format!("{}:{account}:{page}", hex::encode(&digest[..8]))
+        format!("{}:{session}", hex::encode(&digest[..8]))
     } else {
-        "guest".to_string()
+        format!("guest:{session}")
     };
     let body_serialized = serde_json::to_string(body).unwrap_or_default();
     format!(
@@ -1844,6 +1843,9 @@ mod tests {
         let asked = tokio::spawn(async move { asks.browse("FEmusic_home", None, None).await });
         tokio::time::sleep(Duration::from_millis(50)).await;
         client.set_identity(Identity::default());
+        client.set_identity(band);
+        // Back again, it is asked for anew
+        assert!(client.browse("FEmusic_home", None, None).await.is_ok());
         assert!(asked.await.unwrap().is_err());
 
         // Nor is what was asked for before signing out, while renewed cookies are still the same account

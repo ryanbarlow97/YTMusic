@@ -242,6 +242,7 @@ pub async fn fetch_page_for_route(
     }
 
     let session = client.session();
+    let is_same = || client.session() == session;
     let raw_res = match &route {
         Route::Home => client.browse("FEmusic_home", None, None).await,
         Route::Explore => client.browse("FEmusic_explore", None, None).await,
@@ -283,11 +284,11 @@ pub async fn fetch_page_for_route(
             } else {
                 parse_browse_page(&raw)
             };
-            if let Some(key) = cache_key.as_deref() {
+            if let Some(key) = cache_key.as_deref().filter(|_| is_same()) {
                 let _ = storage.save_cached_page(key, &page, now_ms);
             }
             // The account may have been switched just before it was saved
-            if client.session() != session {
+            if !is_same() {
                 let _ = storage.clear_page_cache();
                 return Err("The account was switched".to_owned());
             }
@@ -295,7 +296,7 @@ pub async fn fetch_page_for_route(
         }
         Err(err) => {
             // Fall back to stale cache if network hiccups
-            if let Some(key) = cache_key.as_deref()
+            if let Some(key) = cache_key.as_deref().filter(|_| is_same())
                 && let Ok(Some((page, _))) = storage.get_cached_page(key)
             {
                 return Ok(page);

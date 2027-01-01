@@ -257,7 +257,7 @@ impl Shape {
 /// White with a faint dark edge, as the bar behind it is light or dark.
 fn icon(shape: Shape) -> Result<HICON> {
     const FINE: usize = 4;
-    const EDGE: f32 = 0.04;
+    const EDGE: f32 = 0.06;
     let mut pixels = vec![0u8; ICON * ICON * 4];
     for (place, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let (mut inside, mut near) = (0.0, 0.0);
@@ -270,7 +270,7 @@ fn icon(shape: Shape) -> Result<HICON> {
             if shape.has(x, y) {
                 inside += 1.0;
             } else if around.iter().any(|(dx, dy)| shape.has(x + dx, y + dy)) {
-                near += 0.45;
+                near += 0.9;
             }
         }
         let all = inside + near;
