@@ -1,4 +1,4 @@
-//! Puts a newer version of the app in the place of this one, once the listener has asked for it.
+//! Puts a newer version of the app in the place of this one.
 
 use reqwest::{Client, Response};
 use sha2::{Digest, Sha256};
@@ -32,6 +32,8 @@ const WITHIN: Duration = Duration::from_secs(15 * 60);
 /// version starts the next time.
 pub async fn install(web: &Client, package: &UpdatePackage, program: &Path) -> Result<(), String> {
     let program = program.canonicalize().map_err(words)?;
+    // Before anything is downloaded for nothing
+    may_replace(&program).map_err(|why| refusal(&program, why))?;
     let sums = read(fetch(web, &package.sums_url).await?, LARGEST_LIST).await?;
     let wanted = sum_of(&String::from_utf8_lossy(&sums), &package.name)
         .ok_or("The release does not say what the package should be.")?;
@@ -41,13 +43,7 @@ pub async fn install(web: &Client, package: &UpdatePackage, program: &Path) -> R
     }
     let replace = move || {
         let new = unpack(&packed).map_err(words)?;
-        swap(&program, &new).map_err(|why| match why.kind() {
-            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => format!(
-                "YTMusic may not change {}, so it has to be updated the way it was installed.",
-                program.display().to_string().trim_start_matches(r"\\?\")
-            ),
-            _ => words(why),
-        })
+        swap(&program, &new).map_err(|why| refusal(&program, why))
     };
     tokio::task::spawn_blocking(replace).await.map_err(words)?
 }
@@ -56,6 +52,22 @@ pub async fn install(web: &Client, package: &UpdatePackage, program: &Path) -> R
 pub fn tidy(program: &Path) {
     if cfg!(windows) {
         let _ = fs::remove_file(before(program));
+    }
+}
+
+fn may_replace(program: &Path) -> io::Result<()> {
+    let beside = program.with_extension("new");
+    fs::File::create(&beside)?;
+    fs::remove_file(beside)
+}
+
+fn refusal(program: &Path, why: io::Error) -> String {
+    match why.kind() {
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => format!(
+            "YTMusic may not change {}, so it has to be updated the way it was installed.",
+            program.display().to_string().trim_start_matches(r"\\?\")
+        ),
+        _ => words(why),
     }
 }
 

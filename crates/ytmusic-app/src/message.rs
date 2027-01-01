@@ -215,6 +215,7 @@ pub enum AppMessage {
     SignInFinished(Result<AuthCookies, String>),
     LastFmTokenReady(Result<(String, String), String>),
     LastFmSessionReady(Result<(String, String), String>),
+    LookForUpdates,
     UpdateCheckFinished(Result<Option<UpdateInfo>, String>),
     UpdateInstalled(Result<(), String>),
     StylesheetPicked(Option<PathBuf>),

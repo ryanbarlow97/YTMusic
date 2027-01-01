@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::restart;
+use ytmusic_core::UpdateInfo;
 use ytmusic_ui::state::UpdateStep;
 use ytmusic_ui::theme::use_stylesheet;
 
@@ -57,6 +58,73 @@ impl YtMusicApp {
         self.rebuild_palette();
     }
 
+    /// Not while one is on its way, or there after a restart.
+    pub(super) fn look_for_updates(&self) -> Task<AppMessage> {
+        let step = &self.ui.integrations.update_step;
+        let is_settled = matches!(step, UpdateStep::Loading | UpdateStep::Ready);
+        if is_settled || self.ui.config.downloads.offline_mode {
+            return Task::none();
+        }
+        let web = self.services.http.clone();
+        Task::perform(
+            async move {
+                ytmusic_integrations::check_for_updates(&web, env!("CARGO_PKG_VERSION")).await
+            },
+            AppMessage::UpdateCheckFinished,
+        )
+    }
+
+    pub(super) fn update_found(&mut self, found: UpdateInfo) -> Task<AppMessage> {
+        let health = &mut self.ui.integrations;
+        let known = health.update_info.as_ref();
+        if known.is_some_and(|known| known.version == found.version) {
+            return Task::none();
+        }
+        let has_package = found.package.is_some();
+        health.update_info = Some(found);
+        health.update_step = UpdateStep::Found;
+        if has_package && self.installs_updates() {
+            return self.install_update();
+        }
+        self.tell_of_update();
+        Task::none()
+    }
+
+    fn tell_of_update(&mut self) {
+        if let Some(found) = self.ui.integrations.update_info.as_ref() {
+            let about = Route::Settings {
+                tab: SettingsTab::About,
+            };
+            self.push_action_toast(
+                format!("YTMusic {} is available", found.version),
+                "View",
+                ToastActionKind::Navigate(about),
+            );
+        }
+    }
+
+    /// Without being asked. What someone has just built stays what it is.
+    fn installs_updates(&self) -> bool {
+        let is_built_here = restart::program().is_some_and(|program| {
+            let mut folders = program.ancestors().skip(1);
+            // Cargo marks the folder that it builds in
+            folders.any(|folder| folder.join("CACHEDIR.TAG").is_file())
+        });
+        self.ui.config.integrations.install_updates && !is_built_here
+    }
+
+    pub(super) fn toggle_install_updates(&mut self, on: bool) -> Task<AppMessage> {
+        let now = &mut self.ui.config.integrations;
+        now.install_updates = on;
+        // The file with the settings may say not to look for any
+        now.check_for_updates |= on;
+        self.persist_config();
+        if self.installs_updates() && self.ui.integrations.update_step == UpdateStep::Found {
+            return self.install_update();
+        }
+        Task::none()
+    }
+
     pub(super) fn install_update(&mut self) -> Task<AppMessage> {
         let found = self.ui.integrations.update_info.as_ref();
         let package = found.and_then(|found| found.package.clone());
@@ -72,6 +140,7 @@ impl YtMusicApp {
     }
 
     pub(super) fn update_installed(&mut self, result: Result<(), String>) {
+        let is_ready = result.is_ok();
         self.ui.integrations.update_step = match result {
             Ok(()) => UpdateStep::Ready,
             Err(why) => {
@@ -79,6 +148,19 @@ impl YtMusicApp {
                 UpdateStep::Failed(why)
             }
         };
+        // Who asked for it reads in the settings how it went
+        if !self.installs_updates() {
+            return;
+        }
+        if !is_ready {
+            self.tell_of_update();
+        } else if let Some(found) = self.ui.integrations.update_info.as_ref() {
+            self.push_action_toast(
+                format!("YTMusic {} is ready", found.version),
+                "Restart",
+                ToastActionKind::Restart,
+            );
+        }
     }
 
     pub(super) fn start_again(&mut self) -> Task<AppMessage> {

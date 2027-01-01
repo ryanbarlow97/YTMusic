@@ -976,6 +976,7 @@ pub enum UiMessage {
     ReloadPlayer,
     CheckForUpdatesNow,
     InstallUpdate,
+    ToggleInstallUpdates(bool),
     RestartApp,
     SwitchAccount(Identity),
     OpenSite,

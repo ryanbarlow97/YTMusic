@@ -11,7 +11,7 @@ members = [
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/ryanbarlow97/YTMusic"
@@ -101,6 +101,7 @@ wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 iced_wgpu = { path = "vendor/iced_wgpu" }
 
 [profile.release]
-lto = "thin"
-codegen-units = 1
+# Thin LTO with one unit took almost three times as long, for a program a fifth smaller
+lto = "off"
+codegen-units = 16
 strip = "symbols"

@@ -628,6 +628,7 @@ fn hotkey_binding(hotkeys: &HotkeysSettings, slot: HotkeySlot) -> Option<&str> {
 }
 
 fn about(state: &UiState, p: Palette) -> Rows<'_> {
+    let now = &state.config.integrations;
     let health = &state.integrations;
     let is_checking = health.update_checking;
     let found = health.update_info.as_ref();
@@ -668,6 +669,16 @@ fn about(state: &UiState, p: Palette) -> Rows<'_> {
             space(),
         ),
         setting_with(p, "Updates", updates, news.map(|news| faint(p, news)), get),
+        setting(
+            p,
+            "Install updates automatically",
+            "A new version is there the next time the app starts. Turned off, the app only tells you about it.",
+            toggle(
+                p,
+                now.check_for_updates && now.install_updates,
+                UiMessage::ToggleInstallUpdates,
+            ),
+        ),
         setting(
             p,
             "Something not working?",

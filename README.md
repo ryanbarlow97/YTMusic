@@ -74,7 +74,7 @@ Download the latest archive for your platform from the [Releases](https://github
 - **Windows (`x86_64`)**: `ytmusic-windows-x86_64.zip`
 - **macOS (Apple Silicon / Intel)**: `ytmusic-macos-aarch64.tar.gz` / `ytmusic-macos-x86_64.tar.gz`
 
-Later versions install themselves from **Settings → About**.
+Later versions install themselves. Turn that off in **Settings → About**, and the app only tells you about them.
 
 To install the desktop launcher and icon on Linux after extracting:
 
