@@ -86,7 +86,9 @@ jobs:
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          # It does not see [profile.release]. With other settings there it needs another name, or every
+          # release builds everything anew
+          key: ${{ matrix.target }}-no-lto
 
       - name: Build release binary
         run: cargo build --release --target ${{ matrix.target }} --bin ytmusic
