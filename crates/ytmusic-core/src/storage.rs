@@ -519,7 +519,9 @@ impl Storage {
         match row {
             Some((raw, saved_at_ms)) => {
                 let page: Page = serde_json::from_str(&raw)?;
-                Ok(Some((page, saved_at_ms)))
+                // Earlier versions kept the answers that had no page in them. A search may find nothing
+                let is_page = !key.starts_with("browse:") || page != Page::default();
+                Ok(is_page.then_some((page, saved_at_ms)))
             }
             None => Ok(None),
         }
@@ -2403,6 +2405,18 @@ mod tests {
         // Clear removes everything.
         storage.clear_page_cache().unwrap();
         assert!(storage.get_cached_page("p_000").unwrap().is_none());
+    }
+
+    #[test]
+    fn kept_answers_without_a_page_are_no_pages() {
+        let storage = Storage::open_in_memory().expect("open in-memory db");
+        let key = "browse:VLLRYR1:";
+        storage.save_cached_page(key, &Page::default(), 1).unwrap();
+        assert!(storage.get_cached_page(key).unwrap().is_none());
+
+        let key = "search:nothing like this:";
+        storage.save_cached_page(key, &Page::default(), 1).unwrap();
+        assert!(storage.get_cached_page(key).unwrap().is_some());
     }
 
     #[test]
