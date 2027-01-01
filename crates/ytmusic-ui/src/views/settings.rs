@@ -16,7 +16,7 @@ use ytmusic_core::{
 
 use crate::icons;
 use crate::overlays::sound_panel::sound_quality_subtitle;
-use crate::state::{HotkeySlot, UiMessage, UiState};
+use crate::state::{HotkeySlot, UiMessage, UiState, UpdateStep};
 use crate::theme::{self, FONT_MEDIUM, FONT_SEMIBOLD, Palette};
 use crate::views::downloads::format_bytes;
 use crate::views::home_browse::{main_pane_width, page_pad_x, page_title};
@@ -51,11 +51,13 @@ pub fn settings_view(state: &UiState, tab: SettingsTab) -> Element<'_, UiMessage
         SettingsTab::Shortcuts => shortcuts(state, p),
         SettingsTab::About => about(state, p),
     };
+    let needs_restart = state.config.appearance.without_card != state.is_without_card;
     let page = column![
         page_title(state, "Settings"),
         tabs(tab, main_pane_width(state) <= 680.0, p),
-        column(rows),
-    ];
+    ]
+    .push(needs_restart.then(|| restart(p)))
+    .push(column(rows));
     let pad = page_pad_x(state);
     let page = container(page.spacing(18.0).width(Length::Fill))
         .max_width(860.0)
@@ -126,6 +128,20 @@ fn tabs<'a>(current: SettingsTab, is_narrow: bool, p: Palette) -> Element<'a, Ui
         .into()
 }
 
+fn restart<'a>(p: Palette) -> Element<'a, UiMessage> {
+    let words = text("Restart the app to apply this change.").size(14.0);
+    let now = main_action(p, "Restart now", UiMessage::RestartApp);
+    let words = container(words.color(p.ink)).width(Length::Fill);
+    container(row![words, now].spacing(16.0).align_y(Alignment::Center))
+        .padding(Padding::from([10.0, 10.0]).left(16.0))
+        .style(move |_| container::Style {
+            background: Some(p.ink.scale_alpha(0.08).into()),
+            border: border::rounded(12.0),
+            ..container::Style::default()
+        })
+        .into()
+}
+
 // ---------------------------------------------------------------------------
 // The tabs
 // ---------------------------------------------------------------------------
@@ -133,7 +149,7 @@ fn tabs<'a>(current: SettingsTab, is_narrow: bool, p: Palette) -> Element<'a, Ui
 fn general(state: &UiState, p: Palette) -> Rows<'_> {
     let now = &state.config.playback;
     let tray = state.integrations.tray_err.as_ref();
-    vec![
+    let mut rows = vec![
         setting(
             p,
             "Keep playing in the tray when closed",
@@ -156,7 +172,18 @@ fn general(state: &UiState, p: Palette) -> Rows<'_> {
             "",
             toggle(p, now.start_on_boot, UiMessage::ToggleStartOnBoot),
         ),
-    ]
+    ];
+    // macOS has nothing else that draws
+    if !cfg!(target_os = "macos") {
+        let without_card = state.config.appearance.without_card;
+        rows.push(setting(
+            p,
+            "Draw without the graphics card",
+            "Try this if the window flickers or stays blank. Needs a restart.",
+            toggle(p, without_card, UiMessage::ToggleWithoutCard),
+        ));
+    }
+    rows
 }
 
 fn look(state: &UiState, p: Palette) -> Rows<'_> {
@@ -197,6 +224,26 @@ fn look(state: &UiState, p: Palette) -> Rows<'_> {
             }),
         ),
     ];
+    let file = now.stylesheet.as_deref();
+    let notes = now.use_stylesheet.then(|| {
+        let file = faint(p, file.unwrap_or("No file chosen"));
+        let problem = state.stylesheet_problem.map(|why| warning(p, why));
+        column![file].push(problem).spacing(4.0).into()
+    });
+    let choose = now
+        .use_stylesheet
+        .then(|| action(p, "Choose file", UiMessage::ChooseStylesheet));
+    rows.push(setting_with(
+        p,
+        "Your own stylesheet",
+        "A CSS file with colours for this window, such as --accent: #7cf. It reloads when you save it.",
+        notes,
+        row![]
+            .push(choose)
+            .push(toggle(p, now.use_stylesheet, UiMessage::ToggleStylesheet))
+            .spacing(8.0)
+            .align_y(Alignment::Center),
+    ));
     if cfg!(target_os = "linux") {
         let styles = [
             (TrayIconStyle::Auto, "Automatic"),
@@ -276,15 +323,26 @@ fn playback(state: &UiState, p: Palette) -> Rows<'_> {
             UiMessage::ToggleRatioVolume,
         ),
     ));
-    if cfg!(target_os = "linux") {
+    rows.push(setting(
+        p,
+        "Show track progress on the taskbar",
+        "",
+        toggle(
+            p,
+            now.progress_in_taskbar,
+            UiMessage::ToggleProgressInTaskbar,
+        ),
+    ));
+    // On Linux the sound server decides which speakers play
+    if !cfg!(target_os = "linux") {
         rows.push(setting(
             p,
-            "Show track progress on the taskbar",
-            "",
+            "Speaker fill",
+            "Plays stereo music through every speaker of a surround setup.",
             toggle(
                 p,
-                now.progress_in_taskbar,
-                UiMessage::ToggleProgressInTaskbar,
+                state.config.sound.speaker_fill,
+                UiMessage::ToggleSpeakerFill,
             ),
         ));
     }
@@ -576,17 +634,28 @@ fn about(state: &UiState, p: Palette) -> Rows<'_> {
     let updates: Cow<'_, str> = if is_checking {
         "Checking for updates…".into()
     } else if let Some(update) = found {
-        format!("Version {} is out.", update.version).into()
+        let version = &update.version;
+        match &health.update_step {
+            UpdateStep::Found => format!("Version {version} is out.").into(),
+            UpdateStep::Loading => format!("Getting version {version}…").into(),
+            UpdateStep::Ready => format!("Version {version} is there after a restart.").into(),
+            UpdateStep::Failed(why) => why.as_str().into(),
+        }
     } else {
         health.update_status.as_deref().unwrap_or_default().into()
     };
-    let get = match found {
-        Some(update) => {
+    let get = match (found, &health.update_step) {
+        (Some(_), UpdateStep::Loading) => action_if(p, "Updating…", None),
+        (Some(_), UpdateStep::Ready) => main_action(p, "Restart now", UiMessage::RestartApp),
+        (Some(update), UpdateStep::Found) if update.package.is_some() => {
+            main_action(p, "Update", UiMessage::InstallUpdate)
+        }
+        (Some(update), _) => {
             let page = UiMessage::OpenUrlExternal(safe_release_url(&update.url));
             main_action(p, "Open its page", page)
         }
-        None if is_checking => action_if(p, "Checking…", None),
-        None => action(p, "Check for updates", UiMessage::CheckForUpdatesNow),
+        (None, _) if is_checking => action_if(p, "Checking…", None),
+        (None, _) => action(p, "Check for updates", UiMessage::CheckForUpdatesNow),
     };
     let news = found.map(|update| sanitize_plain_notes(&update.notes));
     let news = news.filter(|news| !news.is_empty());
@@ -919,6 +988,7 @@ mod tests {
                 version: "0.2.0".to_owned(),
                 name: "YTMusic 0.2.0".to_owned(),
                 notes: "- Better performance".to_owned(),
+                package: None,
                 url: format!("{REPO_URL}/releases/tag/v0.2.0"),
             });
             for tab in SettingsTab::ALL {

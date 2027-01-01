@@ -1,5 +1,5 @@
 use crate::error::{CoreError, CoreResult};
-use crate::types::LikeStatus;
+use crate::types::{Identity, LikeStatus};
 use chrono::Utc;
 use serde_json::{Map, Value, json};
 use sha1::{Digest, Sha1};
@@ -333,6 +333,7 @@ enum InflightSlot {
 pub struct InnertubeClient {
     http: reqwest::Client,
     cookie_header: Arc<RwLock<Option<String>>>,
+    identity: Arc<RwLock<Identity>>,
     visitor_data: Arc<RwLock<Option<String>>>,
     offline: Arc<AtomicBool>,
     inflight: Arc<StdMutex<InflightMap>>,
@@ -363,6 +364,7 @@ impl InnertubeClient {
         Ok(Self {
             http,
             cookie_header: Arc::new(RwLock::new(normalize_cookie(cookie_header))),
+            identity: Arc::default(),
             visitor_data: Arc::new(RwLock::new(None)),
             offline: Arc::new(AtomicBool::new(offline)),
             inflight: Arc::new(StdMutex::new(HashMap::new())),
@@ -400,6 +402,26 @@ impl InnertubeClient {
             .write()
             .unwrap_or_else(|e| e.into_inner());
         *guard = normalize_cookie(cookie);
+    }
+
+    /// Which account of the session everything is asked for from now on.
+    pub fn set_identity(&self, identity: Identity) {
+        *self.identity.write().unwrap_or_else(|e| e.into_inner()) = identity;
+    }
+
+    pub fn identity(&self) -> Identity {
+        let identity = self.identity.read().unwrap_or_else(|e| e.into_inner());
+        identity.clone()
+    }
+
+    /// Says which account of the session is meant.
+    pub(crate) fn identified(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        let Identity { account, page } = self.identity();
+        let request = request.header("X-Goog-AuthUser", account.to_string());
+        match page {
+            Some(page) => request.header("X-Goog-PageId", page),
+            None => request,
+        }
     }
 
     /// Returns a clone of the current `Cookie` header string, if set.
@@ -557,6 +579,7 @@ impl InnertubeClient {
             normalized_endpoint,
             anonymous,
             cookie_snapshot.as_deref(),
+            &self.identity(),
             &body,
         );
 
@@ -622,6 +645,7 @@ impl InnertubeClient {
     ) -> CoreResult<Value> {
         self.ensure_online()?;
 
+        let identity = self.identity();
         let url = self.endpoint_url(client, endpoint);
         let mut payload = attach_context(body, client);
         let client_version = client.client_version();
@@ -663,13 +687,13 @@ impl InnertubeClient {
                         .unwrap_or_default()
                         .as_secs();
                     let auth = compute_sapisidhash(&sapisid, origin, ts);
-                    req = req
+                    req = self
+                        .identified(req)
                         .header("Authorization", auth)
                         .header("Cookie", cookie)
                         .header("Origin", origin)
                         .header("Referer", client.referer())
-                        .header("X-Origin", origin)
-                        .header("X-Goog-AuthUser", "0");
+                        .header("X-Origin", origin);
                 }
             } else if client == ClientKind::WebRemix {
                 req = req
@@ -697,6 +721,11 @@ impl InnertubeClient {
                 status: status.as_u16(),
                 message,
             });
+        }
+
+        // What belongs to one account must not turn up in another
+        if !anonymous && is_coalesceable_endpoint(endpoint) && self.identity() != identity {
+            return Err(CoreError::Other("The account was switched".into()));
         }
 
         let value: Value = serde_json::from_slice(&bytes)?;
@@ -1197,6 +1226,27 @@ impl InnertubeClient {
         .await
     }
 
+    /// Fetches which accounts the session can switch to. Requires sign-in.
+    pub async fn accounts(&self) -> CoreResult<Value> {
+        self.ensure_online()?;
+        self.require_signed_in("list the accounts")?;
+        let client = ClientKind::WebRemix;
+        let origin = client.origin();
+        #[cfg(test)]
+        let origin = self.base_url_override.as_deref().unwrap_or(origin);
+        let request = self
+            .http
+            .get(format!("{origin}/getAccountSwitcherEndpoint"))
+            .header("User-Agent", client.user_agent())
+            .header("Referer", client.referer())
+            .header("Cookie", self.cookie_header().unwrap_or_default());
+        let answer = self.identified(request).send().await?;
+        let answer = answer.error_for_status()?.text().await?;
+        // Something that no script can run is in front
+        let start = answer.find('{').unwrap_or(answer.len());
+        Ok(serde_json::from_str(&answer[start..])?)
+    }
+
     /// Fetches the user's playlists and membership status for `video_id`
     /// (`playlist/get_add_to_playlist`). Requires sign-in.
     pub async fn add_to_playlist_options(&self, video_id: &str) -> CoreResult<Value> {
@@ -1279,13 +1329,16 @@ fn build_dedup_key(
     endpoint: &str,
     anonymous: bool,
     cookie: Option<&str>,
+    identity: &Identity,
     body: &Value,
 ) -> String {
     let auth_tag = if anonymous {
         "anon".to_string()
     } else if let Some(c) = cookie {
         let digest = Sha1::digest(c.as_bytes());
-        hex::encode(&digest[..8])
+        let Identity { account, page } = identity;
+        let page = page.as_deref().unwrap_or_default();
+        format!("{}:{account}:{page}", hex::encode(&digest[..8]))
     } else {
         "guest".to_string()
     };
@@ -1733,6 +1786,29 @@ mod tests {
         let parsed: Value = serde_json::from_str(req_body).unwrap();
         assert_eq!(parsed["browseId"], "FEmusic_home");
         assert_eq!(parsed["context"]["client"]["clientName"], "WEB_REMIX");
+    }
+
+    #[tokio::test]
+    async fn every_request_says_which_account_it_is_for() {
+        let (url, _, recorded) = spawn_mock_server(150, 200, "{}".to_string()).await;
+        let cookie = Some("SAPISID=tok".into());
+        let client = InnertubeClient::with_base_url_override(cookie, false, url).unwrap();
+        let band = Identity {
+            account: 1,
+            page: Some("123".into()),
+        };
+        client.set_identity(band.clone());
+        client.browse("FEmusic_home", None, None).await.unwrap();
+        let headers = recorded.lock().unwrap()[0].1.to_ascii_lowercase();
+        assert!(headers.contains("x-goog-authuser: 1"));
+        assert!(headers.contains("x-goog-pageid: 123"));
+
+        // What was asked for before a switch is for nobody
+        let asks = client.clone();
+        let asked = tokio::spawn(async move { asks.browse("FEmusic_home", None, None).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        client.set_identity(Identity::default());
+        assert!(asked.await.unwrap().is_err());
     }
 
     #[tokio::test]

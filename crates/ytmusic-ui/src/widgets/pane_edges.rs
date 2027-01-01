@@ -1,15 +1,20 @@
-//! Lets the sidebar and the side panel be dragged wider, as in Electron.
+//! Lets the sidebar and the side panel be dragged wider, as in Electron. The keyboard gets to the edge of the
+//! sidebar with Tab, after all lists, and moves it with the arrow keys.
 //!
 //! Wraps the row of panes. The place to grab lies mostly in the gap next to a pane, so that the sidebar's
 //! scroll bar can still be reached.
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
+use iced::advanced::widget::operation::Focusable;
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Renderer as _, Shell, Widget, overlay};
+use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::{
     Color, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector, mouse, window,
 };
+
+use super::key_list;
 
 /// How far the place to grab reaches into the gap, the sidebar and the side panel.
 const INTO_GAP: f32 = 8.0;
@@ -18,6 +23,8 @@ const INTO_PANEL: f32 = 6.0;
 /// The line that shows what will move.
 const LINE: f32 = 2.0;
 const LINE_INSET: f32 = 16.0;
+/// How far an arrow key goes.
+const STEP: f32 = 16.0;
 
 /// The panes that can be dragged, with how wide they are now.
 #[derive(Clone)]
@@ -28,6 +35,10 @@ pub struct Edges<Message> {
     pub on_sidebar: fn(f32) -> Message,
     pub on_panel: fn(f32) -> Message,
     pub on_done: Message,
+    /// With how much wider it should be.
+    pub on_key: fn(f32) -> Message,
+    /// Whether nothing is in front that takes the keys.
+    pub is_open: bool,
     pub line: Color,
 }
 
@@ -69,13 +80,27 @@ impl Held {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct State {
+    /// Of the sidebar's edge.
+    keys: key_list::State,
     held: Option<Held>,
     over: Option<Edge>,
     /// A width was sent since the last frame, and this is the next one.
     sent: bool,
     next: Option<f32>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            keys: key_list::State::of_edge(),
+            held: None,
+            over: None,
+            sent: false,
+            next: None,
+        }
+    }
 }
 
 impl<Message: Clone> Edges<Message> {
@@ -174,6 +199,11 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for PaneEdges<'_, Message>
         self.content
             .as_widget_mut()
             .operate(&mut tree.children[0], layout, renderer, operation);
+        if self.edges.sidebar.is_some() {
+            let keys = &mut tree.state.downcast_mut::<State>().keys;
+            operation.focusable(None, layout.bounds(), keys);
+            operation.custom(None, layout.bounds(), keys);
+        }
     }
 
     fn update(
@@ -191,7 +221,24 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for PaneEdges<'_, Message>
         let row = layout.bounds();
         let over = self.edges.at(cursor, row);
         match event {
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Named(arrow @ (Named::ArrowLeft | Named::ArrowRight)),
+                modifiers: Modifiers::NONE,
+                ..
+            }) if state.keys.has_keys && self.edges.is_open => {
+                let by = if *arrow == Named::ArrowLeft {
+                    -STEP
+                } else {
+                    STEP
+                };
+                shell.publish((self.edges.on_key)(by));
+                shell.capture_event();
+            }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if state.keys.has_keys {
+                    state.keys.unfocus();
+                    shell.request_redraw();
+                }
                 if let Some(edge) = over
                     && let Some(width) = self.edges.width(edge)
                     && let Some(at) = cursor.position()
@@ -297,7 +344,8 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for PaneEdges<'_, Message>
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        let over = tree.state.downcast_ref::<State>().over;
+        let state = tree.state.downcast_ref::<State>();
+        let over = state.over;
         self.content.as_widget().draw(
             &tree.children[0],
             renderer,
@@ -311,7 +359,9 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for PaneEdges<'_, Message>
             },
             viewport,
         );
-        if let Some(line) = over.and_then(|edge| self.edges.line(edge, layout.bounds())) {
+        let keys = state.keys.shows_ring && self.edges.is_open;
+        let shown = over.or(keys.then_some(Edge::Sidebar));
+        if let Some(line) = shown.and_then(|edge| self.edges.line(edge, layout.bounds())) {
             renderer.with_layer(layout.bounds(), |renderer| {
                 renderer.fill_quad(
                     Quad {
@@ -362,6 +412,8 @@ mod tests {
             on_sidebar: |width| width,
             on_panel: |width| width,
             on_done: 0.0,
+            on_key: |by| by,
+            is_open: true,
             line: Color::WHITE,
         }
     }

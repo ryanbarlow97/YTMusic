@@ -28,8 +28,9 @@ pub use lyrics::{
 };
 pub use parse::{
     ParsedQueue, add_large_sleeve, best_thumbnail, kind_of_browse, light_source,
-    parse_account_info, parse_browse_page, parse_continuation, parse_playlist_options, parse_queue,
-    parse_search_page, parse_suggestions, parse_timed_lyrics, picture_base, sized_picture,
+    parse_account_info, parse_accounts, parse_browse_page, parse_continuation,
+    parse_playlist_options, parse_queue, parse_search_page, parse_suggestions, parse_timed_lyrics,
+    picture_base, sized_picture,
 };
 pub use player_state::{
     AbLoop, PrevAction, QueueManager, Settler, SleepMode, SleepTick, SleepTimer, clock,

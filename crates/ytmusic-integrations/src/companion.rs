@@ -3,6 +3,7 @@
 
 mod api;
 mod live;
+mod local;
 
 use crate::types::{IntegrationEvent, PairingDecision};
 use api::{Command, Refusal};
@@ -20,6 +21,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -47,6 +49,8 @@ pub struct CompanionConfig {
     /// Whether scripts on web pages may ask too.
     pub web_pages: bool,
     pub is_announced: bool,
+    /// Where programs on this computer hear what plays without being allowed.
+    pub local: Option<PathBuf>,
     /// Whether the apps that were allowed are kept in the keyring.
     pub is_kept: bool,
 }
@@ -58,6 +62,7 @@ impl CompanionConfig {
             port,
             web_pages,
             is_announced: true,
+            local: Some(local::place()),
             is_kept: true,
         }
     }
@@ -94,6 +99,22 @@ struct Shared {
 }
 
 impl Shared {
+    #[cfg(test)]
+    fn for_tests(now: watch::Receiver<PlayerSnapshot>, stop: watch::Receiver<bool>) -> Self {
+        Self {
+            is_accepting: AtomicBool::new(false),
+            is_kept: false,
+            codes: Mutex::default(),
+            asked: Mutex::default(),
+            known: Mutex::default(),
+            playlists: Mutex::default(),
+            now,
+            events: tokio::sync::mpsc::unbounded_channel().0,
+            news: broadcast::channel(16).0,
+            stop,
+        }
+    }
+
     /// The hash of the token if it belongs to an app that is allowed.
     fn knows(&self, token: &str) -> Option<String> {
         let hash = hex::encode(Sha256::digest(token.as_bytes()));
@@ -153,6 +174,7 @@ pub struct CompanionHandle {
     address: SocketAddr,
     shared: Arc<Shared>,
     stop: watch::Sender<bool>,
+    serves: tokio::task::JoinHandle<()>,
     announced: Option<Announced>,
 }
 
@@ -187,7 +209,7 @@ impl CompanionHandle {
             stop: stopped.clone(),
         });
         let router = router(Arc::clone(&shared), config.web_pages);
-        tokio::spawn(async move {
+        let serves = tokio::spawn(async move {
             let mut stopped = stopped;
             let until = async move {
                 let _ = stopped.wait_for(|stop| *stop).await;
@@ -197,16 +219,30 @@ impl CompanionHandle {
                 tracing::warn!("the companion server has stopped: {why}");
             }
         });
+        if let Some(place) = config.local.clone() {
+            tokio::spawn(local::listen(place, Arc::clone(&shared)));
+        }
         tracing::info!("the companion server listens on {address}");
         Ok(Self {
             address,
             shared,
             stop,
+            serves,
             announced: config
                 .is_announced
                 .then(|| Announced::new(address))
                 .flatten(),
         })
+    }
+
+    /// Ends it, and waits until another one can have its port.
+    pub async fn end(mut self) {
+        self.stop.send_replace(true);
+        let ended = tokio::time::timeout(GOODBYE_WITHIN, &mut self.serves).await;
+        if ended.is_err() {
+            self.serves.abort();
+            let _ = (&mut self.serves).await;
+        }
     }
 
     pub fn accept_new(&self, on: bool) {
@@ -529,6 +565,7 @@ mod tests {
             let config = CompanionConfig {
                 address: IpAddr::V4(Ipv4Addr::LOCALHOST),
                 is_announced: false,
+                local: None,
                 is_kept: false,
                 ..CompanionConfig::new(0, web_pages)
             };
@@ -646,6 +683,22 @@ mod tests {
         running.server.forget("deck");
         let (status, got) = running.get("/api/v1/state", &token).await;
         assert_eq!((status, got), (401, json!({ "error": "UNAUTHORIZED" })));
+    }
+
+    #[tokio::test]
+    async fn it_starts_again_at_the_same_port() {
+        let running = Running::new(false);
+        let config = CompanionConfig {
+            address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            is_announced: false,
+            local: None,
+            is_kept: false,
+            ..CompanionConfig::new(running.server.address.port(), true)
+        };
+        let (_now, seen) = watch::channel(PlayerSnapshot::default());
+        running.server.end().await;
+        let again = CompanionHandle::start(&config, seen, mpsc::unbounded_channel().0);
+        again.map(drop).unwrap();
     }
 
     #[tokio::test]

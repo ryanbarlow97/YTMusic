@@ -35,3 +35,16 @@ chrono.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows.workspace = true
+zip.workspace = true
+
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+flate2.workspace = true
+tar.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-app-kit.workspace = true

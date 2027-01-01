@@ -25,27 +25,31 @@
 ## Highlights
 
 - **Native GPU-Accelerated UI** — Built with [Iced](https://iced.rs/) and `wgpu` custom WGSL fluid-light shaders, responsive desktop layout, and idle-aware frame scheduling.
-- **OKLCH Artwork-Adaptive Themes** — Perceptually balanced Dark and Light palettes dynamically derived from the active track's album artwork, plus automatic system theme detection.
+- **OKLCH Artwork-Adaptive Themes** — Perceptually balanced Dark and Light palettes dynamically derived from the active track's album artwork, plus automatic system theme detection. A CSS file of your own can set the colours.
 - **Pure-Rust Audio & DSP Engine** — Decodes streams directly with `symphonia` + `cpal` (no browser runtime or external audio daemon), featuring:
   - 10-band parametric equaliser with built-in and custom presets
   - Loudness normalization & soft-knee safety limiter
   - WSOLA pitch-locked playback speed control
   - Cubic low-volume curve for fine quiet listening
+  - Speaker fill for surround setups (Windows and macOS)
   - A–B loop markers and sleep timer
   - Live 48-band FFT vinyl visualizer & sub-bass beat response
 - **Synchronized Lyrics & Lyric Cards** — Timed lyric playback with automatic studio-song alignment, SponsorBlock `music_offtopic` segment skipping, manual timing nudge controls, and a PNG lyric card exporter.
 - **Offline Library & Downloads** — Download individual tracks, albums, and playlists locally with full Offline Mode support and SQLite-backed library caching.
 - **Drag and Drop** — Drag any song onto a playlist in the sidebar, onto "New playlist", or between the songs of the queue.
+- **Accounts** — Switch between the accounts and channels of your Google session from the avatar menu, or open the YouTube Music page in a window of its own (needs a Chromium-based browser).
 - **Listening History & Analytics** — Track play history, top artists/tracks, listening streaks, and total time with a dedicated podcast filter.
 - **Floating Miniplayer** — Compact always-available miniplayer window with artwork, transport controls, and quick access back to the main window.
 - **Native Cross-Platform OS Integrations**:
-  - System media controls: MPRIS (Linux), SMTC (Windows), and MediaRemote (macOS)
+  - System media controls: MPRIS (Linux), SMTC (Windows), and MediaRemote (macOS), with shuffle and repeat on Linux and Windows
+  - Track progress on the taskbar or dock, and playback buttons on the Windows taskbar
+  - `ytmd://` links (Linux and Windows)
   - System tray integration & native desktop notifications
   - Discord Rich Presence
   - Last.fm scrobbling & Now Playing updates
   - Configurable OS-wide global hotkeys (Windows, macOS, Linux/X11)
   - Launch on boot support
-  - Optional companion server for apps such as a Stream Deck, compatible with version 1 of the YTMDesktop API (port 9863, each app has to be allowed once)
+  - Optional companion server for apps such as a Stream Deck, compatible with version 1 of the YTMDesktop API (port 9863, each app has to be allowed once), and the local `ytmdesktop-ipc` socket or pipe that tells programs on this computer what plays
 
 ## Architecture
 
@@ -69,6 +73,8 @@ Download the latest archive for your platform from the [Releases](https://github
 - **Linux (`x86_64`)**: `ytmusic-linux-x86_64.tar.gz` (includes `ytmusic`, `assets/ytmusic.desktop`, and `assets/ytmusic.svg`)
 - **Windows (`x86_64`)**: `ytmusic-windows-x86_64.zip`
 - **macOS (Apple Silicon / Intel)**: `ytmusic-macos-aarch64.tar.gz` / `ytmusic-macos-x86_64.tar.gz`
+
+Later versions install themselves from **Settings → About**.
 
 To install the desktop launcher and icon on Linux after extracting:
 
@@ -127,6 +133,18 @@ YTMusic works out of the box for direct audio streaming and offline downloads wi
 - **`yt-dlp`** *(optional)* — Provides fallback stream resolution for restricted tracks and enables automatic cookie import from Chromium-family browsers.
 - **`ffmpeg`** *(optional)* — Shows music videos. Without it only their sound plays.
 
+## Your Own Colours
+
+Turn on **Settings → Look → Your own stylesheet** and choose a CSS file. It reloads when you save it. These variables count, for both themes or for one of them:
+
+```css
+:root { --accent: #7cf; }
+:root[data-scheme="dark"] { --ground: #101418; --well: #0a0d10; }
+:root[data-scheme="light"] { --ground: oklch(0.97 0.01 230); }
+```
+
+The others are `--raise`, `--raise-2`, `--ink`, `--ink-2`, `--ink-3`, `--on-accent`, `--glow` and `--danger`. Everything else in the file is ignored.
+
 ## Keyboard Shortcuts
 
 Press `?` anywhere in the app to open the interactive shortcut sheet. OS-wide global hotkeys can also be configured under **Settings → Shortcuts**.
@@ -150,6 +168,7 @@ Press `?` anywhere in the app to open the interactive shortcut sheet. OS-wide gl
 | | `F` | Full screen player |
 | | `Shift+F` or `F11` | Fill the screen |
 | | `E` | Sound and sleep timer |
+| | `Tab`, then `←` / `→` | Move the edge of the sidebar |
 | | `Ctrl+,` | Settings |
 | | `?` | This list |
 | | `Esc` | Close what is on top |

@@ -321,6 +321,8 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
                 on_sidebar: UiMessage::ResizeSidebar,
                 on_panel: UiMessage::ResizePanel,
                 on_done: UiMessage::PanesResized,
+                on_key: UiMessage::NudgeSidebar,
+                is_open: !state.is_covered(),
                 line: p.ink.scale_alpha(0.40),
             },
         );

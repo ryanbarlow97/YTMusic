@@ -11,4 +11,4 @@ Categories=AudioVideo;Audio;Player;Music;
 Keywords=youtube;music;audio;player;streaming;
 StartupNotify=true
 StartupWMClass=ytmusic
-MimeType=x-scheme-handler/ytmusic;
+MimeType=x-scheme-handler/ytmusic;x-scheme-handler/ytmd;

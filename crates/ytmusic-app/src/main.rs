@@ -2,6 +2,7 @@ mod app;
 mod instance;
 mod message;
 mod plays;
+mod restart;
 mod screen;
 mod services;
 mod subscriptions;
@@ -92,17 +93,26 @@ fn parse_cli_args() -> CliOutcome {
 fn main() -> iced::Result {
     init_logging();
 
+    restart::remember_program();
+
     let opts = match parse_cli_args() {
         CliOutcome::Run(opts) => opts,
         CliOutcome::ExitZero => return Ok(()),
     };
 
+    let paths = ytmusic_core::AppPaths::resolve().ok();
     // Pictures for checks come from a window of their own
     if opts.verify_screenshots.is_none()
-        && let Ok(paths) = ytmusic_core::AppPaths::resolve()
+        && let Some(paths) = &paths
         && instance::is_taken_over(&paths.data_dir, opts.initial_url.as_deref())
     {
         return Ok(());
+    }
+
+    if let Some(paths) = &paths
+        && ytmusic_core::load_config(paths).appearance.without_card
+    {
+        iced_wgpu::window::compositor::draw_without_card();
     }
 
     if screen::has_gamma_22() {
@@ -127,5 +137,11 @@ fn main() -> iced::Result {
     FONTS
         .into_iter()
         .fold(app, |app, font| app.font(font))
-        .run()
+        .run()?;
+    restart::if_wanted(|| {
+        if let Some(paths) = &paths {
+            instance::leave(&paths.data_dir);
+        }
+    });
+    Ok(())
 }

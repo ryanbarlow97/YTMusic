@@ -4,10 +4,16 @@ pub mod clipboard;
 pub mod companion;
 pub mod discord;
 pub mod hotkeys;
+pub mod install;
 pub mod lastfm;
+pub mod links;
 pub mod manager;
 pub mod media_controls;
+#[cfg(target_os = "linux")]
+mod mpris;
 pub mod notifications;
+#[cfg(target_os = "windows")]
+mod smtc;
 pub mod taskbar;
 pub mod tray;
 pub mod types;

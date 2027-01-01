@@ -1,31 +1,21 @@
 //! Cross-platform OS media controls bridge.
 //!
 //! Exposes playback metadata, transport controls, and timeline state to:
-//! - Linux and BSD desktops via MPRIS2 over D-Bus (`zbus` backend)
+//! - Linux desktops via MPRIS2 over D-Bus (`mpris`)
 //! - Windows System Media Transport Controls (SMTC)
 //! - macOS `MPNowPlayingInfoCenter` and `MPRemoteCommandCenter`
 
+#[cfg(target_os = "linux")]
+use crate::mpris::{Asked, Error, MediaControls};
 use crate::types::IntegrationEvent;
-use souvlaki::{
-    MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
-    SeekDirection,
-};
+#[cfg(not(target_os = "linux"))]
+use souvlaki::{Error, MediaControls, PlatformConfig};
+use souvlaki::{MediaControlEvent, MediaMetadata, MediaPlayback, MediaPosition, SeekDirection};
 use std::ffi::c_void;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 use ytmusic_core::{PlaybackState, PlayerSnapshot, Track};
-
-#[cfg(all(
-    unix,
-    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-))]
-use std::sync::Arc;
-#[cfg(all(
-    unix,
-    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-))]
-use std::sync::atomic::{AtomicBool, Ordering};
 
 const DBUS_NAME: &str = "ytmusic";
 const DISPLAY_NAME: &str = "YTMusic";
@@ -40,12 +30,6 @@ const DEFAULT_SEEK_STEP_SECS: f64 = 10.0;
 /// Upper bound for duration/position conversions (1 year) so `Duration::from_secs_f64`
 /// and MPRIS microsecond `i64` conversions can never overflow or panic.
 const MAX_MEDIA_SECS: f64 = 365.0 * 24.0 * 60.0 * 60.0;
-
-#[cfg(all(
-    unix,
-    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-))]
-const VOLUME_SYNC_EPSILON: f64 = 0.005;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MetadataState {
@@ -78,16 +62,8 @@ pub struct MediaControlsBridge {
     last_metadata: Option<MetadataState>,
     last_playback: Option<PlaybackSyncState>,
     active: bool,
-    #[cfg(all(
-        unix,
-        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-    ))]
-    last_volume: Option<f64>,
-    #[cfg(all(
-        unix,
-        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-    ))]
-    volume_dirty: Arc<AtomicBool>,
+    #[cfg(target_os = "windows")]
+    modes: Option<crate::smtc::Modes>,
 }
 
 impl MediaControlsBridge {
@@ -120,69 +96,55 @@ impl MediaControlsBridge {
             }
         };
 
-        #[cfg(not(target_os = "windows"))]
-        let hwnd = {
+        #[cfg(target_os = "windows")]
+        let modes = hwnd.and_then(|window| {
+            crate::smtc::Modes::new(window, tx.clone())
+                .inspect_err(|err| tracing::warn!("no shuffle in the media panel: {err}"))
+                .ok()
+        });
+
+        #[cfg(target_os = "linux")]
+        let controls = {
             let _ = hwnd;
-            None
-        };
-
-        #[cfg(all(
-            unix,
-            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-        ))]
-        check_dbus_session_available()?;
-
-        let config = PlatformConfig {
-            dbus_name: DBUS_NAME,
-            display_name: DISPLAY_NAME,
-            hwnd,
-        };
-
-        let mut controls = MediaControls::new(config)
-            .map_err(|err| format!("failed to create OS media controls: {err}"))?;
-
-        #[cfg(all(
-            unix,
-            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-        ))]
-        let volume_dirty = Arc::new(AtomicBool::new(false));
-        #[cfg(all(
-            unix,
-            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-        ))]
-        let volume_dirty_cb = Arc::clone(&volume_dirty);
-
-        controls
-            .attach(move |event: MediaControlEvent| {
-                #[cfg(all(
-                    unix,
-                    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-                ))]
-                if matches!(event, MediaControlEvent::SetVolume(_)) {
-                    volume_dirty_cb.store(true, Ordering::Release);
-                }
-
-                if let Some(mapped) = map_control_event(event) {
-                    let _ = tx.send(mapped);
+            check_dbus_session_available()?;
+            MediaControls::new(DBUS_NAME, DISPLAY_NAME, move |asked| {
+                let event = match asked {
+                    Asked::Control(event) => map_control_event(event),
+                    Asked::Repeat(mode) => Some(IntegrationEvent::SetRepeat(mode)),
+                };
+                if let Some(event) = event {
+                    let _ = tx.send(event);
                 }
             })
-            .map_err(|err| format!("failed to attach OS media controls: {err}"))?;
+            .map_err(|err| format!("failed to create OS media controls: {err}"))?
+        };
+
+        #[cfg(not(target_os = "linux"))]
+        let controls = {
+            let config = PlatformConfig {
+                dbus_name: DBUS_NAME,
+                display_name: DISPLAY_NAME,
+                hwnd: if cfg!(windows) { hwnd } else { None },
+            };
+            let mut controls = MediaControls::new(config)
+                .map_err(|err| format!("failed to create OS media controls: {err}"))?;
+            controls
+                .attach(move |event: MediaControlEvent| {
+                    if let Some(mapped) = map_control_event(event) {
+                        let _ = tx.send(mapped);
+                    }
+                })
+                .map_err(|err| format!("failed to attach OS media controls: {err}"))?;
+            controls
+        };
 
         Ok(Self {
             controls,
             last_metadata: None,
             last_playback: None,
             active: true,
-            #[cfg(all(
-                unix,
-                not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-            ))]
-            last_volume: None,
-            #[cfg(all(
-                unix,
-                not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-            ))]
-            volume_dirty,
+            #[cfg(target_os = "windows")]
+            modes,
         })
     }
 
@@ -219,12 +181,24 @@ impl MediaControlsBridge {
 
         self.sync_playback(snapshot, Instant::now(), metadata_changed);
 
-        #[cfg(all(
-            unix,
-            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-        ))]
+        #[cfg(target_os = "linux")]
         if self.active {
-            self.sync_volume(snapshot);
+            let volume = if snapshot.muted || !snapshot.volume.is_finite() {
+                0.0
+            } else {
+                f64::from(snapshot.volume).clamp(0.0, 1.0)
+            };
+            let told = self.controls.set_volume(volume);
+            let told =
+                told.and_then(|()| self.controls.set_modes(snapshot.shuffle, snapshot.repeat));
+            if let Err(err) = told {
+                self.handle_backend_error("set volume or modes", &err);
+            }
+        }
+
+        #[cfg(target_os = "windows")]
+        if let Some(modes) = &self.modes {
+            modes.show(snapshot.shuffle, snapshot.repeat);
         }
     }
 
@@ -318,35 +292,7 @@ impl MediaControlsBridge {
         });
     }
 
-    #[cfg(all(
-        unix,
-        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-    ))]
-    fn sync_volume(&mut self, snapshot: &PlayerSnapshot) {
-        let volume = if snapshot.muted || !snapshot.volume.is_finite() {
-            0.0
-        } else {
-            f64::from(snapshot.volume).clamp(0.0, 1.0)
-        };
-
-        let forced = self.volume_dirty.swap(false, Ordering::AcqRel);
-        let changed = self
-            .last_volume
-            .is_none_or(|prev| (prev - volume).abs() > VOLUME_SYNC_EPSILON);
-
-        if !forced && !changed {
-            return;
-        }
-
-        if let Err(err) = self.controls.set_volume(volume) {
-            self.handle_backend_error("set volume", &err);
-            return;
-        }
-
-        self.last_volume = Some(volume);
-    }
-
-    fn handle_backend_error(&mut self, action: &str, err: &souvlaki::Error) {
+    fn handle_backend_error(&mut self, action: &str, err: &Error) {
         if is_fatal_backend_error(err) {
             tracing::warn!(
                 "OS media controls session disconnected during {action}: {err}; disabling bridge"
@@ -358,25 +304,15 @@ impl MediaControlsBridge {
     }
 }
 
-fn is_fatal_backend_error(err: &souvlaki::Error) -> bool {
-    #[cfg(all(
-        unix,
-        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-    ))]
-    {
-        matches!(
-            err,
-            souvlaki::Error::ThreadPanicked | souvlaki::Error::ThreadNotRunning
-        )
-    }
-    #[cfg(not(all(
-        unix,
-        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-    )))]
-    {
-        let _ = err;
-        false
-    }
+/// Whether the desktop has hung up.
+#[cfg(target_os = "linux")]
+fn is_fatal_backend_error(err: &Error) -> bool {
+    matches!(err, Error::InputOutput(_))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_fatal_backend_error(_: &Error) -> bool {
+    false
 }
 
 fn map_control_event(event: MediaControlEvent) -> Option<IntegrationEvent> {
@@ -414,7 +350,7 @@ fn map_control_event(event: MediaControlEvent) -> Option<IntegrationEvent> {
         }
         MediaControlEvent::Raise => Some(IntegrationEvent::ShowMainWindow),
         MediaControlEvent::Quit => Some(IntegrationEvent::QuitApp),
-        MediaControlEvent::SetShuffle(_) | MediaControlEvent::OpenUri(_) => None,
+        MediaControlEvent::SetShuffle(on) => Some(IntegrationEvent::SetShuffle(on)),
         _ => None,
     }
 }
@@ -587,20 +523,14 @@ fn should_update_playback(
     }
 }
 
-#[cfg(all(
-    unix,
-    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-))]
+#[cfg(target_os = "linux")]
 fn check_dbus_session_available() -> Result<(), String> {
     let env_addr = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
     let fallback_socket = default_dbus_session_socket_path();
     check_dbus_session_address(env_addr.as_deref(), fallback_socket.as_deref())
 }
 
-#[cfg(all(
-    unix,
-    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-))]
+#[cfg(target_os = "linux")]
 fn default_dbus_session_socket_path() -> Option<std::path::PathBuf> {
     if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
         let trimmed = runtime_dir.trim();
@@ -623,10 +553,7 @@ fn default_dbus_session_socket_path() -> Option<std::path::PathBuf> {
     None
 }
 
-#[cfg(all(
-    unix,
-    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-))]
+#[cfg(target_os = "linux")]
 fn check_dbus_session_address(
     env_addr: Option<&str>,
     fallback_socket: Option<&Path>,
@@ -696,10 +623,7 @@ fn check_dbus_session_address(
     }
 }
 
-#[cfg(all(
-    unix,
-    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-))]
+#[cfg(target_os = "linux")]
 fn percent_decode_dbus_bytes(input: &str) -> Vec<u8> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -721,10 +645,7 @@ fn percent_decode_dbus_bytes(input: &str) -> Vec<u8> {
     out
 }
 
-#[cfg(all(
-    unix,
-    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-))]
+#[cfg(target_os = "linux")]
 fn hex_nibble(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
@@ -995,10 +916,7 @@ mod tests {
         assert_ne!(s1, s_live);
     }
 
-    #[cfg(all(
-        unix,
-        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-    ))]
+    #[cfg(target_os = "linux")]
     #[test]
     fn dbus_session_probe_rejects_unavailable_addresses_and_accepts_live_socket() {
         assert!(check_dbus_session_address(Some(""), None).is_err());

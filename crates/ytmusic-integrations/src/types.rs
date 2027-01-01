@@ -19,6 +19,7 @@ pub enum IntegrationEvent {
     SetRepeat(RepeatMode),
     CycleRepeat,
     ToggleShuffle,
+    SetShuffle(bool),
     SetLike(LikeStatus),
     ToggleLike,
     ToggleDislike,

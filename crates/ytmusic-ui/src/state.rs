@@ -18,11 +18,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use ytmusic_audio::{SpectrumFrame, VideoScreen};
 use ytmusic_core::{
-    AccountInfo, AppConfig, AppearanceScheme, AudioQuality, BrowseTarget, Chip, DownloadQuality,
-    DownloadSnapshot, DownloadedCollection, EqPreset, Item, ItemKind, LikeStatus, ListeningSummary,
-    Lyrics, Page, PanelTab, PinnedItem, PlayerSnapshot, Route, SearchSuggestion, SettingsTab,
-    SidebarLibraryTab, StatsRange, TrayIconStyle, UpdateInfo, VideoQuality, VideoType,
-    WatchEndpoint, active_line_index,
+    Account, AccountInfo, AppConfig, AppearanceScheme, AudioQuality, BrowseTarget, Chip,
+    DownloadQuality, DownloadSnapshot, DownloadedCollection, EqPreset, Identity, Item, ItemKind,
+    LikeStatus, ListeningSummary, Lyrics, Page, PanelTab, PinnedItem, PlayerSnapshot, Route,
+    SearchSuggestion, SettingsTab, SidebarLibraryTab, StatsRange, TrayIconStyle, UpdateInfo,
+    VideoQuality, VideoType, WatchEndpoint, active_line_index,
 };
 
 const LYRICS_LEAD_SECS: f64 = 0.18;
@@ -273,6 +273,18 @@ pub struct IntegrationsUiState {
     pub update_checking: bool,
     pub update_info: Option<UpdateInfo>,
     pub update_status: Option<String>,
+    pub update_step: UpdateStep,
+}
+
+/// How far the update that was found is.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum UpdateStep {
+    #[default]
+    Found,
+    Loading,
+    /// It is there once the app starts again.
+    Ready,
+    Failed(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -329,6 +341,14 @@ pub struct UiState {
     pub can_go_forward: bool,
     pub config: AppConfig,
     pub account: AccountInfo,
+    /// All that the session can switch to.
+    pub accounts: Vec<Account>,
+    /// Whether the YouTube Music page can have a window of its own.
+    pub has_site_window: bool,
+    /// Why the listener's stylesheet changes nothing.
+    pub stylesheet_problem: Option<&'static str>,
+    /// How this window is drawn, whatever the settings say by now.
+    pub is_without_card: bool,
     /// The page is in the colours of its own sleeve.
     pub palette: Palette,
     /// Everything else is in those of the song that is playing.
@@ -433,6 +453,10 @@ impl Default for UiState {
             can_go_forward: false,
             config,
             account: AccountInfo::default(),
+            accounts: Vec::new(),
+            has_site_window: false,
+            stylesheet_problem: None,
+            is_without_card: false,
             palette,
             shell_palette: palette,
             page_seed: Seed::DEFAULT,
@@ -663,6 +687,8 @@ pub enum UiMessage {
     ToggleSidebarSlim,
     /// The width that the pointer asks for while it drags a pane.
     ResizeSidebar(f32),
+    /// This much wider, and never down to the covers.
+    NudgeSidebar(f32),
     ResizePanel(f32),
     PanesResized,
     SidebarSetTab(SidebarLibraryTab),
@@ -844,6 +870,7 @@ pub enum UiMessage {
     ResetSpeed,
     ToggleKeepPitch(bool),
     ToggleRatioVolume(bool),
+    ToggleSpeakerFill(bool),
     LoopSetA,
     LoopSetB,
     LoopClear,
@@ -948,6 +975,13 @@ pub enum UiMessage {
     LookForDownloadHelper,
     ReloadPlayer,
     CheckForUpdatesNow,
+    InstallUpdate,
+    RestartApp,
+    SwitchAccount(Identity),
+    OpenSite,
+    ToggleStylesheet(bool),
+    ChooseStylesheet,
+    ToggleWithoutCard(bool),
 
     // Overlays, Context Menu, Modals, Palette, Toasts
     OpenMenu(MenuAbout),

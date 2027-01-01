@@ -338,7 +338,15 @@ fn check_tray_availability() -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(all(unix, not(target_os = "macos"))))]
+/// A menu that is made on any other thread ends this one, with everything else on it.
+#[cfg(target_os = "macos")]
+fn check_tray_availability() -> Result<(), String> {
+    objc2::MainThreadMarker::new()
+        .map(|_| ())
+        .ok_or_else(|| "macOS only takes one from the main thread".to_owned())
+}
+
+#[cfg(windows)]
 fn check_tray_availability() -> Result<(), String> {
     Ok(())
 }

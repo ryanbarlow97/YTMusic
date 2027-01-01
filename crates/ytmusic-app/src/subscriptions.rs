@@ -3,9 +3,15 @@ use crate::{instance, services};
 use futures_util::Stream;
 use iced::event::{self, Event, Status};
 use iced::{Subscription, keyboard, mouse, system, time, window};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::time::Duration;
 use ytmusic_ui::UiMessage;
+
+#[derive(Debug, Hash)]
+struct Stylesheet(PathBuf);
+
+const LOOK_AT_STYLESHEET: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 struct StreamKey(u8);
@@ -16,6 +22,7 @@ struct StreamKey(u8);
 pub fn build_subscriptions(
     animate_frames: bool,
     need_periodic_tick: bool,
+    stylesheet: Option<&str>,
 ) -> Subscription<AppMessage> {
     let mut subs = vec![
         window::resize_events().map(|(id, size)| AppMessage::WindowResized(id, size)),
@@ -28,6 +35,11 @@ pub fn build_subscriptions(
         Subscription::run_with(StreamKey(3), integration_event_stream),
         Subscription::run_with(StreamKey(4), call_stream),
     ];
+
+    if let Some(stylesheet) = stylesheet {
+        let file = Stylesheet(PathBuf::from(stylesheet));
+        subs.push(Subscription::run_with(file, stylesheet_stream));
+    }
 
     if animate_frames {
         subs.push(window::frames().map(AppMessage::AnimationTick));
@@ -136,6 +148,25 @@ fn audio_event_stream(_: &StreamKey) -> Pin<Box<dyn Stream<Item = AppMessage> + 
                         std::future::pending::<()>().await;
                     }
                 }
+            }
+        },
+    ))
+}
+
+/// What is in the file, now and each time it is saved.
+fn stylesheet_stream(
+    Stylesheet(file): &Stylesheet,
+) -> Pin<Box<dyn Stream<Item = AppMessage> + Send>> {
+    let start = (file.clone(), None::<Option<String>>);
+    Box::pin(futures_util::stream::unfold(
+        start,
+        |(file, before)| async move {
+            loop {
+                let now = tokio::fs::read_to_string(&file).await.ok();
+                if before.as_ref() != Some(&now) {
+                    return Some((AppMessage::StylesheetRead(now.clone()), (file, Some(now))));
+                }
+                tokio::time::sleep(LOOK_AT_STYLESHEET).await;
             }
         },
     ))

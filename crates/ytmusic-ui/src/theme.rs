@@ -12,7 +12,23 @@ use std::borrow::Cow;
 use iced::widget::{button, container, scrollable};
 use iced::{Background, Border, Color, Shadow, Theme, Vector};
 use image::RgbaImage;
+use std::sync::{PoisonError, RwLock};
 use ytmusic_core::AppearanceScheme;
+
+use crate::stylesheet::{Own, Stylesheet};
+
+/// The listener's own colours, which go before all others.
+static OWN: RwLock<Option<Stylesheet>> = RwLock::new(None);
+
+/// Takes effect with the next palette that is built.
+pub fn use_stylesheet(sheet: Option<Stylesheet>) {
+    *OWN.write().unwrap_or_else(PoisonError::into_inner) = sheet;
+}
+
+fn own_colours(dark: bool) -> Own {
+    let own = *OWN.read().unwrap_or_else(PoisonError::into_inner);
+    own.map_or_else(Own::default, |own| if dark { own.dark } else { own.light })
+}
 
 /// Mona Sans, made for this app by `assets/fonts/make.py`.
 pub const SANS: iced::Font = iced::Font::with_name("YTMusic Sans");
@@ -193,6 +209,29 @@ pub struct Tokens {
     pub glow: Lch,
 }
 
+impl Tokens {
+    fn with(self, own: &Own) -> Self {
+        let or = |own: Option<Color>, token| {
+            own.map_or(token, |Color { r, g, b, .. }| {
+                let (l, c, h) = srgb_to_oklch(r, g, b);
+                Lch { l, c, h }
+            })
+        };
+        Self {
+            well: or(own.well, self.well),
+            ground: or(own.ground, self.ground),
+            raise: or(own.raise, self.raise),
+            raise2: or(own.raise2, self.raise2),
+            ink: or(own.ink, self.ink),
+            ink2: or(own.ink2, self.ink2),
+            ink3: or(own.ink3, self.ink3),
+            accent: or(own.accent, self.accent),
+            on_accent: or(own.on_accent, self.on_accent),
+            glow: or(own.glow, self.glow),
+        }
+    }
+}
+
 /// Complete adaptive UI color palette for either Dark or Light glass themes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
@@ -262,7 +301,8 @@ impl Palette {
             ground: clean(seed.ground),
             accent: clean(seed.accent),
         };
-        let tokens = tokens_for(seed, dark);
+        let own = own_colours(dark);
+        let tokens = tokens_for(seed, dark).with(&own);
         let Swatch { h, c: ground_c } = seed.ground;
         let grey = ground_c < 0.012;
         let c = if grey {
@@ -284,9 +324,12 @@ impl Palette {
         let accent = lch_to_color(tokens.accent, 1.0);
         let on_accent = lch_to_color(tokens.on_accent, 1.0);
         let glow_primary = lch_to_color(tokens.glow, 1.0);
+        // It lies between the two
+        let own_surface =
+            (own.ground.is_some() || own.raise.is_some()).then(|| mix_oklab(ground, raise, 0.5));
 
         if dark {
-            let surface = oklch_to_color(0.20, c * 1.05, h, 1.0);
+            let surface = own_surface.unwrap_or(oklch_to_color(0.20, c * 1.05, h, 1.0));
             let glass = raise.scale_alpha(0.94);
             let border = Color::from_rgba(1.0, 1.0, 1.0, 0.06);
             let border_strong = Color::from_rgba(1.0, 1.0, 1.0, 0.10);
@@ -301,7 +344,7 @@ impl Palette {
                 1.0,
             );
 
-            let danger = Color::from_rgb8(0xff, 0x7a, 0x68);
+            let danger = own.danger.unwrap_or(Color::from_rgb8(0xff, 0x7a, 0x68));
             let success = oklch_to_color(0.75, 0.16, 152.0, 1.0);
 
             let glow_c = if grey {
@@ -337,7 +380,7 @@ impl Palette {
                 glow,
             }
         } else {
-            let surface = oklch_to_color(0.96, c * 0.8, h, 1.0);
+            let surface = own_surface.unwrap_or(oklch_to_color(0.96, c * 0.8, h, 1.0));
             let glass = ground.scale_alpha(0.96);
             let border = Color::from_rgba(0.0, 0.0, 0.0, 0.05);
             let border_strong = Color::from_rgba(0.0, 0.0, 0.0, 0.10);
@@ -352,7 +395,7 @@ impl Palette {
                 1.0,
             );
 
-            let danger = Color::from_rgb8(0xc6, 0x36, 0x26);
+            let danger = own.danger.unwrap_or(Color::from_rgb8(0xc6, 0x36, 0x26));
             let success = oklch_to_color(0.48, 0.14, 152.0, 1.0);
 
             let glow_c = if grey {

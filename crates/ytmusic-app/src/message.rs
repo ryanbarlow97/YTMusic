@@ -1,16 +1,18 @@
+use crate::app::SiteNews;
 use crate::services;
 use ::image::RgbaImage;
 use iced::widget::image;
 use iced::{Point, Size, keyboard, theme, window};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 use ytmusic_audio::AudioEvent;
 use ytmusic_auth::AuthCookies;
 use ytmusic_core::{
-    AccountInfo, BrowseTarget, DownloadSnapshot, ListeningSummary, Lyrics, Page, ParsedQueue,
-    PlaylistOption, ResolvedStream, Route, SearchSuggestion, SidebarLibraryTab, StatsRange,
-    UpdateInfo,
+    Account, AccountInfo, BrowseTarget, DownloadSnapshot, ListeningSummary, Lyrics, Page,
+    ParsedQueue, PlaylistOption, ResolvedStream, Route, SearchSuggestion, SidebarLibraryTab,
+    StatsRange, UpdateInfo,
 };
 use ytmusic_integrations::IntegrationEvent;
 use ytmusic_ui::UiMessage;
@@ -32,6 +34,9 @@ pub enum AppMessage {
 
     // Window & system lifecycle
     WindowOpened(window::Id),
+    /// What Windows calls the main window.
+    #[cfg(windows)]
+    NativeWindow(isize),
     WindowResized(window::Id, Size),
     WindowMoved(window::Id, Point),
     WindowMaximizedChecked(bool),
@@ -78,6 +83,9 @@ pub enum AppMessage {
         result: Result<Vec<SearchSuggestion>, String>,
     },
     AccountLoaded(AccountInfo),
+    AccountsLoaded(Vec<Account>),
+    /// From the window with the YouTube Music page, unless it is to close.
+    Site(Arc<AtomicBool>, SiteNews),
     SidebarLibraryLoaded {
         tab: SidebarLibraryTab,
         result: Result<Page, String>,
@@ -206,6 +214,10 @@ pub enum AppMessage {
     LastFmTokenReady(Result<(String, String), String>),
     LastFmSessionReady(Result<(String, String), String>),
     UpdateCheckFinished(Result<Option<UpdateInfo>, String>),
+    UpdateInstalled(Result<(), String>),
+    StylesheetPicked(Option<PathBuf>),
+    /// What is in the file, if it can be read. Once at first, and then after every change.
+    StylesheetRead(Option<String>),
     DownloadsDirPicked(Option<PathBuf>),
     CardDrawn {
         turn: u64,

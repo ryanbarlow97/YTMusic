@@ -19,8 +19,8 @@ use ytmusic_auth::AuthCookies;
 use ytmusic_core::{
     AbLoop, AccountInfo, AppPaths, AppearanceScheme, BarPoint, BrowseTarget, Chip,
     DownloadCollectionRequest, DownloadJob, DownloadJobStatus, DownloadTrackRequest,
-    DownloadedCollection, DownloadedTrack, Endpoint, EngineStatus, EqPreset, Item, ItemKind,
-    LEVEL_BANDS, LikeStatus, Link, ListeningSummary, LyricLine, Lyrics, Page, PanelTab,
+    DownloadedCollection, DownloadedTrack, Endpoint, EngineStatus, EqPreset, Identity, Item,
+    ItemKind, LEVEL_BANDS, LikeStatus, Link, ListeningSummary, LyricLine, Lyrics, Page, PanelTab,
     ParsedQueue, PinnedItem, PlayRecord, PlaybackState, PrevAction, QueueItem, QueueManager,
     RankedItem, RepeatMode, Route, Section, SectionLayout, Segment, SettingsTab, Settler,
     SidebarLibraryTab, SleepTick, SleepTimer, StatsRange, Thumbnail, Track, VideoQuality,
@@ -37,6 +37,7 @@ use ytmusic_ui::overlays::sound_panel::SOUND_PRESET_NAME_INPUT_ID;
 use ytmusic_ui::shell::suggestions::{Suggested, suggested};
 use ytmusic_ui::shell::top_bar::SEARCH_INPUT_ID;
 use ytmusic_ui::shell::{side_panel, sidebar};
+use ytmusic_ui::stylesheet::Stylesheet;
 use ytmusic_ui::views::collection::COLLECTION_FILTER_INPUT_ID;
 use ytmusic_ui::views::downloads::{format_bytes, kept_songs, listed_songs};
 use ytmusic_ui::widgets::controls::format_keybind;
@@ -79,12 +80,15 @@ const INTEGRATION_PROGRESS_THROTTLE: Duration = Duration::from_secs(1);
 const LISTED_AFTER: Duration = Duration::from_millis(1200);
 const ACCEPTS_FOR: Duration = Duration::from_mins(5);
 
+mod account;
 mod card;
 mod menus;
 mod pages;
 mod queue;
 mod selection;
+mod upkeep;
 
+pub use account::SiteNews;
 use pages::is_home_id;
 use pages::{Pages, Tint, Visit};
 use queue::{Growth, Upcoming};
@@ -143,6 +147,8 @@ pub struct YtMusicApp {
     pending_lastfm_token: Option<String>,
     pending_confirm: Option<PendingConfirm>,
     signin_cancel: Option<Arc<AtomicBool>>,
+    /// Closes the window with the YouTube Music page.
+    site_window: Option<Arc<AtomicBool>>,
     stage_last_activity: Instant,
     next_toast_id: u64,
     last_anim_instant: Option<Instant>,
@@ -269,6 +275,14 @@ impl YtMusicApp {
         ui.lately = services.storage.lately().unwrap_or_default();
         ui.sound.presets = eq_presets;
         ui.account.signed_in = services.client.is_signed_in();
+        ui.has_site_window = ytmusic_auth::find_chromium_app_binary().is_some();
+        ui.is_without_card = config.appearance.without_card;
+        if let Some(file) = &config.appearance.stylesheet
+            && config.appearance.use_stylesheet
+            && let Ok(css) = std::fs::read_to_string(file)
+        {
+            ytmusic_ui::theme::use_stylesheet(Some(Stylesheet::parse(&css)));
+        }
         ui.integrations.autostart_enabled = autostart_enabled;
         ui.integrations.lastfm_connected = lastfm_connected;
         ui.sidebar_library.tab = config.appearance.library_tab;
@@ -285,6 +299,7 @@ impl YtMusicApp {
         ui.window_maximized = maximized;
         let (main_id, open_main_task) = window::open(main_settings);
 
+        let taskbar = Taskbar::new(services.integrations.events());
         let now = Instant::now();
         let mut app = Self {
             services,
@@ -305,6 +320,7 @@ impl YtMusicApp {
             pending_lastfm_token: None,
             pending_confirm: None,
             signin_cancel: None,
+            site_window: None,
             stage_last_activity: now,
             next_toast_id: 1,
             last_anim_instant: None,
@@ -347,7 +363,7 @@ impl YtMusicApp {
             toast_actions: HashMap::new(),
             toast_deadlines: HashMap::new(),
             awake: Awake::new(),
-            taskbar: Taskbar::new(),
+            taskbar,
             left_popovers: None,
             looks_for_youtube: false,
             lyrics_ahead: HashSet::new(),
@@ -367,6 +383,11 @@ impl YtMusicApp {
             let _ = std::fs::create_dir_all(verify_dir);
             app.setup_verify_mode_fixtures();
             return (app, batch_tasks(tasks));
+        }
+
+        // A throwaway session leaves the links of the desktop alone
+        if std::env::var_os("YTMUSIC_DATA_DIR").is_none() {
+            std::thread::spawn(ytmusic_integrations::links::claim);
         }
 
         // Detect fallback yt-dlp download engine in background
@@ -498,7 +519,11 @@ impl YtMusicApp {
             || !self.ui.toasts.is_empty()
             || self.config_dirty
             || (self.ui.is_playing() && self.verify_dir.is_none());
-        subscriptions::build_subscriptions(self.is_animating(), need_periodic_tick)
+        subscriptions::build_subscriptions(
+            self.is_animating(),
+            need_periodic_tick,
+            self.stylesheet(),
+        )
     }
 
     fn is_animating(&self) -> bool {
@@ -535,7 +560,9 @@ impl YtMusicApp {
             true => Keep::Computer,
             false => Keep::Nothing,
         });
-        self.taskbar.show(self.shown_progress());
+        let has_song = self.ui.player.track.is_some();
+        self.taskbar
+            .show(self.shown_progress(), self.ui.is_playing(), has_song);
         task
     }
 
@@ -544,6 +571,14 @@ impl YtMusicApp {
             AppMessage::Ui(ui_msg) => self.handle_ui(ui_msg),
 
             AppMessage::WindowOpened(id) => self.handle_window_opened(id),
+
+            #[cfg(windows)]
+            AppMessage::NativeWindow(window) => {
+                self.taskbar.belongs_to(window);
+                let integrations = &self.services.integrations;
+                integrations.belongs_to(window, &self.ui.config);
+                Task::none()
+            }
 
             AppMessage::WindowResized(id, size) => {
                 if Some(id) == self.main_window {
@@ -697,6 +732,19 @@ impl YtMusicApp {
                 batch_tasks(tasks)
             }
 
+            AppMessage::Site(closes, _) if closes.load(Ordering::Relaxed) => Task::none(),
+            AppMessage::Site(_, news) => self.site_said(news),
+
+            AppMessage::AccountsLoaded(accounts) => {
+                self.ui.accounts = accounts;
+                Task::none()
+            }
+
+            AppMessage::AccountLoaded(account) if self.has_lost_account(&account) => {
+                self.identify_as(Identity::default());
+                self.show_account()
+            }
+
             AppMessage::AccountLoaded(account) => {
                 let mut tasks = Vec::new();
                 if let Some(url) = account.avatar.as_deref() {
@@ -705,6 +753,9 @@ impl YtMusicApp {
                 let signed_in = account.signed_in;
                 self.ui.account = account;
                 if signed_in {
+                    let client = self.services.client.clone();
+                    let accounts = services::fetch_accounts(client);
+                    tasks.push(Task::perform(accounts, AppMessage::AccountsLoaded));
                     tasks.push(self.fetch_all_sidebar_library());
                 } else {
                     self.ui.sidebar_library.playlists.clear();
@@ -1195,6 +1246,21 @@ impl YtMusicApp {
                 Task::none()
             }
 
+            AppMessage::UpdateInstalled(result) => {
+                self.update_installed(result);
+                Task::none()
+            }
+
+            AppMessage::StylesheetPicked(file) => {
+                self.stylesheet_picked(file);
+                Task::none()
+            }
+
+            AppMessage::StylesheetRead(css) => {
+                self.stylesheet_read(css.as_deref());
+                Task::none()
+            }
+
             AppMessage::DownloadsDirPicked(path_opt) => {
                 let Some(path) = path_opt else {
                     return Task::none();
@@ -1316,6 +1382,13 @@ impl YtMusicApp {
 
             UiMessage::ResizeSidebar(wanted) => {
                 sidebar::resize(&mut self.ui.config.appearance, wanted);
+                Task::none()
+            }
+
+            UiMessage::NudgeSidebar(by) => {
+                sidebar::nudge(&mut self.ui.config.appearance, by);
+                self.ui.config.appearance.widths_chosen = true;
+                self.config_dirty = true;
                 Task::none()
             }
 
@@ -2269,6 +2342,13 @@ impl YtMusicApp {
                 Task::none()
             }
 
+            UiMessage::ToggleSpeakerFill(on) => {
+                self.ui.config.sound.speaker_fill = on;
+                self.send_sound_settings();
+                self.persist_config();
+                Task::none()
+            }
+
             UiMessage::LoopSetA => {
                 if self.can_loop() {
                     let pos = self.ui.effective_position();
@@ -2623,22 +2703,13 @@ impl YtMusicApp {
             }
 
             UiMessage::SignOut => {
-                self.cancel_active_signin();
-                let _ = AuthCookies::clear_keyring();
-                self.services.client.set_cookie_header(None);
-                let _ = self.services.storage.clear_page_cache();
-                self.pages.clear();
-                self.ui.account = AccountInfo::default();
-                self.ui.sidebar_library.playlists.clear();
-                self.ui.sidebar_library.albums.clear();
-                self.ui.sidebar_library.artists.clear();
-                self.ui.sidebar_library.loading = false;
-                self.ui.sidebar_library.filtering = false;
-                self.ui.sidebar_library.filter.clear();
-                self.ui.like_overrides.clear();
-                self.push_info_toast("Signed out of YouTube Music");
-                self.refresh_current_route(true)
+                self.close_site();
+                self.sign_out()
             }
+
+            UiMessage::SwitchAccount(identity) => self.switch_account(identity),
+
+            UiMessage::OpenSite => self.open_site(),
 
             UiMessage::SignInImportBrowser(idx) => {
                 let Some(browser) = self.services.detected_browsers.get(idx).cloned() else {
@@ -2977,6 +3048,23 @@ impl YtMusicApp {
                 self.apply_integrations_config()
             }
 
+            UiMessage::ToggleStylesheet(on) => {
+                self.toggle_stylesheet(on);
+                Task::none()
+            }
+
+            UiMessage::ChooseStylesheet => self.choose_stylesheet(),
+
+            UiMessage::ToggleWithoutCard(on) => {
+                self.ui.config.appearance.without_card = on;
+                self.persist_config();
+                Task::none()
+            }
+
+            UiMessage::InstallUpdate => self.install_update(),
+
+            UiMessage::RestartApp => self.start_again(),
+
             UiMessage::CheckForUpdatesNow => {
                 if self.ui.config.downloads.offline_mode {
                     self.ui.integrations.update_status =
@@ -3214,7 +3302,14 @@ impl YtMusicApp {
                 return schedule_verify_step(7, 350);
             }
         }
-        window::position(id).and_then(move |at| Task::done(AppMessage::WindowMoved(id, at)))
+        let place =
+            window::position(id).and_then(move |at| Task::done(AppMessage::WindowMoved(id, at)));
+        #[cfg(windows)]
+        if Some(id) == self.main_window {
+            let native = window::run(id, native_window).and_then(Task::done);
+            return Task::batch([place, native.map(AppMessage::NativeWindow)]);
+        }
+        place
     }
 
     fn handle_window_close_requested(&mut self, id: window::Id) -> Task<AppMessage> {
@@ -3288,6 +3383,7 @@ impl YtMusicApp {
         }
 
         self.cancel_active_signin();
+        self.close_site();
         self.services.integrations.shutdown();
         tasks.push(iced::exit());
         batch_tasks(tasks)
@@ -5101,6 +5197,10 @@ impl YtMusicApp {
             }
             IntegrationEvent::CycleRepeat => self.handle_ui(UiMessage::CycleRepeat),
             IntegrationEvent::ToggleShuffle => self.handle_ui(UiMessage::ToggleShuffle),
+            IntegrationEvent::SetShuffle(on) if on != self.ui.player.shuffle => {
+                self.handle_ui(UiMessage::ToggleShuffle)
+            }
+            IntegrationEvent::SetShuffle(_) => Task::none(),
             IntegrationEvent::SetLike(status) => {
                 if let Some(vid) = self.ui.player.track.as_ref().map(|t| t.id.clone()) {
                     return self.rate_video(vid, status);
@@ -5821,17 +5921,11 @@ impl YtMusicApp {
                 self.services
                     .client
                     .set_cookie_header(Some(cookies.raw_header));
-                let _ = self.services.storage.clear_page_cache();
-                self.pages.clear();
-                self.ui.account.signed_in = true;
+                self.close_site();
+                self.identify_as(Identity::default());
                 self.ui.modal = None;
                 self.push_info_toast("Signed in to YouTube Music");
-
-                let client = self.services.client.clone();
-                Task::batch([
-                    Task::perform(services::fetch_account(client), AppMessage::AccountLoaded),
-                    self.refresh_current_route(true),
-                ])
+                self.show_account()
             }
             Err(err) => {
                 let is_cancelled = err.to_ascii_lowercase().contains("cancel");
@@ -6719,6 +6813,15 @@ fn schedule_verify_step(step: usize, delay_ms: u64) -> Task<AppMessage> {
 
 fn placed(at: Option<Point>) -> window::Position {
     at.map_or(window::Position::Default, window::Position::Specific)
+}
+
+#[cfg(windows)]
+fn native_window(window: &dyn window::Window) -> Option<isize> {
+    use window::raw_window_handle::RawWindowHandle;
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(window) => Some(window.hwnd.get()),
+        _ => None,
+    }
 }
 
 fn main_window_settings(size: Size, maximized: bool) -> window::Settings {

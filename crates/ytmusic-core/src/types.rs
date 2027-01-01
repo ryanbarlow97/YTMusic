@@ -320,6 +320,26 @@ pub struct AccountInfo {
     pub premium: bool,
 }
 
+/// Which of the accounts of a session is meant. A session can have several Google accounts, and each of
+/// them several channels.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub struct Identity {
+    /// The place of the Google account in the session.
+    pub account: u32,
+    /// A channel other than the account's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
+}
+
+/// An account that the session can switch to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    pub identity: Identity,
+    pub name: String,
+    /// Its handle, or the address of the Google account.
+    pub handle: Option<String>,
+}
+
 // ---------------------------------------------------------------------------
 // Playback, Queue, Lyrics & Audio Types
 // ---------------------------------------------------------------------------
@@ -484,6 +504,9 @@ pub struct SoundSettings {
     pub keep_pitch: bool,
     /// Clean cubic gain curve applied after compressor & FFT meter.
     pub ratio_volume: bool,
+    /// Every speaker of a surround setup plays stereo music.
+    #[serde(default)]
+    pub speaker_fill: bool,
 }
 
 impl Default for SoundSettings {
@@ -495,6 +518,7 @@ impl Default for SoundSettings {
             speed: 1.0,
             keep_pitch: true,
             ratio_volume: false,
+            speaker_fill: false,
         }
     }
 }
@@ -658,6 +682,14 @@ pub enum TrayIconStyle {
 pub struct AppearanceSettings {
     pub scheme: AppearanceScheme,
     pub colour_from_artwork: bool,
+    /// The listener's own stylesheet, and whether it counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stylesheet: Option<String>,
+    #[serde(default)]
+    pub use_stylesheet: bool,
+    /// The processor draws instead of the graphics card.
+    #[serde(default)]
+    pub without_card: bool,
     /// How large everything is, in percent.
     #[serde(default = "full_size")]
     pub zoom: u16,
@@ -690,6 +722,9 @@ impl Default for AppearanceSettings {
         Self {
             scheme: AppearanceScheme::Dark,
             colour_from_artwork: true,
+            stylesheet: None,
+            use_stylesheet: false,
+            without_card: false,
             zoom: full_size(),
             tray_icon_style: TrayIconStyle::Auto,
             sidebar_width: 280.0,
@@ -834,6 +869,8 @@ impl Default for WindowState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct AppConfig {
+    #[serde(default)]
+    pub identity: Identity,
     pub appearance: AppearanceSettings,
     pub playback: PlaybackSettings,
     pub sound: SoundSettings,
@@ -1238,6 +1275,17 @@ pub struct UpdateInfo {
     pub name: String,
     pub notes: String,
     pub url: String,
+    /// What this system can install, if the release has it.
+    #[serde(default)]
+    pub package: Option<UpdatePackage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdatePackage {
+    pub name: String,
+    pub url: String,
+    /// Where the release says what its files hash to.
+    pub sums_url: String,
 }
 
 /// Set of currently active download collection IDs (used to avoid deleting downloading collections).

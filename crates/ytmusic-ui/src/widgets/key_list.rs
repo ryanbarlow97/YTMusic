@@ -80,12 +80,23 @@ struct KeyList<'a, Message> {
 }
 
 #[derive(Debug, Default)]
-struct State {
-    has_keys: bool,
-    shows_ring: bool,
+pub(super) struct State {
+    pub(super) has_keys: bool,
+    pub(super) shows_ring: bool,
+    is_edge: bool,
     is_seen: bool,
     /// How far to go once it is drawn, for a list that the keyboard has just come to.
     wish: Option<isize>,
+}
+
+impl State {
+    /// For something else that Tab leads to, after all lists.
+    pub(super) fn of_edge() -> Self {
+        Self {
+            is_edge: true,
+            ..Self::default()
+        }
+    }
 }
 
 impl Focusable for State {
@@ -494,7 +505,10 @@ impl<T: Clone + Send + 'static> Operation<T> for Look<T> {
     }
 
     fn custom(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Any) {
-        if let Some(list) = state.downcast_ref::<State>() {
+        let list = state.downcast_ref::<State>();
+        // The arrows only go to lists
+        let is_meant = |list: &&State| !list.is_edge || !matches!(self.to, To::Seen(_));
+        if let Some(list) = list.filter(is_meant) {
             self.lists.push((list.has_keys, list.is_seen));
         }
     }

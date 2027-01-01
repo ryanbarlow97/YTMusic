@@ -17,6 +17,8 @@ pub struct IntegrationManager {
     event_tx: mpsc::UnboundedSender<IntegrationEvent>,
     snapshot_tx: watch::Sender<PlayerSnapshot>,
     media_controls: Option<MediaControlsBridge>,
+    /// The main window, which the media panel of Windows belongs to.
+    window: Option<isize>,
     discord: DiscordPresence,
     tray: Option<TrayBridge>,
     notifier: Notifier,
@@ -44,6 +46,7 @@ impl IntegrationManager {
             event_tx,
             snapshot_tx,
             media_controls: None,
+            window: None,
             discord: DiscordPresence::with_default_app_id(),
             tray: None,
             notifier: Notifier::new(),
@@ -78,7 +81,8 @@ impl IntegrationManager {
         // 1. OS Media Controls (MPRIS / SMTC / MediaRemote)
         if self.media_enabled {
             if self.media_controls.is_none() {
-                match MediaControlsBridge::new(self.event_tx.clone()) {
+                let window = self.window.map(|window| window as *mut _);
+                match MediaControlsBridge::with_hwnd(self.event_tx.clone(), window) {
                     Ok(bridge) => {
                         self.media_controls = Some(bridge);
                         self.health.media_controls = None;
@@ -154,10 +158,7 @@ impl IntegrationManager {
         self.health.lastfm = self.lastfm.last_error().map(ToString::to_string);
 
         // 5. Companion server
-        let wanted = &config.integrations;
-        let wanted = wanted
-            .companion_server
-            .then_some((wanted.companion_port, wanted.companion_web_pages));
+        let wanted = wanted_companion(config);
         if self.companion_at != wanted {
             self.companion = None;
             self.health.companion = None;
@@ -181,6 +182,16 @@ impl IntegrationManager {
                 }
             }
         }
+    }
+
+    /// A companion server that is to change has to let go of its port first.
+    async fn change_config(&mut self, config: &AppConfig) {
+        if self.companion_at != wanted_companion(config)
+            && let Some(server) = self.companion.take()
+        {
+            server.end().await;
+        }
+        self.apply_config(config);
     }
 
     fn accept_companions(&mut self, on: bool) {
@@ -272,6 +283,14 @@ impl IntegrationManager {
     }
 }
 
+/// At which port, and whether web pages may ask.
+fn wanted_companion(config: &AppConfig) -> Option<(u16, bool)> {
+    let config = &config.integrations;
+    config
+        .companion_server
+        .then_some((config.companion_port, config.companion_web_pages))
+}
+
 impl Drop for IntegrationManager {
     fn drop(&mut self) {
         self.shutdown();
@@ -288,6 +307,7 @@ enum IntegrationCmd {
     },
     RevokeCompanion(String),
     AcceptCompanions(bool),
+    Window(isize, Box<AppConfig>),
     Playlists(Vec<(String, String)>),
     PlaylistCreated {
         id: String,
@@ -308,6 +328,7 @@ struct SharedIntegrationState {
 /// global hotkeys) stay pinned to one thread while UI tasks never block.
 #[derive(Clone)]
 pub struct IntegrationHandle {
+    event_tx: mpsc::UnboundedSender<IntegrationEvent>,
     cmd_tx: mpsc::UnboundedSender<IntegrationCmd>,
     shared: std::sync::Arc<std::sync::RwLock<SharedIntegrationState>>,
 }
@@ -319,6 +340,7 @@ impl IntegrationHandle {
         let shared = std::sync::Arc::new(std::sync::RwLock::new(SharedIntegrationState::default()));
         let shared_worker = std::sync::Arc::clone(&shared);
         let initial_cfg = config.clone();
+        let events = event_tx.clone();
 
         let _ = std::thread::Builder::new()
             .name("ytmusic-integrations".into())
@@ -347,7 +369,7 @@ impl IntegrationHandle {
                     while let Some(cmd) = cmd_rx.recv().await {
                         match cmd {
                             IntegrationCmd::ApplyConfig(cfg) => {
-                                mgr.apply_config(&cfg);
+                                mgr.change_config(&cfg).await;
                                 sync_shared(&shared_worker, &mgr);
                             }
                             IntegrationCmd::SystemIsDark(is_dark) => mgr.set_dark(is_dark),
@@ -364,6 +386,15 @@ impl IntegrationHandle {
                                 sync_shared(&shared_worker, &mgr);
                             }
                             IntegrationCmd::AcceptCompanions(on) => mgr.accept_companions(on),
+                            IntegrationCmd::Window(window, config) => {
+                                mgr.window = Some(window);
+                                // The panel went with the window before
+                                mgr.media_controls = None;
+                                mgr.change_config(&config).await;
+                                let now = mgr.snapshot_tx.borrow().clone();
+                                mgr.update_snapshot(&now).await;
+                                sync_shared(&shared_worker, &mgr);
+                            }
                             IntegrationCmd::Playlists(playlists) => mgr.set_playlists(playlists),
                             IntegrationCmd::PlaylistCreated { id, title } => {
                                 if let Some(server) = mgr.companion.as_ref() {
@@ -386,13 +417,31 @@ impl IntegrationHandle {
                 });
             });
 
-        (Self { cmd_tx, shared }, event_rx)
+        (
+            Self {
+                event_tx: events,
+                cmd_tx,
+                shared,
+            },
+            event_rx,
+        )
     }
 
     pub fn apply_config(&self, config: &AppConfig) {
         let _ = self
             .cmd_tx
             .send(IntegrationCmd::ApplyConfig(Box::new(config.clone())));
+    }
+
+    /// Windows only: the handle of the main window, each time there is a new one.
+    pub fn belongs_to(&self, window: isize, config: &AppConfig) {
+        let config = Box::new(config.clone());
+        let _ = self.cmd_tx.send(IntegrationCmd::Window(window, config));
+    }
+
+    /// Where what someone does in the desktop goes.
+    pub fn events(&self) -> mpsc::UnboundedSender<IntegrationEvent> {
+        self.event_tx.clone()
     }
 
     pub fn system_is_dark(&self, is_dark: bool) {

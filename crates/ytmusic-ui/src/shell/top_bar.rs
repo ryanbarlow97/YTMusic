@@ -1565,6 +1565,7 @@ mod tests {
                 name: "v0.2.0".to_owned(),
                 notes: "Polish".to_owned(),
                 url: "https://example.invalid/release".to_owned(),
+                package: None,
             });
 
             // Signed-out unfocused state on Home
