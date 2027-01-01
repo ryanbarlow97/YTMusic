@@ -58,11 +58,14 @@ impl YtMusicApp {
         self.rebuild_palette();
     }
 
-    /// Not while one is on its way, or there after a restart.
-    pub(super) fn look_for_updates(&self) -> Task<AppMessage> {
+    /// One is on its way, or there after a restart. Nothing that is found now may get in between.
+    pub(super) fn is_updating(&self) -> bool {
         let step = &self.ui.integrations.update_step;
-        let is_settled = matches!(step, UpdateStep::Loading | UpdateStep::Ready);
-        if is_settled || self.ui.config.downloads.offline_mode {
+        matches!(step, UpdateStep::Loading | UpdateStep::Ready)
+    }
+
+    pub(super) fn look_for_updates(&self) -> Task<AppMessage> {
+        if self.is_updating() || self.ui.config.downloads.offline_mode {
             return Task::none();
         }
         let web = self.services.http.clone();
@@ -74,12 +77,9 @@ impl YtMusicApp {
         )
     }
 
+    /// What did not work with the same version before may work now.
     pub(super) fn update_found(&mut self, found: UpdateInfo) -> Task<AppMessage> {
         let health = &mut self.ui.integrations;
-        let known = health.update_info.as_ref();
-        if known.is_some_and(|known| known.version == found.version) {
-            return Task::none();
-        }
         let has_package = found.package.is_some();
         health.update_info = Some(found);
         health.update_step = UpdateStep::Found;
@@ -90,26 +90,30 @@ impl YtMusicApp {
         Task::none()
     }
 
+    /// Once for each version.
     fn tell_of_update(&mut self) {
-        if let Some(found) = self.ui.integrations.update_info.as_ref() {
-            let about = Route::Settings {
-                tab: SettingsTab::About,
-            };
-            self.push_action_toast(
-                format!("YTMusic {} is available", found.version),
-                "View",
-                ToastActionKind::Navigate(about),
-            );
+        let Some(found) = self.ui.integrations.update_info.as_ref() else {
+            return;
+        };
+        let version = found.version.clone();
+        if self.told_of_update.replace(version.clone()).as_ref() == Some(&version) {
+            return;
         }
+        let about = Route::Settings {
+            tab: SettingsTab::About,
+        };
+        self.push_action_toast(
+            format!("YTMusic {version} is available"),
+            "View",
+            ToastActionKind::Navigate(about),
+        );
     }
 
     /// Without being asked. What someone has just built stays what it is.
     fn installs_updates(&self) -> bool {
-        let is_built_here = restart::program().is_some_and(|program| {
-            let mut folders = program.ancestors().skip(1);
-            // Cargo marks the folder that it builds in
-            folders.any(|folder| folder.join("CACHEDIR.TAG").is_file())
-        });
+        let program = restart::program().and_then(|program| program.canonicalize().ok());
+        // Cargo leaves a list of what it was built from beside it
+        let is_built_here = program.is_none_or(|program| program.with_extension("d").is_file());
         self.ui.config.integrations.install_updates && !is_built_here
     }
 
@@ -119,7 +123,12 @@ impl YtMusicApp {
         // The file with the settings may say not to look for any
         now.check_for_updates |= on;
         self.persist_config();
-        if self.installs_updates() && self.ui.integrations.update_step == UpdateStep::Found {
+        let step = &mut self.ui.integrations.update_step;
+        if !on && *step == UpdateStep::Loading {
+            // It can still be asked for
+            *step = UpdateStep::Found;
+            self.update_on_its_way = None;
+        } else if *step == UpdateStep::Found && self.installs_updates() {
             return self.install_update();
         }
         Task::none()
@@ -133,10 +142,13 @@ impl YtMusicApp {
         };
         self.ui.integrations.update_step = UpdateStep::Loading;
         let web = self.services.http.clone();
-        Task::perform(
+        let (install, handle) = Task::perform(
             async move { ytmusic_integrations::install::install(&web, &package, program).await },
             AppMessage::UpdateInstalled,
         )
+        .abortable();
+        self.update_on_its_way = Some(handle.abort_on_drop());
+        install
     }
 
     pub(super) fn update_installed(&mut self, result: Result<(), String>) {

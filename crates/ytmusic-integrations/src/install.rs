@@ -57,8 +57,11 @@ pub fn tidy(program: &Path) {
 
 fn may_replace(program: &Path) -> io::Result<()> {
     let beside = program.with_extension("new");
-    fs::File::create(&beside)?;
-    fs::remove_file(beside)
+    match fs::File::create_new(&beside) {
+        Ok(_) => fs::remove_file(beside),
+        Err(why) if why.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(why) => Err(why),
+    }
 }
 
 fn refusal(program: &Path, why: io::Error) -> String {

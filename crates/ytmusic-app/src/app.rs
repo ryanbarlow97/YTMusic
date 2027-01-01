@@ -215,6 +215,9 @@ pub struct YtMusicApp {
     taskbar: Taskbar,
     left_popovers: Option<Instant>,
     looks_for_youtube: bool,
+    /// Dropping it stops the download.
+    update_on_its_way: Option<iced::task::Handle>,
+    told_of_update: Option<String>,
     /// Songs whose lyrics were looked up before they are played.
     lyrics_ahead: HashSet<String>,
 
@@ -367,6 +370,8 @@ impl YtMusicApp {
             taskbar,
             left_popovers: None,
             looks_for_youtube: false,
+            update_on_its_way: None,
+            told_of_update: None,
             lyrics_ahead: HashSet::new(),
             verify_dir: opts.verify_screenshots.clone(),
             verify_started: false,
@@ -1227,6 +1232,9 @@ impl YtMusicApp {
 
             AppMessage::UpdateCheckFinished(result) => {
                 self.ui.integrations.update_checking = false;
+                if self.is_updating() {
+                    return Task::none();
+                }
                 match result {
                     Ok(Some(info)) => return self.update_found(info),
                     Ok(None) => {
