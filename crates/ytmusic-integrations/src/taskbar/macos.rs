@@ -30,9 +30,10 @@ impl Place {
         let app = NSApplication::sharedApplication(main);
         let tile = app.dockTile();
         let Some(share) = seen.share else {
-            self.bar = None;
-            tile.setContentView(None);
-            tile.display();
+            if let Some(bar) = &self.bar {
+                bar.setHidden(true);
+                tile.display();
+            }
             return;
         };
         let bar = self.bar.get_or_insert_with(|| {
@@ -54,6 +55,7 @@ impl Place {
             tile.setContentView(Some(&icon));
             bar
         });
+        bar.setHidden(false);
         bar.setDoubleValue(f64::from(share));
         tile.display();
     }
