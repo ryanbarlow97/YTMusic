@@ -38,9 +38,10 @@ const MACOS_PLIST_FILENAME: &str = "io.ryanbarlow97.ytmusic.plist";
 #[cfg(target_os = "windows")]
 const WINDOWS_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
-/// Enables or disables launching YTMusic automatically when the user logs in.
-pub fn set_autostart(enabled: bool) -> Result<(), String> {
-    platform::set_autostart(enabled)
+/// Enables or disables launching YTMusic automatically when the user logs in, on Linux without a window if
+/// it is to stay in the tray.
+pub fn set_autostart(enabled: bool, in_tray: bool) -> Result<(), String> {
+    platform::set_autostart(enabled, in_tray)
 }
 
 /// Returns `true` if YTMusic is currently configured to launch on user login.
@@ -53,15 +54,16 @@ pub fn is_autostart_enabled() -> bool {
 /// The executable path is always double-quoted and escaped per the Freedesktop
 /// Desktop Entry Specification so paths containing spaces, quotes, dollar signs,
 /// backticks, backslashes, or percent signs launch reliably.
-pub fn format_linux_desktop_entry(exec_path: &str) -> String {
+pub fn format_linux_desktop_entry(exec_path: &str, in_tray: bool) -> String {
     let escaped_exec = escape_desktop_exec_arg(exec_path);
+    let option = if in_tray { " --start-hidden" } else { "" };
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
          Version=1.0\n\
          Name={APP_NAME}\n\
          Comment=Native YouTube Music desktop player\n\
-         Exec=\"{escaped_exec}\"\n\
+         Exec=\"{escaped_exec}\"{option}\n\
          Icon=ytmusic\n\
          Terminal=false\n\
          StartupNotify=false\n\
@@ -284,11 +286,11 @@ mod platform {
             .ok_or_else(|| "could not determine XDG autostart directory".to_string())
     }
 
-    pub fn set_autostart(enabled: bool) -> Result<(), String> {
+    pub fn set_autostart(enabled: bool, in_tray: bool) -> Result<(), String> {
         let path = resolve_path()?;
         if enabled {
             let exe = current_executable_path()?;
-            let entry = format_linux_desktop_entry(&exe);
+            let entry = format_linux_desktop_entry(&exe, in_tray);
             write_file_atomic(&path, &entry)?;
             tracing::info!(path = %path.display(), "enabled launch on boot");
         } else {
@@ -330,7 +332,7 @@ mod platform {
             .ok_or_else(|| "could not determine macOS LaunchAgents directory".to_string())
     }
 
-    pub fn set_autostart(enabled: bool) -> Result<(), String> {
+    pub fn set_autostart(enabled: bool, _in_tray: bool) -> Result<(), String> {
         let path = resolve_path()?;
         if enabled {
             let exe = current_executable_path()?;
@@ -374,7 +376,7 @@ mod platform {
         cmd
     }
 
-    pub fn set_autostart(enabled: bool) -> Result<(), String> {
+    pub fn set_autostart(enabled: bool, _in_tray: bool) -> Result<(), String> {
         if enabled {
             let exe = current_executable_path()?;
             let value = format_windows_run_value(&exe);
@@ -436,7 +438,7 @@ mod platform {
 
 #[cfg(not(any(unix, target_os = "windows")))]
 mod platform {
-    pub fn set_autostart(_enabled: bool) -> Result<(), String> {
+    pub fn set_autostart(_enabled: bool, _in_tray: bool) -> Result<(), String> {
         Err("launch on boot is not supported on this platform".to_string())
     }
 
@@ -451,7 +453,7 @@ mod tests {
 
     #[test]
     fn linux_desktop_entry_quotes_simple_and_spaced_paths() {
-        let simple = format_linux_desktop_entry("/usr/bin/ytmusic");
+        let simple = format_linux_desktop_entry("/usr/bin/ytmusic", false);
         assert!(simple.starts_with("[Desktop Entry]\n"));
         assert!(simple.contains("Type=Application\n"));
         assert!(simple.contains("Name=YTMusic\n"));
@@ -459,15 +461,15 @@ mod tests {
         assert!(simple.contains("X-GNOME-Autostart-enabled=true\n"));
         assert!(is_desktop_entry_active(&simple));
 
-        let spaced = format_linux_desktop_entry("/opt/My Apps/YT Music/ytmusic");
-        assert!(spaced.contains("Exec=\"/opt/My Apps/YT Music/ytmusic\"\n"));
+        let spaced = format_linux_desktop_entry("/opt/My Apps/YT Music/ytmusic", true);
+        assert!(spaced.contains("Exec=\"/opt/My Apps/YT Music/ytmusic\" --start-hidden\n"));
         assert!(is_desktop_entry_active(&spaced));
     }
 
     #[test]
     fn linux_desktop_entry_escapes_special_characters_and_prevents_injection() {
-        let entry =
-            format_linux_desktop_entry("/home/user/bin/a\"b$c`d\\e%f\nHidden=true\r\nX-Injected=1");
+        let path = "/home/user/bin/a\"b$c`d\\e%f\nHidden=true\r\nX-Injected=1";
+        let entry = format_linux_desktop_entry(path, false);
         assert!(entry.contains(
             "Exec=\"/home/user/bin/a\\\\\"b\\\\$c\\\\`d\\\\\\\\e%%fHidden=trueX-Injected=1\"\n"
         ));
@@ -478,7 +480,7 @@ mod tests {
 
     #[test]
     fn linux_desktop_entry_active_respects_disabled_flags() {
-        let enabled = format_linux_desktop_entry("/usr/bin/ytmusic");
+        let enabled = format_linux_desktop_entry("/usr/bin/ytmusic", false);
         assert!(is_desktop_entry_active(&enabled));
 
         let hidden = format!("{enabled}Hidden=true\n");

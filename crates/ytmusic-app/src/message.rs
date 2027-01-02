@@ -1,4 +1,5 @@
 use crate::app::SiteNews;
+use crate::instance::Call;
 use crate::services;
 use ::image::RgbaImage;
 use iced::widget::image;
@@ -39,6 +40,8 @@ pub enum AppMessage {
     NativeWindow(isize),
     WindowResized(window::Id, Size),
     WindowMoved(window::Id, Point),
+    /// Whether it has the keyboard now.
+    WindowFocused(window::Id, bool),
     WindowMaximizedChecked(bool),
     WindowCloseRequested(window::Id),
     WindowClosed(window::Id),
@@ -163,8 +166,9 @@ pub enum AppMessage {
         addition: PlaylistAddition,
         added: Result<bool, String>,
     },
-    /// The app was started again, perhaps with a link.
-    StartedAgain(Option<String>),
+    /// The app was started again, perhaps with a link or a command.
+    StartedAgain(Call),
+    LookForTray,
     /// The name or the songs of a playlist were changed.
     PlaylistEdited {
         playlist_id: String,

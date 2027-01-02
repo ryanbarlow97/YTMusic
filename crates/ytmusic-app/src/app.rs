@@ -1,3 +1,4 @@
+use crate::instance::{Call, Command};
 use crate::message::{AppMessage, PlaylistAddition};
 use crate::services::{self, Services};
 use crate::subscriptions;
@@ -79,6 +80,11 @@ const INTEGRATION_PROGRESS_THROTTLE: Duration = Duration::from_secs(1);
 /// YouTube takes a moment until it lists what has just changed.
 const LISTED_AFTER: Duration = Duration::from_millis(1200);
 const ACCEPTS_FOR: Duration = Duration::from_mins(5);
+/// How often a start without a window looks for a tray, which may come after the app when someone logs in.
+const TRAY_LOOKS: u32 = 6;
+const BETWEEN_TRAY_LOOKS: Duration = Duration::from_secs(2);
+/// On X11 the key that runs a command takes the keyboard from the window while it is held.
+const KEY_TAKES: Duration = Duration::from_millis(500);
 
 mod account;
 mod card;
@@ -100,6 +106,7 @@ pub struct LaunchOptions {
     pub force_offline: bool,
     pub verify_screenshots: Option<PathBuf>,
     pub initial_url: Option<String>,
+    pub command: Option<Command>,
 }
 
 #[derive(Debug, Clone)]
@@ -169,6 +176,12 @@ pub struct YtMusicApp {
     /// Where it is, if it knows. On Wayland no window does.
     main_at: Option<Point>,
     mini_window: Option<window::Id>,
+    /// There was no window that the miniplayer stands in for.
+    mini_from_tray: bool,
+    /// What had the keyboard last, and when it lost it.
+    in_front: Option<(window::Id, Option<Instant>)>,
+    /// How often to look for a tray before the window opens after all.
+    tray_looks: u32,
     closing_app: bool,
 
     // Playback, lyrics, related & integration coordination
@@ -299,9 +312,14 @@ impl YtMusicApp {
         );
         ui.shell_palette = ui.palette;
 
-        let main_settings = main_window_settings(Size::new(main_w, main_h), maximized);
         ui.window_maximized = maximized;
-        let (main_id, open_main_task) = window::open(main_settings);
+        let command = opts.command.filter(|_| opts.verify_screenshots.is_none());
+        // macOS has no tray here, and on Windows the icon is not known to answer
+        let is_hidden = cfg!(target_os = "linux") && command == Some(Command::StartHidden);
+        let has_window = !is_hidden && command != Some(Command::Miniplayer);
+        let (main_window, open_main_task) = has_window
+            .then(|| window::open(main_window_settings(Size::new(main_w, main_h), maximized)))
+            .unzip();
 
         let taskbar = Taskbar::new(services.integrations.events());
         let now = Instant::now();
@@ -336,9 +354,12 @@ impl YtMusicApp {
             lights_on_their_way: HashSet::new(),
             shell_tint: Tint::default(),
             page_tint: Tint::default(),
-            main_window: Some(main_id),
+            main_window,
             main_at: None,
             mini_window: None,
+            mini_from_tray: false,
+            in_front: None,
+            tray_looks: 0,
             closing_app: false,
             pending_stream_autoplay: true,
             growing_downloads: HashSet::new(),
@@ -380,10 +401,14 @@ impl YtMusicApp {
         app.sync_integration_health_from_lock();
         app.populate_local_download_covers();
 
-        let mut tasks = vec![
-            open_main_task.map(AppMessage::WindowOpened),
-            system::theme().map(AppMessage::SystemThemeDetected),
-        ];
+        let mut tasks = vec![system::theme().map(AppMessage::SystemThemeDetected)];
+        tasks.extend(open_main_task.map(|opened| opened.map(AppMessage::WindowOpened)));
+        if command == Some(Command::Miniplayer) {
+            tasks.push(app.toggle_miniplayer());
+        }
+        if is_hidden {
+            app.tray_looks = TRAY_LOOKS;
+        }
 
         if let Some(ref verify_dir) = opts.verify_screenshots {
             let _ = std::fs::create_dir_all(verify_dir);
@@ -608,6 +633,18 @@ impl YtMusicApp {
                 } else if Some(id) == self.mini_window {
                     self.ui.config.window.mini_at = Some((at.x, at.y));
                     self.config_dirty = true;
+                }
+                Task::none()
+            }
+
+            AppMessage::WindowFocused(id, true) => {
+                self.in_front = Some((id, None));
+                Task::none()
+            }
+
+            AppMessage::WindowFocused(id, false) => {
+                if let Some((_, lost)) = self.in_front.as_mut().filter(|(last, _)| *last == id) {
+                    *lost = Some(Instant::now());
                 }
                 Task::none()
             }
@@ -1045,7 +1082,11 @@ impl YtMusicApp {
                 })
             }
 
-            AppMessage::StartedAgain(link) => {
+            AppMessage::StartedAgain(Call::Do(command)) => self.obey(command),
+
+            AppMessage::LookForTray => self.apply_integrations_config(),
+
+            AppMessage::StartedAgain(Call::Open(link)) => {
                 let shown = self.show_main_window();
                 let Some(endpoint) = link.as_deref().and_then(parse_ytm_url) else {
                     return shown;
@@ -2847,10 +2888,24 @@ impl YtMusicApp {
             }
 
             UiMessage::ToggleStartOnBoot(on) => {
-                match IntegrationManager::sync_autostart(on) {
+                let in_tray = self.ui.config.playback.start_in_tray;
+                match IntegrationManager::sync_autostart(on, in_tray) {
                     Ok(()) => {
                         self.ui.config.playback.start_on_boot = on;
                         self.ui.integrations.autostart_enabled = on;
+                        self.persist_config();
+                    }
+                    Err(err) => {
+                        self.push_error_toast(format!("Could not update launch on boot: {err}"));
+                    }
+                }
+                Task::none()
+            }
+
+            UiMessage::ToggleStartInTray(on) => {
+                match IntegrationManager::sync_autostart(true, on) {
+                    Ok(()) => {
+                        self.ui.config.playback.start_in_tray = on;
                         self.persist_config();
                     }
                     Err(err) => {
@@ -3295,6 +3350,11 @@ impl YtMusicApp {
 
     /// At the pointer, unless it has a place of its own.
     fn handle_window_opened(&mut self, id: window::Id) -> Task<AppMessage> {
+        // iced closes no window that is not there yet, so one that nobody wants any more goes now
+        let is_mini = self.ui.miniplayer_open && Some(id) == self.mini_window;
+        if !is_mini && Some(id) != self.main_window {
+            return window::close(id);
+        }
         self.ui.images.forget_ready();
         if self.verify_dir.is_some() {
             if Some(id) == self.main_window && !self.verify_started {
@@ -3332,6 +3392,59 @@ impl YtMusicApp {
         }
 
         window::close(id)
+    }
+
+    /// What a script or a key of the desktop asks for.
+    fn obey(&mut self, command: Command) -> Task<AppMessage> {
+        let has_tray = self.ui.integrations.tray_err.is_none();
+        let event = match command {
+            Command::ToggleWindow => {
+                let Some(id) = self.main_window.filter(|id| self.is_in_front(*id)) else {
+                    return self.show_main_window();
+                };
+                self.in_front = None;
+                if has_tray {
+                    return self.hide_main_window(id);
+                }
+                return window::minimize(id, true);
+            }
+            Command::Miniplayer => {
+                if self.ui.miniplayer_open && self.mini_from_tray && has_tray {
+                    self.ui.miniplayer_open = false;
+                    return self.mini_window.map_or_else(Task::none, window::close);
+                }
+                return self.toggle_miniplayer();
+            }
+            Command::StartHidden => return Task::none(),
+            Command::Like => IntegrationEvent::ToggleLike,
+            Command::PlayPause => IntegrationEvent::TogglePlayPause,
+            Command::Next => IntegrationEvent::Next,
+            Command::Previous => IntegrationEvent::Previous,
+        };
+        self.handle_integration_event(event)
+    }
+
+    fn is_in_front(&self, id: window::Id) -> bool {
+        self.in_front.is_some_and(|(last, lost)| {
+            last == id && lost.is_none_or(|lost| lost.elapsed() < KEY_TAKES)
+        })
+    }
+
+    /// Opens the window if the app started without one and there is no tray to find it in.
+    fn wait_for_tray(&mut self) -> Task<AppMessage> {
+        let is_seen = self.main_window.or(self.mini_window).is_some();
+        if is_seen || self.ui.integrations.tray_err.is_none() {
+            self.tray_looks = 0;
+        }
+        match self.tray_looks {
+            0 => Task::none(),
+            1 => self.show_main_window(),
+            _ => {
+                self.tray_looks -= 1;
+                let later = tokio::time::sleep(BETWEEN_TRAY_LOOKS);
+                Task::perform(later, |()| AppMessage::LookForTray)
+            }
+        }
     }
 
     fn hide_main_window(&mut self, id: window::Id) -> Task<AppMessage> {
@@ -5250,6 +5363,10 @@ impl YtMusicApp {
                 Some(id) => self.hide_main_window(id),
                 None => self.show_main_window(),
             },
+            IntegrationEvent::TrayChecked(problem) => {
+                self.ui.integrations.tray_err = problem;
+                self.wait_for_tray()
+            }
             IntegrationEvent::QuitApp => self.begin_shutdown(),
             IntegrationEvent::CompanionAuthRequested { app_name, code } => {
                 self.ui.modal = Some(ModalKind::CompanionPairing { app_name, code });
@@ -5359,6 +5476,7 @@ impl YtMusicApp {
         };
         let (id, open_task) = window::open(settings);
         self.mini_window = Some(id);
+        self.mini_from_tray = self.main_window.is_none();
         self.ui.miniplayer_open = true;
         let opened = open_task.map(AppMessage::WindowOpened);
         match self.main_window {

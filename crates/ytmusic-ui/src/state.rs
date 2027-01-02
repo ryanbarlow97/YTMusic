@@ -948,6 +948,7 @@ pub enum UiMessage {
     ToggleContinuePaused(bool),
     ToggleHideToTray(bool),
     ToggleStartOnBoot(bool),
+    ToggleStartInTray(bool),
     ToggleNotifyOnTrackChange(bool),
     ToggleMediaControls(bool),
     ToggleDiscordPresence(bool),

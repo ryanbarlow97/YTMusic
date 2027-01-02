@@ -8,7 +8,8 @@ mod services;
 mod subscriptions;
 
 use app::{LaunchOptions, YtMusicApp};
-use std::path::PathBuf;
+use instance::{Answer, Call, Command};
+use std::path::{Path, PathBuf};
 use tracing_subscriber::EnvFilter;
 
 /// Mona Sans in the weights and with the letter spacing that the app uses, and its icons.
@@ -41,9 +42,8 @@ enum CliOutcome {
     ExitZero,
 }
 
-fn parse_cli_args() -> CliOutcome {
+fn parse_cli_args(mut args: impl Iterator<Item = String>) -> CliOutcome {
     let mut opts = LaunchOptions::default();
-    let mut args = std::env::args().skip(1);
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -60,9 +60,13 @@ fn parse_cli_args() -> CliOutcome {
                      --offline                    Start in offline mode for this session\n    \
                      --verify-screenshots <DIR>   Capture automated UI verification PNGs into <DIR>\n    \
                      -V, --version                Print version information and exit\n    \
-                     -h, --help                   Print help information and exit",
+                     -h, --help                   Print help information and exit\n\n\
+                     COMMANDS, for scripts and the keys of your desktop:",
                     env!("CARGO_PKG_VERSION")
                 );
+                for (_, name, does) in Command::ALL {
+                    println!("    --{name:<26} {does}");
+                }
                 return CliOutcome::ExitZero;
             }
             "--offline" => {
@@ -76,7 +80,9 @@ fn parse_cli_args() -> CliOutcome {
                 }
             }
             other => {
-                if let Some(dir) = other.strip_prefix("--verify-screenshots=") {
+                if let Some(command) = other.strip_prefix("--").and_then(Command::named) {
+                    opts.command = Some(command);
+                } else if let Some(dir) = other.strip_prefix("--verify-screenshots=") {
                     if !dir.trim().is_empty() {
                         opts.verify_screenshots = Some(PathBuf::from(dir));
                     }
@@ -90,12 +96,36 @@ fn parse_cli_args() -> CliOutcome {
     CliOutcome::Run(opts)
 }
 
+/// Whether another one runs already, which has done what this one was started for.
+fn is_taken_over(data_dir: &Path, opts: &LaunchOptions) -> bool {
+    let plain = Call::Open(opts.initial_url.clone());
+    let Some(command) = opts.command else {
+        return instance::ask(data_dir, &plain) == Answer::Done;
+    };
+    match instance::ask(data_dir, &Call::Do(command)) {
+        Answer::Done => true,
+        answer if !command.can_start_app() => {
+            eprintln!(
+                "{}",
+                match answer {
+                    Answer::Nobody => "YTMusic is not running.",
+                    _ => "YTMusic did not answer. If an older version is running, restart it.",
+                }
+            );
+            std::process::exit(1);
+        }
+        Answer::Nobody => false,
+        // An older version can at least show its window, and there must not be two of them
+        Answer::Silence => instance::ask(data_dir, &plain) == Answer::Done,
+    }
+}
+
 fn main() -> iced::Result {
     init_logging();
 
     restart::remember_program();
 
-    let opts = match parse_cli_args() {
+    let opts = match parse_cli_args(std::env::args().skip(1)) {
         CliOutcome::Run(opts) => opts,
         CliOutcome::ExitZero => return Ok(()),
     };
@@ -104,9 +134,11 @@ fn main() -> iced::Result {
     // Pictures for checks come from a window of their own
     if opts.verify_screenshots.is_none()
         && let Some(paths) = &paths
-        && instance::is_taken_over(&paths.data_dir, opts.initial_url.as_deref())
     {
-        return Ok(());
+        if is_taken_over(&paths.data_dir, &opts) {
+            return Ok(());
+        }
+        instance::take_calls(&paths.data_dir);
     }
 
     if let Some(paths) = &paths
@@ -144,4 +176,30 @@ fn main() -> iced::Result {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(args: &str) -> LaunchOptions {
+        match parse_cli_args(args.split_whitespace().map(str::to_owned)) {
+            CliOutcome::Run(opts) => opts,
+            CliOutcome::ExitZero => panic!("{args} starts nothing"),
+        }
+    }
+
+    #[test]
+    fn commands_are_told_from_links_and_options() {
+        for (command, name, _) in Command::ALL {
+            assert_eq!(parsed(&format!("--{name}")).command, Some(command));
+        }
+        let opts = parsed("--offline --start-hidden https://music.youtube.com/");
+        assert!(opts.force_offline && opts.command == Some(Command::StartHidden));
+        assert_eq!(
+            opts.initial_url.as_deref(),
+            Some("https://music.youtube.com/")
+        );
+        assert_eq!(parsed("like --unknown").command, None);
+    }
 }

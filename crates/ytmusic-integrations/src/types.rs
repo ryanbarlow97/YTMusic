@@ -42,6 +42,8 @@ pub enum IntegrationEvent {
     ShowMainWindow,
     /// Shows the window, or hides it if it is there.
     ToggleMainWindow,
+    /// What is wrong with the tray, or nothing if the app is in it now.
+    TrayChecked(Option<String>),
     QuitApp,
     CompanionAuthRequested {
         app_name: String,
