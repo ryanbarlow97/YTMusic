@@ -143,12 +143,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn settings_from_before_there_was_a_crossfade_are_kept() {
+    fn settings_from_before_there_were_others_are_kept() {
         let mut config = AppConfig::default();
         config.playback.continue_paused = false;
         let now = toml::to_string_pretty(&config).unwrap();
-        let before = now.replace("crossfade_secs = 0\n", "");
-        assert_ne!(now, before);
+        let before = ["crossfade_secs = 0\n", "skip_non_music = false\n"]
+            .iter()
+            .fold(now.clone(), |now, new| now.replace(new, ""));
+        assert_eq!(now.lines().count(), before.lines().count() + 2);
         assert_eq!(toml::from_str::<AppConfig>(&before).unwrap(), config);
     }
 

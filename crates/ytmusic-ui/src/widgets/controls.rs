@@ -617,12 +617,14 @@ impl<'a, M: Clone + 'a> From<PrecisionSlider<'a, M>> for Element<'a, M> {
 
 /// Visual and behavioral configuration for [`SeekBar`] / [`seek_bar`].
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SeekBarProps {
+pub struct SeekBarProps<'a> {
     pub position_secs: f64,
     pub duration_secs: f64,
     pub disabled: bool,
     pub loop_a: Option<f64>,
     pub loop_b: Option<f64>,
+    /// From where to where nothing plays, in order.
+    pub left_out: &'a [(f64, f64)],
     pub show_hover_time: bool,
     pub height: f32,
     pub palette: Palette,
@@ -658,7 +660,7 @@ impl SeekBarState {
 /// with A–B loop visualization, hover preview timestamp pill, and mid-drag
 /// disable abort.
 pub struct SeekBar<'a, M> {
-    props: SeekBarProps,
+    props: SeekBarProps<'a>,
     on_scrub: Box<dyn Fn(f64) -> M + 'a>,
     on_commit: Box<dyn Fn(f64) -> M + 'a>,
     on_hover: Option<fn(Option<f64>) -> M>,
@@ -668,7 +670,7 @@ pub struct SeekBar<'a, M> {
 impl<'a, M> SeekBar<'a, M> {
     /// Creates a new [`SeekBar`] canvas program.
     pub fn new(
-        props: SeekBarProps,
+        props: SeekBarProps<'a>,
         on_scrub: impl Fn(f64) -> M + 'a,
         on_commit: impl Fn(f64) -> M + 'a,
     ) -> Self {
@@ -741,7 +743,7 @@ impl<'a, M> SeekBar<'a, M> {
 /// - Immediately aborts any in-progress drag if `props.disabled` becomes `true`,
 ///   suppressing subsequent `on_scrub` and `on_commit` messages.
 pub fn seek_bar<'a, M: Clone + 'a>(
-    props: SeekBarProps,
+    props: SeekBarProps<'a>,
     on_scrub: impl Fn(f64) -> M + 'a,
     on_commit: impl Fn(f64) -> M + 'a,
 ) -> Element<'a, M> {
@@ -964,34 +966,42 @@ impl<M> canvas::Program<M> for SeekBar<'_, M> {
         } else {
             p.ink.scale_alpha(0.18)
         };
-        if track_width > 0.5 {
-            let safe_track_radius = border::Radius::from((track_h * 0.5).min(track_width * 0.5));
-            let bg_path = canvas::Path::rounded_rectangle(
-                Point::new(track_left, track_y),
-                Size::new(track_width, track_h),
-                safe_track_radius,
-            );
-            frame.fill(&bg_path, base_track_color);
-        }
+        let stretches = stretches(self.props.left_out, self.props.duration_secs);
+        let rail = |until: f32, color: Color, frame: &mut canvas::Frame| {
+            for (from, to, strength) in &stretches {
+                let from = track_left + (*from as f32) * track_width;
+                let to = (track_left + (*to as f32) * track_width).min(until);
+                let width = to - from;
+                if width <= 0.5 {
+                    continue;
+                }
+                let radius = (track_h * 0.5).min(width * 0.5);
+                let start = if from <= track_left { radius } else { 0.0 };
+                let end = if to >= until { radius } else { 0.0 };
+                let path = canvas::Path::rounded_rectangle(
+                    Point::new(from, track_y),
+                    Size::new(width, track_h),
+                    border::Radius {
+                        top_left: start,
+                        top_right: end,
+                        bottom_right: end,
+                        bottom_left: start,
+                    },
+                );
+                frame.fill(&path, color.scale_alpha(*strength));
+            }
+        };
+        rail(track_left + track_width, base_track_color, &mut frame);
 
         // 2. Active progress fill: crisp `palette.ink` at rest, `palette.accent` on hover/drag.
-        let fill_w = (progress_x - track_left).max(0.0);
-        if fill_w > 0.5 {
-            let fill_color = if self.props.disabled {
-                p.ink.scale_alpha(0.28)
-            } else if active_visual {
-                p.accent
-            } else {
-                p.ink
-            };
-            let fill_radius = border::Radius::from((track_h * 0.5).min(fill_w * 0.5));
-            let fill_path = canvas::Path::rounded_rectangle(
-                Point::new(track_left, track_y),
-                Size::new(fill_w, track_h),
-                fill_radius,
-            );
-            frame.fill(&fill_path, fill_color);
-        }
+        let fill_color = if self.props.disabled {
+            p.ink.scale_alpha(0.28)
+        } else if active_visual {
+            p.accent
+        } else {
+            p.ink
+        };
+        rail(progress_x, fill_color, &mut frame);
 
         // 3. A–B loop span overlay band (`palette.accent @ 0.32`) and neatly flush 2px A/B ticks.
         if self.has_valid_duration() {
@@ -1160,6 +1170,22 @@ fn x_to_ratio(point_x: f32, bounds: Rectangle) -> f64 {
     let (track_left, track_width) = track_span(bounds.width);
     let local_x = point_x - bounds.x;
     f64::from((local_x - track_left) / track_width).clamp(0.0, 1.0)
+}
+
+/// The bar from its start to its end as from, to and how strongly it is drawn: fainter where the song is left
+/// out.
+fn stretches(left_out: &[(f64, f64)], duration_secs: f64) -> Vec<(f64, f64, f32)> {
+    const LEFT_OUT: f32 = 0.4;
+    let mut stretches = Vec::with_capacity(left_out.len() * 2 + 1);
+    let mut end = 0.0;
+    for (from, to) in left_out {
+        let from = secs_to_ratio(*from, duration_secs);
+        stretches.push((end, from, 1.0));
+        end = secs_to_ratio(*to, duration_secs);
+        stretches.push((from, end, LEFT_OUT));
+    }
+    stretches.push((end, 1.0, 1.0));
+    stretches
 }
 
 fn secs_to_ratio(secs: f64, duration_secs: f64) -> f64 {
@@ -2232,13 +2258,14 @@ mod tests {
         Toggled(#[allow(dead_code)] bool),
     }
 
-    fn make_props(disabled: bool) -> SeekBarProps {
+    fn make_props(disabled: bool) -> SeekBarProps<'static> {
         SeekBarProps {
             position_secs: 45.0,
             duration_secs: 180.0,
             disabled,
             loop_a: Some(30.0),
             loop_b: Some(90.0),
+            left_out: &[],
             show_hover_time: true,
             height: 20.0,
             palette: Palette::default(),

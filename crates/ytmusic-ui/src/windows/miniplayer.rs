@@ -419,6 +419,7 @@ impl<'a> Mini<'a> {
             disabled: is_live || length <= 0.0,
             loop_a: None,
             loop_b: None,
+            left_out: &state.player.left_out,
             show_hover_time: true,
             height: SEEK,
             palette: self.dark.faded(strength),

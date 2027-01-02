@@ -22,13 +22,13 @@ use ytmusic_core::{
     AbLoop, AccountInfo, AppPaths, AppearanceScheme, BarPoint, BrowseTarget, Chip,
     DownloadCollectionRequest, DownloadJob, DownloadJobStatus, DownloadTrackRequest,
     DownloadedCollection, DownloadedTrack, Endpoint, EngineStatus, EqPreset, Identity, Item,
-    ItemKind, LEVEL_BANDS, LikeStatus, Link, ListeningSummary, LyricLine, Lyrics, Page, PanelTab,
-    ParsedQueue, PinnedItem, Place, PlayRecord, PlaybackState, PrevAction, QueueItem, QueueManager,
-    RankedItem, RepeatMode, ResolvedStream, Route, Section, SectionLayout, Segment, SettingsTab,
-    Settler, SidebarLibraryTab, SleepMode, SleepTick, SleepTimer, StatsRange, Thumbnail, Track,
-    VideoQuality, VideoType, WatchEndpoint, best_thumbnail, builtin_eq_presets, clock,
-    is_podcast_track, line_up_video_offset, load_config, normalize_playlist_id, nudge_offset_wide,
-    parse_duration_str, parse_ytm_url, save_config,
+    ItemKind, LEVEL_BANDS, LikeStatus, Link, ListeningSummary, LyricLine, Lyrics, Mark, Page,
+    PanelTab, ParsedQueue, PinnedItem, Place, PlayRecord, PlaybackState, PrevAction, QueueItem,
+    QueueManager, RankedItem, RepeatMode, ResolvedStream, Route, Section, SectionLayout, Segment,
+    SettingsTab, Settler, SidebarLibraryTab, Skip, Skips, SleepMode, SleepTick, SleepTimer,
+    StatsRange, Thumbnail, Track, VideoQuality, VideoType, WatchEndpoint, best_thumbnail,
+    builtin_eq_presets, clock, is_podcast_track, line_up_video_offset, load_config,
+    normalize_playlist_id, nudge_offset_wide, parse_duration_str, parse_ytm_url, save_config,
 };
 use ytmusic_integrations::awake::{Awake, Keep};
 use ytmusic_integrations::taskbar::Taskbar;
@@ -204,6 +204,10 @@ pub struct YtMusicApp {
     /// Lists being downloaded whose other songs are still being looked up.
     growing_downloads: HashSet<String>,
     pending_stream_start_secs: f64,
+    /// What is not music in the song, and is left out.
+    skips: Skips,
+    /// The song was over before the player was through with it, and what that still reports is late.
+    ended_early: bool,
     pending_playlist_start: Option<String>,
     /// The field that someone wants to type in once the full screen player is gone.
     field_behind_stage: Option<&'static str>,
@@ -386,6 +390,8 @@ impl YtMusicApp {
             pending_stream_autoplay: true,
             growing_downloads: HashSet::new(),
             pending_stream_start_secs: 0.0,
+            skips: Skips::default(),
+            ended_early: false,
             pending_playlist_start: None,
             field_behind_stage: None,
             current_lyrics_browse_id: None,
@@ -997,6 +1003,22 @@ impl YtMusicApp {
                 video_id,
                 result,
             } => self.handle_stream_resolved(generation, video_id, result),
+
+            AppMessage::MarksFound { generation, marks } => match marks {
+                // It may have been turned off again
+                Ok(marks)
+                    if generation == self.playback_gen
+                        && self.ui.config.playback.skip_non_music =>
+                {
+                    self.take_marks(marks);
+                    self.push_integration_snapshot()
+                }
+                Ok(_) => Task::none(),
+                Err(error) => {
+                    tracing::info!("What is not music could not be found out: {error}");
+                    Task::none()
+                }
+            },
 
             AppMessage::LyricsLoaded {
                 video_id,
@@ -1777,24 +1799,27 @@ impl YtMusicApp {
                 self.wait_for_next()
             }
 
-            UiMessage::PreviousTrack => match self.queue.step_prev(self.ui.effective_position()) {
-                PrevAction::RestartCurrent => self.seek_to(0.0),
-                PrevAction::SwitchTo(idx) => {
-                    if let Some(item) = self.queue.items.get(idx).cloned() {
-                        let pid = self.queue.playlist_id.clone();
-                        return self.start_playback(
-                            item.track,
-                            None,
-                            Some(idx),
-                            pid,
-                            true,
-                            Upcoming::Known,
-                        );
+            UiMessage::PreviousTrack => {
+                let played = self.skips.played_at(self.ui.effective_position());
+                match self.queue.step_prev(played) {
+                    PrevAction::RestartCurrent => self.seek_to(self.skips.music_start()),
+                    PrevAction::SwitchTo(idx) => {
+                        if let Some(item) = self.queue.items.get(idx).cloned() {
+                            let pid = self.queue.playlist_id.clone();
+                            return self.start_playback(
+                                item.track,
+                                None,
+                                Some(idx),
+                                pid,
+                                true,
+                                Upcoming::Known,
+                            );
+                        }
+                        Task::none()
                     }
-                    Task::none()
+                    PrevAction::None => Task::none(),
                 }
-                PrevAction::None => Task::none(),
-            },
+            }
 
             UiMessage::ScrubPreview(secs) => {
                 if secs.is_finite() {
@@ -2985,6 +3010,13 @@ impl YtMusicApp {
                 self.ui.config.playback.crossfade_secs = secs;
                 self.persist_config();
                 Task::none()
+            }
+
+            UiMessage::ToggleSkipNonMusic(on) => {
+                self.ui.config.playback.skip_non_music = on;
+                self.forget_next();
+                self.persist_config();
+                self.want_marks()
             }
 
             UiMessage::ToggleHideToTray(on) => {
@@ -4579,8 +4611,10 @@ impl YtMusicApp {
 
         self.ui.player.track = Some(track.clone());
         self.ui.player.playlist_id = playlist_id.or_else(|| self.queue.playlist_id.clone());
-        self.ui.player.position_secs = 0.0;
         self.ui.player.duration_secs = f64::from(track.duration_seconds);
+        self.skips = Skips::default();
+        let marks = self.want_marks();
+        self.ui.player.position_secs = self.skips.music_start();
         self.ui.player.stream_codec = None;
         self.ui.player.stream_bitrate_kbps = None;
         self.ui.player.stream_video_quality = None;
@@ -4603,6 +4637,9 @@ impl YtMusicApp {
 
         let mut tasks = Vec::new();
         self.enqueue_track_cover_and_queue_images(&mut tasks);
+
+        // What to leave out of it
+        tasks.push(marks);
 
         // Fetch timed / plain / studio-borrowed lyrics
         let client_l = self.services.client.clone();
@@ -4638,13 +4675,68 @@ impl YtMusicApp {
         }
         let client = self.services.client.clone();
         let storage = self.services.storage.clone();
+        let is_skipping = self.ui.config.playback.skip_non_music;
         Task::future(async move {
             for song in songs {
                 let (client, storage) = (client.clone(), storage.clone());
+                // Where the words are kept already, nothing else would ask for these
+                if is_skipping && can_skip_in(&song) && !client.is_offline() {
+                    let http = client.http_client().clone();
+                    let _ = services::find_marks(http, song.id.clone()).await;
+                }
                 services::fetch_lyrics_pipeline(client, storage, song, None, HashMap::new()).await;
             }
         })
         .discard()
+    }
+
+    /// Whether what is not music is left out of a song.
+    fn skips_in(&self, track: &Track) -> bool {
+        self.ui.config.playback.skip_non_music
+            && !self.ui.config.downloads.offline_mode
+            && can_skip_in(track)
+    }
+
+    /// Finds out what to leave out of the song, if anything is to be.
+    fn want_marks(&mut self) -> Task<AppMessage> {
+        self.take_marks(Vec::new());
+        let track = self.ui.player.track.as_ref();
+        let Some(track) = track.filter(|track| self.skips_in(track)) else {
+            return Task::none();
+        };
+        let video_id = track.id.clone();
+        if let Some(marks) = services::known_marks(&video_id) {
+            self.take_marks(marks);
+            return Task::none();
+        }
+        let generation = self.playback_gen;
+        let http = self.services.client.http_client().clone();
+        Task::perform(services::find_marks(http, video_id), move |marks| {
+            AppMessage::MarksFound { generation, marks }
+        })
+    }
+
+    /// Where a song that has yet to play begins with its music, as far as that is known.
+    fn music_start_of(&self, track: &Track) -> f64 {
+        let marks = self
+            .skips_in(track)
+            .then(|| services::known_marks(&track.id));
+        let mut skips = Skips::default();
+        let length = f64::from(track.duration_seconds);
+        skips.set_marks(marks.flatten().unwrap_or_default(), length);
+        skips.music_start()
+    }
+
+    fn take_marks(&mut self, marks: Vec<Mark>) {
+        self.skips.set_marks(marks, self.ui.player.duration_secs);
+        self.ui.player.left_out = self.skips.parts().to_vec();
+    }
+
+    /// The length of a song may only be known once it is looked up, or plays.
+    fn fit_skips(&mut self) {
+        if self.skips.fit(self.ui.player.duration_secs) {
+            self.ui.player.left_out = self.skips.parts().to_vec();
+        }
     }
 
     fn stream_finder(&self) -> services::StreamFinder {
@@ -4833,10 +4925,12 @@ impl YtMusicApp {
                 self.next_up = None;
                 self.sound_opened = false;
 
-                let start_secs = self.pending_stream_start_secs;
-                self.pending_stream_start_secs = 0.0;
+                self.fit_skips();
+                let start_secs = std::mem::take(&mut self.pending_stream_start_secs);
+                let start_secs = self.skips.start_at(start_secs);
 
                 let video = self.video_source();
+                self.ended_early = false;
                 self.services.audio.send(AudioCommand::Load {
                     generation,
                     source,
@@ -5052,6 +5146,9 @@ impl YtMusicApp {
     }
 
     fn handle_audio_event(&mut self, ev: AudioEvent) -> Task<AppMessage> {
+        if self.ended_early {
+            return Task::none();
+        }
         match ev {
             AudioEvent::StateChanged { generation, state } => {
                 if generation != self.playback_gen || !self.sound_found {
@@ -5090,11 +5187,13 @@ impl YtMusicApp {
 
             AudioEvent::Progress {
                 generation,
+                seeks,
                 position_secs,
                 duration_secs,
                 is_live,
             } => {
-                if generation != self.playback_gen {
+                let is_late = seeks < self.services.audio.seeks();
+                if generation != self.playback_gen || is_late {
                     return Task::none();
                 }
                 self.ui.player.position_secs = position_secs;
@@ -5118,6 +5217,7 @@ impl YtMusicApp {
                     self.ui.player.duration_secs = duration_secs;
                 }
                 self.keep_place(PLACE_STEP_SECS);
+                self.fit_skips();
 
                 let now = Instant::now();
                 if self.ui.player.state == PlaybackState::Playing {
@@ -5137,6 +5237,15 @@ impl YtMusicApp {
                     self.send_seek(loop_start);
                     self.ui.player.position_secs = loop_start;
                 }
+                let has_skipped = match self.skip_at(position_secs) {
+                    Some(Skip::SongOver) => return self.end_early(),
+                    Some(Skip::To(music)) => {
+                        self.send_seek(music);
+                        self.ui.player.position_secs = music;
+                        true
+                    }
+                    None => false,
+                };
 
                 self.light_lyric_at(self.ui.effective_position());
                 services::keep_quiet(services::Quiet {
@@ -5151,7 +5260,7 @@ impl YtMusicApp {
                 let should_push = self.last_integration_push.is_none_or(|prev| {
                     now.saturating_duration_since(prev) >= INTEGRATION_PROGRESS_THROTTLE
                 });
-                if should_push {
+                if should_push || has_skipped {
                     tasks.push(self.push_integration_snapshot());
                 }
 
@@ -5208,6 +5317,34 @@ impl YtMusicApp {
         }
     }
 
+    /// Ends the song where nothing but credits are left.
+    fn end_early(&mut self) -> Task<AppMessage> {
+        self.ended_early = true;
+        self.services.audio.send(AudioCommand::Stop);
+        let what_now = self.song_ended();
+        if self.ui.player.state == PlaybackState::Paused {
+            // It would go on in the credits, and starts over instead
+            self.ui.player.state = PlaybackState::Stopped;
+            self.ui.player.position_secs = self.skips.music_start();
+            self.keep_place(0.0);
+            return Task::batch([what_now, self.push_integration_snapshot()]);
+        }
+        what_now
+    }
+
+    /// Whether to go on elsewhere than at `position_secs`, which is where the song plays now.
+    fn skip_at(&mut self, position_secs: f64) -> Option<Skip> {
+        if self.ab_loop.is_active() {
+            self.skips.choose(position_secs);
+            return None;
+        }
+        let is_dragging = self.ui.scrub_preview_secs.is_some();
+        if self.ui.player.state != PlaybackState::Playing || is_dragging {
+            return None;
+        }
+        self.skips.skip_at(position_secs)
+    }
+
     fn seek_to(&mut self, secs: f64) -> Task<AppMessage> {
         if !secs.is_finite() || self.ui.player.track.as_ref().is_some_and(|t| t.is_live) {
             return Task::none();
@@ -5219,6 +5356,7 @@ impl YtMusicApp {
         };
         let target = secs.clamp(0.0, max_dur);
         self.ab_loop.notify_seek(Instant::now());
+        self.skips.choose(target);
         self.ui.player.position_secs = target;
         if self.sound_found {
             self.send_seek(target);
@@ -5284,7 +5422,8 @@ impl YtMusicApp {
         let step = (self.ui.player.duration_secs / SEEK_BAR_STEPS).clamp(0.0, 0.25);
         let line = self.ui.lyrics.next_line_at(position_secs);
         let loop_end = self.ab_loop.bounds().map(|(_, end)| end);
-        [line, loop_end]
+        let skip = self.skips.next_part_after(position_secs);
+        [line, loop_end, skip]
             .into_iter()
             .flatten()
             .filter(|at| *at > position_secs)
@@ -7069,6 +7208,10 @@ impl YtMusicApp {
 /// comes. A moment later it is an event itself.
 fn leave() -> Task<AppMessage> {
     Task::future(tokio::task::yield_now()).then(|()| iced::exit())
+}
+
+fn can_skip_in(track: &Track) -> bool {
+    !track.is_live && !is_podcast_track(track)
 }
 
 fn batch_tasks(mut tasks: Vec<Task<AppMessage>>) -> Task<AppMessage> {

@@ -458,8 +458,19 @@ impl YtMusicApp {
             source: None,
         });
         let finder = self.stream_finder();
-        Task::perform(async move { finder.sound(video_id).await }, move |result| {
-            AppMessage::NextFound { generation, result }
+        let is_skipping = self.ui.config.playback.skip_non_music;
+        let found = async move {
+            let marks = async {
+                if is_skipping && !finder.client.is_offline() {
+                    let http = finder.client.http_client().clone();
+                    let _ = services::find_marks(http, video_id.clone()).await;
+                }
+            };
+            tokio::join!(finder.sound(video_id.clone()), marks).0
+        };
+        Task::perform(found, move |result| AppMessage::NextFound {
+            generation,
+            result,
         })
     }
 
@@ -478,9 +489,12 @@ impl YtMusicApp {
         if let Some(next) = self.next_up.as_ref()
             && let Some((source, _)) = next.source.as_ref()
         {
+            let track = self.queue.next_item().map(|item| &item.track);
+            let track = track.filter(|track| track.id == next.video_id);
             let song = NextSong {
                 generation: next.generation,
                 source: source.clone(),
+                start_secs: track.map_or(0.0, |track| self.music_start_of(track)),
                 fade_secs: next.fade_secs,
             };
             self.services
@@ -501,7 +515,8 @@ impl YtMusicApp {
         /// Even a slow connection has it by then.
         const AHEAD_SECS: f64 = 25.0;
         let player = &self.ui.player;
-        let left = player.duration_secs - player.position_secs;
+        let music_until = |secs| player.music_before(secs);
+        let left = music_until(player.duration_secs) - music_until(player.position_secs);
         let ahead = AHEAD_SECS + f64::from(self.ui.config.playback.crossfade_secs);
         let is_near = left <= ahead * f64::from(self.ui.config.sound.speed.max(1.0));
         let stays = self.ab_loop.is_active() || self.sleep.mode == SleepMode::EndOfTrack;

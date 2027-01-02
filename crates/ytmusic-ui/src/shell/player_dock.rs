@@ -626,6 +626,7 @@ fn build_center_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element
             disabled: scrub_disabled,
             loop_a: if is_live { None } else { state.sound.loop_a },
             loop_b: if is_live { None } else { state.sound.loop_b },
+            left_out: &state.player.left_out,
             show_hover_time: false,
             height: SEEK_BAR_HEIGHT,
             palette,

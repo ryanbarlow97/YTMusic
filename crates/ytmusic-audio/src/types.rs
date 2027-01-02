@@ -34,6 +34,7 @@ pub struct NextSong {
     /// It goes by this number once it has begun.
     pub generation: u64,
     pub source: AudioSource,
+    pub start_secs: f64,
     /// How long both are heard together, if they are long enough for that.
     pub fade_secs: u8,
 }
@@ -96,6 +97,8 @@ pub enum AudioEvent {
     },
     Progress {
         generation: u64,
+        /// How many times it was sent elsewhere until then.
+        seeks: u64,
         position_secs: f64,
         duration_secs: f64,
         is_live: bool,

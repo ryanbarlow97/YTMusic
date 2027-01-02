@@ -352,6 +352,15 @@ pub fn effective_duration_secs(track: &Track, snapshot_duration_secs: f64) -> f6
     }
 }
 
+/// How long the track is without what is left out of it.
+fn music_secs(track: &Track, snapshot: &PlayerSnapshot) -> f64 {
+    if snapshot.left_out.is_empty() {
+        effective_duration_secs(track, snapshot.duration_secs)
+    } else {
+        snapshot.music_before(snapshot.duration_secs)
+    }
+}
+
 /// Computes the minimum actual playback time (in seconds) required before scrobbling:
 /// so many percent of the track, and never more than 240.
 pub fn scrobble_threshold_secs(duration_secs: f64, percent: u8) -> f64 {
@@ -444,6 +453,7 @@ pub struct ScrobbleActions {
 struct ActiveTrackState {
     track_id: String,
     queue_index: Option<usize>,
+    /// Without what is left out of it.
     duration_secs: f64,
     scrobble_track: Option<ScrobbleTrack>,
     started_at_unix: Option<i64>,
@@ -456,7 +466,7 @@ struct ActiveTrackState {
 
 impl ActiveTrackState {
     fn new(track: &Track, snapshot: &PlayerSnapshot) -> Self {
-        let duration_secs = effective_duration_secs(track, snapshot.duration_secs);
+        let duration_secs = music_secs(track, snapshot);
         let scrobble_track = ScrobbleTrack::from_track(track, snapshot.duration_secs);
         Self {
             track_id: track.id.clone(),
@@ -472,13 +482,13 @@ impl ActiveTrackState {
         }
     }
 
-    fn refresh_metadata(&mut self, track: &Track, snapshot_duration_secs: f64) {
-        let updated_duration = effective_duration_secs(track, snapshot_duration_secs);
-        if self.duration_secs <= 0.0 && updated_duration > 0.0 {
+    fn refresh_metadata(&mut self, track: &Track, snapshot: &PlayerSnapshot) {
+        let updated_duration = music_secs(track, snapshot);
+        if updated_duration > 0.0 {
             self.duration_secs = updated_duration;
         }
         if self.scrobble_track.is_none() {
-            self.scrobble_track = ScrobbleTrack::from_track(track, snapshot_duration_secs);
+            self.scrobble_track = ScrobbleTrack::from_track(track, snapshot.duration_secs);
         }
     }
 
@@ -545,8 +555,8 @@ fn is_same_track_restart(snapshot: &PlayerSnapshot, session: &ActiveTrackState) 
         return false;
     }
 
-    let curr_pos = sanitize_position(snapshot.position_secs);
-    let prev_pos = session.last_position_secs;
+    let curr_pos = snapshot.music_before(sanitize_position(snapshot.position_secs));
+    let prev_pos = snapshot.music_before(session.last_position_secs);
     let threshold = scrobble_threshold_secs(session.duration_secs, 50);
     let near_end = (session.duration_secs - 5.0).max(REPEAT_RESTART_MIN_REWIND_SECS);
     let progressed_enough = session.scrobbled || prev_pos >= threshold || prev_pos >= near_end;
@@ -835,7 +845,7 @@ impl LastFmScrobbler {
             return actions;
         };
 
-        session.refresh_metadata(track, snapshot.duration_secs);
+        session.refresh_metadata(track, snapshot);
         session.queue_index = snapshot.current_index;
         session.last_position_secs = sanitize_position(snapshot.position_secs);
 
@@ -1437,6 +1447,39 @@ mod tests {
         track.artists.clear();
         track.author = "Justice - Topic".to_owned();
         assert_eq!(extract_artist(&track).as_deref(), Some("Justice"));
+    }
+
+    #[test]
+    fn what_is_left_out_of_a_video_does_not_count() {
+        // An intro and credits of a minute each leave two minutes of music
+        let video = sample_track("video", 240, VideoType::MusicVideo);
+        let at = |position| PlayerSnapshot {
+            left_out: vec![(0.0, 60.0), (180.0, 240.0)],
+            ..snapshot_for(
+                Some(video.clone()),
+                PlaybackState::Playing,
+                position,
+                RepeatMode::One,
+            )
+        };
+        let settings = IntegrationsSettings {
+            lastfm_percent: 95,
+            ..enabled_settings()
+        };
+        let mut scrobbler =
+            LastFmScrobbler::with_api_base_url(reqwest::Client::new(), "", &settings, None);
+        let start = Instant::now();
+        let mut play = |secs, position| {
+            let now = start + Duration::from_secs(secs);
+            scrobbler.process_snapshot_at(&at(position), now, 0)
+        };
+
+        assert!(play(0, 60.0).now_playing.is_some());
+        assert!(play(110, 170.0).scrobble.is_none());
+        assert!(play(116, 176.0).scrobble.is_some());
+        // It repeats from where the music starts
+        assert!(play(120, 60.0).now_playing.is_some());
+        assert!(play(236, 176.0).scrobble.is_some());
     }
 
     #[test]

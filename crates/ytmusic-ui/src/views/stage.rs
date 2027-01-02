@@ -599,6 +599,7 @@ fn bottom_bar<'a>(
             disabled: track.is_live,
             loop_a: state.sound.loop_a.filter(|_| !track.is_live),
             loop_b: state.sound.loop_b.filter(|_| !track.is_live),
+            left_out: &state.player.left_out,
             show_hover_time: !state.stage.resting && !track.is_live,
             height: 20.0,
             palette: chrome,

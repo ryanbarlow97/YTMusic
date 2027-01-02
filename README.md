@@ -36,6 +36,7 @@
   - A–B loop markers and sleep timer
   - Live 48-band FFT vinyl visualizer & sub-bass beat response
 - **Synchronized Lyrics & Lyric Cards** — Timed lyric playback with automatic studio-song alignment, which lines them up with music videos by the marks of [SponsorBlock](https://sponsor.ajay.app/), manual timing nudge controls, and a PNG lyric card exporter.
+- **Skips What Is Not Music** — Jumps over spoken intros, skits and credits in music videos where the SponsorBlock community has marked them (off by default).
 - **Offline Library & Downloads** — Download individual tracks, albums, and playlists locally with full Offline Mode support and SQLite-backed library caching.
 - **Drag and Drop** — Drag any song onto a playlist in the sidebar, onto "New playlist", or between the songs of the queue.
 - **Accounts** — Switch between the accounts and channels of your Google session from the avatar menu, or open the YouTube Music page in a window of its own (needs a Chromium-based browser).

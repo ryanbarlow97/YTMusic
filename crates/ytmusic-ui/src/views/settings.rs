@@ -343,6 +343,12 @@ fn playback(state: &UiState, p: Palette) -> Rows<'_> {
     }
     rows.push(setting(
         p,
+        "Skip what is not music",
+        "Jumps over spoken intros, skits and credits in videos, where the SponsorBlock community has marked them.",
+        toggle(p, now.skip_non_music, UiMessage::ToggleSkipNonMusic),
+    ));
+    rows.push(setting(
+        p,
         "Finer control at low volume",
         "The volume slider follows how loudness is heard, so quiet settings are easier to reach.",
         toggle(
@@ -910,6 +916,7 @@ fn range<'a>(
         disabled: false,
         loop_a: None,
         loop_b: None,
+        left_out: &[],
         show_hover_time: true,
         height: 20.0,
         palette: p,

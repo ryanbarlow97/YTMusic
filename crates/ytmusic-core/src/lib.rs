@@ -38,7 +38,7 @@ pub use player_state::{
     parse_duration_str, parse_ytm_url, sized_thumb, track_from_item,
 };
 pub use plays::ReportedPlay;
-pub use sponsorblock::{SponsorBlockResult, fetch_sponsorblock_skips};
+pub use sponsorblock::{Mark, Skip, Skips, fetch_marks};
 pub use storage::{MAX_CACHED_PAGES, Storage};
 pub use streams::{
     CacheKey, MUXED_FALLBACK_SELECTOR, StreamCache, TempCookieFile, download_managed_ytdlp,

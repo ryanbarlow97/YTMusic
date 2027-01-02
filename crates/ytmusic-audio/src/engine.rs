@@ -651,6 +651,7 @@ pub struct AudioEngine {
     cmd_tx: Sender<EngineMsg>,
     event_tx: broadcast::Sender<AudioEvent>,
     latest_load_gen: Arc<AtomicU64>,
+    seeks: AtomicU64,
     reading: Reading,
     clock: Arc<PlaybackClock>,
     screen: VideoScreen,
@@ -708,6 +709,7 @@ impl AudioEngine {
             cmd_tx,
             event_tx,
             latest_load_gen,
+            seeks: AtomicU64::new(0),
             reading,
             clock,
             screen,
@@ -719,6 +721,9 @@ impl AudioEngine {
     pub fn send(&self, cmd: AudioCommand) {
         if let AudioCommand::Load { generation, .. } = &cmd {
             self.latest_load_gen.store(*generation, Ordering::Release);
+        }
+        if matches!(cmd, AudioCommand::Seek { .. }) {
+            self.seeks.fetch_add(1, Ordering::Relaxed);
         }
         // The engine may be waiting for more of a song that is not wanted any more
         if matches!(cmd, AudioCommand::Load { .. } | AudioCommand::Stop) {
@@ -739,6 +744,11 @@ impl AudioEngine {
     /// Where the pictures of a video are, once there has been a `VideoReady`.
     pub fn screen(&self) -> VideoScreen {
         self.screen.clone()
+    }
+
+    /// How often it was sent elsewhere. A `Progress` with fewer `seeks` is about where it was before.
+    pub fn seeks(&self) -> u64 {
+        self.seeks.load(Ordering::Relaxed)
     }
 
     /// Returns the latest playback position in seconds from the shared atomic clock.
@@ -786,6 +796,7 @@ struct EngineWorker {
     current_generation: u64,
     /// Counts the songs that were to be loaded.
     load_seq: u64,
+    seeks: u64,
     pending_load_autoplay: Option<bool>,
     /// Where the song that is being opened is to start.
     pending_start_secs: f64,
@@ -842,6 +853,7 @@ impl EngineWorker {
             state: PlaybackState::Stopped,
             current_generation: 0,
             load_seq: 0,
+            seeks: 0,
             pending_load_autoplay: None,
             pending_start_secs: 0.0,
             pending_video: None,
@@ -1097,6 +1109,7 @@ impl EngineWorker {
             }
 
             AudioCommand::Seek { generation, secs } => {
+                self.seeks += 1;
                 if generation == self.current_generation {
                     if self.state == PlaybackState::Loading {
                         self.pending_start_secs = secs.max(0.0);
@@ -1250,6 +1263,7 @@ impl EngineWorker {
             None,
             opened,
         ));
+        let start_secs = ahead.song.start_secs;
         self.leaving = Some(Leaving {
             track,
             ahead,
@@ -1261,6 +1275,9 @@ impl EngineWorker {
             trouble: None,
         });
         self.note_reading();
+        if start_secs > 0.01 {
+            self.seek_active_track_inner(start_secs, false);
+        }
         true
     }
 
@@ -1458,6 +1475,7 @@ impl EngineWorker {
         // Emit Progress once immediately on Load.
         self.emit(AudioEvent::Progress {
             generation,
+            seeks: self.seeks,
             position_secs: initial_pos,
             duration_secs,
             is_live,
@@ -1507,6 +1525,7 @@ impl EngineWorker {
         self.clock.set_position(pos);
         self.emit(AudioEvent::Progress {
             generation,
+            seeks: self.seeks,
             position_secs: pos,
             duration_secs,
             is_live,
@@ -1698,6 +1717,7 @@ impl EngineWorker {
             self.video_decoder = None;
             self.emit(AudioEvent::Progress {
                 generation,
+                seeks: self.seeks,
                 position_secs: final_pos,
                 duration_secs,
                 is_live,
@@ -1736,6 +1756,7 @@ impl EngineWorker {
         let is_live = track.opened.is_live;
         let progress = AudioEvent::Progress {
             generation: track.generation,
+            seeks: self.seeks,
             position_secs,
             duration_secs: if is_live {
                 0.0
@@ -2131,20 +2152,24 @@ mod tests {
         }
         assert!(ready_gen2, "generation 2 should load cleanly");
 
-        // Seek to 0.5s while paused -> should emit one immediate Progress at ~0.5s.
-        engine.send(AudioCommand::Seek {
-            generation: 2,
-            secs: 0.5,
-        });
+        // Seek to 0.5s while paused -> should emit one immediate Progress at ~0.5s, and what it
+        // reports from the place before can be told from that.
+        for secs in [0.1, 0.5] {
+            engine.send(AudioCommand::Seek {
+                generation: 2,
+                secs,
+            });
+        }
         let mut seek_pos = None;
         let seek_deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < seek_deadline && seek_pos.is_none() {
             match rx.try_recv() {
                 Ok(AudioEvent::Progress {
                     generation: 2,
+                    seeks,
                     position_secs,
                     ..
-                }) if position_secs >= 0.4 => seek_pos = Some(position_secs),
+                }) if seeks == engine.seeks() => seek_pos = Some(position_secs),
                 _ => thread::sleep(Duration::from_millis(5)),
             }
         }
@@ -2429,9 +2454,20 @@ mod tests {
         }
 
         fn ahead(&mut self, generation: u64, source: &AudioSource, fade_secs: u8) {
+            self.ahead_from(0.0, generation, source, fade_secs);
+        }
+
+        fn ahead_from(
+            &mut self,
+            start_secs: f64,
+            generation: u64,
+            source: &AudioSource,
+            fade_secs: u8,
+        ) {
             self.send(AudioCommand::PreloadNext(Some(NextSong {
                 generation,
                 source: source.clone(),
+                start_secs,
                 fade_secs,
             })));
         }
@@ -2646,6 +2682,26 @@ mod tests {
         assert!(near(bench.position(), 0.2, 0.03));
         bench.seek(2, 1.0);
         assert!(near(bench.position(), 1.0, 0.01));
+    }
+
+    #[test]
+    fn the_next_song_may_begin_further_in() {
+        let mut bench = Bench::new();
+        let first = bench.song("in-a", 48_000, 1.5, 300.0);
+        let second = bench.song("in-b", 48_000, 1.5, 900.0);
+        bench.load(1, &first);
+        bench.ahead_from(1.0, 2, &second, 0);
+        bench.wait_for_loader();
+        bench.play(1.4);
+        assert!(bench.worker.leaving.is_some());
+        // It still does after someone has gone back at the last moment
+        bench.seek(1, 1.2);
+        bench.play(0.5);
+        assert_eq!(bench.changes(), [(1, 2)]);
+        assert!(near(bench.position(), 1.2, 0.03));
+        assert!(bench.silence(1.5, 1.9) < 40);
+        bench.play(0.4);
+        assert_eq!(bench.ended(), [2]);
     }
 
     #[test]
