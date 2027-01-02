@@ -11,7 +11,7 @@ use std::time::Instant;
 use ytmusic_audio::{AudioEvent, AudioSource};
 use ytmusic_auth::AuthCookies;
 use ytmusic_core::{
-    Account, AccountInfo, BrowseTarget, DownloadSnapshot, ListeningSummary, Lyrics, Page,
+    Account, AccountInfo, BrowseTarget, DownloadSnapshot, ListeningSummary, Lyrics, Mark, Page,
     ParsedQueue, PlaylistOption, ResolvedStream, Route, SearchSuggestion, SidebarLibraryTab,
     StatsRange, UpdateInfo,
 };
@@ -141,6 +141,10 @@ pub enum AppMessage {
     NextFound {
         generation: u64,
         result: Result<(AudioSource, Option<ResolvedStream>), String>,
+    },
+    MarksFound {
+        generation: u64,
+        marks: Result<Vec<Mark>, String>,
     },
     LyricsLoaded {
         video_id: String,

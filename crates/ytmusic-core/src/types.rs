@@ -451,6 +451,18 @@ pub struct PlayerSnapshot {
     /// The sizes it can be shown in, from the best down.
     #[serde(default)]
     pub video_sizes: Vec<VideoSize>,
+    /// From where to where nothing plays, as it is not music. In order.
+    #[serde(default)]
+    pub left_out: Vec<(f64, f64)>,
+}
+
+impl PlayerSnapshot {
+    /// How much music there is up to `position_secs`.
+    pub fn music_before(&self, position_secs: f64) -> f64 {
+        let left_out = self.left_out.iter();
+        let left_out = left_out.map(|(from, to)| (position_secs.min(*to) - from).max(0.0));
+        position_secs - left_out.sum::<f64>()
+    }
 }
 
 /// Where a track stopped.
@@ -789,6 +801,9 @@ pub struct PlaybackSettings {
     /// For how many seconds a song fades into the next one.
     #[serde(default)]
     pub crossfade_secs: u8,
+    /// Whether the parts of a video that are marked as not music are left out.
+    #[serde(default)]
+    pub skip_non_music: bool,
 }
 
 impl Default for PlaybackSettings {
@@ -803,6 +818,7 @@ impl Default for PlaybackSettings {
             notify_on_track_change: false,
             show_video_by_default: true,
             crossfade_secs: 0,
+            skip_non_music: false,
         }
     }
 }

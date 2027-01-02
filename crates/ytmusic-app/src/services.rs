@@ -8,13 +8,13 @@ use ytmusic_audio::{AudioEngine, AudioEvent, AudioSource};
 use ytmusic_auth::{AuthCookies, DetectedBrowser};
 use ytmusic_core::{
     Account, AccountInfo, AppConfig, AppPaths, AudioQuality, CoreError, DownloadManager,
-    DownloadQuality, DownloadSnapshot, Identity, InnertubeClient, LibraryTab, Lyrics, Page,
-    ParsedQueue, PlaylistOption, ResolvedStream, Route, SearchSuggestion, Segment,
-    SponsorBlockResult, Storage, StreamCache, StreamResolveOptions, Track, VideoType,
-    fetch_sponsorblock_skips, find_ytdlp, match_song_candidate_with_duration, parse_account_info,
-    parse_accounts, parse_browse_page, parse_continuation, parse_playlist_options, parse_queue,
-    parse_search_page, parse_suggestions, parse_timed_lyrics, place_lines,
-    resolve_stream_multi_tier, resolve_video_alignment, song_search_query,
+    DownloadQuality, DownloadSnapshot, Identity, InnertubeClient, LibraryTab, Lyrics, Mark, Page,
+    ParsedQueue, PlaylistOption, ResolvedStream, Route, SearchSuggestion, Segment, Storage,
+    StreamCache, StreamResolveOptions, Track, VideoType, fetch_marks, find_ytdlp,
+    match_song_candidate_with_duration, parse_account_info, parse_accounts, parse_browse_page,
+    parse_continuation, parse_playlist_options, parse_queue, parse_search_page, parse_suggestions,
+    parse_timed_lyrics, place_lines, resolve_stream_multi_tier, resolve_video_alignment,
+    song_search_query,
 };
 use ytmusic_integrations::{IntegrationEvent, IntegrationHandle};
 use ytmusic_ui::glow::Made;
@@ -716,9 +716,9 @@ pub async fn fetch_lyrics_pipeline(
             None
         }
     };
-    let sb_fut = fetch_sponsorblock_skips(client.http_client(), &track.id);
+    let marks_fut = find_marks(client.http_client().clone(), track.id.clone());
 
-    let (parsed_watch, sb_result) = tokio::join!(watch_fut, sb_fut);
+    let (parsed_watch, marks) = tokio::join!(watch_fut, marks_fut);
 
     let browse_id = lyrics_browse_id.or_else(|| {
         parsed_watch
@@ -811,11 +811,11 @@ pub async fn fetch_lyrics_pipeline(
             && !borrowed.lines.is_empty()
         {
             borrowed.borrowed = true;
-            let (skips, sb_transient) = match sb_result {
-                SponsorBlockResult::Segments(s) => (s, false),
-                SponsorBlockResult::NoneFound => (Vec::new(), false),
-                SponsorBlockResult::TransientError(_) => (Vec::new(), true),
-            };
+            let skips: Vec<(f64, f64)> = marks
+                .iter()
+                .flatten()
+                .map(|mark| (mark.start_secs, mark.end_secs))
+                .collect();
 
             let song_len = if song_dur_secs > 0 {
                 f64::from(song_dur_secs)
@@ -845,7 +845,7 @@ pub async fn fetch_lyrics_pipeline(
             }
 
             // CRITICAL: never permanently cache transient SponsorBlock errors!
-            if !sb_transient {
+            if marks.is_ok() {
                 let _ = storage.save_cached_lyrics(&track.id, &borrowed);
             }
             return (Some(borrowed), saved_offset);
@@ -868,6 +868,44 @@ pub async fn fetch_lyrics_pipeline(
     (saved, saved_offset)
 }
 
+/// What was asked for last, so that it is only asked for once.
+type Lately<T> = std::sync::Mutex<VecDeque<(String, Arc<OnceCell<T>>)>>;
+
+/// The place for `key` in `lately`, which keeps the last `most` of them.
+fn lately<T>(lately: &Lately<T>, key: &str, most: usize) -> Arc<OnceCell<T>> {
+    let mut lately = lately.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, cell)) = lately.iter().find(|(known, _)| known == key) {
+        return cell.clone();
+    }
+    let cell = Arc::new(OnceCell::new());
+    lately.push_back((key.to_owned(), cell.clone()));
+    if lately.len() > most {
+        lately.pop_front();
+    }
+    cell
+}
+
+static MARKS: Lately<Vec<Mark>> = Lately::new(VecDeque::new());
+const MARKS_KEPT: usize = 64;
+/// Lyrics wait for them.
+const MARKS_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// The marks of a video, if they have been found already.
+pub fn known_marks(video_id: &str) -> Option<Vec<Mark>> {
+    lately(&MARKS, video_id, MARKS_KEPT).get().cloned()
+}
+
+/// What SponsorBlock says is not music in a video.
+pub async fn find_marks(http: reqwest::Client, video_id: String) -> Result<Vec<Mark>, String> {
+    let cell = lately(&MARKS, &video_id, MARKS_KEPT);
+    let marks = cell.get_or_try_init(|| fetch_marks(&http, &video_id));
+    // Whoever waits for somebody else's request asks again if that fails
+    match tokio::time::timeout(MARKS_TIMEOUT, marks).await {
+        Ok(marks) => marks.cloned(),
+        Err(_) => Err("no answer in time".to_owned()),
+    }
+}
+
 /// Why there is no picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoPicture {
@@ -885,9 +923,7 @@ const PICTURE_RETRIES: [Duration; 3] = [
 static PICTURES_AT_ONCE: Semaphore = Semaphore::const_new(12);
 
 /// The sleeves that something was made from last, as most of them are used twice.
-static SLEEVES: std::sync::Mutex<VecDeque<(String, Sleeve)>> =
-    std::sync::Mutex::new(VecDeque::new());
-type Sleeve = Arc<OnceCell<Vec<u8>>>;
+static SLEEVES: Lately<Vec<u8>> = Lately::new(VecDeque::new());
 const SLEEVES_KEPT: usize = 16;
 
 /// A picture, or one that is made from a sleeve.
@@ -895,19 +931,7 @@ pub async fn fetch_picture(http: reqwest::Client, url: String) -> Result<Vec<u8>
     let Some((made, sleeve)) = Made::split(&url) else {
         return fetch_image_bytes(http, url).await;
     };
-    let cell = {
-        let mut sleeves = SLEEVES.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, cell)) = sleeves.iter().find(|(known, _)| known == sleeve) {
-            cell.clone()
-        } else {
-            let cell = Arc::new(OnceCell::new());
-            sleeves.push_back((sleeve.to_owned(), cell.clone()));
-            if sleeves.len() > SLEEVES_KEPT {
-                sleeves.pop_front();
-            }
-            cell
-        }
-    };
+    let cell = lately(&SLEEVES, sleeve, SLEEVES_KEPT);
     cell.get_or_try_init(|| fetch_image_bytes(http, sleeve.to_owned()))
         .await?;
     tokio::task::spawn_blocking(move || made.paint(cell.get()?))
@@ -982,6 +1006,7 @@ mod quiet_tests {
     fn only_a_position_that_changes_something_is_passed_on() {
         let at = |generation, position_secs| AudioEvent::Progress {
             generation,
+            seeks: 0,
             position_secs,
             duration_secs: 200.0,
             is_live: false,

@@ -947,6 +947,7 @@ pub enum UiMessage {
     ToggleContinueWhereLeftOff(bool),
     ToggleContinuePaused(bool),
     SetCrossfade(u8),
+    ToggleSkipNonMusic(bool),
     ToggleHideToTray(bool),
     ToggleStartOnBoot(bool),
     ToggleStartInTray(bool),
