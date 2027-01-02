@@ -17,6 +17,21 @@ use crate::shaders::{
 /// Shapes that are almost the same would leave a black line along an edge.
 const SAME_SHAPE: f32 = 0.02;
 
+/// How much a picture takes up of a space each way, if its shape is that many times as wide as the space's.
+fn shares(shape: f32) -> [f32; 2] {
+    if (shape - 1.0).abs() < SAME_SHAPE {
+        [shape.max(1.0), (1.0 / shape).max(1.0)]
+    } else {
+        [shape.min(1.0), (1.0 / shape).min(1.0)]
+    }
+}
+
+/// The part of `space` that [`video`] shows a picture of this shape (width over height) in.
+pub fn fitted(space: Size, shape: f32) -> Size {
+    let [width, height] = shares(shape / (space.width / space.height));
+    Size::new(space.width * width.min(1.0), space.height * height.min(1.0))
+}
+
 /// Shows all of a video, on black where it has another shape.
 pub fn video<'a, Message: 'a>(
     screen: &VideoScreen,
@@ -89,12 +104,7 @@ impl Look {
         /// Each look takes in two dots, so this is enough for a picture that is 12 times as large.
         const MOST_LOOKS: f32 = 6.0;
         let size = [picture.width as f32, picture.height as f32];
-        let shape = (size[0] / size[1]) / (space[0] / space[1]);
-        let share = if (shape - 1.0).abs() < SAME_SHAPE {
-            [shape.max(1.0), (1.0 / shape).max(1.0)]
-        } else {
-            [shape.min(1.0), (1.0 / shape).min(1.0)]
-        };
+        let share = shares((size[0] / size[1]) / (space[0] / space[1]));
         let looks: [f32; 2] = std::array::from_fn(|axis| {
             let dots = size[axis] / (space[axis] * share[axis]);
             (dots / 2.0).ceil().clamp(1.0, MOST_LOOKS)
@@ -424,6 +434,19 @@ mod tests {
         // One line less than it should have: covers the space instead
         let almost = place(1920, 1072);
         assert!(almost[0] < 0.0 && almost[2] > 1.0 && almost[3] == 1.0);
+    }
+
+    #[test]
+    fn the_room_for_a_picture_is_known_without_drawing_it() {
+        let wide = 16.0 / 9.0;
+        let of = |width, height, shape| {
+            let room = fitted(Size::new(width, height), shape);
+            (room.width.round(), room.height.round())
+        };
+        assert_eq!(of(320.0, 320.0, wide), (320.0, 180.0));
+        assert_eq!(of(640.0, 320.0, wide), (569.0, 320.0));
+        // Almost the same shape leaves nothing free
+        assert_eq!(of(320.0, 182.0, wide), (320.0, 182.0));
     }
 
     #[test]

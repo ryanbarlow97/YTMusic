@@ -40,7 +40,7 @@
 - **Drag and Drop** — Drag any song onto a playlist in the sidebar, onto "New playlist", or between the songs of the queue.
 - **Accounts** — Switch between the accounts and channels of your Google session from the avatar menu, or open the YouTube Music page in a window of its own (needs a Chromium-based browser).
 - **Listening History & Analytics** — Track play history, top artists/tracks, listening streaks, and total time with a dedicated podcast filter.
-- **Floating Miniplayer** — Compact always-available miniplayer window with artwork, transport controls, and quick access back to the main window.
+- **Floating Miniplayer** — Compact always-available miniplayer window with artwork or the music video, transport controls, and quick access back to the main window.
 - **Native Cross-Platform OS Integrations**:
   - System media controls: MPRIS (Linux), SMTC (Windows), and MediaRemote (macOS), with shuffle and repeat on Linux and Windows
   - Track progress on the taskbar or dock, and playback buttons on the Windows taskbar

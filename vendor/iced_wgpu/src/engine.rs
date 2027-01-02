@@ -4,6 +4,8 @@ use crate::quad;
 use crate::text;
 use crate::triangle;
 
+#[cfg(any(feature = "image", feature = "svg"))]
+use std::sync::Mutex;
 use std::sync::{Arc, RwLock};
 
 #[derive(Clone)]
@@ -17,6 +19,9 @@ pub struct Engine {
     pub(crate) triangle_pipeline: triangle::Pipeline,
     #[cfg(any(feature = "image", feature = "svg"))]
     pub(crate) image_pipeline: crate::image::Pipeline,
+    // YTMusic: one for all windows, so that a new one has every picture in its first frame
+    #[cfg(any(feature = "image", feature = "svg"))]
+    pub(crate) image_cache: Arc<Mutex<crate::image::Cache>>,
     pub(crate) primitive_storage: Arc<RwLock<primitive::Storage>>,
     _shell: Shell,
 }
@@ -30,6 +35,13 @@ impl Engine {
         antialiasing: Option<Antialiasing>, // TODO: Initialize AA pipelines lazily
         shell: Shell,
     ) -> Self {
+        #[cfg(any(feature = "image", feature = "svg"))]
+        let image_pipeline = {
+            let backend = _adapter.get_info().backend;
+
+            crate::image::Pipeline::new(&device, format, backend)
+        };
+
         Self {
             format,
 
@@ -42,11 +54,12 @@ impl Engine {
             ),
 
             #[cfg(any(feature = "image", feature = "svg"))]
-            image_pipeline: {
-                let backend = _adapter.get_info().backend;
+            image_cache: Arc::new(Mutex::new(
+                image_pipeline.create_cache(&device, &queue, &shell),
+            )),
 
-                crate::image::Pipeline::new(&device, format, backend)
-            },
+            #[cfg(any(feature = "image", feature = "svg"))]
+            image_pipeline,
 
             primitive_storage: Arc::new(RwLock::new(
                 primitive::Storage::default(),
@@ -59,12 +72,12 @@ impl Engine {
     }
 
     #[cfg(any(feature = "image", feature = "svg"))]
-    pub fn create_image_cache(&self) -> crate::image::Cache {
-        self.image_pipeline.create_cache(
-            &self.device,
-            &self.queue,
-            &self._shell,
-        )
+    pub(crate) fn image_cache(
+        &self,
+    ) -> std::sync::MutexGuard<'_, crate::image::Cache> {
+        self.image_cache
+            .lock()
+            .expect("image cache should be writable")
     }
 
     pub fn trim(&mut self) {

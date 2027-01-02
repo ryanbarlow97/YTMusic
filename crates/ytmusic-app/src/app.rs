@@ -88,6 +88,8 @@ const TRAY_LOOKS: u32 = 6;
 const BETWEEN_TRAY_LOOKS: Duration = Duration::from_secs(2);
 /// On X11 the key that runs a command takes the keyboard from the window while it is held.
 const KEY_TAKES: Duration = Duration::from_millis(500);
+/// The longest that the old window stays once the new one has drawn its first picture.
+const HANDS_OVER: Duration = Duration::from_millis(500);
 
 mod account;
 mod card;
@@ -191,6 +193,10 @@ pub struct YtMusicApp {
     /// Whether the open window is where the user wants it. One that had to be moved to be within reach is
     /// not, until someone drags it.
     keeps_place: bool,
+    /// Those that close once the one that takes their place is on screen.
+    leaving: Vec<window::Id>,
+    /// The last one that took the place of another and was drawn.
+    drawn: Option<window::Id>,
     closing_app: bool,
 
     // Playback, lyrics, related & integration coordination
@@ -374,6 +380,8 @@ impl YtMusicApp {
             in_front: None,
             tray_looks: 0,
             keeps_place: false,
+            leaving: Vec::new(),
+            drawn: None,
             closing_app: false,
             pending_stream_autoplay: true,
             growing_downloads: HashSet::new(),
@@ -568,6 +576,7 @@ impl YtMusicApp {
             self.is_animating(),
             need_periodic_tick,
             self.ui.config.integrations.check_for_updates && self.verify_dir.is_none(),
+            !self.leaving.is_empty(),
             self.stylesheet(),
         )
     }
@@ -618,6 +627,25 @@ impl YtMusicApp {
 
             AppMessage::WindowOpened(id) => self.handle_window_opened(id),
 
+            AppMessage::WindowDrawn(id) => {
+                let here = if self.ui.miniplayer_open {
+                    self.mini_window
+                } else {
+                    self.main_window
+                };
+                if Some(id) != here {
+                    return Task::none();
+                }
+                if self.drawn.replace(id) == here {
+                    return self.close_leaving();
+                }
+                // Its first picture may still be on its way to the screen. There is no second one before
+                // it got there, and none at all while the old window hides it
+                Task::perform(tokio::time::sleep(HANDS_OVER), move |()| {
+                    AppMessage::WindowDrawn(id)
+                })
+            }
+
             #[cfg(windows)]
             AppMessage::NativeWindow(window) => {
                 self.taskbar.belongs_to(window);
@@ -641,7 +669,13 @@ impl YtMusicApp {
                     }
                     return window::is_maximized(id).map(AppMessage::WindowMaximizedChecked);
                 } else if Some(id) == self.mini_window {
+                    let was_seen = self.is_video_seen();
                     self.ui.miniplayer_size = (size.width, size.height);
+                    // One that is no longer seen stops by itself after a moment, and goes on if it is
+                    // back before that
+                    if !was_seen && self.is_video_seen() {
+                        self.sync_audio_spectrum_and_video();
+                    }
                     if self.verify_dir.is_none() {
                         self.ui.config.window.mini_width = size.width;
                         self.ui.config.window.mini_height = size.height;
@@ -3421,9 +3455,12 @@ impl YtMusicApp {
         // iced closes no window that is not there yet, so one that nobody wants any more goes now
         let is_mini = self.ui.miniplayer_open && Some(id) == self.mini_window;
         if !is_mini && Some(id) != self.main_window {
-            return window::close(id);
+            return if self.leaving.contains(&id) {
+                Task::none()
+            } else {
+                window::close(id)
+            };
         }
-        self.ui.images.forget_ready();
         if self.verify_dir.is_some() {
             if Some(id) == self.main_window && !self.verify_started {
                 self.verify_started = true;
@@ -3443,7 +3480,11 @@ impl YtMusicApp {
     }
 
     fn handle_window_close_requested(&mut self, id: window::Id) -> Task<AppMessage> {
-        if Some(id) == self.mini_window {
+        if self.leaving.contains(&id) {
+            return Task::none();
+        }
+
+        if self.ui.miniplayer_open && Some(id) == self.mini_window {
             return self.show_main_window();
         }
 
@@ -3478,6 +3519,7 @@ impl YtMusicApp {
             Command::Miniplayer => {
                 if self.ui.miniplayer_open && self.mini_from_tray && has_tray {
                     self.ui.miniplayer_open = false;
+                    self.sync_audio_spectrum_and_video();
                     return self.mini_window.map_or_else(Task::none, window::close);
                 }
                 return self.toggle_miniplayer();
@@ -3517,22 +3559,24 @@ impl YtMusicApp {
     fn hide_main_window(&mut self, id: window::Id) -> Task<AppMessage> {
         self.persist_config();
         self.main_window = None;
-        self.ui.stage.full = false;
-        self.ui.stage.crossing = Crossing::default();
         self.sync_audio_spectrum_and_video();
-        window::close(id)
+        self.leaving.push(id);
+        self.close_leaving()
     }
 
     /// Brings the window to the front, or back from the tray or the miniplayer.
     fn show_main_window(&mut self) -> Task<AppMessage> {
         let mut tasks = Vec::new();
-        if self.ui.miniplayer_open {
-            self.ui.miniplayer_open = false;
-            tasks.extend(self.mini_window.map(window::close));
-        }
+        let mini = self.mini_window.filter(|_| self.ui.miniplayer_open);
+        self.ui.miniplayer_open = false;
         if let Some(id) = self.main_window {
+            if !self.leaving.is_empty() {
+                // It is taking over from the miniplayer already
+                return Task::none();
+            }
             // Wayland lets no window come to the front by itself, but a new one is in front
             if !self.ui.is_wayland {
+                tasks.extend(mini.map(window::close));
                 tasks.extend([window::minimize(id, false), window::gain_focus(id)]);
                 return Task::batch(tasks);
             }
@@ -3549,9 +3593,26 @@ impl YtMusicApp {
         });
         self.main_window = Some(id);
         self.keeps_place = false;
+        // What it stood in for may have been full screen or on the way there
+        self.ui.stage.full = false;
+        self.ui.stage.crossing = Crossing::default();
         self.sync_audio_spectrum_and_video();
+        self.close_when_replaced(mini);
         tasks.push(opened.map(AppMessage::WindowOpened));
         Task::batch(tasks)
+    }
+
+    /// Keeps the old window until the new one is on screen, so that neither the desktop shows in between
+    /// nor iced throws away all it has on the graphics card, as it does without any window.
+    fn close_when_replaced(&mut self, old: Option<window::Id>) {
+        match old {
+            Some(old) => self.leaving.push(old),
+            None => self.ui.images.forget_ready(),
+        }
+    }
+
+    fn close_leaving(&mut self) -> Task<AppMessage> {
+        Task::batch(self.leaving.drain(..).map(window::close))
     }
 
     fn begin_shutdown(&mut self) -> Task<AppMessage> {
@@ -5522,6 +5583,10 @@ impl YtMusicApp {
     // -----------------------------------------------------------------------
 
     fn toggle_miniplayer(&mut self) -> Task<AppMessage> {
+        if !self.leaving.is_empty() {
+            // The second click of two, in the window that is about to close
+            return Task::none();
+        }
         if self.ui.miniplayer_open {
             return self.show_main_window();
         }
@@ -5558,13 +5623,14 @@ impl YtMusicApp {
         self.mini_from_tray = self.main_window.is_none();
         self.keeps_place = false;
         self.ui.miniplayer_open = true;
-        let opened = open_task.map(AppMessage::WindowOpened);
-        match self.main_window {
-            Some(main) if self.verify_dir.is_none() => {
-                Task::batch([opened, self.hide_main_window(main)])
-            }
-            _ => opened,
+        let main = self.main_window.filter(|_| self.verify_dir.is_none());
+        if main.is_some() {
+            self.persist_config();
+            self.main_window = None;
         }
+        self.sync_audio_spectrum_and_video();
+        self.close_when_replaced(main);
+        open_task.map(AppMessage::WindowOpened)
     }
 
     fn open_found(&mut self, item: Item) -> Task<AppMessage> {
@@ -6313,7 +6379,7 @@ impl YtMusicApp {
     fn is_video_seen(&self) -> bool {
         let look = &self.ui.config.appearance;
         if self.main_window.is_none() {
-            return false;
+            return self.ui.miniplayer_open && miniplayer::shows_video(&self.ui);
         }
         if self.ui.stage.open {
             return self.ui.stage_watching();

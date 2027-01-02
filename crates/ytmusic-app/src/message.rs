@@ -35,6 +35,8 @@ pub enum AppMessage {
 
     // Window & system lifecycle
     WindowOpened(window::Id),
+    /// This one has drawn a picture. Only told while another is to close after it.
+    WindowDrawn(window::Id),
     /// What Windows calls the main window.
     #[cfg(windows)]
     NativeWindow(isize),

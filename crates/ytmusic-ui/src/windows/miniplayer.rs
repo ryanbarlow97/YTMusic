@@ -1,11 +1,12 @@
 //! The miniplayer, as in Electron's `miniplayer/Index.vue`: the sleeve is the window, and the controls
-//! come up over it when the pointer does.
+//! come up over it when the pointer does. A music video goes on here.
 
 use iced::widget::{button, column, container, image, mouse_area, pin, row, space, stack, tooltip};
 use iced::{
     Alignment, Border, Color, ContentFit, Element, Gradient, Length, Padding, Radians, Shadow,
     Size, Vector, border, gradient,
 };
+use ytmusic_audio::VideoScreen;
 use ytmusic_core::{LikeStatus, Track, best_thumbnail};
 
 use crate::icons::{self, Icon};
@@ -18,6 +19,7 @@ use crate::widgets::controls::{SEEK_TRACK_INSET, SeekBarProps, seek_bar};
 use crate::widgets::frost::{Frost, frosted};
 use crate::widgets::sleeve::{Blank, large_sleeve};
 use crate::widgets::tip::tip_at;
+use crate::widgets::video::{fitted, video};
 
 /// How long the controls take to come up.
 pub const COMES_UP_SECS: f32 = 0.26;
@@ -30,7 +32,7 @@ const SEEK: f32 = 20.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shape {
-    /// The sleeve fills the window.
+    /// The sleeve or the video fills the window.
     Sleeve,
     /// Dragged down to a strip.
     Strip,
@@ -39,15 +41,21 @@ enum Shape {
 }
 
 impl Shape {
-    fn of(size: Size) -> Self {
+    fn of(size: Size, has_video: bool) -> Self {
         if size.height < 176.0 {
             Self::Strip
-        } else if size.width >= 400.0 && size.width / size.height >= 1.4 {
+        } else if !has_video && size.width >= 400.0 && size.width / size.height >= 1.4 {
             Self::Wide
         } else {
             Self::Sleeve
         }
     }
+}
+
+/// Whether the video of the song shows in a window of this size.
+pub fn shows_video(state: &UiState) -> bool {
+    let (width, height) = state.miniplayer_size;
+    state.shows_video() && Shape::of(Size::new(width, height), true) == Shape::Sleeve
 }
 
 pub fn miniplayer_view(state: &UiState) -> Element<'_, UiMessage> {
@@ -78,7 +86,7 @@ fn nothing(state: &UiState, size: Size) -> Element<'_, UiMessage> {
         .padding([0.0, 16.0])
         .center_y(Length::Fill)
         .width(Length::Fill);
-    if Shape::of(size) == Shape::Sleeve {
+    if Shape::of(size, false) == Shape::Sleeve {
         let bottom = container(words).height(64.0);
         let bottom = container(bottom).align_bottom(Length::Fill);
         return stack![bottom, corner(state, risen(state), false)].into();
@@ -124,7 +132,7 @@ impl<'a> Mini<'a> {
     }
 
     fn view(&self) -> Element<'a, UiMessage> {
-        match Shape::of(self.size) {
+        match Shape::of(self.size, self.state.shows_video()) {
             Shape::Sleeve => self.over_the_sleeve(),
             Shape::Strip => self.strip(),
             Shape::Wide => self.wide(),
@@ -135,13 +143,21 @@ impl<'a> Mini<'a> {
         const SIDE: f32 = 16.0;
         const GAP: f32 = 8.0;
         let shown = risen(self.state);
+        let (picture, shaded, worded) = if self.state.shows_video() {
+            let (video, below) = self.video();
+            // With the pointer away, the words stay only if they fit in the black below the picture
+            let fit = ((below - 56.0) / 8.0).clamp(0.0, 1.0);
+            (video, shown, fit.max(shown))
+        } else {
+            (self.sleeve(self.size, 0.0), 1.0, 1.0)
+        };
         let width = (self.size.width - 2.0 * SIDE).max(1.0);
         let sheet = 56.0 + WORDS + GAP + CONTROLS + GAP + SEEK + 10.0;
 
         let shade = gradient::Linear::new(Radians(std::f32::consts::PI))
             .add_stop(0.0, Color::TRANSPARENT)
-            .add_stop(0.62, Color::BLACK.scale_alpha(0.8))
-            .add_stop(1.0, Color::BLACK.scale_alpha(0.8));
+            .add_stop(0.62, Color::BLACK.scale_alpha(0.8 * shaded))
+            .add_stop(1.0, Color::BLACK.scale_alpha(0.8 * shaded));
         let shade = container(space())
             .width(Length::Fill)
             .height(sheet)
@@ -151,10 +167,10 @@ impl<'a> Mini<'a> {
         let place = |content: Element<'a, UiMessage>, y: f32| pin(content).x(SIDE).y(y);
         let top = self.size.height - sheet + 56.0;
         // They make way for the controls
-        let words = self.words(17.0, 14.0, 1);
+        let words = self.words(17.0, 14.0, 1, worded);
         let words = container(words).width(width).height(WORDS);
         let words = place(words.into(), top + 68.0 * (1.0 - shown));
-        let mut layers = stack![self.sleeve(self.size, 0.0), shade, words];
+        let mut layers = stack![picture, shade, words];
         if shown > 0.0 {
             let below = 14.0 * (1.0 - shown);
             let transport = self.transport(shown, true, 36.0, CONTROLS, None);
@@ -184,7 +200,7 @@ impl<'a> Mini<'a> {
             (36.0, 42.0)
         };
         let line = row![
-            container(self.words(15.0, 13.0, 1)).width(Length::Fill),
+            container(self.words(15.0, 13.0, 1, 1.0)).width(Length::Fill),
             self.transport(1.0, false, step, play, Some(2.0)),
         ];
         let line = line
@@ -222,7 +238,7 @@ impl<'a> Mini<'a> {
         let gap = (width * 0.01).clamp(2.0, 8.0);
         let beside = |content| container(content).padding([0.0, SEEK_TRACK_INSET]);
         let sheet = column![
-            beside(self.words((width * 0.044).clamp(18.0, 38.0), 14.5, 2)),
+            beside(self.words((width * 0.044).clamp(18.0, 38.0), 14.5, 2, 1.0)),
             beside(self.transport(1.0, true, 36.0, CONTROLS, Some(gap))),
             self.seek(1.0),
         ];
@@ -235,6 +251,21 @@ impl<'a> Mini<'a> {
             .center_y(Length::Fill);
         let corner = corner(self.state, risen(self.state), false);
         stack![self.light(), parts, corner].into()
+    }
+
+    /// The video on black, or the sleeve in its place until it is there, and how much is free below it.
+    fn video(&self) -> (Element<'a, UiMessage>, f32) {
+        let screen = self.state.video.as_ref();
+        let shape = screen.and_then(VideoScreen::shape);
+        let room = fitted(self.size, shape.unwrap_or(16.0 / 9.0));
+        let picture = match screen {
+            Some(screen) => video(screen, self.size, 0.0),
+            None => container(self.sleeve(room, 0.0))
+                .center(Length::Fill)
+                .style(|_| container::background(Color::BLACK))
+                .into(),
+        };
+        (picture, (self.size.height - room.height) / 2.0)
     }
 
     fn sleeve(&self, size: Size, radius: f32) -> Element<'a, UiMessage> {
@@ -274,7 +305,7 @@ impl<'a> Mini<'a> {
             .into()
     }
 
-    fn words(&self, title: f32, by: f32, lines: u8) -> Element<'a, UiMessage> {
+    fn words(&self, title: f32, by: f32, lines: u8, strength: f32) -> Element<'a, UiMessage> {
         let (font, line_height) = if lines > 1 {
             (FONT_HEADLINE, 1.08)
         } else {
@@ -285,11 +316,11 @@ impl<'a> Mini<'a> {
             .line_height(line_height)
             .font(font)
             .lines(lines)
-            .color(Color::WHITE);
+            .color(Color::WHITE.scale_alpha(strength));
         let by = clip_text(track_artist_line(self.track))
             .size(by)
             .line_height(1.4)
-            .color(Color::WHITE.scale_alpha(0.72));
+            .color(Color::WHITE.scale_alpha(0.72 * strength));
         let gap = if lines > 1 { 4.0 } else { 0.0 };
         column![name, by].spacing(gap).into()
     }
@@ -476,21 +507,29 @@ fn small_button<'a>(
 mod tests {
     use super::*;
     use crate::shell::player_dock::tests::sample_track;
+    use ytmusic_core::VideoType;
 
     #[test]
     fn the_shape_follows_the_window() {
-        let of = |width, height| Shape::of(Size::new(width, height));
+        let of = |width, height| Shape::of(Size::new(width, height), false);
         assert_eq!(of(320.0, 320.0), Shape::Sleeve);
         assert_eq!(of(240.0, 92.0), Shape::Strip);
         assert_eq!(of(900.0, 175.0), Shape::Strip);
         assert_eq!(of(640.0, 360.0), Shape::Wide);
         assert_eq!(of(400.0, 380.0), Shape::Sleeve);
+        // A video takes all of it, unless it is only a strip
+        let with_video = |width, height| Shape::of(Size::new(width, height), true);
+        assert_eq!(with_video(640.0, 360.0), Shape::Sleeve);
+        assert_eq!(with_video(900.0, 175.0), Shape::Strip);
     }
 
     #[test]
     fn every_shape_builds_with_and_without_a_song() {
         let mut state = UiState::default();
-        for track in [None, Some(sample_track())] {
+        let mut watched = sample_track();
+        watched.video_type = VideoType::MusicVideo;
+        state.video = Some(VideoScreen::still(4, 2, vec![128; 12]));
+        for track in [None, Some(sample_track()), Some(watched)] {
             state.player.track = track;
             for size in [(320.0, 320.0), (240.0, 92.0), (640.0, 360.0)] {
                 state.miniplayer_size = size;
