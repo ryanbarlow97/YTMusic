@@ -10,14 +10,22 @@ use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent, TrayIconId,
 };
-use ytmusic_core::TrayIconStyle;
+use ytmusic_core::{Track, TrayIconStyle};
 
+use crate::notifications::words;
 use crate::types::IntegrationEvent;
 
 const TRAY_ICON_SIZE: u32 = 48;
 
 const APP_NAME: &str = "YTMusic";
 const TRAY_ID: &str = "ytmusic-tray";
+
+/// Windows has room for 128 UTF-16 units, and the last one has to stay empty.
+const MOST_OF_HINT: usize = 127;
+/// What the artists get of it, however long the name of the song is.
+const SURE_OF_ARTISTS: usize = 40;
+/// Desktops on Linux show the title of the icon above the hint.
+const HAS_HEADING: bool = cfg!(all(unix, not(target_os = "macos")));
 
 static TRAY_EVENT_HANDLER_INIT: Once = Once::new();
 static ACTIVE_TRAY_DISPATCH: RwLock<Option<TrayDispatch>> = RwLock::new(None);
@@ -33,6 +41,7 @@ struct TrayDispatch {
 pub struct TrayBridge {
     tray: TrayIcon,
     colour: Colour,
+    hint: String,
     generation: u64,
 }
 
@@ -66,11 +75,12 @@ impl TrayBridge {
 
         let colour = Colour::of(style, is_dark);
         let icon = build_tray_icon(colour)?;
+        let hint = hint("", "", false, HAS_HEADING);
 
         let builder = TrayIconBuilder::new()
             .with_id(TRAY_ID)
             .with_title(APP_NAME)
-            .with_tooltip(APP_NAME)
+            .with_tooltip(&hint)
             .with_menu(Box::new(menu))
             .with_icon(icon)
             .with_menu_on_left_click(cfg!(target_os = "macos"));
@@ -95,6 +105,7 @@ impl TrayBridge {
         Ok(Self {
             tray,
             colour,
+            hint,
             generation,
         })
     }
@@ -115,10 +126,15 @@ impl TrayBridge {
     }
 
     /// Says what plays when the pointer is on the icon.
-    pub fn update_playback(&mut self, title: Option<&str>, playing: bool) {
-        let tooltip = format_tray_tooltip(title, playing);
-        if let Err(error) = self.tray.set_tooltip(Some(&tooltip)) {
-            tracing::debug!("The hint of the tray icon stays as it is: {error}");
+    pub fn update_playback(&mut self, track: Option<&Track>, playing: bool) {
+        let (song, by) = track.map(words).unwrap_or_default();
+        let hint = hint(&song, &by, playing, HAS_HEADING);
+        if self.hint == hint {
+            return;
+        }
+        match self.tray.set_tooltip(Some(&hint)) {
+            Ok(()) => self.hint = hint,
+            Err(error) => tracing::debug!("The hint of the tray icon stays as it is: {error}"),
         }
     }
 }
@@ -207,21 +223,36 @@ fn install_tray_icon_event_router(
     });
 }
 
-fn format_tray_tooltip(title: Option<&str>, playing: bool) -> String {
-    const MAX_TITLE_CHARS: usize = 80;
-    match title.map(str::trim).filter(|t| !t.is_empty()) {
-        Some(track_title) => {
-            let state = if playing { "playing" } else { "paused" };
-            let display_title = if track_title.chars().count() > MAX_TITLE_CHARS {
-                let truncated: String = track_title.chars().take(MAX_TITLE_CHARS - 1).collect();
-                format!("{truncated}…")
-            } else {
-                track_title.to_string()
-            };
-            format!("{APP_NAME}: {display_title} ({state})")
-        }
-        None => APP_NAME.to_string(),
+fn hint(song: &str, by: &str, playing: bool, has_heading: bool) -> String {
+    if song.is_empty() {
+        return if has_heading { "" } else { APP_NAME }.to_owned();
     }
+    let before = if has_heading { "" } else { "YTMusic: " };
+    let between = if by.is_empty() { "" } else { " by " };
+    let after = if playing { " (playing)" } else { " (paused)" };
+
+    let room = MOST_OF_HINT - units(before) - units(between) - units(after);
+    let song = shorten(song, room - units(by).min(SURE_OF_ARTISTS));
+    let by = shorten(by, room - units(&song));
+    format!("{before}{song}{between}{by}{after}")
+}
+
+/// How long Windows takes a text to be.
+fn units(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+fn shorten(text: &str, most: usize) -> String {
+    if units(text) <= most {
+        return text.to_owned();
+    }
+    let mut length = units("…");
+    let fits = |letter: &char| {
+        length += letter.len_utf16();
+        length <= most
+    };
+    let start: String = text.chars().take_while(fits).collect();
+    format!("{}…", start.trim_end_matches([' ', ',']))
 }
 
 /// The disc of the icon.
@@ -500,16 +531,48 @@ mod tests {
     }
 
     #[test]
-    fn tooltip_formatting_reflects_track_and_state() {
-        assert_eq!(format_tray_tooltip(None, false), "YTMusic");
-        assert_eq!(format_tray_tooltip(Some("   "), true), "YTMusic");
+    fn the_hint_says_the_song_and_who_it_is_by() {
+        let under_heading = |song, by, playing| hint(song, by, playing, true);
+        let alone = |song, by, playing| hint(song, by, playing, false);
+
+        assert_eq!(under_heading("", "", true), "");
+        assert_eq!(alone("", "M83", false), "YTMusic");
         assert_eq!(
-            format_tray_tooltip(Some("Midnight City"), true),
+            under_heading("Midnight City", "M83", true),
+            "Midnight City by M83 (playing)"
+        );
+        assert_eq!(
+            alone("Midnight City", "M83", false),
+            "YTMusic: Midnight City by M83 (paused)"
+        );
+        assert_eq!(
+            alone("Midnight City", "", true),
             "YTMusic: Midnight City (playing)"
         );
+    }
+
+    #[test]
+    fn a_long_hint_keeps_the_artist_and_fits_on_windows() {
+        let song = "Violin Concerto in D Major, Op. 35, TH 59: I. Allegro moderato - \
+                    Moderato assai (Live at the Philharmonie)";
+        let by = "Pyotr Ilyich Tchaikovsky, Janine Jansen, Mahler Chamber Orchestra";
         assert_eq!(
-            format_tray_tooltip(Some("Midnight City"), false),
-            "YTMusic: Midnight City (paused)"
+            hint(song, by, true, false),
+            "YTMusic: Violin Concerto in D Major, Op. 35, TH 59: I. Allegro moderato… \
+             by Pyotr Ilyich Tchaikovsky, Janine Jansen… (playing)"
         );
+        assert_eq!(
+            hint("Short", by, true, false),
+            format!("YTMusic: Short by {by} (playing)")
+        );
+        assert_eq!(
+            hint(song, "M83", true, true),
+            format!("{song} by M83 (playing)")
+        );
+
+        let notes = "🎵".repeat(90);
+        let hint = hint(&notes, &notes, true, false);
+        assert!(hint.contains("🎵… by 🎵") && hint.ends_with("🎵… (playing)"));
+        assert!(hint.encode_utf16().count() <= 127, "{hint}");
     }
 }
