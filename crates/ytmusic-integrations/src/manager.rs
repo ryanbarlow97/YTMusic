@@ -357,14 +357,17 @@ impl IntegrationHandle {
         let _ = std::thread::Builder::new()
             .name("ytmusic-integrations".into())
             .spawn(move || {
-                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                else {
+                // On Windows this thread has its messages to read, so another one waits for the network
+                let mut rt = if cfg!(windows) {
+                    tokio::runtime::Builder::new_multi_thread()
+                } else {
+                    tokio::runtime::Builder::new_current_thread()
+                };
+                let Ok(rt) = rt.worker_threads(1).enable_all().build() else {
                     tracing::warn!("failed to create integration worker runtime");
                     return;
                 };
-                rt.block_on(async move {
+                let work = async move {
                     let (mut mgr, mut inner_rx) = IntegrationManager::new(&initial_cfg);
                     // Forward internal events out to app channel
                     let forward_tx = event_tx.clone();
@@ -428,7 +431,16 @@ impl IntegrationHandle {
                     }
 
                     forwarder.abort();
-                });
+                };
+                #[cfg(windows)]
+                {
+                    let _inside = rt.enter();
+                    if let Err(error) = crate::messages::run(work) {
+                        tracing::warn!("nothing goes to the desktop: {error}");
+                    }
+                }
+                #[cfg(not(windows))]
+                rt.block_on(work);
             });
 
         (

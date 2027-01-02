@@ -145,19 +145,17 @@ impl Shared {
     }
 
     fn change_known(&self, change: impl FnOnce(&mut Vec<Known>)) {
-        let known = {
-            let mut known = lock(&self.known);
-            change(&mut known);
-            known.clone()
-        };
+        // Locked until it is kept, or an app that was just forgotten could be kept after all
+        let mut known = lock(&self.known);
+        change(&mut known);
         if self.is_kept
-            && let Ok(words) = serde_json::to_string(&known)
+            && let Ok(words) = serde_json::to_string(&*known)
             && let Err(why) = SecretStore::set(KEYRING_APPS, &words)
         {
             tracing::warn!("could not keep the companions in the keyring: {why}");
         }
         let _ = self.news.send(News::Forgotten);
-        let apps = known.into_iter().map(|known| known.app).collect();
+        let apps = known.iter().map(|known| known.app.clone()).collect();
         let _ = self.events.send(IntegrationEvent::CompanionsChanged(apps));
     }
 }
