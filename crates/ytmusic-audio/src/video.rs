@@ -279,6 +279,13 @@ impl VideoScreen {
         shelf.showing.clone()
     }
 
+    /// Width over height of the picture that shows. Asking for it is not looking.
+    pub fn shape(&self) -> Option<f32> {
+        let shelf = lock(&self.0.shelf);
+        let showing = shelf.showing.as_ref()?;
+        Some(showing.width as f32 / showing.height as f32)
+    }
+
     /// How long the picture stays that [`Self::picture`] would give now. Nothing while the song is paused.
     pub fn stays_for(&self) -> Option<Duration> {
         const NOTHING_YET: Duration = Duration::from_millis(30);

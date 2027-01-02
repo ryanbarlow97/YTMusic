@@ -338,7 +338,7 @@ impl ImageCache {
         }
     }
 
-    /// For a new window, which has nothing on the graphics card yet.
+    /// For a window after there was none, when nothing is on the graphics card any more.
     pub fn forget_ready(&mut self) {
         for picture in self.pictures.values_mut() {
             picture.ready = None;
