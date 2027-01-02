@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
-use ytmusic_audio::AudioEvent;
+use ytmusic_audio::{AudioEvent, AudioSource};
 use ytmusic_auth::AuthCookies;
 use ytmusic_core::{
     Account, AccountInfo, BrowseTarget, DownloadSnapshot, ListeningSummary, Lyrics, Page,
@@ -130,7 +130,12 @@ pub enum AppMessage {
     StreamResolved {
         generation: u64,
         video_id: String,
-        result: Result<(ytmusic_audio::AudioSource, Option<ResolvedStream>), String>,
+        result: Result<(AudioSource, Option<ResolvedStream>), String>,
+    },
+    /// Where the next song can be played from, before its turn.
+    NextFound {
+        generation: u64,
+        result: Result<(AudioSource, Option<ResolvedStream>), String>,
     },
     LyricsLoaded {
         video_id: String,
