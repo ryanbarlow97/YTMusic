@@ -301,15 +301,13 @@ impl QueueManager {
             Some(&browse.id)
         }
         let list = |track: &Track| {
-            track
-                .playlist_id
-                .as_ref()
-                .or(self.playlist_id.as_ref())
-                .cloned()
+            let id = track.playlist_id.as_ref().or(self.playlist_id.as_ref())?;
+            Some(normalize_playlist_id(id).to_owned())
         };
+        let is_album = |id: &String| id.starts_with("OLAK5uy_") || id.starts_with("MPREb_");
         match (page(a), page(b)) {
             (Some(a), Some(b)) => a == b,
-            _ => list(a).is_some_and(|of_a| is_album_list(&of_a) && list(b) == Some(of_a)),
+            _ => list(a).is_some_and(|id| is_album(&id) && list(b) == Some(id)),
         }
     }
 
@@ -1208,11 +1206,6 @@ fn is_music_album_browse(target: &BrowseTarget) -> bool {
     target.kind == Some(ItemKind::Album) || target.id.starts_with("MPREb_")
 }
 
-fn is_album_list(id: &str) -> bool {
-    let id = normalize_playlist_id(id);
-    id.starts_with("OLAK5uy_") || id.starts_with("MPREb_")
-}
-
 /// Returns `true` when `track` is identified as a podcast episode.
 ///
 /// Checks explicit [`VideoType::PodcastEpisode`], `MPSP`/`MPSPP` playlist or browse IDs, and a
@@ -1586,7 +1579,7 @@ mod tests {
             (song("b", "MPREb_1", "PL1"), true),
             (song("c", "MPREb_2", "OLAK5uy_3"), false),
             // As on the page of an album, and then in an ordinary list
-            (song("d", "", "OLAK5uy_3"), true),
+            (song("d", "", "VLOLAK5uy_3"), true),
             (song("e", "", "PL1"), true),
             (song("f", "", "PL1"), false),
             (episode, false),
