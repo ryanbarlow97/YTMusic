@@ -654,6 +654,9 @@ impl StreamFinder {
     }
 }
 
+/// How long saved lyrics without times are shown before YouTube is asked again for timed ones.
+const PLAIN_LYRICS_LAST_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
 /// Complete timed + plain lyrics pipeline with music-video studio borrowing,
 /// YouTube `segmentMap` + SponsorBlock `music_offtopic` + exact-length alignment
 /// (never caching transient errors!), and SQLite persistence.
@@ -670,16 +673,20 @@ pub async fn fetch_lyrics_pipeline(
     let has_new_counterpart = counterpart_segments.contains_key(&track.id);
 
     // 1. SQLite cache hit (instant, works offline!)
-    // Upgrade stale plain-only cache hits or `unsure` cache hits once YouTube's official
+    // Upgrade stale plain-only cache hits, or `unsure` cache hits once YouTube's official
     // counterpart segmentMap becomes available.
-    if let Ok(Some((cached, offset))) = storage.get_cached_lyrics(&track.id) {
+    let mut saved = None;
+    if let Ok(Some((cached, offset, saved_at))) = storage.get_cached_lyrics(&track.id) {
+        let age = chrono::Utc::now().timestamp_millis() - saved_at;
         let should_upgrade = !client.is_offline()
             && !track.is_live
             && track.video_type != VideoType::PodcastEpisode
-            && (cached.lines.is_empty() || (cached.unsure && has_new_counterpart));
+            && ((cached.lines.is_empty() && age >= PLAIN_LYRICS_LAST_MS)
+                || (cached.unsure && has_new_counterpart));
         if !should_upgrade {
             return (Some(cached), offset);
         }
+        saved = Some(cached);
     }
 
     if client.is_offline() || track.is_live || track.video_type == VideoType::PodcastEpisode {
@@ -694,12 +701,16 @@ pub async fn fetch_lyrics_pipeline(
         || track.author.trim().is_empty()
         || track.title == crate::app::UNNAMED;
 
+    // Plain text is not kept after a failed request, which may have had timed lyrics.
+    let mut failed = false;
+    let mut answer = |result: Result<_, CoreError>| {
+        failed |= result.is_err();
+        result.ok()
+    };
+
     let watch_fut = async {
         if need_watch {
-            client
-                .next(Some(&track.id), None, None, None)
-                .await
-                .ok()
+            answer(client.next(Some(&track.id), None, None, None).await)
                 .map(|raw| parse_queue(&raw))
         } else {
             None
@@ -742,7 +753,7 @@ pub async fn fetch_lyrics_pipeline(
 
     // 3. Try native ANDROID_MUSIC synced timed lyrics FIRST.
     if let Some(bid) = browse_id.as_deref()
-        && let Ok(raw) = client.browse_android_music(bid).await
+        && let Some(raw) = answer(client.browse_android_music(bid).await)
         && let Some(lyrics) = parse_timed_lyrics(&raw)
         && !lyrics.lines.is_empty()
     {
@@ -762,21 +773,18 @@ pub async fn fetch_lyrics_pipeline(
         None => {
             let query = song_search_query(&video_title, &video_author);
             let song_id = if !query.is_empty() {
-                client
-                    .search(&query, Some(SONGS_SEARCH_PARAMS), None)
-                    .await
-                    .ok()
-                    .and_then(|raw| {
-                        let page = parse_search_page(&raw);
-                        let candidates: Vec<_> =
-                            page.sections.into_iter().flat_map(|s| s.items).collect();
-                        match_song_candidate_with_duration(
-                            &video_title,
-                            &video_author,
-                            &candidates,
-                            (video_dur_secs > 0).then_some(video_dur_secs),
-                        )
-                    })
+                let found = client.search(&query, Some(SONGS_SEARCH_PARAMS), None).await;
+                answer(found).and_then(|raw| {
+                    let page = parse_search_page(&raw);
+                    let candidates: Vec<_> =
+                        page.sections.into_iter().flat_map(|s| s.items).collect();
+                    match_song_candidate_with_duration(
+                        &video_title,
+                        &video_author,
+                        &candidates,
+                        (video_dur_secs > 0).then_some(video_dur_secs),
+                    )
+                })
             } else {
                 None
             };
@@ -786,7 +794,7 @@ pub async fn fetch_lyrics_pipeline(
 
     if let Some(song_id) = song_id_opt
         && song_id != track.id
-        && let Ok(next_raw) = client.next(Some(&song_id), None, None, None).await
+        && let Some(next_raw) = answer(client.next(Some(&song_id), None, None, None).await)
     {
         let parsed_song = parse_queue(&next_raw);
         let song_dur_secs = parsed_song
@@ -797,7 +805,7 @@ pub async fn fetch_lyrics_pipeline(
             .unwrap_or(0);
 
         if let Some(song_lyrics_bid) = parsed_song.lyrics_browse_id
-            && let Ok(raw) = client.browse_android_music(&song_lyrics_bid).await
+            && let Some(raw) = answer(client.browse_android_music(&song_lyrics_bid).await)
             && let Some(mut borrowed) = parse_timed_lyrics(&raw)
             && !borrowed.lines.is_empty()
         {
@@ -848,11 +856,13 @@ pub async fn fetch_lyrics_pipeline(
         && let Ok(raw) = client.browse_anonymous(bid, None).await
         && let Some(lyrics) = parse_timed_lyrics(&raw)
     {
-        let _ = storage.save_cached_lyrics(&track.id, &lyrics);
+        if !failed {
+            let _ = storage.save_cached_lyrics(&track.id, &lyrics);
+        }
         return (Some(lyrics), saved_offset);
     }
 
-    (None, saved_offset)
+    (saved, saved_offset)
 }
 
 /// Why there is no picture.
@@ -987,6 +997,46 @@ mod quiet_tests {
             generation: 7,
             video_id: "a".into(),
         }));
+    }
+}
+
+#[cfg(test)]
+mod lyrics_tests {
+    use super::*;
+    use futures_util::FutureExt;
+
+    #[test]
+    fn saved_plain_lyrics_are_there_at_once() {
+        let client = InnertubeClient::new(None, false).unwrap();
+        let storage = Storage::open_in_memory().unwrap();
+        let words = Lyrics {
+            lines: Vec::new(),
+            plain: Some("Only the words".into()),
+            source: None,
+            borrowed: false,
+            unsure: false,
+        };
+        storage.save_cached_lyrics("a", &words).unwrap();
+        let track = Track {
+            id: "a".into(),
+            title: "Song".into(),
+            author: "Artist".into(),
+            artists: Vec::new(),
+            album: None,
+            channel_id: None,
+            duration_seconds: 200,
+            thumbnails: Vec::new(),
+            like_status: ytmusic_core::LikeStatus::Unknown,
+            video_type: VideoType::MusicAudio,
+            is_live: false,
+            local_path: None,
+            local_cover_path: None,
+            playlist_id: None,
+        };
+        // Any request would have it wait
+        let found =
+            fetch_lyrics_pipeline(client, storage, track, None, HashMap::new()).now_or_never();
+        assert_eq!(found, Some((Some(words), 0.0)));
     }
 }
 

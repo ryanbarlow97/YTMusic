@@ -455,22 +455,23 @@ impl Storage {
     // Lyrics Cache (`lyrics_cache`)
     // -----------------------------------------------------------------------
 
-    /// Returns cached lyrics and their persisted sync offset (in seconds) for `video_id`, if present.
-    pub fn get_cached_lyrics(&self, video_id: &str) -> CoreResult<Option<(Lyrics, f64)>> {
-        let row: Option<(Option<String>, f64)> = {
+    /// Returns cached lyrics, their persisted sync offset (in seconds) and when they were saved
+    /// (`updated_at_ms`) for `video_id`, if present.
+    pub fn get_cached_lyrics(&self, video_id: &str) -> CoreResult<Option<(Lyrics, f64, i64)>> {
+        let row: Option<(Option<String>, f64, i64)> = {
             let conn = self.lock()?;
             conn.query_row(
-                "SELECT lyrics_json, offset_secs FROM lyrics_cache WHERE video_id = ?1",
+                "SELECT lyrics_json, offset_secs, updated_at_ms FROM lyrics_cache WHERE video_id = ?1",
                 params![video_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?
         };
 
         match row {
-            Some((Some(raw), offset_secs)) => {
+            Some((Some(raw), offset_secs, saved_at_ms)) => {
                 let lyrics: Lyrics = serde_json::from_str(&raw)?;
-                Ok(Some((lyrics, sanitize_offset(offset_secs))))
+                Ok(Some((lyrics, sanitize_offset(offset_secs), saved_at_ms)))
             }
             _ => Ok(None),
         }
@@ -2502,7 +2503,7 @@ mod tests {
         };
         storage.save_cached_lyrics("vid1", &first_lyrics).unwrap();
 
-        let (loaded, offset) = storage
+        let (loaded, offset, _) = storage
             .get_cached_lyrics("vid1")
             .unwrap()
             .expect("lyrics should be cached");
@@ -2524,7 +2525,7 @@ mod tests {
         };
         storage.save_cached_lyrics("vid1", &updated_lyrics).unwrap();
 
-        let (reloaded, preserved_offset) = storage
+        let (reloaded, preserved_offset, _) = storage
             .get_cached_lyrics("vid1")
             .unwrap()
             .expect("updated lyrics should be cached");
