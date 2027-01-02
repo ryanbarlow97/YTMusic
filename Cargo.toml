@@ -63,7 +63,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 bytemuck = { version = "1.25", features = ["derive"] }
 
 # Audio & DSP (100% pure Rust decoders + cross-platform cpal)
-symphonia = { version = "0.6.1", default-features = false, features = ["opt-simd", "aac", "flac", "mp3", "pcm", "vorbis", "isomp4", "mkv", "ogg", "wav", "id3v1", "id3v2"] }
+# Without "id3v1", whose tags are at the very end: a song could only start once all of it is loaded
+symphonia = { version = "0.6.1", default-features = false, features = ["opt-simd", "aac", "flac", "mp3", "pcm", "vorbis", "isomp4", "mkv", "ogg", "wav", "id3v2"] }
 symphonia-core = "0.6.1"
 symphonia-opus = "0.1.3"
 cpal = "0.18"

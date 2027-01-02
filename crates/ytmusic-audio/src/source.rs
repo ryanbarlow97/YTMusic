@@ -129,6 +129,25 @@ struct ProgressiveBuf {
 }
 
 impl ProgressiveBuf {
+    /// As much as is read in one go.
+    const AHEAD: u64 = 64 * 1024;
+
+    /// How far the bytes of a song may lie behind its time, as a share of it. It was 3.5% at most in those that
+    /// were measured.
+    const SPREAD: f64 = 0.05;
+
+    /// Whether it can be read from there without waiting.
+    fn has(&self, pos: u64) -> bool {
+        self.eof || self.data.len() as u64 >= pos.saturating_add(Self::AHEAD)
+    }
+
+    /// The same for a place in the song, as a share of it. This is a guess, and rather says no.
+    fn has_share(&self, share: f64) -> bool {
+        let share = share + share.min(Self::SPREAD);
+        let pos = self.total_len.map(|total| (total as f64 * share) as u64);
+        pos.map_or(self.eof, |pos| self.has(pos))
+    }
+
     fn fail(&mut self, reason: String) {
         self.error = Some(reason);
         self.eof = true;
@@ -143,17 +162,21 @@ pub struct StreamWatch {
 }
 
 impl StreamWatch {
-    /// As much as is read in one go.
-    const AHEAD: u64 = 64 * 1024;
-
     fn buf(&self) -> std::sync::MutexGuard<'_, ProgressiveBuf> {
         self.shared.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Whether the next piece can be read without waiting for it.
     pub fn is_ready(&self) -> bool {
-        let buf = self.buf();
-        buf.eof || buf.data.len() as u64 >= self.pos.load(Ordering::Acquire) + Self::AHEAD
+        self.buf().has(self.pos.load(Ordering::Acquire))
+    }
+
+    fn wait_until_ready(&self) {
+        let pos = self.pos.load(Ordering::Acquire);
+        let mut buf = self.buf();
+        while !buf.has(pos) {
+            buf = self.shared.1.wait(buf).unwrap_or_else(|e| e.into_inner());
+        }
     }
 
     /// Ends a wait for data, because nobody wants the song any more.
@@ -1445,6 +1468,13 @@ pub struct OpenedTrack {
 }
 
 impl OpenedTrack {
+    /// Whether it can go on from there without waiting for more of it to be loaded.
+    pub(crate) fn is_loaded_at(&self, secs: f64) -> bool {
+        let share = secs / self.duration_secs;
+        let watch = self.watch.as_ref();
+        watch.is_none_or(|watch| watch.buf().has_share(share))
+    }
+
     /// How many frames of a packet come before the song, and how many after it. The decoder for Opus leaves
     /// that to us, and the others do it themselves.
     pub(crate) fn padding(&self, packet: &Packet) -> (usize, usize) {
@@ -1572,6 +1602,11 @@ pub fn open_audio_source(source: &AudioSource) -> Result<OpenedTrack, AudioError
             .unwrap_or(0.0)
             .max(0.0)
     };
+
+    // Its first sound can be played at once then
+    if let Some(watch) = &watch {
+        watch.wait_until_ready();
+    }
 
     Ok(OpenedTrack {
         format,

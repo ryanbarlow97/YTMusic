@@ -4977,6 +4977,7 @@ impl YtMusicApp {
                 self.fit_skips();
                 let start_secs = std::mem::take(&mut self.pending_stream_start_secs);
                 let start_secs = self.skips.start_at(start_secs);
+                self.ui.player.position_secs = start_secs;
 
                 let video = self.video_source();
                 self.ended_early = false;
