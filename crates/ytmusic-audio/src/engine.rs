@@ -342,8 +342,10 @@ struct Ahead {
 
 impl Ahead {
     fn is_ready(&self) -> bool {
-        let opened = self.opened.as_ref();
-        opened.is_some_and(|opened| opened.watch.as_ref().is_none_or(StreamWatch::is_ready))
+        self.opened.as_ref().is_some_and(|opened| {
+            opened.watch.as_ref().is_none_or(StreamWatch::is_ready)
+                && opened.is_loaded_at(self.song.start_secs)
+        })
     }
 }
 
@@ -371,6 +373,8 @@ struct ActiveTrack {
     video: Option<VideoSource>,
     decoded_pos_secs: f64,
     seek_discard_frames: usize,
+    /// Where it goes on once it is loaded as far as that.
+    jumps_to: Option<f64>,
     eof: bool,
     resampler: StereoHermiteResampler,
     /// What is decoded, at the rate of the output, and not in the mix yet.
@@ -397,6 +401,7 @@ impl ActiveTrack {
             video,
             decoded_pos_secs: 0.0,
             seek_discard_frames: opened.lead_frames,
+            jumps_to: None,
             opened,
             eof: false,
             resampler: StereoHermiteResampler::new(),
@@ -409,12 +414,24 @@ impl ActiveTrack {
     }
 
     fn can_go_on(&self) -> bool {
-        self.eof || self.opened.watch.as_ref().is_none_or(StreamWatch::is_ready)
+        if let Some(secs) = self.jumps_to {
+            return self.opened.is_loaded_at(secs);
+        }
+        // It only jumps to what is there, and the watch has not heard of that yet
+        let has_jumped = self.opened.has_jumped;
+        self.eof || has_jumped || self.opened.watch.as_ref().is_none_or(StreamWatch::is_ready)
+    }
+
+    /// Whether it can jump there without waiting. What it has read already is there.
+    fn can_jump_to(&self, secs: f64) -> bool {
+        let was_read = self.jumps_to.is_none() && secs <= self.decoded_pos_secs;
+        was_read || self.opened.is_loaded_at(secs)
     }
 
     /// How much of it is in the mix.
     fn mixed_secs(&self, out_rate: u32) -> f64 {
-        self.decoded_pos_secs - (self.decoded.len() / 2) as f64 / f64::from(out_rate)
+        let secs = self.jumps_to.unwrap_or(self.decoded_pos_secs);
+        secs - (self.decoded.len() / 2) as f64 / f64::from(out_rate)
     }
 
     /// Decodes a single packet, and resamples it to the rate of the output. Stops at `end_secs`, and returns
@@ -530,16 +547,21 @@ struct Scratch {
     mixed: Vec<f32>,
 }
 
-/// Has the song go on there, as far as it goes, and tells where that is. What lies before it may have to be
-/// loaded first, and this waits for it.
-fn jump(opened: &mut OpenedTrack, secs: f64) -> Result<(f64, SeekedTo), SymphoniaError> {
+/// The place in the song that is the closest to that.
+fn within(opened: &OpenedTrack, secs: f64) -> f64 {
     /// No sound starts at the very end, and readers find nothing there.
     const LAST_SOUND_SECS: f64 = 0.1;
     let mut target = secs;
     if opened.duration_secs > 0.0 {
         target = target.min(opened.duration_secs - LAST_SOUND_SECS);
     }
-    let target = target.max(0.0);
+    target.max(0.0)
+}
+
+/// Has the song go on there, as far as it goes, and tells where that is. What lies before it may have to be
+/// loaded first, and this waits for it.
+fn jump(opened: &mut OpenedTrack, secs: f64) -> Result<(f64, SeekedTo), SymphoniaError> {
+    let target = within(opened, secs);
     let time = Time::try_from_secs_f64(target)
         .ok_or(SymphoniaError::SeekError(SeekErrorKind::OutOfRange))?;
     let to = SeekTo::Time {
@@ -922,20 +944,28 @@ impl EngineWorker {
 
     fn set_state(&mut self, generation: u64, new_state: PlaybackState) {
         let playing = new_state == PlaybackState::Playing;
+        let is_news = self.state != new_state || self.current_generation != generation;
+        if let Some(track) = self.track.as_mut().filter(|_| playing && is_news) {
+            // It may have to wait before it is heard at all
+            track.starved = track.jumps_to.is_some() && !track.can_go_on();
+        }
+        let waits = playing && self.track.as_ref().is_some_and(|track| track.starved);
         self.ring.set_playing(playing);
-        self.clock.set_playing(playing);
+        self.clock.set_playing(playing && !waits);
 
         if playing && let OutputBackend::SoftwareClock { last_tick, .. } = &mut self.output {
             *last_tick = Instant::now();
         }
 
-        if self.state != new_state || self.current_generation != generation {
+        if is_news {
             self.state = new_state;
             self.current_generation = generation;
-            self.emit(AudioEvent::StateChanged {
-                generation,
-                state: new_state,
-            });
+            let state = if waits {
+                PlaybackState::Buffering
+            } else {
+                new_state
+            };
+            self.emit(AudioEvent::StateChanged { generation, state });
         }
     }
 
@@ -1074,9 +1104,6 @@ impl EngineWorker {
                     if track.eof && is_over {
                         // Rewind if playing after reaching EOF.
                         self.seek_active_track(0.0, true);
-                    }
-                    if let Some(track) = self.track.as_mut() {
-                        track.starved = false;
                     }
                     self.set_state(generation, PlaybackState::Playing);
                     self.last_progress_emit = Instant::now();
@@ -1246,7 +1273,8 @@ impl EngineWorker {
             let secs = fade_from_here(wanted, left, lasts / speed, next.duration_secs / speed);
             secs.map(|secs| Fade::new(secs * speed, out_rate))
         };
-        if track.failed || track.opened.is_live || (fade.is_none() && !track.eof) {
+        let waits = track.jumps_to.is_some();
+        if track.failed || track.opened.is_live || waits || (fade.is_none() && !track.eof) {
             return false;
         }
 
@@ -1407,12 +1435,13 @@ impl EngineWorker {
             });
     }
 
-    /// Starts a song that is open, once it is where it is to start.
+    /// Starts a song that is open, once it is where it is to start. One that is loaded while it plays waits for
+    /// that as it does for any jump.
     fn start(&mut self, mut wanted: Wanted, result: Result<OpenedTrack, AudioError>) {
         let secs = self.pending_start_secs;
+        let is_there = std::mem::replace(&mut wanted.start_secs, secs) == secs;
         match result {
-            Ok(opened) if !opened.is_live && wanted.start_secs != secs => {
-                wanted.start_secs = secs;
+            Ok(opened) if !opened.is_live && !is_there && opened.watch.is_none() => {
                 self.open_aside(wanted, move || start_at(opened, secs));
             }
             result => self.finish_load(wanted, result),
@@ -1542,6 +1571,19 @@ impl EngineWorker {
             return track.decoded_pos_secs;
         }
 
+        if !track.can_jump_to(secs) {
+            // Nothing else would be answered while the engine waits for it here
+            let position = within(&track.opened, secs);
+            track.jumps_to = Some(position);
+            track.eof = false;
+            track.decoded.clear();
+            if flush_pipeline {
+                self.cut_off();
+            }
+            return position;
+        }
+
+        track.jumps_to = None;
         match jump(&mut track.opened, secs) {
             Ok((target, seeked)) => {
                 track.opened.decoder.reset();
@@ -1573,19 +1615,34 @@ impl EngineWorker {
 
                 track.decoded.clear();
                 if flush_pipeline {
-                    track.resampler.reset();
-                    track.loop_wrap = None;
-                    self.drop_leaving();
-                    self.flush_sound();
+                    self.cut_off();
                 }
 
                 target
+            }
+            // It could not be loaded as far as that, and playing on from before would lose the place
+            Err(SymphoniaError::IoError(err))
+                if err.kind() != std::io::ErrorKind::UnexpectedEof =>
+            {
+                track.decoded_pos_secs = secs;
+                self.fail_track(err.to_string());
+                secs
             }
             Err(err) => {
                 tracing::debug!("container seek to {secs:.2}s failed: {err}");
                 track.decoded_pos_secs
             }
         }
+    }
+
+    /// Nothing of what was read so far is to be heard any more.
+    fn cut_off(&mut self) {
+        if let Some(track) = self.track.as_mut() {
+            track.resampler.reset();
+            track.loop_wrap = None;
+        }
+        self.drop_leaving();
+        self.flush_sound();
     }
 
     /// The song that is heard, which is not always the one that is read. In a fade it is the new one.
@@ -1863,6 +1920,10 @@ impl EngineWorker {
         let Some(track) = self.track.as_mut() else {
             return;
         };
+        if let Some(secs) = track.jumps_to {
+            self.seek_active_track_inner(secs, false);
+            return;
+        }
         let bounds = self.loop_bounds.filter(|_| !track.opened.is_live);
         let end_secs = bounds.map(|bounds| bounds.b_secs);
         let wraps = match track.decode_packet(out_rate, end_secs, &mut self.scratch) {
@@ -2295,8 +2356,8 @@ mod tests {
         let engine = AudioEngine::new_headless();
         let mut rx = engine.subscribe();
         for (generation, start, moved_to) in [(1, 400.0, None), (2, 0.0, Some(400.0))] {
-            // It is loaded in three pieces, and only the first and the last arrive
-            let (source, first) = remote(song.clone(), "mp3", 25 * 1024 * 1024, 2);
+            // It is loaded in three pieces, and only the first arrives
+            let (source, first) = remote(song.clone(), "mp3", 25 * 1024 * 1024, 1);
             engine.send(load(generation, &source, start));
             if let Some(secs) = moved_to {
                 engine.send(AudioCommand::Seek { generation, secs });
@@ -2451,6 +2512,28 @@ mod tests {
             while self.worker.state == PlaybackState::Loading {
                 self.wait_for_loader();
             }
+        }
+
+        /// Waits until the song can go on, without having it do so.
+        fn wait_for_rest(&self) {
+            let track = self.worker.track.as_ref().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !track.can_go_on() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        fn states(&self) -> Vec<PlaybackState> {
+            let state = |event: &AudioEvent| match event {
+                AudioEvent::StateChanged { state, .. } => Some(*state),
+                _ => None,
+            };
+            self.told.iter().filter_map(state).collect()
+        }
+
+        /// Whether the last thing told was that it waits for more of the song.
+        fn is_waiting(&self) -> bool {
+            self.states().last() == Some(&PlaybackState::Buffering)
         }
 
         fn ahead(&mut self, generation: u64, source: &AudioSource, fade_secs: u8) {
@@ -2918,5 +3001,94 @@ mod tests {
         assert_eq!(bench.changes(), [(1, 2)]);
         bench.play(0.2);
         assert_eq!(bench.changes(), [(1, 2), (2, 3)]);
+    }
+
+    /// A song of `secs` seconds of which a third is sent at once, and the rest when that is asked for.
+    fn slow_song(name: &str, secs: f32) -> (AudioSource, Sender<()>) {
+        let path = write_test_wav(name, 48_000, secs, 300.0);
+        let song = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let source = AudioSource::RemoteUrl {
+            url: format!("http://{}/song", listener.local_addr().unwrap()),
+            headers: Vec::new(),
+            content_length: Some(song.len() as u64),
+            ext_hint: Some("wav".into()),
+            video_id: name.into(),
+        };
+        let (rest, wanted) = mpsc::channel();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = std::io::Read::read(&mut stream, &mut [0; 2048]);
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", song.len());
+            let (first, last) = song.split_at(song.len() / 3);
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(first);
+            if wanted.recv().is_ok() {
+                let _ = stream.write_all(last);
+            }
+        });
+        (source, rest)
+    }
+
+    #[test]
+    fn a_song_plays_while_the_rest_of_it_is_loaded() {
+        let (song, rest) = slow_song("streamed", 6.0);
+        let mut bench = Bench::new();
+        bench.load(1, &song);
+        bench.play(1.0);
+        assert!(near(bench.position(), 1.0, 0.03));
+        assert!(bench.silence(0.0, 1.0) < 40);
+
+        // Into what is not there yet: nothing waits for that but the song
+        bench.seek(1, 4.0);
+        assert!(near(bench.position(), 4.0, 0.01));
+        bench.play(0.5);
+        assert!(bench.is_waiting());
+        bench.send(AudioCommand::Pause);
+        bench.seek(1, 5.0);
+        rest.send(()).unwrap();
+        bench.wait_for_rest();
+        assert_eq!(bench.worker.state, PlaybackState::Paused);
+        assert!(near(bench.position(), 5.0, 0.01));
+        bench.send(AudioCommand::Play);
+        bench.play(1.2);
+        assert!(!bench.is_waiting());
+        assert_eq!(bench.ended(), [1]);
+        // And now that it is there
+        bench.seek(1, 3.0);
+        assert!(near(bench.position(), 3.0, 0.01));
+    }
+
+    #[test]
+    fn a_song_that_waits_for_the_rest_can_go_back_to_what_is_there() {
+        let (song, _rest) = slow_song("going-back", 6.0);
+        let mut bench = Bench::new();
+        bench.load(1, &song);
+        bench.play(3.0);
+        assert!(bench.is_waiting());
+        bench.seek(1, 0.5);
+        bench.play(0.5);
+        assert!(!bench.is_waiting());
+        assert!(near(bench.position(), 1.0, 0.03));
+    }
+
+    #[test]
+    fn a_start_that_is_not_loaded_yet_is_waited_for() {
+        use PlaybackState::{Buffering, Loading, Playing};
+        let (song, rest) = slow_song("further-in", 6.0);
+        let mut bench = Bench::new();
+        bench.send(load(1, &song, 4.0));
+        bench.send(AudioCommand::Play);
+        bench.wait_for_loader();
+        bench.play(0.5);
+        assert_eq!(bench.states(), [Loading, Buffering]);
+        assert!(near(bench.position(), 4.0, 0.01));
+        rest.send(()).unwrap();
+        bench.wait_for_rest();
+        bench.send(AudioCommand::Play);
+        bench.play(1.0);
+        assert_eq!(bench.states(), [Loading, Buffering, Playing]);
+        assert!(near(bench.position(), 5.0, 0.03));
     }
 }
