@@ -171,6 +171,11 @@ impl StreamWatch {
         self.buf().has(self.pos.load(Ordering::Acquire))
     }
 
+    /// Whether all of it is loaded, or nothing more will be.
+    pub(crate) fn is_done(&self) -> bool {
+        self.buf().eof
+    }
+
     fn wait_until_ready(&self) {
         let pos = self.pos.load(Ordering::Acquire);
         let mut buf = self.buf();

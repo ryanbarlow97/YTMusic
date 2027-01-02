@@ -334,7 +334,8 @@ struct Wanted {
 
 /// The next song, which is opened before its turn.
 struct Ahead {
-    seq: u64,
+    /// Once it is being opened.
+    seq: Option<u64>,
     song: NextSong,
     /// Nothing until it is open.
     opened: Option<OpenedTrack>,
@@ -1025,7 +1026,7 @@ impl EngineWorker {
                     return self.handle_message(EngineMsg::TrackOpened { wanted, result });
                 }
                 // One that cannot be played is opened again when its turn comes, and then it is told why
-                if let Some(ahead) = self.next.take_if(|ahead| ahead.seq == seq)
+                if let Some(ahead) = self.next.take_if(|ahead| ahead.seq == Some(seq))
                     && let Ok(opened) = result
                     && !opened.is_live
                 {
@@ -1080,11 +1081,11 @@ impl EngineWorker {
                         opened: Some(opened),
                         ..
                     }) => return self.start(wanted, Ok(opened)),
-                    Some(Ahead { seq, .. }) => {
+                    Some(Ahead { seq: Some(seq), .. }) => {
                         self.awaited = Some((seq, wanted));
                         return;
                     }
-                    None => {}
+                    _ => {}
                 }
 
                 self.open_aside(wanted, move || open_audio_source(&source));
@@ -1232,14 +1233,29 @@ impl EngineWorker {
             self.next = None;
             return;
         }
-        self.preload_seq = self.preload_seq.wrapping_add(1);
-        let seq = self.preload_seq;
-        let source = song.source.clone();
         self.next = Some(Ahead {
-            seq,
+            seq: None,
             song,
             opened: None,
         });
+        self.open_next();
+    }
+
+    /// Opens the next song once this one is loaded, which comes first as it may be waited for.
+    fn open_next(&mut self) {
+        let track = self.track.as_ref();
+        let watch = track.and_then(|track| track.opened.watch.as_ref());
+        let is_loading = watch.is_some_and(|watch| !watch.is_done());
+        let Some(ahead) = self.next.as_mut().filter(|ahead| ahead.seq.is_none()) else {
+            return;
+        };
+        if is_loading && !ahead.song.source.is_local() {
+            return;
+        }
+        self.preload_seq = self.preload_seq.wrapping_add(1);
+        let seq = self.preload_seq;
+        ahead.seq = Some(seq);
+        let source = ahead.song.source.clone();
         let tx = self.self_tx.clone();
         let _ = thread::Builder::new()
             .name("ytmusic-audio-preload".into())
@@ -1724,6 +1740,7 @@ impl EngineWorker {
 
     /// Fills up what has been played of the ring, and tells what that has led to.
     fn keep_playing(&mut self) {
+        self.open_next();
         // Decode & process audio until the ring buffer reaches TARGET_BUFFER_SAMPLES or EOF.
         self.fill_ring_buffer(24);
         self.tell_if_next_began();
@@ -3090,5 +3107,42 @@ mod tests {
         bench.play(1.0);
         assert_eq!(bench.states(), [Loading, Buffering, Playing]);
         assert!(near(bench.position(), 5.0, 0.03));
+    }
+
+    #[test]
+    fn the_next_song_is_loaded_after_the_one_that_plays() {
+        let mut bench = Bench::new();
+        let (song, rest) = slow_song("first-in-line", 6.0);
+        let (second, _) = slow_song("second-in-line", 6.0);
+        let is_opening = |bench: &Bench| bench.worker.next.as_ref().unwrap().seq.is_some();
+        bench.load(1, &song);
+        bench.ahead(2, &second, 0);
+        bench.play(1.0);
+        assert!(!is_opening(&bench));
+        // One that is on this computer takes nothing away from it
+        let here = bench.song("here", 48_000, 1.0, 440.0);
+        bench.ahead_and_open(3, &here);
+        bench.ahead(2, &second, 0);
+        rest.send(()).unwrap();
+        let watch = bench.worker.track.as_ref().unwrap().opened.watch.clone();
+        while !watch.as_ref().unwrap().is_done() {
+            thread::sleep(Duration::from_millis(2));
+        }
+        bench.play(0.1);
+        assert!(is_opening(&bench));
+        bench.wait_for_loader();
+        assert!(bench.worker.next.as_ref().unwrap().is_ready());
+    }
+
+    #[test]
+    fn a_song_that_was_to_come_next_plays_at_once_when_picked() {
+        let mut bench = Bench::new();
+        let (song, _rest) = slow_song("skipped", 6.0);
+        let (second, _) = slow_song("picked", 6.0);
+        bench.load(1, &song);
+        bench.ahead(2, &second, 0);
+        bench.load(2, &second);
+        bench.play(0.5);
+        assert!(near(bench.position(), 0.5, 0.03));
     }
 }
