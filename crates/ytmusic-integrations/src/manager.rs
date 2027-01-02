@@ -256,9 +256,8 @@ impl IntegrationManager {
         self.health.discord = self.discord.last_error();
 
         if let Some(tray) = self.tray.as_mut() {
-            let title = snapshot.track.as_ref().map(|t| t.title.as_str());
             let playing = snapshot.state == PlaybackState::Playing;
-            tray.update_playback(title, playing);
+            tray.update_playback(snapshot.track.as_ref(), playing);
         }
 
         if self.notify_enabled

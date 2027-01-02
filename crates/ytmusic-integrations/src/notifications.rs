@@ -70,7 +70,8 @@ impl Notifier {
     }
 }
 
-fn words(track: &Track) -> (String, String) {
+/// The song and who it is by.
+pub(crate) fn words(track: &Track) -> (String, String) {
     let by = track.artists.iter().map(|artist| artist.text.trim());
     let by: Vec<&str> = by.filter(|name| !name.is_empty()).collect();
     let by = if by.is_empty() {
