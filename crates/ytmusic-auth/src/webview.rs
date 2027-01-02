@@ -184,10 +184,7 @@ impl AppWindow {
         }
 
         #[cfg(windows)]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
+        cmd.creation_flags(crate::CREATE_NO_WINDOW);
 
         let child = cmd.spawn().map_err(|err| {
             AuthError::WebView(format!(

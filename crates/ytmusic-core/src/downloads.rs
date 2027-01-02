@@ -8,12 +8,12 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use futures_util::{Stream, StreamExt};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
-use tokio::process::Command;
 use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio::task::AbortHandle;
 use uuid::Uuid;
 
 use crate::error::{CoreError, CoreResult};
+use crate::streams::build_ytdlp_command;
 use crate::types::{
     ActiveCollectionSet, CollectionDownloadProgress, CollectionDownloadState,
     DownloadCollectionRequest, DownloadJob, DownloadJobStatus, DownloadQuality, DownloadSnapshot,
@@ -799,7 +799,7 @@ impl DownloadManager {
         let binary = self.locate_engine_binary();
         let output = tokio::time::timeout(
             ENGINE_DETECT_TIMEOUT,
-            Command::new(&binary).arg("--version").output(),
+            build_ytdlp_command(&binary).arg("--version").output(),
         )
         .await;
 

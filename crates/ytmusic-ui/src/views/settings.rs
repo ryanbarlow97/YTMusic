@@ -174,7 +174,7 @@ fn general(state: &UiState, p: Palette) -> Rows<'_> {
         ),
     ];
     let can_hide = tray.is_none() || now.start_in_tray;
-    if cfg!(target_os = "linux") && now.start_on_boot && can_hide {
+    if !cfg!(target_os = "macos") && now.start_on_boot && can_hide {
         rows.push(setting(
             p,
             "Start in the tray",

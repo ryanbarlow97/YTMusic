@@ -38,8 +38,8 @@ const MACOS_PLIST_FILENAME: &str = "io.ryanbarlow97.ytmusic.plist";
 #[cfg(target_os = "windows")]
 const WINDOWS_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
-/// Enables or disables launching YTMusic automatically when the user logs in, on Linux without a window if
-/// it is to stay in the tray.
+/// Enables or disables launching YTMusic automatically when the user logs in, without a window if it is to
+/// stay in the tray, which macOS does not have.
 pub fn set_autostart(enabled: bool, in_tray: bool) -> Result<(), String> {
     platform::set_autostart(enabled, in_tray)
 }
@@ -144,7 +144,7 @@ fn escape_xml(input: &str) -> String {
 /// Formats a Windows `Run` registry value with double quotes so paths containing
 /// spaces execute cleanly.
 #[cfg(any(target_os = "windows", test))]
-fn format_windows_run_value(exec_path: &str) -> String {
+fn format_windows_run_value(exec_path: &str, in_tray: bool) -> String {
     let sanitized: String = exec_path
         .strip_prefix(r"\\?\")
         .filter(|rest| !rest.starts_with("UNC\\"))
@@ -152,7 +152,8 @@ fn format_windows_run_value(exec_path: &str) -> String {
         .chars()
         .filter(|&c| !matches!(c, '\0' | '\r' | '\n' | '"'))
         .collect();
-    format!("\"{sanitized}\"")
+    let option = if in_tray { " --start-hidden" } else { "" };
+    format!("\"{sanitized}\"{option}")
 }
 
 #[cfg(all(unix, any(not(target_os = "macos"), test)))]
@@ -376,10 +377,10 @@ mod platform {
         cmd
     }
 
-    pub fn set_autostart(enabled: bool, _in_tray: bool) -> Result<(), String> {
+    pub fn set_autostart(enabled: bool, in_tray: bool) -> Result<(), String> {
         if enabled {
             let exe = current_executable_path()?;
-            let value = format_windows_run_value(&exe);
+            let value = format_windows_run_value(&exe, in_tray);
             let output = reg_command()
                 .args([
                     "add",
@@ -556,15 +557,15 @@ mod tests {
     #[test]
     fn windows_run_value_quotes_and_strips_verbatim_prefix() {
         assert_eq!(
-            format_windows_run_value(r"C:\Program Files\YTMusic\ytmusic.exe"),
+            format_windows_run_value(r"C:\Program Files\YTMusic\ytmusic.exe", false),
             r#""C:\Program Files\YTMusic\ytmusic.exe""#
         );
         assert_eq!(
-            format_windows_run_value(r"\\?\C:\Program Files\YTMusic\ytmusic.exe"),
-            r#""C:\Program Files\YTMusic\ytmusic.exe""#
+            format_windows_run_value(r"\\?\C:\Program Files\YTMusic\ytmusic.exe", true),
+            r#""C:\Program Files\YTMusic\ytmusic.exe" --start-hidden"#
         );
         assert_eq!(
-            format_windows_run_value("C:\\Apps\\yt\"music\r\n.exe"),
+            format_windows_run_value("C:\\Apps\\yt\"music\r\n.exe", false),
             r#""C:\Apps\ytmusic.exe""#
         );
     }

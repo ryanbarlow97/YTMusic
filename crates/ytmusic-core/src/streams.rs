@@ -1529,7 +1529,7 @@ async fn run_ytdlp_json_attempt(
     Ok(stream)
 }
 
-fn build_ytdlp_command(ytdlp: &Path) -> Command {
+pub(crate) fn build_ytdlp_command(ytdlp: &Path) -> Command {
     let mut cmd = Command::new(ytdlp);
     cmd.kill_on_drop(true);
     #[cfg(windows)]

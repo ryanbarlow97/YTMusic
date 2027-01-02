@@ -205,7 +205,10 @@ pub async fn import_from_browser(
 
     let browser_spec = build_ytdlp_browser_spec(browser);
 
-    let output = tokio::process::Command::new(&ytdlp_bin)
+    let mut ytdlp = tokio::process::Command::new(&ytdlp_bin);
+    #[cfg(windows)]
+    ytdlp.creation_flags(crate::CREATE_NO_WINDOW);
+    let output = ytdlp
         .arg("--cookies-from-browser")
         .arg(&browser_spec)
         .arg("--cookies")

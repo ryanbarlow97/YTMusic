@@ -338,8 +338,8 @@ impl YtMusicApp {
 
         ui.window_maximized = maximized;
         let command = opts.command.filter(|_| opts.verify_screenshots.is_none());
-        // macOS has no tray here, and on Windows the icon is not known to answer
-        let is_hidden = cfg!(target_os = "linux") && command == Some(Command::StartHidden);
+        // macOS has no tray here
+        let is_hidden = !cfg!(target_os = "macos") && command == Some(Command::StartHidden);
         let has_window = !is_hidden && command != Some(Command::Miniplayer);
         let (main_window, open_main_task) = has_window
             .then(|| window::open(main_window_settings(Size::new(main_w, main_h), maximized)))
