@@ -2955,9 +2955,8 @@ impl YtMusicApp {
             }
 
             UiMessage::DiscordTryAgain => {
-                let off = self.handle_ui(UiMessage::ToggleDiscordPresence(false));
-                let on = self.handle_ui(UiMessage::ToggleDiscordPresence(true));
-                off.chain(on)
+                self.services.integrations.try_discord_again();
+                Task::none()
             }
 
             UiMessage::AskClearDownloads => {
@@ -2994,6 +2993,12 @@ impl YtMusicApp {
 
             UiMessage::ToggleDiscordPresence(on) => {
                 self.ui.config.integrations.discord_presence = on;
+                self.persist_config();
+                self.apply_integrations_config()
+            }
+
+            UiMessage::ToggleDiscordButtons(on) => {
+                self.ui.config.integrations.discord_show_buttons = on;
                 self.persist_config();
                 self.apply_integrations_config()
             }
@@ -5344,6 +5349,10 @@ impl YtMusicApp {
                 }
                 Task::none()
             }
+            IntegrationEvent::DiscordChanged(why) => {
+                self.ui.integrations.discord_err = why;
+                Task::none()
+            }
             IntegrationEvent::CompanionsChanged(apps) => {
                 let known = self.ui.integrations.companion_apps.len();
                 self.ui.integrations.companion_apps = shown_companions(apps);
@@ -5394,7 +5403,6 @@ impl YtMusicApp {
     fn sync_integration_health_from_lock(&mut self) {
         let h = self.services.integrations.health();
         self.ui.integrations.media_controls_err = h.media_controls;
-        self.ui.integrations.discord_err = h.discord;
         self.ui.integrations.tray_err = h.tray;
         self.ui.integrations.hotkeys_err = h.hotkeys;
         self.ui.integrations.lastfm_err = h.lastfm;

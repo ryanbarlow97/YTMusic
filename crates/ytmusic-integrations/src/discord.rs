@@ -5,11 +5,13 @@
 //! with exponential backoff (`5s -> 15s -> 30s`), UTF-8 safe field clamping,
 //! HTTPS artwork validation, and clean shutdown on exit or disable.
 
+use crate::types::IntegrationEvent;
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient, activity};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::mpsc::UnboundedSender;
 use url::Url;
 use ytmusic_core::{PlaybackState, PlayerSnapshot, Thumbnail, Track};
 
@@ -49,6 +51,8 @@ const FALLBACK_TRACK_TITLE: &str = "Unknown Track";
 const FALLBACK_APP_NAME: &str = "YouTube Music";
 /// A pause that lasts longer is not worth showing.
 const PAUSE_SHOWN: Duration = Duration::from_secs(30);
+/// Only sending something tells whether Discord is still there.
+const SEND_AGAIN_AFTER: Duration = Duration::from_secs(15);
 
 const PICTURES: &str = "https://raw.githubusercontent.com/ryanbarlow97/YTMusic/main/assets/discord";
 
@@ -502,7 +506,6 @@ pub struct DiscordPresence {
     app_id: String,
     shared: Arc<(Mutex<WorkerState>, Condvar)>,
     connected: Arc<AtomicBool>,
-    last_error: Arc<Mutex<Option<String>>>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -510,10 +513,22 @@ impl DiscordPresence {
     /// Start a new Discord Rich Presence worker.
     ///
     /// Uses `app_id` when non-empty, otherwise checks `YTMUSIC_DISCORD_APP_ID`,
-    /// falling back to [`DEFAULT_DISCORD_APP_ID`].
+    /// falling back to [`DEFAULT_DISCORD_APP_ID`]. Connection errors, and their end,
+    /// go to `events`.
     #[must_use]
-    pub fn new(app_id: Option<&str>) -> Self {
-        let resolved_app_id = resolve_app_id(app_id);
+    pub fn new(app_id: Option<&str>, events: UnboundedSender<IntegrationEvent>) -> Self {
+        let app_id = resolve_app_id(app_id);
+        let id = app_id.clone();
+        let connect = move || RpcClient::connect(&id);
+        Self::start(app_id, connect, events, SEND_AGAIN_AFTER)
+    }
+
+    fn start(
+        app_id: String,
+        connect: impl Fn() -> Result<RpcClient, String> + Send + 'static,
+        events: UnboundedSender<IntegrationEvent>,
+        send_again_after: Duration,
+    ) -> Self {
         let shared = Arc::new((
             Mutex::new(WorkerState {
                 desired: None,
@@ -524,41 +539,37 @@ impl DiscordPresence {
             Condvar::new(),
         ));
         let connected = Arc::new(AtomicBool::new(false));
-        let last_error = Arc::new(Mutex::new(None));
 
-        let worker_app_id = resolved_app_id.clone();
         let worker_shared = Arc::clone(&shared);
         let worker_connected = Arc::clone(&connected);
-        let worker_error = Arc::clone(&last_error);
+        let worker_events = events.clone();
 
         let handle = match thread::Builder::new()
             .name("ytmusic-discord-rpc".to_owned())
             .spawn(move || {
-                run_worker(worker_app_id, worker_shared, worker_connected, worker_error);
+                run_worker(
+                    connect,
+                    worker_shared,
+                    worker_connected,
+                    worker_events,
+                    send_again_after,
+                );
             }) {
             Ok(h) => Some(h),
             Err(err) => {
                 tracing::warn!("failed to spawn Discord Rich Presence worker: {err}");
-                *last_error.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some(format!("worker spawn failed: {err}"));
+                let why = format!("worker spawn failed: {err}");
+                let _ = events.send(IntegrationEvent::DiscordChanged(Some(why)));
                 None
             }
         };
 
         Self {
-            app_id: resolved_app_id,
+            app_id,
             shared,
             connected,
-            last_error,
             worker: Mutex::new(handle),
         }
-    }
-
-    /// Start a new Discord Rich Presence worker using the environment override
-    /// or [`DEFAULT_DISCORD_APP_ID`].
-    #[must_use]
-    pub fn with_default_app_id() -> Self {
-        Self::new(None)
     }
 
     /// Returns the resolved Discord Application ID in use by this instance.
@@ -571,15 +582,6 @@ impl DiscordPresence {
     #[must_use]
     pub fn is_connected(&self) -> bool {
         self.connected.load(Ordering::Acquire)
-    }
-
-    /// Returns the most recent IPC error message, if any.
-    #[must_use]
-    pub fn last_error(&self) -> Option<String> {
-        self.last_error
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
     }
 
     /// Queue a non-blocking presence update from the latest [`PlayerSnapshot`].
@@ -611,12 +613,26 @@ impl DiscordPresence {
         if was_clear && next_desired.is_some() {
             state.reset_backoff = true;
         }
-        state.until = match &next_desired {
-            Some(payload) if !payload.is_playing => Some(Instant::now() + PAUSE_SHOWN),
-            _ => None,
+        state.until = match (&state.desired, &next_desired) {
+            (_, None) => None,
+            (_, Some(next)) if next.is_playing => None,
+            // Still the same pause
+            (Some(prev), Some(next))
+                if !prev.is_playing && prev.details_url == next.details_url =>
+            {
+                state.until
+            }
+            _ => Some(Instant::now() + PAUSE_SHOWN),
         };
         state.desired = next_desired;
         drop(state);
+        cvar.notify_one();
+    }
+
+    /// Connects at once if there is something to show, however long the wait was to be.
+    pub fn try_again(&self) {
+        let (lock, cvar) = &*self.shared;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).reset_backoff = true;
         cvar.notify_one();
     }
 
@@ -641,20 +657,10 @@ impl DiscordPresence {
     }
 }
 
-impl Default for DiscordPresence {
-    fn default() -> Self {
-        Self::with_default_app_id()
-    }
-}
-
 impl Drop for DiscordPresence {
     fn drop(&mut self) {
         self.shutdown();
     }
-}
-
-fn set_error(slot: &Mutex<Option<String>>, message: Option<String>) {
-    *slot.lock().unwrap_or_else(|e| e.into_inner()) = message;
 }
 
 fn disconnect_client(client: &mut Option<RpcClient>, connected: &AtomicBool) {
@@ -669,28 +675,32 @@ fn disconnect_client(client: &mut Option<RpcClient>, connected: &AtomicBool) {
 fn wait<'a>(
     signal: &Condvar,
     state: MutexGuard<'a, WorkerState>,
-    until: Option<Instant>,
+    until: Instant,
 ) -> MutexGuard<'a, WorkerState> {
-    match until {
-        None => signal.wait(state).unwrap_or_else(|e| e.into_inner()),
-        Some(until) => {
-            let left = until.saturating_duration_since(Instant::now());
-            let waited = signal.wait_timeout(state, left);
-            waited.unwrap_or_else(|e| e.into_inner()).0
-        }
-    }
+    let left = until.saturating_duration_since(Instant::now());
+    let waited = signal.wait_timeout(state, left);
+    waited.unwrap_or_else(|e| e.into_inner()).0
 }
 
 fn run_worker(
-    app_id: String,
+    connect: impl Fn() -> Result<RpcClient, String>,
     shared: Arc<(Mutex<WorkerState>, Condvar)>,
     connected: Arc<AtomicBool>,
-    last_error: Arc<Mutex<Option<String>>>,
+    events: UnboundedSender<IntegrationEvent>,
+    send_again_after: Duration,
 ) {
     let mut client: Option<RpcClient> = None;
-    let mut last_sent: Option<PresencePayload> = None;
+    let mut last_sent: Option<(PresencePayload, Instant)> = None;
     let mut backoff_step: usize = 0;
     let mut next_retry_at: Option<Instant> = None;
+
+    let mut told: Option<String> = None;
+    let mut tell = |error: Option<String>| {
+        if error != told {
+            told.clone_from(&error);
+            let _ = events.send(IntegrationEvent::DiscordChanged(error));
+        }
+    };
 
     let (lock, cvar) = &*shared;
 
@@ -701,7 +711,6 @@ fn run_worker(
                 if state.shutdown {
                     drop(state);
                     disconnect_client(&mut client, &connected);
-                    set_error(&last_error, None);
                     return;
                 }
 
@@ -721,28 +730,24 @@ fn run_worker(
                         }
                         backoff_step = 0;
                         next_retry_at = None;
+                        tell(None);
                         state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
                     }
                     Some(payload) => {
-                        if client.is_some() {
-                            if last_sent
+                        let deadline = if client.is_some() {
+                            last_sent
                                 .as_ref()
-                                .is_some_and(|sent| sent.is_equivalent(payload))
-                            {
-                                state = wait(cvar, state, until);
-                            } else {
-                                break Some(payload.clone());
-                            }
-                        } else if let Some(deadline) = next_retry_at {
-                            let now = Instant::now();
-                            if now < deadline {
-                                let until = until.map_or(deadline, |until| until.min(deadline));
-                                state = wait(cvar, state, Some(until));
-                            } else {
-                                break Some(payload.clone());
-                            }
+                                .filter(|(sent, _)| sent.is_equivalent(payload))
+                                .map(|(_, at)| *at + send_again_after)
                         } else {
-                            break Some(payload.clone());
+                            next_retry_at
+                        };
+                        match deadline.filter(|deadline| *deadline > Instant::now()) {
+                            Some(deadline) => {
+                                let until = until.map_or(deadline, |until| until.min(deadline));
+                                state = wait(cvar, state, until);
+                            }
+                            None => break Some(payload.clone()),
                         }
                     }
                 }
@@ -755,19 +760,17 @@ fn run_worker(
                 last_sent = None;
                 backoff_step = 0;
                 next_retry_at = None;
-                set_error(&last_error, None);
                 tracing::debug!("Discord Rich Presence cleared and disconnected");
             }
             Some(payload) => {
                 if client.is_none() {
-                    match RpcClient::connect(&app_id) {
+                    match connect() {
                         Ok(rpc) => {
                             client = Some(rpc);
                             last_sent = None;
                             backoff_step = 0;
                             next_retry_at = None;
                             connected.store(true, Ordering::Release);
-                            set_error(&last_error, None);
                             tracing::info!("Connected to Discord Rich Presence IPC");
                         }
                         Err(err) => {
@@ -775,11 +778,11 @@ fn run_worker(
                             backoff_step = (backoff_step + 1).min(RECONNECT_BACKOFF_SECS.len() - 1);
                             next_retry_at = Some(Instant::now() + delay);
                             connected.store(false, Ordering::Release);
-                            set_error(&last_error, Some(err.to_string()));
                             tracing::debug!(
                                 "Discord IPC unavailable ({err}); retrying in {}s",
                                 delay.as_secs()
                             );
+                            tell(Some(err));
                             continue;
                         }
                     }
@@ -789,10 +792,10 @@ fn run_worker(
                     let act = payload.to_activity();
                     match rpc.set_activity(act) {
                         Ok(()) => {
-                            last_sent = Some(payload);
+                            last_sent = Some((payload, Instant::now()));
                             backoff_step = 0;
                             next_retry_at = None;
-                            set_error(&last_error, None);
+                            tell(None);
                         }
                         Err(err) => {
                             tracing::debug!(
@@ -806,7 +809,7 @@ fn run_worker(
                             let delay = reconnect_backoff(backoff_step);
                             backoff_step = (backoff_step + 1).min(RECONNECT_BACKOFF_SECS.len() - 1);
                             next_retry_at = Some(Instant::now() + delay);
-                            set_error(&last_error, Some(err.to_string()));
+                            tell(Some(err.to_string()));
                         }
                     }
                 }
@@ -1109,6 +1112,7 @@ mod unix_ipc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::sync::mpsc::unbounded_channel;
     use ytmusic_core::{BrowseTarget, LikeStatus, Link, VideoType};
 
     fn sample_track(title: &str, artist: &str, thumbs: Vec<Thumbnail>) -> Track {
@@ -1518,89 +1522,165 @@ mod tests {
         assert!(dirs.contains(&PathBuf::from("/tmp")));
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn unix_ipc_roundtrip_and_broken_pipe_safety() {
-        use std::io::{Read, Write};
-        use std::os::unix::net::UnixListener;
-
-        let sock_path = std::env::temp_dir().join(format!(
-            "ytmusic-discord-test-{}-{}.sock",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let _ = std::fs::remove_file(&sock_path);
-        let listener = UnixListener::bind(&sock_path).expect("bind mock discord ipc socket");
-
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept client");
-            let read_frame = |s: &mut std::os::unix::net::UnixStream| -> (u32, serde_json::Value) {
-                let mut hdr = [0u8; 8];
-                s.read_exact(&mut hdr).expect("read header");
-                let op = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
-                let len = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as usize;
-                let mut body = vec![0u8; len];
-                s.read_exact(&mut body).expect("read body");
-                (op, serde_json::from_slice(&body).expect("parse json"))
-            };
-
-            // 1. Handshake (opcode 0)
-            let (op, hs) = read_frame(&mut stream);
-            assert_eq!(op, 0);
-            assert_eq!(hs["v"], 1);
-            assert_eq!(hs["client_id"], DEFAULT_DISCORD_APP_ID);
-
-            // Reply with READY frame
-            let ready = serde_json::json!({ "evt": "READY", "data": {} }).to_string();
-            let mut reply = Vec::with_capacity(8 + ready.len());
-            reply.extend_from_slice(&1u32.to_le_bytes());
-            reply.extend_from_slice(&(ready.len() as u32).to_le_bytes());
-            reply.extend_from_slice(ready.as_bytes());
-            stream.write_all(&reply).expect("write handshake reply");
-
-            // 2. SET_ACTIVITY frame (opcode 1)
-            let (op, act_pkt) = read_frame(&mut stream);
-            assert_eq!(op, 1);
-            assert_eq!(act_pkt["cmd"], "SET_ACTIVITY");
-            assert_eq!(act_pkt["args"]["activity"]["type"], 2);
-            assert_eq!(act_pkt["args"]["activity"]["details"], "Test Song");
-
-            // 3. Drop the server side abruptly to simulate Discord exiting
-            drop(stream);
-        });
-
-        let mut client = unix_ipc::UnixFallbackIpc::connect_any(
-            DEFAULT_DISCORD_APP_ID,
-            std::slice::from_ref(&sock_path),
-        )
-        .expect("connect to mock discord ipc");
-
-        let snap = PlayerSnapshot {
-            track: Some(sample_track("Test Song", "Test Artist", vec![])),
+    fn playing(title: &str) -> PlayerSnapshot {
+        PlayerSnapshot {
+            track: Some(sample_track(title, "Test Artist", vec![])),
             state: PlaybackState::Playing,
             position_secs: 5.0,
             duration_secs: 180.0,
             ..PlayerSnapshot::default()
-        };
-        let payload = PresencePayload::from_snapshot_at(&snap, true, 1_700_000_100.0).unwrap();
-        client
-            .set_activity(payload.to_activity())
-            .expect("send initial activity");
+        }
+    }
 
-        server.join().expect("server thread finished cleanly");
+    #[cfg(unix)]
+    mod with_a_stand_in {
+        use super::*;
+        use std::io::{Read, Write};
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::path::{Path, PathBuf};
+        use tokio::sync::mpsc::UnboundedReceiver;
 
-        // Subsequent operations after remote disconnect must return Err or cleanly close without panicking
-        let _ = client.clear_activity();
-        let _ = client.close();
-        let _ = std::fs::remove_file(&sock_path);
+        fn within_seconds<T>(mut look: impl FnMut() -> Option<T>) -> T {
+            let end = Instant::now() + Duration::from_secs(3);
+            loop {
+                if let Some(found) = look() {
+                    return found;
+                }
+                assert!(Instant::now() < end, "it did not come");
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        fn next_error(events: &mut UnboundedReceiver<IntegrationEvent>) -> Option<String> {
+            match within_seconds(|| events.try_recv().ok()) {
+                IntegrationEvent::DiscordChanged(why) => why,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        fn read_frame(from: &mut impl Read) -> (u32, serde_json::Value) {
+            let mut number = [0u8; 4];
+            from.read_exact(&mut number).expect("read opcode");
+            let op = u32::from_le_bytes(number);
+            from.read_exact(&mut number).expect("read length");
+            let mut body = vec![0u8; u32::from_le_bytes(number) as usize];
+            from.read_exact(&mut body).expect("read body");
+            (op, serde_json::from_slice(&body).expect("parse json"))
+        }
+
+        fn shake_hands(with: &mut (impl Read + Write)) {
+            let (op, hello) = read_frame(with);
+            assert_eq!(op, 0);
+            assert_eq!(hello["v"], 1);
+            assert_eq!(hello["client_id"], DEFAULT_DISCORD_APP_ID);
+
+            let ready = serde_json::json!({ "evt": "READY", "data": {} }).to_string();
+            let mut reply = 1u32.to_le_bytes().to_vec();
+            reply.extend_from_slice(&(ready.len() as u32).to_le_bytes());
+            reply.extend_from_slice(ready.as_bytes());
+            with.write_all(&reply).expect("write handshake reply");
+        }
+
+        /// Stands in for Discord.
+        struct StandIn {
+            listener: UnixListener,
+            path: PathBuf,
+        }
+
+        impl StandIn {
+            fn new(name: &str) -> Self {
+                let name = format!("ytmusic-{name}-{}.sock", std::process::id());
+                let path = std::env::temp_dir().join(name);
+                let _ = std::fs::remove_file(&path);
+                let listener = UnixListener::bind(&path).expect("bind the socket");
+                listener.set_nonblocking(true).expect("look for callers");
+                Self { listener, path }
+            }
+
+            fn accept(&self) -> UnixStream {
+                let (mut caller, _) = within_seconds(|| self.listener.accept().ok());
+                caller.set_nonblocking(false).expect("wait for frames");
+                let patience = Some(Duration::from_secs(3));
+                caller.set_read_timeout(patience).expect("not for ever");
+                shake_hands(&mut caller);
+                caller
+            }
+        }
+
+        impl Drop for StandIn {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+
+        fn presence_at(path: &Path) -> (DiscordPresence, UnboundedReceiver<IntegrationEvent>) {
+            let (events, heard) = unbounded_channel();
+            let sockets = [path.to_owned()];
+            let connect = move || {
+                unix_ipc::UnixFallbackIpc::connect_any(DEFAULT_DISCORD_APP_ID, &sockets)
+                    .map(RpcClient::UnixFallback)
+            };
+            let again = Duration::from_millis(50);
+            let id = DEFAULT_DISCORD_APP_ID.to_owned();
+            (DiscordPresence::start(id, connect, events, again), heard)
+        }
+
+        #[test]
+        fn a_song_is_shown_again_after_discord_restarts() {
+            let discord = StandIn::new("restart");
+            let (presence, mut events) = presence_at(&discord.path);
+            presence.update(&playing("Test Song"), true, true);
+            let mut caller = discord.accept();
+            let (op, sent) = read_frame(&mut caller);
+            assert_eq!(op, 1);
+            assert_eq!(sent["cmd"], "SET_ACTIVITY");
+            assert_eq!(sent["args"]["activity"]["type"], 2);
+            assert_eq!(sent["args"]["activity"]["details"], "Test Song");
+
+            drop(caller);
+            assert!(next_error(&mut events).is_some());
+
+            // Long before the five seconds until the next try are over
+            presence.try_again();
+            let (_, sent) = read_frame(&mut discord.accept());
+            assert_eq!(sent["args"]["activity"]["details"], "Test Song");
+            assert_eq!(next_error(&mut events), None);
+        }
+
+        #[test]
+        fn an_error_is_over_once_nothing_is_shown() {
+            let nowhere = std::env::temp_dir().join("ytmusic-no-discord.sock");
+            let (presence, mut events) = presence_at(&nowhere);
+            presence.update(&playing("Test Song"), true, true);
+            assert!(next_error(&mut events).is_some());
+            presence.update(&PlayerSnapshot::default(), true, true);
+            assert_eq!(next_error(&mut events), None);
+        }
+    }
+
+    #[test]
+    fn a_pause_is_not_shown_longer_for_a_changed_setting() {
+        let (events, _) = unbounded_channel();
+        let nowhere = || Err(String::new());
+        let presence = DiscordPresence::start(String::new(), nowhere, events, SEND_AGAIN_AFTER);
+        let until = || presence.shared.0.lock().expect("no panic").until;
+        let mut now = playing("Test Song");
+        now.state = PlaybackState::Paused;
+
+        presence.update(&now, true, true);
+        let first = until();
+        assert!(first.is_some());
+        presence.update(&now, true, false);
+        assert_eq!(until(), first);
+        now.state = PlaybackState::Playing;
+        presence.update(&now, true, false);
+        assert_eq!(until(), None);
     }
 
     #[test]
     fn worker_lifecycle_update_and_idempotent_shutdown() {
-        let presence = DiscordPresence::new(None);
+        let (events, _) = unbounded_channel();
+        let presence = DiscordPresence::new(None, events);
         assert_eq!(presence.app_id(), DEFAULT_DISCORD_APP_ID);
 
         let snap = PlayerSnapshot::default();

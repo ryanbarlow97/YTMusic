@@ -952,6 +952,7 @@ pub enum UiMessage {
     ToggleNotifyOnTrackChange(bool),
     ToggleMediaControls(bool),
     ToggleDiscordPresence(bool),
+    ToggleDiscordButtons(bool),
     DiscordTryAgain,
     ToggleLastFm(bool),
     LastFmApiKeyChanged(String),
