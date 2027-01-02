@@ -465,8 +465,9 @@ impl YtMusicApp {
 
     /// For how many seconds the song is to fade into the next one. One whose video is watched plays to its end.
     fn fade_wanted(&self) -> u8 {
-        if self.queue.may_fade() && !self.is_video_seen() {
-            self.ui.config.playback.crossfade_secs
+        let secs = self.ui.config.playback.crossfade_secs;
+        if secs > 0 && !self.is_video_seen() && self.queue.may_fade() {
+            secs
         } else {
             0
         }

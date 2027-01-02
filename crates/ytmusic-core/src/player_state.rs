@@ -289,8 +289,28 @@ impl QueueManager {
             return false;
         };
         let (now, next) = (&now.track, &next.track);
-        let on_album = !self.shuffle && now.id != next.id && is_same_album(now, next);
+        let on_album = !self.shuffle && now.id != next.id && self.is_same_album(now, next);
         !on_album && !is_podcast_track(now) && !is_podcast_track(next)
+    }
+
+    /// Songs of the page of an album do not name it. They are played from its list, which may only be known
+    /// of the queue.
+    fn is_same_album(&self, a: &Track, b: &Track) -> bool {
+        fn page(track: &Track) -> Option<&str> {
+            let browse = track.album.as_ref()?.browse.as_ref()?;
+            Some(&browse.id)
+        }
+        let list = |track: &Track| {
+            track
+                .playlist_id
+                .as_ref()
+                .or(self.playlist_id.as_ref())
+                .cloned()
+        };
+        match (page(a), page(b)) {
+            (Some(a), Some(b)) => a == b,
+            _ => list(a).is_some_and(|of_a| is_album_list(&of_a) && list(b) == Some(of_a)),
+        }
     }
 
     /// Advances the queue for automatic track completion, honoring [`RepeatMode`].
@@ -1188,18 +1208,9 @@ fn is_music_album_browse(target: &BrowseTarget) -> bool {
     target.kind == Some(ItemKind::Album) || target.id.starts_with("MPREb_")
 }
 
-/// Songs of the page of an album do not name it, but are played from its list.
-fn is_same_album(a: &Track, b: &Track) -> bool {
-    let page = |track: &Track| Some(track.album.as_ref()?.browse.as_ref()?.id.clone());
-    let list = |track: &Track| {
-        let list = track.playlist_id.as_deref().map(normalize_playlist_id);
-        let is_album = |list: &&str| list.starts_with("OLAK5uy_") || list.starts_with("MPREb_");
-        list.filter(is_album).map(str::to_owned)
-    };
-    match (page(a), page(b)) {
-        (Some(a), Some(b)) => a == b,
-        _ => list(a).is_some() && list(a) == list(b),
-    }
+fn is_album_list(id: &str) -> bool {
+    let id = normalize_playlist_id(id);
+    id.starts_with("OLAK5uy_") || id.starts_with("MPREb_")
 }
 
 /// Returns `true` when `track` is identified as a podcast episode.
@@ -1594,6 +1605,14 @@ mod tests {
         assert!(queue.may_fade());
         queue.shuffle = false;
         queue.repeat = RepeatMode::One;
+        assert!(queue.may_fade());
+
+        // Only the queue knows what the songs belong to
+        let bare = vec![make_queue_item("g", false), make_queue_item("h", false)];
+        queue.repeat = RepeatMode::None;
+        queue.set_queue(bare.clone(), Some(0), Some("OLAK5uy_4".to_owned()));
+        assert!(!queue.may_fade());
+        queue.set_queue(bare, Some(0), Some("PL1".to_owned()));
         assert!(queue.may_fade());
     }
 

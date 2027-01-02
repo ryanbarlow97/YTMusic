@@ -348,7 +348,7 @@ struct Leaving {
     track: ActiveTrack,
     /// The song that comes after it, should someone go back.
     ahead: Ahead,
-    /// Where in the ring that one begins.
+    /// Where the ring is once that one is heard.
     until: usize,
     /// How far the song before was by then.
     at_secs: f64,
@@ -1184,10 +1184,12 @@ impl EngineWorker {
         let fade = if track.eof {
             None
         } else {
-            let lasts = track.opened.duration_secs;
             let speed = f64::from(self.dsp.sound().speed);
-            let wanted = f64::from(ahead.song.fade_secs) * speed;
-            fade_from_here(wanted, lasts - at_secs, lasts, next.duration_secs)
+            let wanted = f64::from(ahead.song.fade_secs);
+            let lasts = track.opened.duration_secs;
+            let left = (lasts - at_secs) / speed;
+            let secs = fade_from_here(wanted, left, lasts / speed, next.duration_secs / speed);
+            secs.map(|secs| Fade::new(secs * speed, out_rate))
         };
         if track.failed || track.opened.is_live || (fade.is_none() && !track.eof) {
             return false;
@@ -1209,9 +1211,10 @@ impl EngineWorker {
         self.leaving = Some(Leaving {
             track,
             ahead,
-            until: self.write_mark(),
+            // The first frame of it has to be played
+            until: self.write_mark().wrapping_add(2),
             at_secs,
-            fade: fade.map(|secs| Fade::new(secs, out_rate)),
+            fade,
             has_begun: false,
             trouble: None,
         });
@@ -1224,7 +1227,8 @@ impl EngineWorker {
         let Some(leaving) = self.leaving.as_mut().filter(|leaving| !leaving.has_begun) else {
             return;
         };
-        if self.ring.left_until(leaving.until) > 0 {
+        let is_silent = self.ring.len() == 0 && self.pending_out.is_empty();
+        if self.ring.left_until(leaving.until) > 0 && !is_silent {
             return;
         }
         leaving.has_begun = true;
@@ -1829,10 +1833,7 @@ impl EngineWorker {
                 return false;
             }
             self.decode_one_packet();
-        } else if old.decoded.len() < track.decoded.len() && !old.eof {
-            if !old.can_go_on() {
-                return false;
-            }
+        } else if old.decoded.len() < track.decoded.len() && !old.eof && old.can_go_on() {
             // It is almost over, and nobody would look for the rest of it
             if let Err(message) = old.decode_packet(out_rate, None, &mut self.scratch) {
                 tracing::debug!("the last of a song is missing: {message}");
@@ -2600,6 +2601,18 @@ mod tests {
         bench.play(1.5);
         assert!(bench.worker.leaving.is_none());
         assert!(bench.silence(0.1, 4.2) < 40);
+
+        // What is left of the song is over in less than a second
+        let (mut bench, _) = Bench::fading("faster");
+        bench.send(AudioCommand::ApplySound(SoundSettings {
+            speed: 2.0,
+            ..SoundSettings::default()
+        }));
+        bench.seek(1, 4.5);
+        bench.play(0.6);
+        assert!(bench.changes().is_empty());
+        bench.play(0.3);
+        assert_eq!(bench.changes(), [(1, 2)]);
     }
 
     #[test]
@@ -2615,6 +2628,8 @@ mod tests {
 
         // Into the last seconds: a shorter fade
         bench.seek(1, 4.5);
+        bench.worker.keep_playing();
+        assert!(bench.worker.is_between_songs(), "none of it was played");
         bench.play(0.1);
         assert_eq!(bench.changes(), [(1, 2)]);
         bench.play(0.4);
