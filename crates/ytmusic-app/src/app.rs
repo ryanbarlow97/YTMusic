@@ -627,6 +627,10 @@ impl YtMusicApp {
             }
 
             AppMessage::WindowResized(id, size) => {
+                // Windows leaves of minimised ones a strip that is lower than any window can be
+                if cfg!(windows) && size.height + 1.0 < miniplayer::SMALLEST.height {
+                    return Task::none();
+                }
                 if Some(id) == self.main_window {
                     self.ui.viewport_w = size.width;
                     self.ui.viewport_h = size.height;
