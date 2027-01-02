@@ -1,12 +1,10 @@
-//! Clean-room lyrics timestamp alignment, SponsorBlock `music_offtopic` lookup,
-//! manual sync controls, and music-video-to-studio-song matching.
+//! Clean-room lyrics timestamp alignment, manual sync controls, and
+//! music-video-to-studio-song matching.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
-use std::time::Duration;
 
 use regex::Regex;
-use serde::Deserialize;
 
 use crate::types::{Item, ItemKind, LyricLine, Segment};
 
@@ -24,11 +22,6 @@ const LINE_UP_REACTION_SECS: f64 = 0.3;
 /// to treat them as identically timed.
 const EXACT_LENGTH_MATCH_SECS: f64 = 3.0;
 
-/// SponsorBlock API endpoint for skip segment queries.
-const SPONSORBLOCK_API_URL: &str = "https://sponsor.ajay.app/api/skipSegments";
-/// Short timeout so optional SponsorBlock lookups never stall lyrics display.
-const SPONSORBLOCK_TIMEOUT: Duration = Duration::from_secs(4);
-
 /// Minimum non-skipped video duration (seconds) to emit as a shared music segment.
 const MIN_MUSIC_SEGMENT_SECS: f64 = 0.5;
 /// Maximum seconds by which unskipped video music may exceed the studio track duration.
@@ -40,21 +33,6 @@ const MAX_VIDEO_SHORTER_SECS: f64 = 5.0;
 /// Tiny floating-point tolerance (1 ns) for boundary comparisons in [`active_line_index`]
 /// so exact `position_secs + line_up_offset(...)` aligns cleanly despite IEEE-754 rounding.
 const TIME_EPSILON_SECS: f64 = 1e-9;
-
-/// Result of a SponsorBlock `music_offtopic` segment lookup.
-///
-/// Callers must only treat [`SponsorBlockResult::NoneFound`] as a cacheable negative
-/// result. [`SponsorBlockResult::TransientError`] indicates a network failure, timeout,
-/// rate limit, server error, or unparseable response and must never be permanently cached.
-#[derive(Debug, Clone, PartialEq)]
-pub enum SponsorBlockResult {
-    /// Non-empty list of sorted `(start_secs, end_secs)` non-music skip intervals.
-    Segments(Vec<(f64, f64)>),
-    /// Confirmed absence of `music_offtopic` segments (HTTP 404 or valid empty array).
-    NoneFound,
-    /// Temporary lookup failure (network error, timeout, 429, 5xx, malformed body).
-    TransientError(String),
-}
 
 // ---------------------------------------------------------------------------
 // Timestamp Alignment: Studio Song -> Music Video
@@ -359,109 +337,6 @@ fn secs_to_ms(secs: f64) -> u64 {
         0
     } else {
         (secs * 1000.0).round() as u64
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct SponsorBlockEntry {
-    segment: [f64; 2],
-    #[serde(rename = "actionType", default)]
-    action_type: Option<String>,
-}
-
-/// Fetches SponsorBlock `music_offtopic` skip intervals for a YouTube video ID.
-///
-/// Enforces a 4-second timeout and strictly preserves caching semantics:
-/// - Returns [`SponsorBlockResult::NoneFound`] **only** on HTTP 404 or a valid HTTP 200
-///   JSON array containing no usable skip segments.
-/// - Returns [`SponsorBlockResult::TransientError`] on network failures, timeouts, HTTP
-///   429, HTTP 5xx, other unexpected status codes, or invalid JSON responses.
-pub async fn fetch_sponsorblock_skips(
-    client: &reqwest::Client,
-    video_id: &str,
-) -> SponsorBlockResult {
-    fetch_sponsorblock_skips_from_url(client, SPONSORBLOCK_API_URL, video_id).await
-}
-
-async fn fetch_sponsorblock_skips_from_url(
-    client: &reqwest::Client,
-    endpoint_url: &str,
-    video_id: &str,
-) -> SponsorBlockResult {
-    let trimmed = video_id.trim();
-    if trimmed.is_empty() {
-        return SponsorBlockResult::TransientError("video_id is empty".to_string());
-    }
-
-    let url = match url::Url::parse_with_params(
-        endpoint_url,
-        &[("videoID", trimmed), ("category", "music_offtopic")],
-    ) {
-        Ok(url) => url,
-        Err(err) => {
-            return SponsorBlockResult::TransientError(format!("invalid SponsorBlock URL: {err}"));
-        }
-    };
-
-    let request = client.get(url).timeout(SPONSORBLOCK_TIMEOUT);
-
-    let outcome = tokio::time::timeout(SPONSORBLOCK_TIMEOUT, async {
-        let response = request.send().await?;
-        let status = response.status().as_u16();
-        let body = if status == 200 {
-            response.text().await?
-        } else {
-            String::new()
-        };
-        Ok::<(u16, String), reqwest::Error>((status, body))
-    })
-    .await;
-
-    match outcome {
-        Ok(Ok((status, body))) => parse_sponsorblock_response(status, &body),
-        Ok(Err(err)) => SponsorBlockResult::TransientError(format!("request failed: {err}")),
-        Err(_) => SponsorBlockResult::TransientError(format!(
-            "request timed out after {}s",
-            SPONSORBLOCK_TIMEOUT.as_secs()
-        )),
-    }
-}
-
-fn parse_sponsorblock_response(status: u16, body: &str) -> SponsorBlockResult {
-    match status {
-        404 => SponsorBlockResult::NoneFound,
-        200 => match serde_json::from_str::<Vec<SponsorBlockEntry>>(body) {
-            Ok(entries) => {
-                let mut intervals: Vec<(f64, f64)> = entries
-                    .into_iter()
-                    .filter(|entry| {
-                        entry
-                            .action_type
-                            .as_deref()
-                            .is_none_or(|kind| kind.eq_ignore_ascii_case("skip"))
-                    })
-                    .filter_map(|entry| {
-                        let [start, end] = entry.segment;
-                        if start.is_finite() && end.is_finite() && start >= 0.0 && end > start {
-                            Some((start, end))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-
-                if intervals.is_empty() {
-                    SponsorBlockResult::NoneFound
-                } else {
-                    intervals.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
-                    SponsorBlockResult::Segments(intervals)
-                }
-            }
-            Err(err) => {
-                SponsorBlockResult::TransientError(format!("invalid SponsorBlock JSON: {err}"))
-            }
-        },
-        other => SponsorBlockResult::TransientError(format!("SponsorBlock HTTP {other}")),
     }
 }
 
@@ -1498,102 +1373,6 @@ mod tests {
 
         // Empty skips -> empty.
         assert!(parts_between(&[], 200.0, 200.0).is_empty());
-    }
-
-    // -- SponsorBlock response parsing & caching invariant ------------------
-
-    #[test]
-    fn sponsorblock_response_preserves_none_found_vs_transient_error_invariant() {
-        // 404 -> NoneFound (cacheable).
-        assert_eq!(
-            parse_sponsorblock_response(404, ""),
-            SponsorBlockResult::NoneFound
-        );
-
-        // 200 with empty JSON array -> NoneFound (cacheable).
-        assert_eq!(
-            parse_sponsorblock_response(200, "[]"),
-            SponsorBlockResult::NoneFound
-        );
-
-        // 200 with valid segments (sorted, ignores non-skip actionType / zero-length POI).
-        let body = r#"[
-            {"segment": [90.0, 110.5], "actionType": "skip"},
-            {"segment": [45.0, 45.0], "actionType": "poi"},
-            {"segment": [0.0, 18.25], "actionType": "skip"},
-            {"segment": [0.0, 0.0], "actionType": "full"}
-        ]"#;
-        assert_eq!(
-            parse_sponsorblock_response(200, body),
-            SponsorBlockResult::Segments(vec![(0.0, 18.25), (90.0, 110.5)])
-        );
-
-        // 429, 5xx, malformed 200 -> TransientError (NEVER cached as NoneFound).
-        assert!(matches!(
-            parse_sponsorblock_response(429, ""),
-            SponsorBlockResult::TransientError(_)
-        ));
-        assert!(matches!(
-            parse_sponsorblock_response(500, ""),
-            SponsorBlockResult::TransientError(_)
-        ));
-        assert!(matches!(
-            parse_sponsorblock_response(503, ""),
-            SponsorBlockResult::TransientError(_)
-        ));
-        assert!(matches!(
-            parse_sponsorblock_response(200, "<html>gateway error</html>"),
-            SponsorBlockResult::TransientError(_)
-        ));
-    }
-
-    #[tokio::test]
-    async fn fetch_sponsorblock_skips_handles_http_status_codes_over_loopback() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
-
-        async fn serve_once(status_line: &'static str, body: &'static str) -> String {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap();
-            tokio::spawn(async move {
-                if let Ok((mut stream, _)) = listener.accept().await {
-                    let mut buf = [0u8; 1024];
-                    let _ = stream.read(&mut buf).await;
-                    let response = format!(
-                        "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = stream.write_all(response.as_bytes()).await;
-                }
-            });
-            format!("http://{addr}/api/skipSegments")
-        }
-
-        let client = reqwest::Client::new();
-
-        let url_404 = serve_once("404 Not Found", "Not Found").await;
-        assert_eq!(
-            fetch_sponsorblock_skips_from_url(&client, &url_404, "abc12345678").await,
-            SponsorBlockResult::NoneFound
-        );
-
-        let url_503 = serve_once("503 Service Unavailable", "overloaded").await;
-        assert!(matches!(
-            fetch_sponsorblock_skips_from_url(&client, &url_503, "abc12345678").await,
-            SponsorBlockResult::TransientError(_)
-        ));
-
-        let url_429 = serve_once("429 Too Many Requests", "slow down").await;
-        assert!(matches!(
-            fetch_sponsorblock_skips_from_url(&client, &url_429, "abc12345678").await,
-            SponsorBlockResult::TransientError(_)
-        ));
-
-        let url_200 = serve_once("200 OK", r#"[{"segment":[0.0,12.5],"actionType":"skip"}]"#).await;
-        assert_eq!(
-            fetch_sponsorblock_skips_from_url(&client, &url_200, "abc12345678").await,
-            SponsorBlockResult::Segments(vec![(0.0, 12.5)])
-        );
     }
 
     // -- active_line_index, nudge_offset, line_up_offset --------------------
