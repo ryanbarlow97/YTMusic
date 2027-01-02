@@ -1440,6 +1440,8 @@ pub struct OpenedTrack {
     pub(crate) lead_frames: usize,
     /// Of a song that is loaded while it plays.
     pub watch: Option<StreamWatch>,
+    /// It has jumped, and nothing has been read since.
+    pub has_jumped: bool,
 }
 
 impl OpenedTrack {
@@ -1584,11 +1586,12 @@ pub fn open_audio_source(source: &AudioSource) -> Result<OpenedTrack, AudioError
         codec_name,
         lead_frames,
         watch,
+        has_jumped: false,
     })
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Write;
     use std::net::TcpListener;
@@ -1617,7 +1620,7 @@ mod tests {
         assert_eq!(parse_content_range_total("invalid"), None);
     }
 
-    fn spawn_mock_http_server(
+    pub(crate) fn spawn_mock_http_server(
         payload: Vec<u8>,
         support_range: bool,
         max_requests: usize,

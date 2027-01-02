@@ -2,7 +2,8 @@ use crate::equaliser::builtin_eq_presets;
 use crate::error::{CoreError, CoreResult};
 use crate::types::{
     BarPoint, BrowseTarget, DownloadedCollection, DownloadedTrack, EQ_FREQUENCIES, EqPreset,
-    ItemKind, Link, ListeningSummary, Lyrics, Page, PinnedItem, PlayRecord, RankedItem, StatsRange,
+    ItemKind, Link, ListeningSummary, Lyrics, Page, PinnedItem, Place, PlayRecord, RankedItem,
+    StatsRange,
 };
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, Timelike, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -41,6 +42,13 @@ CREATE TABLE IF NOT EXISTS plays (
 CREATE INDEX IF NOT EXISTS idx_plays_at_ms ON plays(at_ms);
 CREATE INDEX IF NOT EXISTS idx_plays_video_id ON plays(video_id);
 CREATE INDEX IF NOT EXISTS idx_plays_podcast_at ON plays(is_podcast, at_ms);
+
+CREATE TABLE IF NOT EXISTS last_place (
+    id            INTEGER PRIMARY KEY CHECK (id = 1),
+    video_id      TEXT    NOT NULL,
+    position_secs REAL    NOT NULL,
+    duration_secs REAL    NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS lyrics_cache (
     video_id      TEXT    PRIMARY KEY,
@@ -209,6 +217,32 @@ impl Storage {
             params![row, i64::from(seconds)],
         )?;
         Ok(())
+    }
+
+    /// Only the place of the last track is kept.
+    pub fn keep_place(&self, place: &Place) -> CoreResult<()> {
+        self.lock()?.execute(
+            "INSERT OR REPLACE INTO last_place (id, video_id, position_secs, duration_secs)
+             VALUES (1, ?1, ?2, ?3)",
+            params![place.video_id, place.position_secs, place.duration_secs],
+        )?;
+        Ok(())
+    }
+
+    pub fn last_place(&self) -> CoreResult<Option<Place>> {
+        let conn = self.lock()?;
+        let place = conn.query_row(
+            "SELECT video_id, position_secs, duration_secs FROM last_place",
+            [],
+            |row| {
+                Ok(Place {
+                    video_id: row.get(0)?,
+                    position_secs: row.get(1)?,
+                    duration_secs: row.get(2)?,
+                })
+            },
+        );
+        Ok(place.optional()?)
     }
 
     /// The lists and albums that were played last, the newest first. Radios are none of them.
@@ -1810,6 +1844,14 @@ mod tests {
         }
     }
 
+    fn place(id: &str, position_secs: f64, duration_secs: f64) -> Place {
+        Place {
+            video_id: id.to_owned(),
+            position_secs,
+            duration_secs,
+        }
+    }
+
     fn sample_pin(id: &str, title: &str) -> PinnedItem {
         PinnedItem {
             id: id.to_string(),
@@ -1850,6 +1892,9 @@ mod tests {
             };
             assert_eq!(mode.to_lowercase(), "wal");
             storage.add_pin(&sample_pin("p1", "Saved Pin")).unwrap();
+            assert_eq!(storage.last_place().unwrap(), None);
+            storage.keep_place(&place("first", 30.0, 200.0)).unwrap();
+            storage.keep_place(&place("last", 61.5, 200.0)).unwrap();
         }
 
         // Re-opening runs idempotent migrations and preserves existing rows.
@@ -1858,9 +1903,20 @@ mod tests {
             let pins = reopened.list_pins().unwrap();
             assert_eq!(pins.len(), 1);
             assert_eq!(pins[0].id, "p1");
+            let last = reopened.last_place().unwrap();
+            assert_eq!(last, Some(place("last", 61.5, 200.0)));
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_track_that_was_nearly_over_starts_anew() {
+        assert_eq!(place("a", 61.5, 200.0).start_secs(), 61.5);
+        assert_eq!(place("a", 190.0, 200.0).start_secs(), 190.0);
+        assert_eq!(place("a", 190.5, 200.0).start_secs(), 0.0);
+        // Nobody knows how long it is
+        assert_eq!(place("a", 61.5, 0.0).start_secs(), 0.0);
     }
 
     #[test]
