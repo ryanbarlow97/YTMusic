@@ -7,6 +7,7 @@ pub mod lyrics;
 pub mod parse;
 pub mod player_state;
 pub mod plays;
+pub mod sponsorblock;
 pub mod storage;
 pub mod streams;
 pub mod types;
@@ -21,10 +22,9 @@ pub use error::{CoreError, CoreResult};
 pub use innertube::{ClientKind, InnertubeClient, compute_sapisidhash, extract_sapisid};
 pub use lyrics::{
     MAX_LINE_UP_OFFSET_SECS, MAX_SYNC_OFFSET_SECS, MIN_LINE_UP_OFFSET_SECS, MIN_SYNC_OFFSET_SECS,
-    SharedAlignment, SponsorBlockResult, active_line_index, clean_video_title,
-    fetch_sponsorblock_skips, line_up_offset, line_up_video_offset, match_song_candidate,
-    match_song_candidate_with_duration, nudge_offset, nudge_offset_wide, parts_between,
-    place_lines, resolve_video_alignment, song_search_query,
+    SharedAlignment, active_line_index, clean_video_title, line_up_offset, line_up_video_offset,
+    match_song_candidate, match_song_candidate_with_duration, nudge_offset, nudge_offset_wide,
+    parts_between, place_lines, resolve_video_alignment, song_search_query,
 };
 pub use parse::{
     ParsedQueue, add_large_sleeve, best_thumbnail, kind_of_browse, light_source,
@@ -38,6 +38,7 @@ pub use player_state::{
     parse_duration_str, parse_ytm_url, sized_thumb, track_from_item,
 };
 pub use plays::ReportedPlay;
+pub use sponsorblock::{SponsorBlockResult, fetch_sponsorblock_skips};
 pub use storage::{MAX_CACHED_PAGES, Storage};
 pub use streams::{
     CacheKey, MUXED_FALLBACK_SELECTOR, StreamCache, TempCookieFile, download_managed_ytdlp,
