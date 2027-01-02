@@ -438,9 +438,7 @@ impl YtMusicApp {
         if wanted.as_ref() == self.next_up.as_ref().map(|next| &next.video_id) {
             return Task::none();
         }
-        if self.next_up.take().is_some() {
-            self.services.audio.send(AudioCommand::PreloadNext(None));
-        }
+        self.forget_next();
         let Some(video_id) = wanted else {
             return Task::none();
         };
@@ -454,6 +452,13 @@ impl YtMusicApp {
         Task::perform(async move { finder.sound(video_id).await }, move |result| {
             AppMessage::NextFound { generation, result }
         })
+    }
+
+    /// Has the next song looked up again, when its turn is near.
+    pub(super) fn forget_next(&mut self) {
+        if self.next_up.take().is_some() {
+            self.services.audio.send(AudioCommand::PreloadNext(None));
+        }
     }
 
     /// Which song may follow on this one by itself, once that is near.

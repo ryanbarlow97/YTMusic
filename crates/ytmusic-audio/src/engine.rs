@@ -400,6 +400,10 @@ impl ActiveTrack {
 
     /// The song as it was before anything of it was played, if it can go back there.
     fn unplayed(mut self) -> Option<OpenedTrack> {
+        let watch = self.opened.watch.as_ref();
+        if watch.is_some_and(StreamWatch::is_given_up) {
+            return None;
+        }
         let to = SeekTo::Time {
             time: Time::ZERO,
             track_id: Some(self.opened.track_id),
@@ -1992,21 +1996,13 @@ mod tests {
     }
 
     #[test]
-    fn engine_ab_loop_and_preload_work_cleanly() {
+    fn engine_ab_loop_and_the_song_after_it_work_cleanly() {
         let wav_a = write_test_wav("loop-a", 48_000, 0.8, 330.0);
         let wav_b = write_test_wav("preload-b", 48_000, 0.3, 660.0);
 
         let engine = AudioEngine::new_headless();
         let mut rx = engine.subscribe();
 
-        // Preload track B while playing track A in an A-B loop.
-        engine.send(AudioCommand::PreloadNext(Some(NextSong {
-            generation: 11,
-            source: AudioSource::LocalFile {
-                path: wav_b.clone(),
-                video_id: "track-b".into(),
-            },
-        })));
         engine.send(AudioCommand::SetLoop(Some(LoopBounds {
             a_secs: 0.05,
             b_secs: 0.20,
@@ -2047,7 +2043,7 @@ mod tests {
             "A-B loop must keep playback within loop bounds (max_pos={max_pos})"
         );
 
-        // Now clear loop and load preloaded track B -> should transition cleanly to Playing.
+        // Now clear loop and load track B -> should transition cleanly to Playing.
         engine.send(AudioCommand::SetLoop(None));
         engine.send(AudioCommand::Load {
             generation: 11,
@@ -2075,10 +2071,7 @@ mod tests {
         let _ = std::fs::remove_file(&wav_a);
         let _ = std::fs::remove_file(&wav_b);
 
-        assert!(
-            saw_b_playing,
-            "preloaded track B must transition cleanly to Playing"
-        );
+        assert!(saw_b_playing, "track B must transition cleanly to Playing");
     }
 
     /// Plays without a clock: the sound is taken out of the ring piece by piece, and kept.

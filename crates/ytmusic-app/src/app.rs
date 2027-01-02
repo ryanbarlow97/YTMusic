@@ -2454,7 +2454,7 @@ impl YtMusicApp {
                 self.ui.sound.sleep_left = None;
                 self.ui.sound.sleep_end_of_track = true;
                 self.push_info_toast("The music stops after this track");
-                Task::none()
+                self.prepare_next()
             }
 
             UiMessage::SleepCancel => {
@@ -2712,6 +2712,7 @@ impl YtMusicApp {
 
             UiMessage::ToggleOfflineMode(offline) => {
                 self.ui.config.downloads.offline_mode = offline;
+                self.forget_next();
                 self.ui.images.clear_failures();
                 self.services.client.set_offline(offline);
                 self.persist_config();
@@ -2728,6 +2729,7 @@ impl YtMusicApp {
 
             UiMessage::TogglePreferDownloaded(prefer) => {
                 self.ui.config.downloads.prefer_downloaded = prefer;
+                self.forget_next();
                 self.persist_config();
                 Task::none()
             }
