@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
-use symphonia_core::errors::Error as SymphoniaError;
-use symphonia_core::formats::{SeekMode, SeekTo};
+use symphonia_core::errors::{Error as SymphoniaError, SeekErrorKind};
+use symphonia_core::formats::well_known::FORMAT_ID_MKV;
+use symphonia_core::formats::{SeekMode, SeekTo, SeekedTo};
 use symphonia_core::units::{Time, Timestamp};
 use tokio::sync::broadcast;
 use ytmusic_core::PlaybackState;
@@ -321,10 +322,13 @@ enum EngineMsg {
 
 /// What a `Load` asks for, until the song is open.
 struct Wanted {
+    /// Which `Load` that was. The same song can be loaded again.
+    seq: u64,
     generation: u64,
     video_id: String,
     video: Option<VideoSource>,
     autoplay: bool,
+    /// Where it has been made to go already.
     start_secs: f64,
 }
 
@@ -421,6 +425,7 @@ impl ActiveTrack {
         end_secs: Option<f64>,
         scratch: &mut Scratch,
     ) -> Result<bool, String> {
+        self.opened.has_jumped = false;
         let packet = loop {
             match self.opened.format.next_packet() {
                 Ok(Some(packet)) if packet.track_id == self.opened.track_id => break packet,
@@ -511,11 +516,7 @@ impl ActiveTrack {
         if watch.is_some_and(StreamWatch::is_given_up) {
             return None;
         }
-        let to = SeekTo::Time {
-            time: Time::ZERO,
-            track_id: Some(self.opened.track_id),
-        };
-        self.opened.format.seek(SeekMode::Accurate, to).ok()?;
+        jump(&mut self.opened, 0.0).ok()?;
         self.opened.decoder.reset();
         Some(self.opened)
     }
@@ -527,6 +528,48 @@ struct Scratch {
     raw: Vec<f32>,
     stereo: Vec<f32>,
     mixed: Vec<f32>,
+}
+
+/// Has the song go on there, as far as it goes, and tells where that is. What lies before it may have to be
+/// loaded first, and this waits for it.
+fn jump(opened: &mut OpenedTrack, secs: f64) -> Result<(f64, SeekedTo), SymphoniaError> {
+    /// No sound starts at the very end, and readers find nothing there.
+    const LAST_SOUND_SECS: f64 = 0.1;
+    let mut target = secs;
+    if opened.duration_secs > 0.0 {
+        target = target.min(opened.duration_secs - LAST_SOUND_SECS);
+    }
+    let target = target.max(0.0);
+    let time = Time::try_from_secs_f64(target)
+        .ok_or(SymphoniaError::SeekError(SeekErrorKind::OutOfRange))?;
+    let to = SeekTo::Time {
+        time,
+        track_id: Some(opened.track_id),
+    };
+    let has_jumped = std::mem::take(&mut opened.has_jumped);
+    if has_jumped && opened.format.format_info().format == FORMAT_ID_MKV {
+        // This reader keeps the first packet from there, and would take it for what is looked for now. Others
+        // would have to load one.
+        let _ = opened.format.next_packet();
+    }
+    let seeked = opened.format.seek(SeekMode::Accurate, to)?;
+    opened.has_jumped = true;
+    Ok((target, seeked))
+}
+
+/// Has a song that is not played yet go to where it is to start. A long one loads what it needs for that here,
+/// so that the engine does not have to wait for it.
+fn start_at(mut opened: OpenedTrack, start_secs: f64) -> Result<OpenedTrack, AudioError> {
+    match jump(&mut opened, start_secs) {
+        Ok(_) => {}
+        // Playing it now would lose the place
+        Err(SymphoniaError::IoError(err)) if err.kind() != std::io::ErrorKind::UnexpectedEof => {
+            return Err(err.into());
+        }
+        // It starts at its beginning then, and not where it was before
+        Err(_) => drop(jump(&mut opened, 0.0)),
+    }
+    Ok(opened)
 }
 
 fn sources_match(a: &AudioSource, b: &AudioSource) -> bool {
@@ -741,7 +784,11 @@ struct EngineWorker {
 
     state: PlaybackState,
     current_generation: u64,
+    /// Counts the songs that were to be loaded.
+    load_seq: u64,
     pending_load_autoplay: Option<bool>,
+    /// Where the song that is being opened is to start.
+    pending_start_secs: f64,
     /// A video for the song that is being opened.
     pending_video: Option<VideoSource>,
     /// The song that is read. Its sound is heard a little later.
@@ -794,7 +841,9 @@ impl EngineWorker {
             pending_offset: 0,
             state: PlaybackState::Stopped,
             current_generation: 0,
+            load_seq: 0,
             pending_load_autoplay: None,
+            pending_start_secs: 0.0,
             pending_video: None,
             track: None,
             leaving: None,
@@ -922,12 +971,12 @@ impl EngineWorker {
             EngineMsg::TrackOpened { wanted, result } => {
                 // Ignore stale openings superseded by a newer Load or Stop.
                 if wanted.generation != self.latest_load_gen.load(Ordering::Acquire)
-                    || wanted.generation != self.current_generation
+                    || wanted.seq != self.load_seq
                     || self.state != PlaybackState::Loading
                 {
                     return true;
                 }
-                self.finish_load(wanted, result);
+                self.start(wanted, result);
             }
             EngineMsg::PreloadReady { seq, result } => {
                 if let Some((_, wanted)) = self.awaited.take_if(|(awaited, _)| *awaited == seq) {
@@ -968,15 +1017,18 @@ impl EngineWorker {
                 self.let_go();
                 self.awaited = None;
                 self.pending_load_autoplay = Some(autoplay);
+                self.pending_start_secs = start_secs.max(0.0);
                 self.pending_video = None;
                 self.set_state(generation, PlaybackState::Loading);
 
+                self.load_seq += 1;
                 let wanted = Wanted {
+                    seq: self.load_seq,
                     generation,
                     video_id: source.video_id().to_string(),
                     video,
                     autoplay,
-                    start_secs,
+                    start_secs: 0.0,
                 };
 
                 // Fast path: reuse the next track if it is open already, or soon will be.
@@ -985,7 +1037,7 @@ impl EngineWorker {
                     Some(Ahead {
                         opened: Some(opened),
                         ..
-                    }) => return self.finish_load(wanted, Ok(opened)),
+                    }) => return self.start(wanted, Ok(opened)),
                     Some(Ahead { seq, .. }) => {
                         self.awaited = Some((seq, wanted));
                         return;
@@ -993,21 +1045,7 @@ impl EngineWorker {
                     None => {}
                 }
 
-                // Open on a background loader thread so commands stay instant while probing HTTP/disk.
-                let tx = self.self_tx.clone();
-                let latest = Arc::clone(&self.latest_load_gen);
-                let _ = thread::Builder::new()
-                    .name("ytmusic-audio-loader".into())
-                    .spawn(move || {
-                        if latest.load(Ordering::Acquire) != generation {
-                            return;
-                        }
-                        let result = open_audio_source(&source);
-                        if latest.load(Ordering::Acquire) != generation {
-                            return;
-                        }
-                        let _ = tx.send(EngineMsg::TrackOpened { wanted, result });
-                    });
+                self.open_aside(wanted, move || open_audio_source(&source));
             }
 
             AudioCommand::PreloadNext(next) => self.open_ahead(next),
@@ -1060,6 +1098,10 @@ impl EngineWorker {
 
             AudioCommand::Seek { generation, secs } => {
                 if generation == self.current_generation {
+                    if self.state == PlaybackState::Loading {
+                        self.pending_start_secs = secs.max(0.0);
+                        return;
+                    }
                     self.take_back();
                 }
                 let track = self.track.as_ref();
@@ -1326,8 +1368,43 @@ impl EngineWorker {
         written.wrapping_add(self.pending_samples())
     }
 
+    /// Opens a song on a thread of its own so commands stay instant while probing HTTP/disk.
+    fn open_aside(
+        &self,
+        wanted: Wanted,
+        open: impl FnOnce() -> Result<OpenedTrack, AudioError> + Send + 'static,
+    ) {
+        let tx = self.self_tx.clone();
+        let latest = Arc::clone(&self.latest_load_gen);
+        let _ = thread::Builder::new()
+            .name("ytmusic-audio-loader".into())
+            .spawn(move || {
+                if latest.load(Ordering::Acquire) != wanted.generation {
+                    return;
+                }
+                let result = open();
+                if latest.load(Ordering::Acquire) != wanted.generation {
+                    return;
+                }
+                let _ = tx.send(EngineMsg::TrackOpened { wanted, result });
+            });
+    }
+
+    /// Starts a song that is open, once it is where it is to start.
+    fn start(&mut self, mut wanted: Wanted, result: Result<OpenedTrack, AudioError>) {
+        let secs = self.pending_start_secs;
+        match result {
+            Ok(opened) if !opened.is_live && wanted.start_secs != secs => {
+                wanted.start_secs = secs;
+                self.open_aside(wanted, move || start_at(opened, secs));
+            }
+            result => self.finish_load(wanted, result),
+        }
+    }
+
     fn finish_load(&mut self, wanted: Wanted, result: Result<OpenedTrack, AudioError>) {
         let Wanted {
+            seq: _,
             generation,
             video_id,
             video,
@@ -1446,23 +1523,8 @@ impl EngineWorker {
             return track.decoded_pos_secs;
         }
 
-        let mut target = secs.max(0.0);
-        if track.opened.duration_secs > 0.0 {
-            target = target.min(track.opened.duration_secs);
-        }
-
-        let Some(time) = Time::try_from_secs_f64(target) else {
-            return track.decoded_pos_secs;
-        };
-
-        match track.opened.format.seek(
-            SeekMode::Accurate,
-            SeekTo::Time {
-                time,
-                track_id: Some(track.opened.track_id),
-            },
-        ) {
-            Ok(seeked) => {
+        match jump(&mut track.opened, secs) {
+            Ok((target, seeked)) => {
                 track.opened.decoder.reset();
                 track.eof = false;
                 track.decode_errors = 0;
@@ -1501,7 +1563,7 @@ impl EngineWorker {
                 target
             }
             Err(err) => {
-                tracing::debug!("container seek to {target:.2}s failed: {err}");
+                tracing::debug!("container seek to {secs:.2}s failed: {err}");
                 track.decoded_pos_secs
             }
         }
@@ -1854,7 +1916,9 @@ impl EngineWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source::tests::spawn_mock_http_server;
     use std::io::Write;
+    use std::net::TcpStream;
     use std::path::PathBuf;
     use ytmusic_core::SoundSettings;
 
@@ -2092,6 +2156,129 @@ mod tests {
             (pos - 0.5).abs() < 0.05,
             "expected seek near 0.5s, got {pos}"
         );
+    }
+
+    /// The next place that is told of, or what went wrong.
+    fn next_place(rx: &mut broadcast::Receiver<AudioEvent>) -> Result<f64, String> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            match rx.try_recv() {
+                Ok(AudioEvent::Progress { position_secs, .. }) => return Ok(position_secs),
+                Ok(AudioEvent::Error { message, .. }) => return Err(message),
+                _ => thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        panic!("nothing was told");
+    }
+
+    fn load(generation: u64, source: &AudioSource, start_secs: f64) -> AudioCommand {
+        AudioCommand::Load {
+            generation,
+            source: source.clone(),
+            video: None,
+            autoplay: false,
+            start_secs,
+        }
+    }
+
+    /// A song from a server that answers `requests` times, and nobody before the other one is dropped.
+    fn remote(song: Vec<u8>, ext: &str, length: u64, requests: usize) -> (AudioSource, TcpStream) {
+        let (url, _) = spawn_mock_http_server(song, true, requests + 1);
+        let first = TcpStream::connect(url.split('/').nth(2).unwrap()).unwrap();
+        let source = AudioSource::RemoteUrl {
+            url,
+            headers: Vec::new(),
+            content_length: Some(length),
+            ext_hint: Some(ext.into()),
+            video_id: "remote".into(),
+        };
+        (source, first)
+    }
+
+    #[test]
+    fn a_jump_counts_while_the_song_is_being_opened() {
+        let path = write_test_wav("opening", 48_000, 1.0, 440.0);
+        let song = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let engine = AudioEngine::new_headless();
+        let mut rx = engine.subscribe();
+        for (generation, jump, place) in
+            [(1, None, 0.5), (2, Some(0.25), 0.25), (3, Some(0.0), 0.0)]
+        {
+            let (source, first) = remote(song.clone(), "wav", song.len() as u64, 1);
+            engine.send(load(generation, &source, 0.5));
+            if let Some(secs) = jump {
+                engine.send(AudioCommand::Seek { generation, secs });
+            }
+            drop(first);
+            assert_eq!(next_place(&mut rx), Ok(place));
+        }
+    }
+
+    #[test]
+    fn a_jump_leaves_nothing_of_the_one_before() {
+        // ffmpeg -f lavfi -i anullsrc=r=48000:cl=mono -t 8 -c:a libopus -b:a 6k -cluster_time_limit 1000
+        let source = AudioSource::LocalFile {
+            path: concat!(env!("CARGO_MANIFEST_DIR"), "/src/silence.webm").into(),
+            video_id: "silence".into(),
+        };
+        let packets_after = |jumps: &[f64]| {
+            let mut song = open_audio_source(&source).unwrap();
+            for to in jumps {
+                jump(&mut song, *to).unwrap();
+            }
+            [(); 4].map(|()| song.format.next_packet().unwrap().unwrap().pts)
+        };
+        assert_eq!(packets_after(&[6.5, 2.5]), packets_after(&[2.5]));
+        assert_eq!(packets_after(&[2.5, 2.5]), packets_after(&[2.5]));
+
+        // One that cannot get there starts at its beginning
+        let mut song = open_audio_source(&source).unwrap();
+        let end = song.duration_secs;
+        assert!(jump(&mut song, end).is_ok());
+        song.duration_secs = 100.0;
+        let mut song = start_at(song, 90.0).unwrap();
+        let first = song.format.next_packet().unwrap().unwrap().pts;
+        assert_eq!(first, packets_after(&[])[0]);
+    }
+
+    #[test]
+    fn a_song_that_is_loaded_again_does_not_come_from_the_first_try() {
+        let mut bench = Bench::new();
+        let first = bench.song("first-try", 48_000, 0.5, 440.0);
+        let second = bench.song("second-try", 48_000, 0.5, 440.0);
+        bench.send(load(1, &first, 0.0));
+        let late = bench.worker.rx.recv_timeout(Duration::from_secs(5));
+        bench.send(load(1, &second, 0.0));
+        bench.worker.handle_message(late.expect("a song opens"));
+        assert!(bench.worker.track.is_none());
+        bench.wait_for_loader();
+        assert_eq!(bench.worker.track.as_ref().unwrap().video_id, "second-try");
+    }
+
+    /// Twelve minutes of silence, whose frames have to be read one by one to get anywhere.
+    #[test]
+    fn a_start_that_cannot_be_loaded_is_an_error() {
+        const FRAMES: usize = 28_000;
+        let mut frame = [0_u8; 417];
+        frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+        let mut song = frame.repeat(FRAMES);
+        // The first one tells how many there are
+        song[36..44].copy_from_slice(b"Info\0\0\0\x01");
+        song[44..48].copy_from_slice(&(FRAMES as u32 - 1).to_be_bytes());
+
+        let engine = AudioEngine::new_headless();
+        let mut rx = engine.subscribe();
+        for (generation, start, moved_to) in [(1, 400.0, None), (2, 0.0, Some(400.0))] {
+            // It is loaded in three pieces, and only the first and the last arrive
+            let (source, first) = remote(song.clone(), "mp3", 25 * 1024 * 1024, 2);
+            engine.send(load(generation, &source, start));
+            if let Some(secs) = moved_to {
+                engine.send(AudioCommand::Seek { generation, secs });
+            }
+            drop(first);
+            assert!(next_place(&mut rx).is_err());
+        }
     }
 
     #[test]

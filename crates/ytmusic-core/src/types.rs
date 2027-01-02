@@ -453,6 +453,29 @@ pub struct PlayerSnapshot {
     pub video_sizes: Vec<VideoSize>,
 }
 
+/// Where a track stopped.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    pub video_id: String,
+    pub position_secs: f64,
+    /// 0 if it is not known, or has no end.
+    pub duration_secs: f64,
+}
+
+impl Place {
+    /// With less than this left, a track is as good as over.
+    const LEFT_SECS: f64 = 10.0;
+
+    /// Where it goes on after a restart.
+    pub fn start_secs(&self) -> f64 {
+        if self.duration_secs - self.position_secs >= Self::LEFT_SECS {
+            self.position_secs.max(0.0)
+        } else {
+            0.0
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LyricLine {
     pub start_secs: f64,

@@ -23,7 +23,7 @@ use ytmusic_core::{
     DownloadCollectionRequest, DownloadJob, DownloadJobStatus, DownloadTrackRequest,
     DownloadedCollection, DownloadedTrack, Endpoint, EngineStatus, EqPreset, Identity, Item,
     ItemKind, LEVEL_BANDS, LikeStatus, Link, ListeningSummary, LyricLine, Lyrics, Page, PanelTab,
-    ParsedQueue, PinnedItem, PlayRecord, PlaybackState, PrevAction, QueueItem, QueueManager,
+    ParsedQueue, PinnedItem, Place, PlayRecord, PlaybackState, PrevAction, QueueItem, QueueManager,
     RankedItem, RepeatMode, ResolvedStream, Route, Section, SectionLayout, Segment, SettingsTab,
     Settler, SidebarLibraryTab, SleepMode, SleepTick, SleepTimer, StatsRange, Thumbnail, Track,
     VideoQuality, VideoType, WatchEndpoint, best_thumbnail, builtin_eq_presets, clock,
@@ -76,6 +76,8 @@ const MOST_TOASTS: usize = 3;
 pub(crate) const UNNAMED: &str = "Loading track…";
 const PLAY_RECORD_THRESHOLD_SECS: f64 = 20.0;
 const PLAY_RECORD_STEP_SECS: f64 = 10.0;
+/// A crash loses no more of the place in a song than this.
+const PLACE_STEP_SECS: f64 = 10.0;
 const INTEGRATION_PROGRESS_THROTTLE: Duration = Duration::from_secs(1);
 
 /// YouTube takes a moment until it lists what has just changed.
@@ -155,6 +157,8 @@ pub struct YtMusicApp {
     accumulated_play_secs: f64,
     /// The row of this play in the history, and how many seconds it has there.
     kept_play: Option<(i64, f64)>,
+    /// Where this song was when that was last written down, and how long it was then.
+    kept_place: Option<(f64, f64)>,
     pending_lastfm_token: Option<String>,
     pending_confirm: Option<PendingConfirm>,
     signin_cancel: Option<Arc<AtomicBool>>,
@@ -206,6 +210,8 @@ pub struct YtMusicApp {
     next_up: Option<NextUp>,
     /// It is known where the song is played from.
     sound_found: bool,
+    /// The song has been opened there, and is where it is to start.
+    sound_opened: bool,
     /// That is being looked up.
     looking_up: bool,
     /// How often the sound of this song had to be looked up again, and how many songs in a row could not be
@@ -345,6 +351,7 @@ impl YtMusicApp {
             last_play_tick: None,
             accumulated_play_secs: 0.0,
             kept_play: None,
+            kept_place: None,
             pending_lastfm_token: None,
             pending_confirm: None,
             signin_cancel: None,
@@ -379,6 +386,7 @@ impl YtMusicApp {
             video_headers: Vec::new(),
             next_up: None,
             sound_found: false,
+            sound_opened: false,
             looking_up: false,
             sound_repairs: 0,
             unplayable: 0,
@@ -484,6 +492,8 @@ impl YtMusicApp {
                         .resolve_local_file(&last_vid)
                         .is_some();
                 if can_restore {
+                    let place = app.services.storage.last_place().unwrap_or_default();
+                    let place = place.filter(|place| place.video_id == last_vid);
                     let ep = WatchEndpoint {
                         video_id: Some(last_vid),
                         playlist_id: app.ui.config.window.last_playlist_id.clone(),
@@ -492,6 +502,9 @@ impl YtMusicApp {
                     };
                     let autoplay = !app.ui.config.playback.continue_paused;
                     tasks.push(app.play_watch_endpoint(ep, autoplay));
+                    if let Some(place) = place {
+                        tasks.push(app.go_on_at(place.start_secs(), place.duration_secs));
+                    }
                 }
             }
         }
@@ -3540,6 +3553,7 @@ impl YtMusicApp {
     fn begin_shutdown(&mut self) -> Task<AppMessage> {
         self.closing_app = true;
         self.flush_pending_play_record();
+        self.keep_place(0.0);
         self.persist_config();
         self.services.audio.send(AudioCommand::Stop);
 
@@ -4444,6 +4458,7 @@ impl YtMusicApp {
         self.flush_pending_play_record();
         self.accumulated_play_secs = 0.0;
         self.kept_play = None;
+        self.kept_place = None;
         self.last_play_tick = None;
     }
 
@@ -4734,6 +4749,7 @@ impl YtMusicApp {
                 self.show_source(&video_id, source.is_local(), resolved_opt);
                 // The player forgets it with each song that it loads
                 self.next_up = None;
+                self.sound_opened = false;
 
                 let start_secs = self.pending_stream_start_secs;
                 self.pending_stream_start_secs = 0.0;
@@ -4959,6 +4975,9 @@ impl YtMusicApp {
                 if generation != self.playback_gen || !self.sound_found {
                     return Task::none();
                 }
+                if matches!(state, PlaybackState::Playing | PlaybackState::Paused) {
+                    self.sound_opened = true;
+                }
                 let state = match state {
                     PlaybackState::Loading if !self.pending_stream_autoplay => {
                         PlaybackState::Paused
@@ -5016,6 +5035,7 @@ impl YtMusicApp {
                 } else if duration_secs.is_finite() && duration_secs > 0.0 {
                     self.ui.player.duration_secs = duration_secs;
                 }
+                self.keep_place(PLACE_STEP_SECS);
 
                 let now = Instant::now();
                 if self.ui.player.state == PlaybackState::Playing {
@@ -5118,7 +5138,12 @@ impl YtMusicApp {
         let target = secs.clamp(0.0, max_dur);
         self.ab_loop.notify_seek(Instant::now());
         self.ui.player.position_secs = target;
-        self.send_seek(target);
+        if self.sound_found {
+            self.send_seek(target);
+        } else {
+            self.pending_stream_start_secs = target;
+        }
+        self.keep_place(PLACE_STEP_SECS);
         self.light_lyric_at(target);
         self.push_integration_snapshot()
     }
@@ -5128,6 +5153,47 @@ impl YtMusicApp {
             generation: self.playback_gen,
             secs,
         });
+    }
+
+    /// A song that has just been started begins there. The slider needs its length, which may not be known yet.
+    fn go_on_at(&mut self, secs: f64, duration_secs: f64) -> Task<AppMessage> {
+        if secs <= 0.0 {
+            return Task::none();
+        }
+        if self.ui.player.duration_secs <= 0.0 {
+            self.ui.player.duration_secs = duration_secs;
+        }
+        self.seek_to(secs)
+    }
+
+    /// Writes down where the song is, once that is `step` seconds away from what was written last. Without its
+    /// length it could not go on there.
+    fn keep_place(&mut self, step: f64) {
+        let player = &self.ui.player;
+        let Some(track) = player.track.as_ref() else {
+            return;
+        };
+        let position_secs = if track.is_live {
+            0.0
+        } else {
+            player.position_secs
+        };
+        let duration_secs = player.duration_secs;
+        let is_kept = self.kept_place.is_some_and(|(place, duration)| {
+            (position_secs - place).abs() < step && duration == duration_secs
+        });
+        if self.verify_dir.is_some() || is_kept {
+            return;
+        }
+        let place = Place {
+            video_id: track.id.clone(),
+            position_secs,
+            duration_secs,
+        };
+        self.kept_place = Some((position_secs, duration_secs));
+        if let Err(error) = self.services.storage.keep_place(&place) {
+            tracing::warn!("The place in the song could not be kept: {error}");
+        }
     }
 
     /// Until when the position does not matter: the seek bar moves by less than a pixel, the time shows the
@@ -5293,6 +5359,7 @@ impl YtMusicApp {
                 self.services.audio.send(AudioCommand::Stop);
                 self.ui.player.state = PlaybackState::Stopped;
                 self.ui.player.position_secs = 0.0;
+                self.keep_place(0.0);
                 self.push_integration_snapshot()
             }
             IntegrationEvent::Next => self.handle_ui(UiMessage::NextTrack),

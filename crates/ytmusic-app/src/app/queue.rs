@@ -591,6 +591,7 @@ impl YtMusicApp {
 
         self.ui.player.state = PlaybackState::Stopped;
         self.ui.player.position_secs = 0.0;
+        self.keep_place(0.0);
         let wait = self.wait_for_next();
         Task::batch([wait, self.push_integration_snapshot()])
     }
@@ -625,6 +626,7 @@ impl YtMusicApp {
         self.growth.wants_next = false;
         self.ui.player.state = PlaybackState::Paused;
         self.services.audio.send(AudioCommand::Pause);
+        self.keep_place(0.0);
         self.push_integration_snapshot()
     }
 
@@ -635,10 +637,19 @@ impl YtMusicApp {
                 return Task::none();
             };
             self.queue.current_index.get_or_insert(0);
-            return self.play_queued(next);
+            // One that could not be played goes on where it was
+            let player = &self.ui.player;
+            let is_same = |track: &Track| track.id == next.track.id;
+            let (place, duration) = if player.track.as_ref().is_some_and(is_same) {
+                (player.position_secs, player.duration_secs)
+            } else {
+                (0.0, 0.0)
+            };
+            let playing = self.play_queued(next);
+            return Task::batch([playing, self.go_on_at(place, duration)]);
         }
         self.pending_stream_autoplay = true;
-        if self.sound_found {
+        if self.sound_found && self.sound_opened {
             self.ui.player.state = PlaybackState::Playing;
             self.last_play_tick = Some(Instant::now());
             self.services.audio.send(AudioCommand::Play);
@@ -646,7 +657,9 @@ impl YtMusicApp {
         }
         self.ui.player.state = PlaybackState::Loading;
         let mut tasks = vec![self.push_integration_snapshot()];
-        if !self.looking_up && self.pending_playlist_start.is_none() {
+        if self.sound_found {
+            self.services.audio.send(AudioCommand::Play);
+        } else if !self.looking_up && self.pending_playlist_start.is_none() {
             self.sound_repairs = 0;
             tasks.push(self.find_sound());
         }
