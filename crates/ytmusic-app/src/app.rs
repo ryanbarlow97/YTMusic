@@ -760,7 +760,7 @@ impl YtMusicApp {
                 } else if Some(id) == self.main_window {
                     self.main_window = None;
                     if self.closing_app {
-                        return iced::exit();
+                        return leave();
                     }
                 }
                 Task::none()
@@ -3648,7 +3648,7 @@ impl YtMusicApp {
         self.cancel_active_signin();
         self.close_site();
         self.services.integrations.shutdown();
-        tasks.push(iced::exit());
+        tasks.push(leave());
         batch_tasks(tasks)
     }
 
@@ -7064,6 +7064,12 @@ impl YtMusicApp {
 // ---------------------------------------------------------------------------
 // Free Helpers & Procedural Artwork / Icon Generators
 // ---------------------------------------------------------------------------
+
+/// Ends the app. Asked for at once, Windows would only notice with its next event, and without a window none
+/// comes. A moment later it is an event itself.
+fn leave() -> Task<AppMessage> {
+    Task::future(tokio::task::yield_now()).then(|()| iced::exit())
+}
 
 fn batch_tasks(mut tasks: Vec<Task<AppMessage>>) -> Task<AppMessage> {
     match tasks.len() {

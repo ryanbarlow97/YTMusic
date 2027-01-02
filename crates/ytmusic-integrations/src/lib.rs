@@ -9,6 +9,8 @@ pub mod lastfm;
 pub mod links;
 pub mod manager;
 pub mod media_controls;
+#[cfg(target_os = "windows")]
+mod messages;
 #[cfg(target_os = "linux")]
 mod mpris;
 pub mod notifications;
