@@ -15,7 +15,8 @@ use symphonia_core::formats::probe::Hint;
 use symphonia_core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia_core::io::{MediaSource, MediaSourceStream};
 use symphonia_core::meta::MetadataOptions;
-use symphonia_core::units::{TimeBase, Timestamp};
+use symphonia_core::packet::Packet;
+use symphonia_core::units::{Duration as Ticks, TimeBase, Timestamp};
 use symphonia_opus::OpusDecoder;
 use thiserror::Error;
 use tokio::runtime::{Builder as RuntimeBuilder, Runtime};
@@ -1435,8 +1436,39 @@ pub struct OpenedTrack {
     pub duration_secs: f64,
     pub is_live: bool,
     pub codec_name: String,
+    /// How many frames come before the song that its packets say nothing of, as in Ogg files with Opus.
+    pub(crate) lead_frames: usize,
     /// Of a song that is loaded while it plays.
     pub watch: Option<StreamWatch>,
+}
+
+impl OpenedTrack {
+    /// How many frames of a packet come before the song, and how many after it. The decoder for Opus leaves
+    /// that to us, and the others do it themselves.
+    pub(crate) fn padding(&self, packet: &Packet) -> (usize, usize) {
+        if self.codec_name != "opus" {
+            return (0, 0);
+        }
+        let frames = |ticks: u64| {
+            let time = self.time_base?.calc_duration(Ticks::new(ticks))?;
+            Some((time.as_secs_f64() * f64::from(self.sample_rate)).round() as usize)
+        };
+        let before = u64::try_from(packet.pts.get().saturating_neg()).unwrap_or(0);
+        (
+            frames(before.max(packet.trim_start.get())).unwrap_or(0),
+            frames(packet.trim_end.get()).unwrap_or(0),
+        )
+    }
+}
+
+/// Whether it comes in pieces that are fetched one after the other, as live streams do.
+pub(crate) fn is_hls(source: &AudioSource) -> bool {
+    match source {
+        AudioSource::LocalFile { .. } => false,
+        AudioSource::RemoteUrl { url, ext_hint, .. } => {
+            ext_hint.as_deref() == Some("m3u8") || is_hls_url(url)
+        }
+    }
 }
 
 /// Opens a local file or remote HTTP Range stream, probes its container format, and initializes
@@ -1461,7 +1493,7 @@ pub fn open_audio_source(source: &AudioSource) -> Result<OpenedTrack, AudioError
             ext_hint,
             ..
         } => {
-            if ext_hint.as_deref() == Some("m3u8") || is_hls_url(url) {
+            if is_hls(source) {
                 let hls_source = HlsAudioStream::open(url.clone(), headers)?;
                 is_live = hls_source.is_live;
                 hint.with_extension(hls_source.detected_ext);
@@ -1493,6 +1525,7 @@ pub fn open_audio_source(source: &AudioSource) -> Result<OpenedTrack, AudioError
     let time_base = track.time_base;
     let start_ts = track.start_ts;
     let num_frames = track.num_frames;
+    let delay = track.delay.filter(|_| start_ts.get() == 0);
     let track_duration = track.duration;
 
     let audio_params = track
@@ -1519,6 +1552,7 @@ pub fn open_audio_source(source: &AudioSource) -> Result<OpenedTrack, AudioError
         .filter(|&c| c > 0)
         .unwrap_or(2);
     let codec_name = decoder.codec_info().short_name.to_string();
+    let lead_frames = delay.filter(|_| codec_name == "opus").unwrap_or(0) as usize;
 
     let media_info = format.media_info();
     let duration_secs = if is_live {
@@ -1548,6 +1582,7 @@ pub fn open_audio_source(source: &AudioSource) -> Result<OpenedTrack, AudioError
         duration_secs,
         is_live,
         codec_name,
+        lead_frames,
         watch,
     })
 }

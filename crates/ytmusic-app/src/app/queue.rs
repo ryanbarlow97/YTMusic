@@ -37,6 +37,16 @@ impl Growth {
     }
 }
 
+/// The song that the player goes on with by itself when this one is over.
+#[derive(Debug)]
+pub(super) struct NextUp {
+    /// The number it goes by from then on.
+    generation: u64,
+    video_id: String,
+    /// Whether it is played from its file, and what is known of its stream.
+    source: Option<(bool, Option<ResolvedStream>)>,
+}
+
 /// So many songs in a row may turn out not to be playable.
 const MOST_UNPLAYABLE: u32 = 5;
 
@@ -166,8 +176,9 @@ impl YtMusicApp {
             return self.play_list(&page, is_shuffled);
         }
 
-        self.playback_gen = self.playback_gen.wrapping_add(1).max(1);
+        self.playback_gen = self.new_number();
         let generation = self.playback_gen;
+        self.next_up = None;
         self.settler.expect_playlist(playlist_id.clone());
         // Nothing of the last song is heard while the list loads
         self.services.audio.send(AudioCommand::Stop);
@@ -359,7 +370,6 @@ impl YtMusicApp {
         self.queue.extend(items, current_entropy_seed());
         tracing::debug!("{more} more songs in the queue, {} now", self.queue.len());
         self.sync_queue_to_ui();
-        self.maybe_preload_next_local();
         let mut tasks = Vec::new();
         self.enqueue_track_cover_and_queue_images(&mut tasks);
         tasks.push(self.go_on_if_waiting());
@@ -416,6 +426,144 @@ impl YtMusicApp {
         };
         let place = self.queue.current_index;
         self.start_playback(first.track, None, place, list, true, Upcoming::Known)
+    }
+
+    // -----------------------------------------------------------------------
+    // From one song to the next
+    // -----------------------------------------------------------------------
+
+    /// Has the player open the next song shortly before this one is over, so that it can go straight into it.
+    pub(super) fn prepare_next(&mut self) -> Task<AppMessage> {
+        let wanted = self.song_to_prepare();
+        if wanted.as_ref() == self.next_up.as_ref().map(|next| &next.video_id) {
+            return Task::none();
+        }
+        if self.next_up.take().is_some() {
+            self.services.audio.send(AudioCommand::PreloadNext(None));
+        }
+        let Some(video_id) = wanted else {
+            return Task::none();
+        };
+        let generation = self.new_number();
+        self.next_up = Some(NextUp {
+            generation,
+            video_id: video_id.clone(),
+            source: None,
+        });
+        let finder = self.stream_finder();
+        Task::perform(async move { finder.sound(video_id).await }, move |result| {
+            AppMessage::NextFound { generation, result }
+        })
+    }
+
+    /// Which song may follow on this one by itself, once that is near.
+    fn song_to_prepare(&self) -> Option<String> {
+        /// Even a slow connection has a good part of it by then.
+        const AHEAD_SECS: f64 = 25.0;
+        let player = &self.ui.player;
+        let left = player.duration_secs - player.position_secs;
+        let is_near = left <= AHEAD_SECS * f64::from(self.ui.config.sound.speed.max(1.0));
+        let stays = self.ab_loop.is_active() || self.sleep.mode == SleepMode::EndOfTrack;
+        let may_follow = self.sound_found
+            && player.duration_secs > 0.0
+            && (is_near || self.next_up.is_some())
+            && !stays;
+        let next = self.queue.next_item().filter(|_| may_follow)?;
+        (!next.track.is_live).then(|| next.track.id.clone())
+    }
+
+    pub(super) fn next_found(
+        &mut self,
+        generation: u64,
+        result: Result<(AudioSource, Option<ResolvedStream>), String>,
+    ) {
+        let Some(next) = self.next_up.as_mut() else {
+            return;
+        };
+        if next.generation != generation {
+            return;
+        }
+        match result {
+            Ok((source, resolved)) => {
+                next.source = Some((source.is_local(), resolved));
+                let song = NextSong { generation, source };
+                self.services
+                    .audio
+                    .send(AudioCommand::PreloadNext(Some(song)));
+            }
+            // It is looked up again when its turn comes, and then it is told what is wrong
+            Err(reason) => tracing::debug!("The next song cannot be prepared: {reason}"),
+        }
+    }
+
+    /// The player went on by itself. What is heard is the next song already.
+    pub(super) fn next_began(&mut self, generation: u64) -> Task<AppMessage> {
+        let wanted = self.queue.next_item().map(|next| &next.track.id);
+        let next = self
+            .next_up
+            .take()
+            .filter(|next| next.generation == generation && Some(&next.video_id) == wanted);
+        let Some((next, item)) = next.and_then(|next| Some((next, self.queue.advance()?.clone())))
+        else {
+            // The queue has changed in the very last moment
+            self.services.audio.send(AudioCommand::Stop);
+            self.sound_found = false;
+            return self.song_ended();
+        };
+
+        tracing::debug!("{} follows by itself", next.video_id);
+        self.end_play();
+        self.playback_gen = generation;
+        self.pending_stream_autoplay = true;
+        self.ui.player.state = PlaybackState::Playing;
+        self.last_play_tick = Some(Instant::now());
+        let mut track = item.track;
+        self.enrich_track_local(&mut track);
+        let list = self.queue.playlist_id.clone();
+        let shown = self.show_song(track, list);
+
+        let (is_local, resolved) = next.source.unwrap_or_default();
+        self.show_source(&next.video_id, is_local, resolved);
+        let video = self.video_source();
+        self.send_video(video);
+        let mut tasks = vec![
+            shown,
+            self.fetch_video_if_missing(),
+            self.grow_queue(),
+            self.want_related(),
+        ];
+        if self.sleeps_now() {
+            tasks.push(self.pause());
+        }
+        tasks.push(self.push_integration_snapshot());
+        batch_tasks(tasks)
+    }
+
+    pub(super) fn song_ended(&mut self) -> Task<AppMessage> {
+        self.flush_pending_play_record();
+
+        if self.sleeps_now() {
+            return self.pause();
+        }
+
+        if let Some(next) = self.queue.advance().cloned() {
+            return self.play_queued(next);
+        }
+
+        self.ui.player.state = PlaybackState::Stopped;
+        self.ui.player.position_secs = 0.0;
+        let wait = self.wait_for_next();
+        Task::batch([wait, self.push_integration_snapshot()])
+    }
+
+    /// Whether the music was to stop after the song that has just ended.
+    fn sleeps_now(&mut self) -> bool {
+        let sleeps = self.sleep.on_track_ended();
+        if sleeps {
+            self.ui.sound.sleep_left = None;
+            self.ui.sound.sleep_end_of_track = false;
+        }
+        sleeps
     }
 
     // -----------------------------------------------------------------------

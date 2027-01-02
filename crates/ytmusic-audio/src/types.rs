@@ -28,6 +28,14 @@ impl AudioSource {
     }
 }
 
+/// What plays after the song that plays now.
+#[derive(Debug, Clone)]
+pub struct NextSong {
+    /// It goes by this number once it has begun.
+    pub generation: u64,
+    pub source: AudioSource,
+}
+
 /// Optional A–B loop boundaries in seconds.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LoopBounds {
@@ -90,6 +98,13 @@ pub enum AudioEvent {
         duration_secs: f64,
         is_live: bool,
     },
+    /// The song of a `PreloadNext` followed on the one before, and is heard now.
+    NextBegan {
+        /// The one before.
+        generation: u64,
+        next: u64,
+    },
+    /// The song is over, and there was none that could follow.
     TrackEnded {
         generation: u64,
         video_id: String,
@@ -119,11 +134,15 @@ pub enum AudioCommand {
         autoplay: bool,
         start_secs: f64,
     },
-    PreloadNext(Option<AudioSource>),
+    /// Opens the song that follows by itself when this one is over, without a pause.
+    PreloadNext(Option<NextSong>),
     Play,
     Pause,
     Stop,
-    Seek(f64),
+    Seek {
+        generation: u64,
+        secs: f64,
+    },
     SetVolume(f32),
     SetMuted(bool),
     ApplySound(SoundSettings),

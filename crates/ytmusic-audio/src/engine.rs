@@ -13,8 +13,8 @@ use tokio::sync::broadcast;
 use ytmusic_core::PlaybackState;
 
 use crate::dsp::{AudioDsp, StereoHermiteResampler};
-use crate::source::{AudioError, OpenedTrack, StreamWatch, open_audio_source};
-use crate::types::{AudioCommand, AudioEvent, AudioSource, LoopBounds, VideoSource};
+use crate::source::{AudioError, OpenedTrack, StreamWatch, is_hls, open_audio_source};
+use crate::types::{AudioCommand, AudioEvent, AudioSource, LoopBounds, NextSong, VideoSource};
 use crate::video::{PlaybackClock, VideoDecoder, VideoScreen};
 
 /// Power-of-two ring buffer sample capacity (131072 samples = 65536 stereo frames ~= 1.36 s @ 48 kHz).
@@ -93,6 +93,12 @@ impl AudioRingBuffer {
         self.write_pos
             .store(w.wrapping_add(to_write), Ordering::Release);
         to_write
+    }
+
+    /// How many samples are still to be played before the one that was written at `mark`.
+    fn left_until(&self, mark: usize) -> usize {
+        let left = mark.wrapping_sub(self.read_pos.load(Ordering::Acquire));
+        usize::try_from(left.cast_signed()).unwrap_or(0)
     }
 
     /// Producer-only: atomically discards all buffered samples (used on seek/stop/load).
@@ -302,19 +308,49 @@ fn try_open_hardware_output(
 enum EngineMsg {
     Command(AudioCommand),
     TrackOpened {
-        generation: u64,
-        video_id: String,
-        video: Option<VideoSource>,
-        autoplay: bool,
-        start_secs: f64,
+        wanted: Wanted,
         result: Result<OpenedTrack, AudioError>,
     },
     PreloadReady {
         seq: u64,
-        source: AudioSource,
         result: Result<OpenedTrack, AudioError>,
     },
     Shutdown,
+}
+
+/// What a `Load` asks for, until the song is open.
+struct Wanted {
+    generation: u64,
+    video_id: String,
+    video: Option<VideoSource>,
+    autoplay: bool,
+    start_secs: f64,
+}
+
+/// The next song, which is opened before its turn.
+struct Ahead {
+    seq: u64,
+    song: NextSong,
+    /// Nothing until it is open.
+    opened: Option<OpenedTrack>,
+}
+
+impl Ahead {
+    fn is_ready(&self) -> bool {
+        let opened = self.opened.as_ref();
+        opened.is_some_and(|opened| opened.watch.as_ref().is_none_or(StreamWatch::is_ready))
+    }
+}
+
+/// The song before, while the last of it is still in the ring.
+struct Leaving {
+    track: ActiveTrack,
+    /// The song that comes after it, should someone go back.
+    ahead: Ahead,
+    /// Where in the ring that one begins.
+    until: usize,
+    /// What went wrong with that one, which nobody knows of yet.
+    trouble: Option<String>,
 }
 
 struct ActiveTrack {
@@ -325,11 +361,10 @@ struct ActiveTrack {
     decoded_pos_secs: f64,
     seek_discard_frames: usize,
     eof: bool,
-    pending_out: Vec<f32>,
-    pending_offset: usize,
+    resampler: StereoHermiteResampler,
     decode_errors: u32,
-    loop_wrap_tail_frames: usize,
-    loop_wrap_b_secs: f64,
+    /// Where in the ring it went back to the start of a loop, and where it was then.
+    loop_wrap: Option<(usize, f64)>,
     /// It ended because of an error.
     failed: bool,
     /// It waits for more to be loaded.
@@ -337,12 +372,41 @@ struct ActiveTrack {
 }
 
 impl ActiveTrack {
+    fn new(
+        generation: u64,
+        video_id: String,
+        video: Option<VideoSource>,
+        opened: OpenedTrack,
+    ) -> Self {
+        Self {
+            generation,
+            video_id,
+            video,
+            decoded_pos_secs: 0.0,
+            seek_discard_frames: opened.lead_frames,
+            opened,
+            eof: false,
+            resampler: StereoHermiteResampler::new(),
+            decode_errors: 0,
+            loop_wrap: None,
+            failed: false,
+            starved: false,
+        }
+    }
+
     fn can_go_on(&self) -> bool {
         self.eof || self.opened.watch.as_ref().is_none_or(StreamWatch::is_ready)
     }
 
-    fn pending_samples(&self) -> usize {
-        self.pending_out.len().saturating_sub(self.pending_offset)
+    /// The song as it was before anything of it was played, if it can go back there.
+    fn unplayed(mut self) -> Option<OpenedTrack> {
+        let to = SeekTo::Time {
+            time: Time::ZERO,
+            track_id: Some(self.opened.track_id),
+        };
+        self.opened.format.seek(SeekMode::Accurate, to).ok()?;
+        self.opened.decoder.reset();
+        Some(self.opened)
     }
 }
 
@@ -431,8 +495,8 @@ pub struct AudioEngine {
     worker: Option<JoinHandle<()>>,
 }
 
-/// The song that is being read.
-type Reading = Arc<Mutex<Option<StreamWatch>>>;
+/// The songs that are being read.
+type Reading = Arc<Mutex<Vec<StreamWatch>>>;
 
 impl AudioEngine {
     /// Starts the background audio worker thread and returns a handle to send commands and
@@ -495,19 +559,16 @@ impl AudioEngine {
             self.latest_load_gen.store(*generation, Ordering::Release);
         }
         // The engine may be waiting for more of a song that is not wanted any more
-        if matches!(cmd, AudioCommand::Load { .. } | AudioCommand::Stop)
-            && let Some(watch) = self
-                .reading
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-        {
-            watch.give_up();
+        if matches!(cmd, AudioCommand::Load { .. } | AudioCommand::Stop) {
+            let mut reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
+            for watch in reading.drain(..) {
+                watch.give_up();
+            }
         }
         let _ = self.cmd_tx.send(EngineMsg::Command(cmd));
     }
 
-    /// Subscribes to live `AudioEvent` notifications (`StateChanged`, `Progress`, `TrackEnded`,
+    /// Subscribes to live `AudioEvent` notifications (`StateChanged`, `Progress`, `NextBegan`, `TrackEnded`,
     /// `Spectrum`, `VideoReady`, `VideoLost`, `Error`).
     pub fn subscribe(&self) -> broadcast::Receiver<AudioEvent> {
         self.event_tx.subscribe()
@@ -555,15 +616,21 @@ struct EngineWorker {
     device_error: Arc<AtomicBool>,
     output: OutputBackend,
     dsp: AudioDsp,
-    src_resampler: StereoHermiteResampler,
+    /// What the ring had no room for yet.
+    pending_out: Vec<f32>,
+    pending_offset: usize,
 
     state: PlaybackState,
     current_generation: u64,
     pending_load_autoplay: Option<bool>,
     /// A video for the song that is being opened.
     pending_video: Option<VideoSource>,
+    /// The song that is read. Its sound is heard a little later.
     track: Option<ActiveTrack>,
-    preloaded: Option<(AudioSource, OpenedTrack)>,
+    leaving: Option<Leaving>,
+    next: Option<Ahead>,
+    /// A `Load` of a song that was being opened already, and the number of that.
+    awaited: Option<(u64, Wanted)>,
     preload_seq: u64,
 
     loop_bounds: Option<LoopBounds>,
@@ -606,13 +673,16 @@ impl EngineWorker {
             device_error: Arc::new(AtomicBool::new(false)),
             output: OutputBackend::Uninitialized,
             dsp: AudioDsp::new(48_000),
-            src_resampler: StereoHermiteResampler::new(),
+            pending_out: Vec::with_capacity(4096),
+            pending_offset: 0,
             state: PlaybackState::Stopped,
             current_generation: 0,
             pending_load_autoplay: None,
             pending_video: None,
             track: None,
-            preloaded: None,
+            leaving: None,
+            next: None,
+            awaited: None,
             preload_seq: 0,
             loop_bounds: None,
             spectrum_active: false,
@@ -665,7 +735,8 @@ impl EngineWorker {
         self.clock.set_playing(false);
         self.video_decoder = None;
         self.track = None;
-        self.preloaded = None;
+        self.leaving = None;
+        self.next = None;
         self.output = OutputBackend::Uninitialized;
     }
 
@@ -733,40 +804,29 @@ impl EngineWorker {
         match msg {
             EngineMsg::Shutdown => return false,
             EngineMsg::Command(cmd) => self.handle_command(cmd),
-            EngineMsg::TrackOpened {
-                generation,
-                video_id,
-                video,
-                autoplay,
-                start_secs,
-                result,
-            } => {
+            EngineMsg::TrackOpened { wanted, result } => {
                 // Ignore stale openings superseded by a newer Load or Stop.
-                if generation != self.latest_load_gen.load(Ordering::Acquire)
-                    || generation != self.current_generation
+                if wanted.generation != self.latest_load_gen.load(Ordering::Acquire)
+                    || wanted.generation != self.current_generation
                     || self.state != PlaybackState::Loading
                 {
                     return true;
                 }
-                let final_autoplay = self.pending_load_autoplay.take().unwrap_or(autoplay);
-                self.finish_load(
-                    generation,
-                    video_id,
-                    video,
-                    final_autoplay,
-                    start_secs,
-                    result,
-                );
+                self.finish_load(wanted, result);
             }
-            EngineMsg::PreloadReady {
-                seq,
-                source,
-                result,
-            } => {
-                if seq == self.preload_seq
+            EngineMsg::PreloadReady { seq, result } => {
+                if let Some((_, wanted)) = self.awaited.take_if(|(awaited, _)| *awaited == seq) {
+                    return self.handle_message(EngineMsg::TrackOpened { wanted, result });
+                }
+                // One that cannot be played is opened again when its turn comes, and then it is told why
+                if let Some(ahead) = self.next.take_if(|ahead| ahead.seq == seq)
                     && let Ok(opened) = result
+                    && !opened.is_live
                 {
-                    self.preloaded = Some((source, opened));
+                    self.next = Some(Ahead {
+                        opened: Some(opened),
+                        ..ahead
+                    });
                 }
             }
         }
@@ -789,33 +849,33 @@ impl EngineWorker {
 
                 // Immediately cancel any previous track & video decoder.
                 self.ring.set_playing(false);
-                self.ring.flush();
                 self.clock.set_playing(false);
-                self.video_decoder = None;
-                self.screen.clear();
-                self.track = None;
-                self.dsp.reset();
-                self.src_resampler.reset();
+                self.let_go();
+                self.awaited = None;
                 self.pending_load_autoplay = Some(autoplay);
                 self.pending_video = None;
                 self.set_state(generation, PlaybackState::Loading);
 
-                let video_id = source.video_id().to_string();
+                let wanted = Wanted {
+                    generation,
+                    video_id: source.video_id().to_string(),
+                    video,
+                    autoplay,
+                    start_secs,
+                };
 
-                // Fast path: reuse pre-probed next track for near-gapless transitions.
-                if let Some((pre_src, pre_opened)) = self.preloaded.take()
-                    && sources_match(&pre_src, &source)
-                {
-                    let final_autoplay = self.pending_load_autoplay.take().unwrap_or(autoplay);
-                    self.finish_load(
-                        generation,
-                        video_id,
-                        video,
-                        final_autoplay,
-                        start_secs,
-                        Ok(pre_opened),
-                    );
-                    return;
+                // Fast path: reuse the next track if it is open already, or soon will be.
+                let ahead = self.next.take();
+                match ahead.filter(|ahead| sources_match(&ahead.song.source, &source)) {
+                    Some(Ahead {
+                        opened: Some(opened),
+                        ..
+                    }) => return self.finish_load(wanted, Ok(opened)),
+                    Some(Ahead { seq, .. }) => {
+                        self.awaited = Some((seq, wanted));
+                        return;
+                    }
+                    None => {}
                 }
 
                 // Open on a background loader thread so commands stay instant while probing HTTP/disk.
@@ -831,41 +891,11 @@ impl EngineWorker {
                         if latest.load(Ordering::Acquire) != generation {
                             return;
                         }
-                        let _ = tx.send(EngineMsg::TrackOpened {
-                            generation,
-                            video_id,
-                            video,
-                            autoplay,
-                            start_secs,
-                            result,
-                        });
+                        let _ = tx.send(EngineMsg::TrackOpened { wanted, result });
                     });
             }
 
-            AudioCommand::PreloadNext(next) => {
-                self.preload_seq = self.preload_seq.wrapping_add(1);
-                let Some(source) = next else {
-                    self.preloaded = None;
-                    return;
-                };
-                if let Some((ref existing, _)) = self.preloaded
-                    && sources_match(existing, &source)
-                {
-                    return;
-                }
-                let seq = self.preload_seq;
-                let tx = self.self_tx.clone();
-                let _ = thread::Builder::new()
-                    .name("ytmusic-audio-preload".into())
-                    .spawn(move || {
-                        let result = open_audio_source(&source);
-                        let _ = tx.send(EngineMsg::PreloadReady {
-                            seq,
-                            source,
-                            result,
-                        });
-                    });
-            }
+            AudioCommand::PreloadNext(next) => self.open_ahead(next),
 
             AudioCommand::Play => {
                 self.ensure_output_opened();
@@ -873,9 +903,10 @@ impl EngineWorker {
                     self.pending_load_autoplay = Some(true);
                     return;
                 }
-                if let Some(track) = self.track.as_mut() {
-                    let generation = track.generation;
-                    if track.eof && self.ring.len() == 0 && track.pending_samples() == 0 {
+                let is_over = self.ring.len() == 0 && self.pending_samples() == 0;
+                if let Some(track) = self.track.as_ref() {
+                    let generation = self.current_generation;
+                    if track.eof && is_over {
                         // Rewind if playing after reaching EOF.
                         self.seek_active_track(0.0, true);
                     }
@@ -906,19 +937,18 @@ impl EngineWorker {
                 let generation = self.current_generation;
                 self.pending_load_autoplay = None;
                 self.ring.set_playing(false);
-                self.ring.flush();
                 self.clock.set_playing(false);
                 self.clock.set_position(0.0);
-                self.video_decoder = None;
-                self.screen.clear();
-                self.track = None;
-                self.dsp.reset();
-                self.src_resampler.reset();
+                self.let_go();
                 self.set_state(generation, PlaybackState::Stopped);
             }
 
-            AudioCommand::Seek(secs) => {
-                if self.track.is_some() {
+            AudioCommand::Seek { generation, secs } => {
+                if generation == self.current_generation {
+                    self.take_back();
+                }
+                let track = self.track.as_ref();
+                if track.is_some_and(|track| track.generation == generation) {
                     self.seek_active_track(secs, true);
                 }
             }
@@ -940,10 +970,8 @@ impl EngineWorker {
 
             AudioCommand::SetLoop(bounds) => {
                 self.loop_bounds = bounds.filter(|b| b.b_secs > b.a_secs + 0.05);
-                if self.loop_bounds.is_none()
-                    && let Some(track) = self.track.as_mut()
-                {
-                    track.loop_wrap_tail_frames = 0;
+                if self.loop_bounds.is_some() {
+                    self.stay_in_song();
                 }
             }
 
@@ -969,7 +997,8 @@ impl EngineWorker {
                 if generation != self.current_generation {
                     return;
                 }
-                if let Some(track) = self.track.as_mut() {
+                let leaving = self.leaving.as_mut().map(|leaving| &mut leaving.track);
+                if let Some(track) = leaving.or(self.track.as_mut()) {
                     track.video = video;
                     self.restart_video_if_active();
                 } else {
@@ -979,16 +1008,176 @@ impl EngineWorker {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn finish_load(
-        &mut self,
-        generation: u64,
-        video_id: String,
-        video: Option<VideoSource>,
-        autoplay: bool,
-        start_secs: f64,
-        result: Result<OpenedTrack, AudioError>,
-    ) {
+    /// Opens the next song, unless that is done already.
+    fn open_ahead(&mut self, next: Option<NextSong>) {
+        if let Some(leaving) = &self.leaving {
+            let generation = leaving.ahead.song.generation;
+            if next
+                .as_ref()
+                .is_some_and(|next| next.generation == generation)
+            {
+                return;
+            }
+            self.stay_in_song();
+        }
+        let Some(song) = next else {
+            self.next = None;
+            return;
+        };
+        if let Some(ahead) = self.next.as_mut()
+            && sources_match(&ahead.song.source, &song.source)
+        {
+            ahead.song = song;
+            return;
+        }
+        // Reading one of these waits for the network, and another song plays
+        if is_hls(&song.source) {
+            self.next = None;
+            return;
+        }
+        self.preload_seq = self.preload_seq.wrapping_add(1);
+        let seq = self.preload_seq;
+        let source = song.source.clone();
+        self.next = Some(Ahead {
+            seq,
+            song,
+            opened: None,
+        });
+        let tx = self.self_tx.clone();
+        let _ = thread::Builder::new()
+            .name("ytmusic-audio-preload".into())
+            .spawn(move || {
+                let result = open_audio_source(&source);
+                let _ = tx.send(EngineMsg::PreloadReady { seq, result });
+            });
+    }
+
+    /// Goes straight into the next song once this one is read to its end, if that is there and may follow.
+    fn go_on(&mut self) -> bool {
+        let is_read = |track: &ActiveTrack| track.eof && !track.failed;
+        if !self.track.as_ref().is_some_and(is_read)
+            || self.leaving.is_some()
+            || self.loop_bounds.is_some()
+        {
+            return false;
+        }
+        let Some(mut ahead) = self.next.take_if(|ahead| ahead.is_ready()) else {
+            return false;
+        };
+        let (Some(opened), Some(track)) = (ahead.opened.take(), self.track.take()) else {
+            return false;
+        };
+        let video_id = ahead.song.source.video_id().to_string();
+        self.track = Some(ActiveTrack::new(
+            ahead.song.generation,
+            video_id,
+            None,
+            opened,
+        ));
+        self.leaving = Some(Leaving {
+            track,
+            ahead,
+            until: self.write_mark(),
+            trouble: None,
+        });
+        self.note_reading();
+        true
+    }
+
+    /// Tells that the next song has begun, once its first sound has left the ring.
+    fn tell_if_next_began(&mut self) {
+        let ring = &self.ring;
+        let heard = self
+            .leaving
+            .take_if(|leaving| ring.left_until(leaving.until) == 0);
+        let (Some(leaving), Some(track)) = (heard, self.track.as_ref()) else {
+            return;
+        };
+        let next = track.generation;
+        self.note_reading();
+        self.video_decoder = None;
+        self.screen.clear();
+        self.emit(AudioEvent::NextBegan {
+            generation: self.current_generation,
+            next,
+        });
+        self.set_state(next, self.state);
+        self.tell_position();
+        if let Some(message) = leaving.trouble {
+            self.emit(AudioEvent::Error {
+                generation: next,
+                message,
+            });
+        }
+    }
+
+    /// Makes the song that is heard the one that is read again, if the next one has been begun in the meantime.
+    fn take_back(&mut self) {
+        let Some(leaving) = self.leaving.take() else {
+            return;
+        };
+        let begun = self.track.replace(leaving.track);
+        self.note_reading();
+        self.flush_sound();
+        let opened = begun.and_then(ActiveTrack::unplayed);
+        self.next = opened.map(|opened| Ahead {
+            opened: Some(opened),
+            ..leaving.ahead
+        });
+    }
+
+    /// The next song is not to follow after all, and the last of this one plays on.
+    fn stay_in_song(&mut self) {
+        if self.leaving.is_some() {
+            let position = self.current_playback_position();
+            self.take_back();
+            self.seek_active_track(position, true);
+        }
+    }
+
+    /// Notes which songs the engine may have to wait for.
+    fn note_reading(&self) {
+        let leaving = self.leaving.as_ref().map(|leaving| &leaving.track);
+        let watches = self.track.iter().chain(leaving);
+        let watches = watches.filter_map(|track| track.opened.watch.clone());
+        *self.reading.lock().unwrap_or_else(|e| e.into_inner()) = watches.collect();
+    }
+
+    /// Drops the song, and whatever of it is still to be heard.
+    fn let_go(&mut self) {
+        self.video_decoder = None;
+        self.screen.clear();
+        self.track = None;
+        self.leaving = None;
+        self.flush_sound();
+    }
+
+    fn flush_sound(&mut self) {
+        self.ring.flush();
+        self.dsp.reset();
+        self.pending_out.clear();
+        self.pending_offset = 0;
+    }
+
+    fn pending_samples(&self) -> usize {
+        self.pending_out.len().saturating_sub(self.pending_offset)
+    }
+
+    /// Where in the ring the next sound goes.
+    fn write_mark(&self) -> usize {
+        let written = self.ring.write_pos.load(Ordering::Acquire);
+        written.wrapping_add(self.pending_samples())
+    }
+
+    fn finish_load(&mut self, wanted: Wanted, result: Result<OpenedTrack, AudioError>) {
+        let Wanted {
+            generation,
+            video_id,
+            video,
+            autoplay,
+            start_secs,
+        } = wanted;
+        let autoplay = self.pending_load_autoplay.take().unwrap_or(autoplay);
         let opened = match result {
             Ok(opened) => opened,
             Err(err) => {
@@ -1003,32 +1192,13 @@ impl EngineWorker {
 
         self.ensure_output_opened();
         self.dsp.set_sample_rate(self.output.sample_rate());
-        self.dsp.reset();
-        self.src_resampler.reset();
-        self.ring.flush();
+        self.flush_sound();
 
         let is_live = opened.is_live;
         let duration_secs = if is_live { 0.0 } else { opened.duration_secs };
-        self.track = Some(ActiveTrack {
-            generation,
-            video_id,
-            opened,
-            video: self.pending_video.take().or(video),
-            decoded_pos_secs: 0.0,
-            seek_discard_frames: 0,
-            eof: false,
-            pending_out: Vec::with_capacity(4096),
-            pending_offset: 0,
-            decode_errors: 0,
-            loop_wrap_tail_frames: 0,
-            loop_wrap_b_secs: 0.0,
-            failed: false,
-            starved: false,
-        });
-        *self.reading.lock().unwrap_or_else(|e| e.into_inner()) = self
-            .track
-            .as_ref()
-            .and_then(|track| track.opened.watch.clone());
+        let video = self.pending_video.take().or(video);
+        self.track = Some(ActiveTrack::new(generation, video_id, video, opened));
+        self.note_reading();
 
         let initial_pos = if !is_live && start_secs > 0.01 {
             self.seek_active_track_inner(start_secs, true)
@@ -1069,7 +1239,7 @@ impl EngineWorker {
         if !self.video_active {
             return;
         }
-        let Some(track) = self.track.as_ref() else {
+        let Some(track) = self.heard() else {
             return;
         };
         let Some(source) = track.video.clone() else {
@@ -1164,12 +1334,9 @@ impl EngineWorker {
                 track.decoded_pos_secs = target;
 
                 if flush_pipeline {
-                    self.ring.flush();
-                    self.dsp.reset();
-                    self.src_resampler.reset();
-                    track.pending_out.clear();
-                    track.pending_offset = 0;
-                    track.loop_wrap_tail_frames = 0;
+                    track.resampler.reset();
+                    track.loop_wrap = None;
+                    self.flush_sound();
                 }
 
                 target
@@ -1181,18 +1348,32 @@ impl EngineWorker {
         }
     }
 
-    fn current_playback_position(&self, track: &ActiveTrack) -> f64 {
+    /// The song that is heard, which may be over as far as reading goes.
+    fn heard(&self) -> Option<&ActiveTrack> {
+        let leaving = self.leaving.as_ref().map(|leaving| &leaving.track);
+        leaving.or(self.track.as_ref())
+    }
+
+    fn current_playback_position(&self) -> f64 {
+        let Some(track) = self.heard() else {
+            return 0.0;
+        };
         let out_rate = self.output.sample_rate().max(1) as f64;
         let speed = self.dsp.sound().speed.clamp(0.25, 4.0) as f64;
-        let queued_frames = (self.ring.len() + track.pending_samples()) / 2;
+        let secs = |samples: usize| (samples / 2) as f64 / out_rate * speed;
 
-        if track.loop_wrap_tail_frames > 0 && queued_frames > 0 {
-            let tail_secs = (track.loop_wrap_tail_frames as f64 / out_rate) * speed;
-            return (track.loop_wrap_b_secs - tail_secs).max(0.0);
+        if let Some((mark, at_secs)) = track.loop_wrap {
+            let left = self.ring.left_until(mark);
+            if left > 0 {
+                return (at_secs - secs(left)).max(0.0);
+            }
         }
 
-        let latency_secs = (queued_frames as f64 / out_rate) * speed;
-        let pos = (track.decoded_pos_secs - latency_secs).max(0.0);
+        let queued = match &self.leaving {
+            Some(leaving) => self.ring.left_until(leaving.until),
+            None => self.ring.len() + self.pending_samples(),
+        };
+        let pos = (track.decoded_pos_secs - secs(queued)).max(0.0);
         if !track.opened.is_live && track.opened.duration_secs > 0.0 {
             pos.min(track.opened.duration_secs)
         } else {
@@ -1208,7 +1389,6 @@ impl EngineWorker {
         }
 
         // Advance headless software clock if running without a hardware output device.
-        let mut drained_frames_now = 0usize;
         if let OutputBackend::SoftwareClock {
             sample_rate,
             last_tick,
@@ -1222,33 +1402,24 @@ impl EngineWorker {
             let whole = frac_frames.floor() as usize;
             if whole > 0 {
                 *frac_frames -= whole as f64;
-                drained_frames_now = self.ring.drain_frames(whole);
+                self.ring.drain_frames(whole);
             }
         }
 
-        let prev_ring_frames = self.ring.len() / 2;
+        self.keep_playing();
+    }
 
+    /// Fills up what has been played of the ring, and tells what that has led to.
+    fn keep_playing(&mut self) {
         // Decode & process audio until the ring buffer reaches TARGET_BUFFER_SAMPLES or EOF.
         self.fill_ring_buffer(24);
-
-        // Update seamless loop tail counter as frames drain from the ring.
-        if let Some(track) = self.track.as_mut()
-            && track.loop_wrap_tail_frames > 0
-        {
-            let consumed = if self.output.is_software() {
-                drained_frames_now
-            } else {
-                prev_ring_frames.saturating_sub(self.ring.len() / 2)
-            };
-            track.loop_wrap_tail_frames = track.loop_wrap_tail_frames.saturating_sub(consumed);
-        }
+        self.tell_if_next_began();
 
         // Check whether EOF has completely drained through the output ring buffer.
-        let track_finished = self
-            .track
-            .as_ref()
-            .map(|t| t.eof && t.pending_samples() == 0 && self.ring.len() == 0)
-            .unwrap_or(false);
+        let track_finished = self.leaving.is_none()
+            && self.track.as_ref().is_some_and(|track| track.eof)
+            && self.pending_samples() == 0
+            && self.ring.len() == 0;
 
         if track_finished
             && let Some(track) = self.track.as_ref()
@@ -1306,26 +1477,10 @@ impl EngineWorker {
 
         // Update atomic clock & emit periodic Progress (~15 Hz) and Spectrum (~30 Hz) ONLY while Playing.
         let now = Instant::now();
-        if let Some(track) = self.track.as_ref() {
-            let pos = self.current_playback_position(track);
-            let is_live = track.opened.is_live;
-            let duration = if is_live {
-                0.0
-            } else {
-                track.opened.duration_secs
-            };
-            let generation = track.generation;
-            self.clock.set_position(pos);
-
-            if now.duration_since(self.last_progress_emit) >= PROGRESS_INTERVAL {
-                self.last_progress_emit = now;
-                self.emit(AudioEvent::Progress {
-                    generation,
-                    position_secs: pos,
-                    duration_secs: duration,
-                    is_live,
-                });
-            }
+        if now.duration_since(self.last_progress_emit) >= PROGRESS_INTERVAL {
+            self.tell_position();
+        } else {
+            self.clock.set_position(self.current_playback_position());
         }
 
         if self.spectrum_active && now.duration_since(self.last_spectrum_emit) >= SPECTRUM_INTERVAL
@@ -1336,17 +1491,34 @@ impl EngineWorker {
         }
     }
 
-    /// Tells when the sound stops because the rest is not there yet, and when it goes on.
-    fn tell_if_starved(&mut self) {
-        let is_empty = self.ring.len() == 0;
-        let Some(track) = self.track.as_mut() else {
+    fn tell_position(&mut self) {
+        let position_secs = self.current_playback_position();
+        let Some(track) = self.heard() else {
             return;
         };
-        let starved = if track.starved {
-            !track.can_go_on()
-        } else {
-            is_empty && track.pending_samples() == 0 && !track.can_go_on()
+        let is_live = track.opened.is_live;
+        let progress = AudioEvent::Progress {
+            generation: track.generation,
+            position_secs,
+            duration_secs: if is_live {
+                0.0
+            } else {
+                track.opened.duration_secs
+            },
+            is_live,
         };
+        self.clock.set_position(position_secs);
+        self.emit(progress);
+        self.last_progress_emit = Instant::now();
+    }
+
+    /// Tells when the sound stops because the rest is not there yet, and when it goes on.
+    fn tell_if_starved(&mut self) {
+        let is_empty = self.ring.len() == 0 && self.pending_samples() == 0;
+        let Some(track) = self.track.as_mut().filter(|_| self.leaving.is_none()) else {
+            return;
+        };
+        let starved = !track.can_go_on() && (track.starved || is_empty);
         if starved == track.starved {
             return;
         }
@@ -1372,69 +1544,65 @@ impl EngineWorker {
         track.failed = true;
         let generation = track.generation;
         let watch = track.opened.watch.as_ref();
-        if !watch.is_some_and(StreamWatch::is_given_up) {
-            self.emit(AudioEvent::Error {
+        if watch.is_some_and(StreamWatch::is_given_up) {
+            return;
+        }
+        match self.leaving.as_mut() {
+            Some(leaving) => leaving.trouble = Some(message),
+            None => self.emit(AudioEvent::Error {
                 generation,
                 message,
-            });
+            }),
         }
     }
 
     /// Decodes packets and pushes interleaved stereo samples into the lock-free ring until
-    /// `TARGET_BUFFER_SAMPLES` is reached, EOF is hit, or `max_packets` have been processed.
+    /// `TARGET_BUFFER_SAMPLES` is reached, the music is over, or `max_packets` have been processed.
     fn fill_ring_buffer(&mut self, max_packets: usize) {
-        let mut decode_budget = max_packets;
-        while self.ring.len() < TARGET_BUFFER_SAMPLES && decode_budget > 0 {
-            decode_budget -= 1;
-
-            let pushed_pending = {
-                let Some(track) = self.track.as_mut() else {
-                    return;
-                };
-                if track.pending_offset < track.pending_out.len() {
-                    let slice = &track.pending_out[track.pending_offset..];
-                    let written = self.ring.push_slice(slice);
-                    track.pending_offset += written;
-                    if track.pending_offset >= track.pending_out.len() {
-                        track.pending_out.clear();
-                        track.pending_offset = 0;
-                    }
-                    written > 0
-                } else {
-                    false
-                }
-            };
-
-            if pushed_pending {
-                if self.ring.len() >= TARGET_BUFFER_SAMPLES {
-                    break;
-                }
-                continue;
-            }
-
-            let can_go_on = self
-                .track
-                .as_ref()
-                .is_some_and(|track| !track.eof && track.can_go_on());
-            if !can_go_on {
+        for _ in 0..max_packets {
+            if self.ring.len() >= TARGET_BUFFER_SAMPLES {
                 break;
             }
-
-            if !self.decode_one_packet() {
+            if self.push_pending() {
+                continue;
+            }
+            let Some(track) = self.track.as_ref() else {
+                break;
+            };
+            if track.eof {
+                if !self.go_on() {
+                    break;
+                }
+            } else if track.can_go_on() {
+                self.decode_one_packet();
+            } else {
                 break;
             }
         }
     }
 
+    /// Hands over to the ring what it has room for. Returns whether that was anything.
+    fn push_pending(&mut self) -> bool {
+        let written = self
+            .ring
+            .push_slice(&self.pending_out[self.pending_offset..]);
+        self.pending_offset += written;
+        if self.pending_offset >= self.pending_out.len() {
+            self.pending_out.clear();
+            self.pending_offset = 0;
+        }
+        written > 0
+    }
+
     /// Decodes a single packet for the active track, resamples to device rate, runs `AudioDsp`,
     /// handles sample-accurate A–B loop truncation, and queues output samples.
-    fn decode_one_packet(&mut self) -> bool {
+    fn decode_one_packet(&mut self) {
         let out_rate = self.output.sample_rate().max(8_000);
         let loop_bounds = self.loop_bounds;
 
         let packet = {
             let Some(track) = self.track.as_mut() else {
-                return false;
+                return;
             };
             loop {
                 match track.opened.format.next_packet() {
@@ -1465,12 +1633,12 @@ impl EngineWorker {
         };
 
         let Some(packet) = packet else {
-            return false;
+            return;
         };
 
         let (src_rate, src_channels) = {
             let Some(track) = self.track.as_mut() else {
-                return false;
+                return;
             };
             match track.opened.decoder.decode(&packet) {
                 Ok(decoded) => {
@@ -1489,17 +1657,16 @@ impl EngineWorker {
                     tracing::debug!("skipping corrupt audio packet ({msg})");
                     if track.decode_errors > 32 {
                         self.fail_track(format!("repeated decode error: {msg}"));
-                        return false;
                     }
-                    return true;
+                    return;
                 }
                 Err(SymphoniaError::ResetRequired) => {
                     track.opened.decoder.reset();
-                    return true;
+                    return;
                 }
                 Err(err) => {
                     self.fail_track(format!("decode error: {err}"));
-                    return false;
+                    return;
                 }
             }
         };
@@ -1510,21 +1677,17 @@ impl EngineWorker {
             &mut self.stereo_scratch,
         );
         let mut total_frames = self.stereo_scratch.len() / 2;
-        if total_frames == 0 {
-            return true;
-        }
 
-        // Discard leading samples after an accurate container seek.
+        // Discard leading samples after an accurate container seek, and what does not belong to the song.
         let mut start_frame = 0usize;
-        if let Some(track) = self.track.as_mut()
-            && track.seek_discard_frames > 0
-        {
-            let skip = total_frames.min(track.seek_discard_frames);
-            track.seek_discard_frames -= skip;
-            start_frame = skip;
-            if start_frame >= total_frames {
-                return true;
-            }
+        if let Some(track) = self.track.as_mut() {
+            let (before, after) = track.opened.padding(&packet);
+            total_frames = total_frames.saturating_sub(after);
+            start_frame = total_frames.min(before.max(track.seek_discard_frames));
+            track.seek_discard_frames = track.seek_discard_frames.saturating_sub(start_frame);
+        }
+        if start_frame >= total_frames {
+            return;
         }
 
         // Sample-accurate A–B loop check: truncate block exactly at `b_secs` and wrap cleanly to `a_secs`.
@@ -1547,17 +1710,18 @@ impl EngineWorker {
         let kept_frames = stereo_slice.len() / 2;
 
         if kept_frames > 0 {
-            let dsp_input: &[f32] = if src_rate == out_rate {
-                stereo_slice
-            } else {
-                self.resampled_scratch.clear();
-                let ratio = src_rate as f64 / out_rate as f64;
-                self.src_resampler
-                    .process(stereo_slice, ratio, &mut self.resampled_scratch);
-                &self.resampled_scratch
-            };
-
             if let Some(track) = self.track.as_mut() {
+                let dsp_input: &[f32] = if src_rate == out_rate {
+                    stereo_slice
+                } else {
+                    self.resampled_scratch.clear();
+                    let ratio = src_rate as f64 / out_rate as f64;
+                    track
+                        .resampler
+                        .process(stereo_slice, ratio, &mut self.resampled_scratch);
+                    &self.resampled_scratch
+                };
+
                 track.decoded_pos_secs += kept_frames as f64 / src_rate as f64;
                 // Only adjust tiny container rounding drift on bounded VOD tracks; never invent a
                 // growing fake duration on live streams or unbounded tracks whose duration is 0.
@@ -1568,35 +1732,19 @@ impl EngineWorker {
                     track.opened.duration_secs = track.decoded_pos_secs;
                 }
 
-                self.dsp.process(dsp_input, &mut track.pending_out);
-                if track.pending_offset < track.pending_out.len() {
-                    let written = self
-                        .ring
-                        .push_slice(&track.pending_out[track.pending_offset..]);
-                    track.pending_offset += written;
-                    if track.pending_offset >= track.pending_out.len() {
-                        track.pending_out.clear();
-                        track.pending_offset = 0;
-                    }
-                }
+                self.dsp.process(dsp_input, &mut self.pending_out);
             }
+            self.push_pending();
         }
 
         if let Some(bounds) = trigger_loop_wrap {
-            let queued_tail_frames = self
-                .track
-                .as_ref()
-                .map(|t| (self.ring.len() + t.pending_samples()) / 2)
-                .unwrap_or(0);
+            let mark = self.write_mark();
             self.seek_active_track_inner(bounds.a_secs, false);
             if let Some(track) = self.track.as_mut() {
-                track.loop_wrap_tail_frames = queued_tail_frames;
-                track.loop_wrap_b_secs = bounds.b_secs;
+                track.loop_wrap = Some((mark, bounds.b_secs));
             }
             self.restart_video_if_active();
         }
-
-        true
     }
 }
 
@@ -1605,6 +1753,7 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::path::PathBuf;
+    use ytmusic_core::SoundSettings;
 
     /// Writes a valid 16-bit stereo PCM WAV file to a temporary path for end-to-end engine tests.
     fn write_test_wav(name: &str, sample_rate: u32, duration_secs: f32, freq_hz: f32) -> PathBuf {
@@ -1816,7 +1965,10 @@ mod tests {
         assert!(ready_gen2, "generation 2 should load cleanly");
 
         // Seek to 0.5s while paused -> should emit one immediate Progress at ~0.5s.
-        engine.send(AudioCommand::Seek(0.5));
+        engine.send(AudioCommand::Seek {
+            generation: 2,
+            secs: 0.5,
+        });
         let mut seek_pos = None;
         let seek_deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < seek_deadline && seek_pos.is_none() {
@@ -1848,9 +2000,12 @@ mod tests {
         let mut rx = engine.subscribe();
 
         // Preload track B while playing track A in an A-B loop.
-        engine.send(AudioCommand::PreloadNext(Some(AudioSource::LocalFile {
-            path: wav_b.clone(),
-            video_id: "track-b".into(),
+        engine.send(AudioCommand::PreloadNext(Some(NextSong {
+            generation: 11,
+            source: AudioSource::LocalFile {
+                path: wav_b.clone(),
+                video_id: "track-b".into(),
+            },
         })));
         engine.send(AudioCommand::SetLoop(Some(LoopBounds {
             a_secs: 0.05,
@@ -1924,5 +2079,359 @@ mod tests {
             saw_b_playing,
             "preloaded track B must transition cleanly to Playing"
         );
+    }
+
+    /// Plays without a clock: the sound is taken out of the ring piece by piece, and kept.
+    struct Bench {
+        worker: EngineWorker,
+        events: broadcast::Receiver<AudioEvent>,
+        heard: Vec<f32>,
+        told: Vec<AudioEvent>,
+        files: Vec<PathBuf>,
+    }
+
+    impl Bench {
+        const RATE: usize = 48_000;
+        /// What a sound card asks for at a time.
+        const PIECE: usize = 480;
+
+        fn new() -> Self {
+            let (tx, rx) = mpsc::channel();
+            let (event_tx, events) = broadcast::channel(4096);
+            let clock = Arc::new(PlaybackClock::new());
+            let screen = VideoScreen::new(Arc::clone(&clock));
+            let worker = EngineWorker::new(
+                tx,
+                rx,
+                event_tx,
+                Arc::default(),
+                Reading::default(),
+                clock,
+                screen,
+                true,
+            );
+            Self {
+                worker,
+                events,
+                heard: Vec::new(),
+                told: Vec::new(),
+                files: Vec::new(),
+            }
+        }
+
+        fn song(&mut self, name: &str, rate: u32, secs: f32, freq_hz: f32) -> AudioSource {
+            let path = write_test_wav(name, rate, secs, freq_hz);
+            self.files.push(path.clone());
+            AudioSource::LocalFile {
+                path,
+                video_id: name.into(),
+            }
+        }
+
+        fn send(&mut self, command: AudioCommand) {
+            if let AudioCommand::Load { generation, .. } = &command {
+                let latest = &self.worker.latest_load_gen;
+                latest.store(*generation, Ordering::Release);
+            }
+            self.worker.handle_command(command);
+        }
+
+        fn load(&mut self, generation: u64, source: &AudioSource) {
+            self.send(AudioCommand::Load {
+                generation,
+                source: source.clone(),
+                video: None,
+                autoplay: true,
+                start_secs: 0.0,
+            });
+            while self.worker.state == PlaybackState::Loading {
+                self.wait_for_loader();
+            }
+        }
+
+        fn ahead(&mut self, generation: u64, source: &AudioSource) {
+            self.send(AudioCommand::PreloadNext(Some(NextSong {
+                generation,
+                source: source.clone(),
+            })));
+        }
+
+        fn ahead_and_open(&mut self, generation: u64, source: &AudioSource) {
+            self.ahead(generation, source);
+            self.wait_for_loader();
+        }
+
+        fn wait_for_loader(&mut self) {
+            let opened = self.worker.rx.recv_timeout(Duration::from_secs(5));
+            self.worker.handle_message(opened.expect("a song opens"));
+        }
+
+        fn play(&mut self, secs: f64) {
+            let pieces = (secs * Self::RATE as f64 / Self::PIECE as f64).round() as usize;
+            for _ in 0..pieces {
+                let mut piece = [0.0_f32; Self::PIECE * 2];
+                self.worker.ring.pop_into_output(&mut piece, 2);
+                self.heard.extend(piece);
+                if self.worker.state == PlaybackState::Playing {
+                    self.worker.keep_playing();
+                }
+            }
+            self.told
+                .extend(std::iter::from_fn(|| self.events.try_recv().ok()));
+        }
+
+        fn seek(&mut self, generation: u64, secs: f64) {
+            self.send(AudioCommand::Seek { generation, secs });
+        }
+
+        fn position(&self) -> f64 {
+            self.worker.current_playback_position()
+        }
+
+        /// Changes from one song to the next, as the song before and the one that began.
+        fn changes(&self) -> Vec<(u64, u64)> {
+            let change = |event: &AudioEvent| match event {
+                AudioEvent::NextBegan { generation, next } => Some((*generation, *next)),
+                _ => None,
+            };
+            self.told.iter().filter_map(change).collect()
+        }
+
+        fn ended(&self) -> Vec<u64> {
+            let ended = |event: &AudioEvent| match event {
+                AudioEvent::TrackEnded { generation, .. } => Some(*generation),
+                _ => None,
+            };
+            self.told.iter().filter_map(ended).collect()
+        }
+
+        fn left(&self, from_secs: f64, to_secs: f64) -> Vec<f32> {
+            let at = |secs: f64| (secs * Self::RATE as f64) as usize * 2;
+            let heard = &self.heard[at(from_secs)..at(to_secs)];
+            heard.iter().step_by(2).copied().collect()
+        }
+
+        /// How often it goes up through zero in a second.
+        fn pitch(&self, from_secs: f64, to_secs: f64) -> f64 {
+            let heard = self.left(from_secs, to_secs);
+            let rises = heard.windows(2).filter(|two| two[0] < 0.0 && two[1] >= 0.0);
+            rises.count() as f64 / (to_secs - from_secs)
+        }
+
+        /// The longest stretch without any sound, in frames.
+        fn silence(&self, from_secs: f64, to_secs: f64) -> usize {
+            let heard = self.left(from_secs, to_secs);
+            let quiet = heard.split(|sample| sample.abs() > 0.01);
+            quiet.map(<[f32]>::len).max().unwrap_or(0)
+        }
+    }
+
+    impl Drop for Bench {
+        fn drop(&mut self) {
+            for file in &self.files {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    }
+
+    fn near(a: f64, b: f64, by: f64) -> bool {
+        (a - b).abs() <= by
+    }
+
+    #[test]
+    fn the_next_song_follows_without_a_pause() {
+        for (rate, speed) in [(48_000, 1.0), (44_100, 1.0), (48_000, 1.5)] {
+            let mut bench = Bench::new();
+            let first = bench.song(&format!("go-a-{rate}-{speed}"), rate, 1.5, 300.0);
+            let second = bench.song(&format!("go-b-{rate}-{speed}"), 44_100, 1.5, 900.0);
+            bench.send(AudioCommand::ApplySound(SoundSettings {
+                speed,
+                keep_pitch: false,
+                ..SoundSettings::default()
+            }));
+            bench.load(1, &first);
+            bench.ahead_and_open(2, &second);
+
+            let end = 1.5 / f64::from(speed);
+            bench.play(end - 0.1);
+            assert!(bench.changes().is_empty(), "it has not been heard yet");
+            assert!(near(bench.position(), 1.5 - 0.1 * f64::from(speed), 0.03));
+            bench.play(0.3);
+            assert_eq!(bench.changes(), [(1, 2)]);
+            assert!(near(bench.position(), 0.2 * f64::from(speed), 0.03));
+            bench.play(0.3);
+
+            assert!(bench.ended().is_empty());
+            assert!(bench.silence(0.0, end + 0.4) < 40, "{rate} at {speed}");
+            let pitch = f64::from(speed);
+            assert!(near(bench.pitch(0.2, end - 0.1), 300.0 * pitch, 15.0));
+            assert!(near(bench.pitch(end + 0.1, end + 0.4), 900.0 * pitch, 15.0));
+            // What the window hears of the new song begins after it has been told of it
+            let began = |event: &AudioEvent| matches!(event, AudioEvent::NextBegan { .. });
+            let at = bench.told.iter().position(began).unwrap();
+            let of_next = |event: &AudioEvent| {
+                matches!(
+                    event,
+                    AudioEvent::Progress { generation: 2, .. }
+                        | AudioEvent::StateChanged { generation: 2, .. }
+                )
+            };
+            assert!(!bench.told[..at].iter().any(of_next));
+            assert!(bench.told[at..].iter().any(of_next));
+        }
+    }
+
+    #[test]
+    fn a_song_ends_as_ever_when_the_next_one_is_not_there() {
+        let mut bench = Bench::new();
+        let first = bench.song("late-a", 48_000, 0.6, 300.0);
+        let second = bench.song("late-b", 48_000, 1.0, 900.0);
+        bench.load(1, &first);
+        // It opens, but nobody hears of that before the song is over
+        bench.ahead(2, &second);
+        bench.play(1.0);
+        assert_eq!(bench.ended(), [1]);
+        assert!(bench.changes().is_empty());
+        // The one that was being opened is not opened again
+        bench.send(AudioCommand::Stop);
+        bench.load(3, &second);
+        assert!(bench.worker.next.is_none() && bench.worker.awaited.is_none());
+        bench.play(0.5);
+        assert!(near(bench.position(), 0.5, 0.03));
+
+        // One that cannot be opened at all
+        let missing = AudioSource::LocalFile {
+            path: "/nowhere/at/all.wav".into(),
+            video_id: "missing".into(),
+        };
+        bench.ahead_and_open(4, &missing);
+        bench.play(1.0);
+        assert_eq!(bench.ended(), [1, 3]);
+        assert!(bench.changes().is_empty());
+        bench.load(5, &missing);
+        bench.play(0.1);
+        let told = |event: &AudioEvent| matches!(event, AudioEvent::Error { generation: 5, .. });
+        assert!(bench.told.iter().any(told));
+    }
+
+    #[test]
+    fn going_back_just_before_the_change_stays_in_the_song() {
+        let mut bench = Bench::new();
+        let first = bench.song("back-a", 48_000, 1.5, 300.0);
+        let second = bench.song("back-b", 48_000, 1.5, 900.0);
+        bench.load(1, &first);
+        bench.ahead_and_open(2, &second);
+        bench.play(1.4);
+        assert!(
+            bench.worker.leaving.is_some(),
+            "the next one is read by now"
+        );
+        bench.seek(1, 0.5);
+        assert!(near(bench.position(), 0.5, 0.01));
+        bench.play(0.8);
+        assert!(bench.changes().is_empty());
+        assert!(near(bench.pitch(1.5, 2.1), 300.0, 10.0));
+        // The next one still follows, from its start
+        bench.play(0.4);
+        assert_eq!(bench.changes(), [(1, 2)]);
+        assert!(near(bench.position(), 0.2, 0.03));
+        assert!(bench.silence(1.5, 2.6) < 40);
+
+        // What was meant for the song before does not move the new one
+        bench.seek(1, 1.0);
+        assert!(near(bench.position(), 0.2, 0.03));
+        bench.seek(2, 1.0);
+        assert!(near(bench.position(), 1.0, 0.01));
+    }
+
+    #[test]
+    fn a_loop_or_another_queue_keeps_the_next_song_away() {
+        let mut bench = Bench::new();
+        let first = bench.song("stay-a", 48_000, 1.5, 300.0);
+        let second = bench.song("stay-b", 48_000, 1.5, 900.0);
+        let third = bench.song("stay-c", 48_000, 1.5, 1_500.0);
+        bench.load(1, &first);
+        bench.ahead_and_open(2, &second);
+        bench.play(1.4);
+        bench.ahead(3, &third);
+        assert!(bench.worker.leaving.is_none());
+        assert!(near(bench.position(), 1.4, 0.03));
+        bench.wait_for_loader();
+        bench.play(0.4);
+        assert_eq!(bench.changes(), [(1, 3)]);
+        assert!(near(bench.pitch(1.55, 1.8), 1_500.0, 20.0));
+
+        bench.ahead_and_open(4, &second);
+        bench.send(AudioCommand::SetLoop(Some(LoopBounds {
+            a_secs: 0.5,
+            b_secs: 1.5,
+        })));
+        bench.play(4.0);
+        assert_eq!(bench.changes(), [(1, 3)]);
+        assert!(bench.ended().is_empty());
+        assert!((0.45..=1.5).contains(&bench.position()));
+    }
+
+    #[test]
+    fn the_position_goes_on_after_a_loop_has_gone_back() {
+        let mut bench = Bench::new();
+        let song = bench.song("wrap", 48_000, 3.0, 300.0);
+        bench.load(1, &song);
+        bench.send(AudioCommand::SetLoop(Some(LoopBounds {
+            a_secs: 0.5,
+            b_secs: 1.5,
+        })));
+        for (after, at) in [(1.3, 1.3), (0.1, 1.4), (0.2, 0.6), (0.6, 1.2), (0.5, 0.7)] {
+            bench.play(after);
+            assert!(near(bench.position(), at, 0.03), "{}", bench.position());
+        }
+    }
+
+    #[test]
+    fn a_pause_and_a_stop_work_around_the_change() {
+        let mut bench = Bench::new();
+        let first = bench.song("hold-a", 48_000, 1.0, 300.0);
+        let second = bench.song("hold-b", 48_000, 1.0, 900.0);
+        bench.load(1, &first);
+        bench.ahead_and_open(2, &second);
+        bench.play(0.9);
+        bench.send(AudioCommand::Pause);
+        bench.play(0.5);
+        assert!(near(bench.position(), 0.9, 0.03));
+        assert!(bench.changes().is_empty());
+        bench.send(AudioCommand::Play);
+        bench.play(0.3);
+        assert_eq!(bench.changes(), [(1, 2)]);
+
+        // The last one plays to its end
+        bench.play(1.0);
+        assert_eq!(bench.ended(), [2]);
+
+        bench.load(3, &first);
+        bench.ahead_and_open(4, &second);
+        bench.play(0.9);
+        bench.send(AudioCommand::Stop);
+        bench.play(0.5);
+        assert_eq!(bench.changes(), [(1, 2)]);
+        assert!(bench.silence(3.6, 4.1) > 20_000);
+    }
+
+    #[test]
+    fn a_next_song_that_breaks_is_told_of_after_it_has_begun() {
+        let mut bench = Bench::new();
+        let first = bench.song("broken-a", 48_000, 1.0, 300.0);
+        let second = bench.song("broken-b", 48_000, 1.0, 900.0);
+        bench.load(1, &first);
+        bench.ahead_and_open(2, &second);
+        bench.play(0.9);
+        bench.worker.fail_track("it broke".into());
+        bench.play(1.0);
+        let of_next = bench.told.iter().filter_map(|event| match event {
+            AudioEvent::NextBegan { .. } => Some("began"),
+            AudioEvent::Error { generation: 2, .. } => Some("broke"),
+            AudioEvent::TrackEnded { .. } => Some("ended"),
+            _ => None,
+        });
+        assert_eq!(of_next.collect::<Vec<_>>(), ["began", "broke"]);
     }
 }
