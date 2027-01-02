@@ -598,6 +598,18 @@ fn of_sound(state: &UiState) -> Vec<Command> {
             UiMessage::ToggleEvenLoudness(!sound.even_loudness),
         ),
     ];
+    if state.config.integrations.other_devices {
+        all.push(
+            command(
+                "devices",
+                GROUP,
+                icons::SCREENCAST,
+                "Play on another device",
+                UiMessage::ToggleDevices,
+            )
+            .keywords("chromecast cast tv speaker"),
+        );
+    }
     all.extend(state.sound.presets.iter().map(|preset| {
         let kind = if preset.custom {
             "Custom preset"

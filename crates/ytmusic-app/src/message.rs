@@ -10,10 +10,11 @@ use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 use ytmusic_audio::{AudioEvent, AudioSource};
 use ytmusic_auth::AuthCookies;
+use ytmusic_cast::CastEvent;
 use ytmusic_core::{
-    Account, AccountInfo, BrowseTarget, DownloadSnapshot, ListeningSummary, Lyrics, Mark, Page,
-    ParsedQueue, PlaylistOption, ResolvedStream, Route, SearchSuggestion, SidebarLibraryTab,
-    StatsRange, UpdateInfo,
+    Account, AccountInfo, BrowseTarget, CastDevice, DownloadSnapshot, ListeningSummary, Lyrics,
+    Mark, Page, ParsedQueue, PlaylistOption, ResolvedStream, Route, SearchSuggestion,
+    SidebarLibraryTab, StatsRange, UpdateInfo,
 };
 use ytmusic_integrations::IntegrationEvent;
 use ytmusic_ui::UiMessage;
@@ -58,6 +59,9 @@ pub enum AppMessage {
 
     // Live background streams
     Audio(AudioEvent),
+    /// From the device that was asked for with this number.
+    Cast(u64, CastEvent),
+    DeviceFound(CastDevice),
     Integration(IntegrationEvent),
     DownloadsSnapshot(DownloadSnapshot),
 

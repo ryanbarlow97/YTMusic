@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use iced::widget::{Row, button, column, container, opaque, row, scrollable, space, text};
+use iced::widget::{Row, button, column, container, opaque, row, scrollable, space, stack, text};
 use iced::widget::{text_input, tooltip};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, border};
 use ytmusic_core::{AudioQuality, EqPreset, LEVEL_BANDS, clock};
@@ -53,9 +53,26 @@ pub fn sound_panel_overlay(state: &UiState) -> Option<Element<'_, UiMessage>> {
     });
 
     let song = state.player.track.as_ref().filter(|track| !track.is_live);
-    let parts = column![bands(state, p, is_short), even(state, p)]
-        .push(speed(state, p, is_narrow))
-        .push(song.map(|_| section(state, p, is_narrow)))
+    // Another device plays the song as it is
+    let here = if state.is_away() { p.faded(0.35) } else { p };
+    let of_here = column![bands(state, here, is_short), even(state, here)]
+        .push(speed(state, here, is_narrow))
+        .push(song.map(|_| section(state, here, is_narrow)))
+        .spacing(gap);
+    let why = state.cast.on.as_ref().map(|device| {
+        let why = format!(
+            "{} plays songs as they are. These only work on this computer:",
+            device.name
+        );
+        text(why).size(13.0).line_height(1.4).color(p.ink2)
+    });
+    let shield = state.is_away().then(|| {
+        let all = container(space()).width(Length::Fill).height(Length::Fill);
+        opaque(all)
+    });
+    let parts = column![]
+        .push(why)
+        .push(stack![of_here].push(shield))
         .push(quality(state, p, is_narrow))
         .push(sleep(state, p, is_narrow))
         .spacing(gap)
@@ -564,6 +581,8 @@ mod tests {
             state.sound.sleep_left = left;
             assert!(sound_panel_overlay(&state).is_some());
         }
+        state.cast.on = Some(crate::overlays::devices::tests::tv());
+        assert!(sound_panel_overlay(&state).is_some());
     }
 
     #[test]

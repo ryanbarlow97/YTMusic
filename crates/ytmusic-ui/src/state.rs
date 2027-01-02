@@ -18,10 +18,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use ytmusic_audio::{SpectrumFrame, VideoScreen};
 use ytmusic_core::{
-    Account, AccountInfo, AppConfig, AppearanceScheme, AudioQuality, BrowseTarget, Chip,
-    DownloadQuality, DownloadSnapshot, DownloadedCollection, EqPreset, Identity, Item, ItemKind,
-    LikeStatus, ListeningSummary, Lyrics, Page, PanelTab, PinnedItem, PlayerSnapshot, Route,
-    SearchSuggestion, SettingsTab, SidebarLibraryTab, StatsRange, TrayIconStyle, UpdateInfo,
+    Account, AccountInfo, AppConfig, AppearanceScheme, AudioQuality, BrowseTarget, CastDevice,
+    Chip, DownloadQuality, DownloadSnapshot, DownloadedCollection, EqPreset, Identity, Item,
+    ItemKind, LikeStatus, ListeningSummary, Lyrics, Page, PanelTab, PinnedItem, PlayerSnapshot,
+    Route, SearchSuggestion, SettingsTab, SidebarLibraryTab, StatsRange, TrayIconStyle, UpdateInfo,
     VideoQuality, VideoType, WatchEndpoint, active_line_index,
 };
 
@@ -132,6 +132,22 @@ pub struct SoundUiState {
     /// So many minutes until the music stops.
     pub sleep_left: Option<u32>,
     pub sleep_end_of_track: bool,
+}
+
+/// Where else the music can play.
+#[derive(Debug, Clone, Default)]
+pub struct CastUiState {
+    /// The list of devices is there.
+    pub open: bool,
+    /// None can be looked for.
+    pub is_cut_off: bool,
+    pub devices: Vec<CastDevice>,
+    /// The one that was chosen and does not play yet.
+    pub starting: Option<CastDevice>,
+    /// That one asks on its screen whether it may.
+    pub has_to_allow: bool,
+    /// The one that plays.
+    pub on: Option<CastDevice>,
 }
 
 /// Stage (fullscreen immersive Now Playing) UI state.
@@ -402,6 +418,7 @@ pub struct UiState {
     pub search: SearchUiState,
     pub lyrics: LyricsState,
     pub sound: SoundUiState,
+    pub cast: CastUiState,
     pub stage: StageState,
     pub listening: ListeningUiState,
     pub collection: CollectionUiState,
@@ -491,6 +508,7 @@ impl Default for UiState {
             search: SearchUiState::default(),
             lyrics: LyricsState::default(),
             sound: SoundUiState::default(),
+            cast: CastUiState::default(),
             stage: StageState::default(),
             listening: ListeningUiState::default(),
             collection: CollectionUiState::default(),
@@ -546,7 +564,12 @@ impl UiState {
 
     /// Whether the song has a video and videos are wanted.
     pub fn shows_video(&self) -> bool {
-        self.config.playback.show_video_by_default && self.is_music_video()
+        self.config.playback.show_video_by_default && self.is_music_video() && !self.is_away()
+    }
+
+    /// Whether the music plays on another device.
+    pub fn is_away(&self) -> bool {
+        self.cast.on.is_some()
     }
 
     /// Whether the full screen player shows the video of the song.
@@ -850,6 +873,9 @@ pub enum UiMessage {
 
     // Sound Panel, EQ, A-B Loop & Sleep Timer
     ToggleSoundPanel,
+    ToggleDevices,
+    /// On the device with this id, or on this computer.
+    PlayOn(Option<String>),
     /// A click beside the sound panel or the volume.
     LeavePopovers,
     LookForYouTube,
@@ -963,6 +989,7 @@ pub enum UiMessage {
     LastFmFinishAuth,
     LastFmDisconnect,
     ToggleCompanionServer(bool),
+    ToggleOtherDevices(bool),
     AcceptCompanions(bool),
     ToggleCompanionWebPages(bool),
     CompanionRevokeApp(String),

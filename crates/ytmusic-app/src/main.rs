@@ -1,6 +1,7 @@
 mod app;
 mod instance;
 mod message;
+mod output;
 mod plays;
 mod restart;
 mod screen;

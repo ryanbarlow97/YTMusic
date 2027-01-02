@@ -539,6 +539,12 @@ fn connections(state: &UiState, p: Palette) -> Rows<'_> {
             setting(p, name.as_str(), format!("Version {version}"), forget)
         }));
     }
+    rows.push(setting(
+        p,
+        "Play on other devices",
+        "Adds a button to the player that sends your music to a Chromecast, or to a TV or speaker that works like one.",
+        toggle(p, now.other_devices, UiMessage::ToggleOtherDevices),
+    ));
     let media = health.media_controls_err.as_deref();
     rows.push(setting_with(
         p,

@@ -1,6 +1,6 @@
 use crate::commands::matching_commands;
 use crate::menus::menu_layer;
-use crate::overlays::{lyric_card, sound_panel};
+use crate::overlays::{devices, lyric_card, sound_panel};
 use crate::shaders::{
     BackdropImage, CornerMask, GlowShader, color_to_f32, corner_mask, glow_widget,
 };
@@ -382,6 +382,10 @@ pub fn main_window_view<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     // Floating Sound / EQ / Loop / Sleep panel
     if let Some(sound) = sound_panel::sound_panel_overlay(state) {
         layers.push(sound);
+    }
+
+    if let Some(devices) = devices::devices_overlay(state) {
+        layers.push(devices);
     }
 
     // Lyric Card export modal

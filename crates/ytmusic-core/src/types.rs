@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 
 // ---------------------------------------------------------------------------
 // Music Catalog & Navigation Types (Clean-Room Normalized Model)
@@ -844,6 +845,23 @@ pub struct IntegrationsSettings {
     /// Whether a version that was found is put in place, or only told of.
     #[serde(default = "yes")]
     pub install_updates: bool,
+    /// Whether the player can send its music to other devices.
+    #[serde(default)]
+    pub other_devices: bool,
+    /// The one that was used last. Finding it again can take a while.
+    #[serde(default)]
+    pub last_device: Option<CastDevice>,
+}
+
+/// A Chromecast, a TV or speaker that works like one, or a group of those.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CastDevice {
+    /// What it is called for good. Its name and its address may change.
+    pub id: String,
+    pub name: String,
+    pub address: IpAddr,
+    /// A group shares its address with one of its speakers and has a port of its own.
+    pub port: u16,
 }
 
 fn half() -> u8 {
@@ -870,6 +888,8 @@ impl Default for IntegrationsSettings {
             companion_port: 9863,
             check_for_updates: true,
             install_updates: yes(),
+            other_devices: false,
+            last_device: None,
         }
     }
 }
