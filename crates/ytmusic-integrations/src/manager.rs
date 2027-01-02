@@ -314,6 +314,7 @@ enum IntegrationCmd {
         title: String,
     },
     PlaylistDeleted(String),
+    LastFmSession(Option<String>),
     Shutdown,
 }
 
@@ -406,6 +407,7 @@ impl IntegrationHandle {
                                     server.playlist_deleted(&id);
                                 }
                             }
+                            IntegrationCmd::LastFmSession(key) => mgr.lastfm.set_session_key(key),
                             IntegrationCmd::Shutdown => {
                                 mgr.shutdown();
                                 break;
@@ -483,6 +485,11 @@ impl IntegrationHandle {
 
     pub fn playlist_deleted(&self, id: String) {
         let _ = self.cmd_tx.send(IntegrationCmd::PlaylistDeleted(id));
+    }
+
+    /// The key of who signed in to Last.fm, or none once they signed out.
+    pub fn set_lastfm_session(&self, key: Option<String>) {
+        let _ = self.cmd_tx.send(IntegrationCmd::LastFmSession(key));
     }
 
     pub fn health(&self) -> IntegrationHealth {

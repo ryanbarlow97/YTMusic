@@ -1210,7 +1210,10 @@ impl YtMusicApp {
 
             AppMessage::LastFmSessionReady(result) => {
                 match result {
-                    Ok((_session_key, username)) => {
+                    Ok((session_key, username)) => {
+                        self.services
+                            .integrations
+                            .set_lastfm_session(Some(session_key));
                         self.pending_lastfm_token = None;
                         self.ui.integrations.lastfm_auth_pending = false;
                         self.ui.integrations.lastfm_connected = true;
@@ -2991,6 +2994,7 @@ impl YtMusicApp {
 
             UiMessage::LastFmDisconnect => {
                 ytmusic_integrations::disconnect_lastfm();
+                self.services.integrations.set_lastfm_session(None);
                 self.pending_lastfm_token = None;
                 self.ui.integrations.lastfm_connected = false;
                 self.ui.integrations.lastfm_auth_pending = false;
