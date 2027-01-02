@@ -707,8 +707,11 @@ impl LastFmScrobbler {
     }
 
     /// Sets or clears the in-memory session key (for example right after [`exchange_session`]).
+    /// What was played until then is dropped, since it belongs to the account before.
     pub fn set_session_key(&mut self, session_key: Option<String>) {
         self.session_key = non_empty_trimmed(session_key.as_deref());
+        self.active = None;
+        self.pending.clear();
         self.session_invalid = false;
         self.last_error = None;
         self.next_retry_at = None;
@@ -1761,5 +1764,37 @@ mod tests {
         assert!(requests[1].contains("method=track.scrobble"));
         assert!(requests[1].contains("artist=Daft+Punk"));
         assert!(requests[1].contains("format=json"));
+    }
+
+    #[tokio::test]
+    async fn another_account_does_not_get_the_plays_before_it() {
+        let (base_url, captured) = spawn_mock_lastfm(vec![(200, "{}".to_owned())]).await;
+        let mut scrobbler = LastFmScrobbler::with_api_base_url(
+            reqwest::Client::new(),
+            base_url,
+            &enabled_settings(),
+            Some("sk_old".to_owned()),
+        );
+        scrobbler.session_invalid = true;
+        scrobbler.enqueue_pending(PendingScrobble {
+            track: ScrobbleTrack {
+                artist: "Daft Punk".to_owned(),
+                track: "Aerodynamic".to_owned(),
+                album: None,
+                duration_secs: 200,
+            },
+            timestamp: 1_700_000_000,
+        });
+
+        let track = sample_track("now", 200, VideoType::MusicAudio);
+        let playing = snapshot_for(Some(track), PlaybackState::Playing, 0.0, RepeatMode::None);
+        scrobbler.update(&playing).await;
+        scrobbler.set_session_key(Some("sk_new".to_owned()));
+        scrobbler.update(&playing).await;
+
+        let requests = captured.lock().await;
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].contains("sk=sk_new"));
+        assert!(requests[0].contains("method=track.updateNowPlaying"));
     }
 }
