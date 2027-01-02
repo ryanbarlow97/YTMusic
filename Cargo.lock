@@ -8597,7 +8597,7 @@ dependencies = [
 
 [[package]]
 name = "ytmusic-app"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytemuck",
  "chrono",
@@ -8625,7 +8625,7 @@ dependencies = [
 
 [[package]]
 name = "ytmusic-audio"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cpal",
  "futures-util",
@@ -8642,7 +8642,7 @@ dependencies = [
 
 [[package]]
 name = "ytmusic-auth"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "directories",
@@ -8664,7 +8664,7 @@ dependencies = [
 
 [[package]]
 name = "ytmusic-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -8689,7 +8689,7 @@ dependencies = [
 
 [[package]]
 name = "ytmusic-integrations"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "arboard",
  "axum",
@@ -8730,7 +8730,7 @@ dependencies = [
 
 [[package]]
 name = "ytmusic-ui"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytemuck",
  "chrono",
