@@ -25,7 +25,7 @@ pub fn build_subscriptions(
     animate_frames: bool,
     need_periodic_tick: bool,
     looks_for_updates: bool,
-    hands_over: bool,
+    taking_over: Option<window::Id>,
     stylesheet: Option<&str>,
 ) -> Subscription<AppMessage> {
     let mut subs = vec![
@@ -49,8 +49,11 @@ pub fn build_subscriptions(
         subs.push(window::frames().map(AppMessage::AnimationTick));
     }
 
-    if hands_over {
-        subs.push(event::listen_raw(drawn_window));
+    if let Some(new) = taking_over {
+        // Not of the old one: every message has all windows drawn, and Windows would serve the one in front
+        // again and again, and the new one behind it never
+        let drawn = event::listen_raw(drawn_window).with(new);
+        subs.push(drawn.filter_map(|(new, id)| (id == new).then_some(AppMessage::WindowDrawn(id))));
     }
 
     if need_periodic_tick {
@@ -64,9 +67,9 @@ pub fn build_subscriptions(
     Subscription::batch(subs)
 }
 
-fn drawn_window(event: Event, _: Status, window: window::Id) -> Option<AppMessage> {
+fn drawn_window(event: Event, _: Status, window: window::Id) -> Option<window::Id> {
     let is_drawn = matches!(event, Event::Window(window::Event::RedrawRequested(_)));
-    is_drawn.then_some(AppMessage::WindowDrawn(window))
+    is_drawn.then_some(window)
 }
 
 fn filter_keyboard_event(event: Event, status: Status, window: window::Id) -> Option<AppMessage> {

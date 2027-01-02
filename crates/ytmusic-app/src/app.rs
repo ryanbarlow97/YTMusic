@@ -576,12 +576,25 @@ impl YtMusicApp {
             self.is_animating(),
             need_periodic_tick,
             self.ui.config.integrations.check_for_updates && self.verify_dir.is_none(),
-            !self.leaving.is_empty(),
+            self.window_here().filter(|_| !self.leaving.is_empty()),
             self.stylesheet(),
         )
     }
 
+    /// The one that the app shows itself in.
+    fn window_here(&self) -> Option<window::Id> {
+        if self.ui.miniplayer_open {
+            self.mini_window
+        } else {
+            self.main_window
+        }
+    }
+
     fn is_animating(&self) -> bool {
+        if !self.leaving.is_empty() {
+            // Until the new window is there, as these draw the old one as well
+            return false;
+        }
         let is_mini_moving = self.ui.miniplayer_open
             && self.ui.miniplayer_shown != f32::from(u8::from(self.ui.miniplayer_hovered));
         if self.main_window.is_none() {
@@ -628,15 +641,10 @@ impl YtMusicApp {
             AppMessage::WindowOpened(id) => self.handle_window_opened(id),
 
             AppMessage::WindowDrawn(id) => {
-                let here = if self.ui.miniplayer_open {
-                    self.mini_window
-                } else {
-                    self.main_window
-                };
-                if Some(id) != here {
+                if Some(id) != self.window_here() {
                     return Task::none();
                 }
-                if self.drawn.replace(id) == here {
+                if self.drawn.replace(id) == Some(id) {
                     return self.close_leaving();
                 }
                 // Its first picture may still be on its way to the screen. There is no second one before
@@ -3597,18 +3605,27 @@ impl YtMusicApp {
         self.ui.stage.full = false;
         self.ui.stage.crossing = Crossing::default();
         self.sync_audio_spectrum_and_video();
-        self.close_when_replaced(mini);
+        tasks.push(self.close_when_replaced(mini, id));
         tasks.push(opened.map(AppMessage::WindowOpened));
         Task::batch(tasks)
     }
 
     /// Keeps the old window until the new one is on screen, so that neither the desktop shows in between
     /// nor iced throws away all it has on the graphics card, as it does without any window.
-    fn close_when_replaced(&mut self, old: Option<window::Id>) {
-        match old {
-            Some(old) => self.leaving.push(old),
-            None => self.ui.images.forget_ready(),
-        }
+    fn close_when_replaced(
+        &mut self,
+        old: Option<window::Id>,
+        new: window::Id,
+    ) -> Task<AppMessage> {
+        let Some(old) = old else {
+            self.ui.images.forget_ready();
+            return Task::none();
+        };
+        self.leaving.push(old);
+        // Whatever keeps the new one from being drawn, there are not two of them for long
+        Task::perform(tokio::time::sleep(HANDS_OVER * 4), move |()| {
+            AppMessage::WindowDrawn(new)
+        })
     }
 
     fn close_leaving(&mut self) -> Task<AppMessage> {
@@ -5629,8 +5646,8 @@ impl YtMusicApp {
             self.main_window = None;
         }
         self.sync_audio_spectrum_and_video();
-        self.close_when_replaced(main);
-        open_task.map(AppMessage::WindowOpened)
+        let latest = self.close_when_replaced(main, id);
+        Task::batch([latest, open_task.map(AppMessage::WindowOpened)])
     }
 
     fn open_found(&mut self, item: Item) -> Task<AppMessage> {
