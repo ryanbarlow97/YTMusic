@@ -12,7 +12,11 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use axum::serve::Listener;
 use axum::{Json, Router};
+use hyper::server::conn::http1;
+use hyper_util::rt::TokioIo;
+use hyper_util::service::TowerToHyperService;
 use live::News;
 use mdns_sd::{ServiceDaemon, ServiceInfo};
 use rand::RngExt;
@@ -25,8 +29,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+use tokio::net::TcpListener;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{broadcast, oneshot, watch};
+use tokio::task::JoinSet;
+use tokio::time::timeout;
 use tower_http::cors::{Any, CorsLayer};
 use ytmusic_core::{PlayerSnapshot, SecretStore};
 
@@ -35,6 +42,8 @@ const API_VERSION: &str = "v1";
 const SERVICE: &str = "_ytmdesktop._tcp.local.";
 const CODE_LASTS: Duration = Duration::from_secs(60);
 const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+/// From the first word of a request until its answer is taken, with `ANSWER_WITHIN` in between.
+const REQUEST_WITHIN: Duration = Duration::from_secs(45);
 const MOST_CODES: usize = 16;
 const MOST_ASKING: usize = 5;
 const LONGEST_BODY: usize = 64 * 1024;
@@ -188,7 +197,7 @@ impl CompanionHandle {
         let wanted = SocketAddr::new(config.address, config.port);
         let listener = std::net::TcpListener::bind(wanted)
             .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
-            .and_then(tokio::net::TcpListener::from_std)
+            .and_then(TcpListener::from_std)
             .map_err(|why| format!("Couldn’t listen on port {}: {why}", config.port))?;
         let address = listener.local_addr().map_err(|why| why.to_string())?;
         let (stop, stopped) = watch::channel(false);
@@ -209,16 +218,7 @@ impl CompanionHandle {
             stop: stopped.clone(),
         });
         let router = router(Arc::clone(&shared), config.web_pages);
-        let serves = tokio::spawn(async move {
-            let mut stopped = stopped;
-            let until = async move {
-                let _ = stopped.wait_for(|stop| *stop).await;
-            };
-            let served = axum::serve(listener, router).with_graceful_shutdown(until);
-            if let Err(why) = served.await {
-                tracing::warn!("the companion server has stopped: {why}");
-            }
-        });
+        let serves = tokio::spawn(serve(listener, router, stopped));
         if let Some(place) = config.local.clone() {
             tokio::spawn(local::listen(place, Arc::clone(&shared)));
         }
@@ -238,11 +238,7 @@ impl CompanionHandle {
     /// Ends it, and waits until another one can have its port.
     pub async fn end(mut self) {
         self.stop.send_replace(true);
-        let ended = tokio::time::timeout(GOODBYE_WITHIN, &mut self.serves).await;
-        if ended.is_err() {
-            self.serves.abort();
-            let _ = (&mut self.serves).await;
-        }
+        let _ = (&mut self.serves).await;
     }
 
     pub fn accept_new(&self, on: bool) {
@@ -292,6 +288,30 @@ impl Drop for CompanionHandle {
         }
         tracing::info!("the companion server on {} has ended", self.address);
     }
+}
+
+/// Lets everyone in until it has to stop. `axum::serve` has no time limits, and cannot end a connection that
+/// has stalled.
+async fn serve(mut listener: TcpListener, router: Router, mut stop: watch::Receiver<bool>) {
+    let mut http = http1::Builder::new();
+    // One request each, so that the time of a connection is the time of its request. Sockets leave it
+    http.keep_alive(false);
+    let mut open = JoinSet::new();
+    loop {
+        tokio::select! {
+            (stream, _) = Listener::accept(&mut listener) => {
+                let answers = TowerToHyperService::new(router.clone());
+                let served = http.serve_connection(TokioIo::new(stream), answers);
+                open.spawn(timeout(REQUEST_WITHIN, served.with_upgrades()));
+            }
+            Some(_) = open.join_next() => {}
+            _ = stop.wait_for(|stop| *stop) => break,
+        }
+    }
+    drop(listener);
+    let leave = async { while open.join_next().await.is_some() {} };
+    let _ = timeout(GOODBYE_WITHIN, leave).await;
+    open.shutdown().await;
 }
 
 fn router(shared: Arc<Shared>, web_pages: bool) -> Router {
@@ -429,7 +449,7 @@ async fn ask_listener(
     shared.events.send(ask).map_err(|_| Refusal::AppIsGone)?;
     let mut stop = shared.stop.clone();
     let answer = tokio::select! {
-        answer = tokio::time::timeout(ANSWER_WITHIN, answer) => answer,
+        answer = timeout(ANSWER_WITHIN, answer) => answer,
         _ = stop.wait_for(|stop| *stop) => return Err(Refusal::NotAllowed),
     };
     drop(question);
@@ -551,7 +571,14 @@ mod tests {
     use super::*;
     use reqwest::Client;
     use serde_json::Value;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
     use tokio::sync::mpsc::{self, UnboundedReceiver};
+
+    const TEXT: u8 = 1;
+    const PING: u8 = 9;
+    const PONG: u8 = 10;
+    const SOON: Duration = Duration::from_secs(5);
 
     struct Running {
         server: CompanionHandle,
@@ -622,6 +649,179 @@ mod tests {
             let sent = self.web.get(self.at(path)).header("Authorization", token);
             let got = sent.send().await.unwrap();
             (got.status().as_u16(), got.json().await.unwrap_or_default())
+        }
+
+        /// A connection that says just this, and only reads when it is told to.
+        async fn says(&self, words: &str) -> TcpStream {
+            let mut stream = TcpStream::connect(self.server.address).await.unwrap();
+            stream.write_all(words.as_bytes()).await.unwrap();
+            stream
+        }
+
+        async fn socket(&self) -> TcpStream {
+            let asks = "GET /socket.io/?EIO=4&transport=websocket HTTP/1.1\r\nHost: a\r\n\
+                 Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+                 Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+            let mut stream = self.says(asks).await;
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(stream.read_u8().await.unwrap());
+            }
+            assert!(head.starts_with(b"HTTP/1.1 101"));
+            assert!(heard(&mut stream).await.1.starts_with(b"0{"));
+            stream
+        }
+
+        fn token(&self) -> String {
+            self.server.shared.allow(AuthorizedApp {
+                app_id: "deck".to_owned(),
+                app_name: "Deck".to_owned(),
+                app_version: "1.0.0".to_owned(),
+            })
+        }
+
+        /// A socket that hears what changes.
+        async fn listener(&self, token: &str) -> TcpStream {
+            let mut stream = self.socket().await;
+            let join = format!(r#"40/api/v1/realtime,{{"token":"{token}"}}"#);
+            let join = frame(TEXT, join.as_bytes());
+            stream.write_all(&join).await.unwrap();
+            let (_, joined) = heard(&mut stream).await;
+            assert!(joined.starts_with(b"40/api/v1/realtime,"));
+            stream
+        }
+
+        /// More than a connection takes in while nobody reads.
+        fn has_a_long_queue(&self) {
+            let mut playing = api::tests::playing();
+            playing.queue[0].track.title = "a".repeat(1024);
+            playing.queue = vec![playing.queue[0].clone(); 10_000];
+            self.now.send_replace(playing);
+        }
+
+        async fn stalled(&self) -> [(&str, TcpStream); 4] {
+            let token = self.token();
+            let listener = self.listener(&token).await;
+            self.has_a_long_queue();
+            let head = "GET /api/v1/state HTTP/1.1\r\nHost: a\r\n";
+            let answer = format!("{head}Authorization: {token}\r\n\r\n");
+            let body = "POST /api/v1/auth/request HTTP/1.1\r\nHost: a\r\n\
+                 Content-Type: application/json\r\nContent-Length: 9999\r\n\r\n{";
+            [
+                ("half a head", self.says(head).await),
+                ("half a body", self.says(body).await),
+                ("an answer nobody reads", self.says(&answer).await),
+                ("a socket nobody reads", listener),
+            ]
+        }
+    }
+
+    fn frame(kind: u8, words: &[u8]) -> Vec<u8> {
+        assert!(words.len() < 126);
+        // A mask of zeros leaves the words as they are
+        let head = [0x80 | kind, 0x80 | words.len() as u8, 0, 0, 0, 0];
+        [&head, words].concat()
+    }
+
+    async fn heard(stream: &mut TcpStream) -> (u8, Vec<u8>) {
+        let kind = stream.read_u8().await.unwrap() & 0x0f;
+        let long = match stream.read_u8().await.unwrap() {
+            126 => stream.read_u16().await.unwrap().into(),
+            127 => stream.read_u64().await.unwrap(),
+            long => long.into(),
+        };
+        let mut words = vec![0; long as usize];
+        stream.read_exact(&mut words).await.unwrap();
+        (kind, words)
+    }
+
+    async fn is_closed(stream: &mut TcpStream) -> bool {
+        let mut rest = Vec::new();
+        timeout(SOON, stream.read_to_end(&mut rest)).await.is_ok()
+    }
+
+    /// Whether the server gives up on it in time. Reading from it would end what has stalled.
+    async fn is_let_go(stream: &mut TcpStream) -> bool {
+        let started = Instant::now();
+        while started.elapsed() < SOON {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(46)).await;
+            tokio::time::resume();
+            if stream.write_all(b"a").await.is_err() {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn pings_wait_until_their_answers_are_read() {
+        let running = Running::new(false);
+        let mut stream = running.socket().await;
+        stream.write_all(&frame(PING, b"one")).await.unwrap();
+        stream.write_all(&frame(PING, b"two")).await.unwrap();
+        stream.write_all(&frame(TEXT, b"40/other")).await.unwrap();
+        assert_eq!(heard(&mut stream).await, (PONG, b"one".to_vec()));
+        assert_eq!(heard(&mut stream).await, (PONG, b"two".to_vec()));
+        assert!(heard(&mut stream).await.1.starts_with(b"44/other,"));
+
+        let pings = frame(PING, &[0; 125]).repeat(8192);
+        for _ in 0..64 {
+            let sent = timeout(Duration::from_secs(2), stream.write_all(&pings)).await;
+            if sent.is_err() {
+                return;
+            }
+        }
+        panic!("it keeps an answer to every ping");
+    }
+
+    #[tokio::test]
+    async fn nobody_holds_a_connection_open() {
+        let running = Running::new(false);
+        let mut held = Vec::new();
+        for (what, mut stream) in running.stalled().await {
+            if !is_let_go(&mut stream).await {
+                held.push(what);
+            }
+        }
+        assert!(held.is_empty(), "{held:?}");
+    }
+
+    #[tokio::test]
+    async fn a_long_queue_arrives_whole() {
+        let running = Running::new(false);
+        let mut stream = running.listener(&running.token()).await;
+        running.has_a_long_queue();
+        let (_, state) = heard(&mut stream).await;
+        let state = state.strip_prefix(b"42/api/v1/realtime,").unwrap();
+        let state: Value = serde_json::from_slice(state).unwrap();
+        let items = state[1]["player"]["queue"]["items"].as_array();
+        assert_eq!(items.unwrap().len(), 10_000);
+    }
+
+    #[tokio::test]
+    async fn a_frame_that_is_too_long_is_not_waited_for() {
+        let running = Running::new(false);
+        let mut stream = running.socket().await;
+        let head = [0x80 | TEXT, 0x80 | 127, 0, 0, 0, 0, 0, 0x10, 0, 0];
+        stream.write_all(&head).await.unwrap();
+        stream.write_all(&[0; 4]).await.unwrap();
+        assert!(is_closed(&mut stream).await);
+    }
+
+    #[tokio::test]
+    async fn nobody_is_left_when_it_has_ended() {
+        let running = Running::new(false);
+        let _stalled = running.stalled().await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let shared = Arc::downgrade(&running.server.shared);
+        running.server.end().await;
+        let started = Instant::now();
+        while shared.strong_count() > 0 {
+            let left = shared.strong_count();
+            assert!(started.elapsed() < Duration::from_secs(1), "{left} left");
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 

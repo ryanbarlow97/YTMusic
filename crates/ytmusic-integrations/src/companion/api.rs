@@ -331,11 +331,11 @@ impl IntoResponse for Refusal {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use ytmusic_core::{BrowseTarget, Link, QueueItem, Track};
 
-    fn playing() -> PlayerSnapshot {
+    pub(in crate::companion) fn playing() -> PlayerSnapshot {
         let track = Track {
             id: "MV_3Dpw-BRY".to_owned(),
             title: "Nightcall".to_owned(),
