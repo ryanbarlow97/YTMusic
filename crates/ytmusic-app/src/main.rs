@@ -9,6 +9,7 @@ mod subscriptions;
 
 use app::{LaunchOptions, YtMusicApp};
 use instance::{Answer, Call, Command};
+use std::io::{Write, stderr, stdout};
 use std::path::{Path, PathBuf};
 use tracing_subscriber::EnvFilter;
 
@@ -34,7 +35,11 @@ fn init_logging() {
             "ytmusic=info,ytmusic_core=info,ytmusic_audio=info,ytmusic_auth=info,ytmusic_integrations=info,warn",
         )
     });
-    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+    // It would panic about a line that it could not write if stderr is gone too
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .log_internal_errors(false)
+        .try_init();
 }
 
 enum CliOutcome {
@@ -48,11 +53,13 @@ fn parse_cli_args(mut args: impl Iterator<Item = String>) -> CliOutcome {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--version" | "-V" => {
-                println!("YTMusic {}", env!("CARGO_PKG_VERSION"));
+                // Whoever asked may be gone, and `println!` would panic
+                let _ = writeln!(stdout(), "YTMusic {}", env!("CARGO_PKG_VERSION"));
                 return CliOutcome::ExitZero;
             }
             "--help" | "-h" => {
-                println!(
+                let _ = writeln!(
+                    stdout(),
                     "YTMusic {}\n\n\
                      USAGE:\n    \
                      ytmusic [OPTIONS] [URL]\n\n\
@@ -65,7 +72,7 @@ fn parse_cli_args(mut args: impl Iterator<Item = String>) -> CliOutcome {
                     env!("CARGO_PKG_VERSION")
                 );
                 for (_, name, does) in Command::ALL {
-                    println!("    --{name:<26} {does}");
+                    let _ = writeln!(stdout(), "    --{name:<26} {does}");
                 }
                 return CliOutcome::ExitZero;
             }
@@ -105,7 +112,8 @@ fn is_taken_over(data_dir: &Path, opts: &LaunchOptions) -> bool {
     match instance::ask(data_dir, &Call::Do(command)) {
         Answer::Done => true,
         answer if !command.can_start_app() => {
-            eprintln!(
+            let _ = writeln!(
+                stderr(),
                 "{}",
                 match answer {
                     Answer::Nobody => "YTMusic is not running.",
