@@ -173,6 +173,15 @@ fn general(state: &UiState, p: Palette) -> Rows<'_> {
             toggle(p, now.start_on_boot, UiMessage::ToggleStartOnBoot),
         ),
     ];
+    let can_hide = tray.is_none() || now.start_in_tray;
+    if cfg!(target_os = "linux") && now.start_on_boot && can_hide {
+        rows.push(setting(
+            p,
+            "Start in the tray",
+            "The window stays closed until you open it from there.",
+            toggle(p, now.start_in_tray, UiMessage::ToggleStartInTray),
+        ));
+    }
     // macOS has nothing else that draws
     if !cfg!(target_os = "macos") {
         let without_card = state.config.appearance.without_card;
@@ -589,7 +598,7 @@ fn lastfm(state: &UiState, p: Palette) -> Rows<'_> {
 fn shortcuts(state: &UiState, p: Palette) -> Rows<'_> {
     let health = &state.integrations;
     let lead = if state.is_wayland {
-        "Wayland does not let apps see keys while others are in front. Your desktop's own media keys work without any of these."
+        "Wayland does not let apps see keys while others are in front. Your desktop's own media keys work without any of these, and its settings can give a key to a command such as ytmusic --toggle-window or ytmusic --like."
     } else {
         "These work while other apps are in front. Click a field and press the keys you want."
     };

@@ -757,6 +757,9 @@ pub struct PlaybackSettings {
     pub progress_in_taskbar: bool,
     pub hide_to_tray_on_close: bool,
     pub start_on_boot: bool,
+    /// Without opening the window then.
+    #[serde(default)]
+    pub start_in_tray: bool,
     pub notify_on_track_change: bool,
     pub show_video_by_default: bool,
 }
@@ -769,6 +772,7 @@ impl Default for PlaybackSettings {
             progress_in_taskbar: true,
             hide_to_tray_on_close: true,
             start_on_boot: false,
+            start_in_tray: false,
             notify_on_track_change: false,
             show_video_by_default: true,
         }

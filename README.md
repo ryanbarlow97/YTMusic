@@ -173,6 +173,22 @@ Press `?` anywhere in the app to open the interactive shortcut sheet. OS-wide gl
 | | `?` | This list |
 | | `Esc` | Close what is on top |
 
+## Commands
+
+These act on the app that is already running, for scripts and for the keys of your desktop:
+
+| Command | Action |
+| --- | --- |
+| `ytmusic --toggle-window` | Bring the window to the front, or put it away if it is there |
+| `ytmusic --miniplayer` | Open the miniplayer, or put it away |
+| `ytmusic --like` | Like the current song, or take the like back |
+| `ytmusic --play-pause`, `--next`, `--previous` | Control playback without opening a window |
+| `ytmusic --start-hidden` | Start in the tray, without a window (Linux) |
+
+If YTMusic is not running, the window and miniplayer commands start it, and those for the song end with an error.
+
+Wayland does not let apps have global hotkeys of their own. On KDE Plasma 6.1 or later, open **System Settings → Keyboard → Shortcuts**, add a command such as `ytmusic --toggle-window`, and give it a key.
+
 ## License
 
 YTMusic is open-source software licensed under the [MIT License](LICENSE).

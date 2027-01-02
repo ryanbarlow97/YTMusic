@@ -113,6 +113,8 @@ impl IntegrationManager {
                     self.health.tray = Some(err);
                 }
             }
+            let checked = IntegrationEvent::TrayChecked(self.health.tray.clone());
+            let _ = self.event_tx.send(checked);
         }
 
         // 3. Global Hotkeys
@@ -216,8 +218,8 @@ impl IntegrationManager {
         }
     }
 
-    pub fn sync_autostart(enabled: bool) -> Result<(), String> {
-        autostart::set_autostart(enabled)
+    pub fn sync_autostart(enabled: bool, in_tray: bool) -> Result<(), String> {
+        autostart::set_autostart(enabled, in_tray)
     }
 
     pub fn is_autostart_enabled() -> bool {
@@ -337,7 +339,10 @@ impl IntegrationHandle {
     pub fn spawn(config: &AppConfig) -> (Self, mpsc::UnboundedReceiver<IntegrationEvent>) {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<IntegrationCmd>();
-        let shared = std::sync::Arc::new(std::sync::RwLock::new(SharedIntegrationState::default()));
+        let mut unknown = SharedIntegrationState::default();
+        // Nothing may hide in the tray before it is known to be there
+        unknown.health.tray = Some("Not looked for yet".into());
+        let shared = std::sync::Arc::new(std::sync::RwLock::new(unknown));
         let shared_worker = std::sync::Arc::clone(&shared);
         let initial_cfg = config.clone();
         let events = event_tx.clone();
