@@ -187,7 +187,7 @@ These act on the app that is already running, for scripts and for the keys of yo
 | `ytmusic --miniplayer` | Open the miniplayer, or put it away |
 | `ytmusic --like` | Like the current song, or take the like back |
 | `ytmusic --play-pause`, `--next`, `--previous` | Control playback without opening a window |
-| `ytmusic --start-hidden` | Start in the tray, without a window (Linux) |
+| `ytmusic --start-hidden` | Start in the tray, without a window (Linux and Windows) |
 
 If YTMusic is not running, the window and miniplayer commands start it, and those for the song end with an error.
 

@@ -88,6 +88,9 @@ impl TrayBridge {
         let tray = builder
             .build()
             .map_err(|err| format!("Failed to initialize system tray icon: {err}"))?;
+        // If Windows did not take the icon, such as at login, only the next call says so
+        tray.set_tooltip(Some(&hint))
+            .map_err(|err| format!("The taskbar did not take the icon: {err}"))?;
 
         let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
         install_tray_icon_event_router(generation, tray.id().clone(), tx.clone());
@@ -123,6 +126,12 @@ impl TrayBridge {
             Ok(()) => self.colour = colour,
             Err(error) => tracing::warn!("The tray icon stays as it is: {error}"),
         }
+    }
+
+    /// The hidden window that hears of the clicks.
+    #[cfg(windows)]
+    pub fn window(&self) -> isize {
+        self.tray.window_handle() as isize
     }
 
     /// Says what plays when the pointer is on the icon.

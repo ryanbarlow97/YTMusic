@@ -17,7 +17,7 @@ pub struct IntegrationManager {
     event_tx: mpsc::UnboundedSender<IntegrationEvent>,
     snapshot_tx: watch::Sender<PlayerSnapshot>,
     media_controls: Option<MediaControlsBridge>,
-    /// The main window, which the media panel of Windows belongs to.
+    /// The window that the media panel of Windows belongs to.
     window: Option<isize>,
     discord: DiscordPresence,
     tray: Option<TrayBridge>,
@@ -116,6 +116,14 @@ impl IntegrationManager {
             }
             let checked = IntegrationEvent::TrayChecked(self.health.tray.clone());
             let _ = self.event_tx.send(checked);
+        }
+        // Until the app has a window the media panel can have that of the icon, so once more from the top
+        #[cfg(windows)]
+        if self.window.is_none()
+            && let Some(tray) = self.tray.as_ref()
+        {
+            self.window = Some(tray.window());
+            return self.apply_config(config);
         }
 
         // 3. Global Hotkeys

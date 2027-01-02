@@ -14,6 +14,10 @@ pub use webview::{
     run_embedded_signin_webview, run_interactive_signin,
 };
 
+/// The programs this one starts get no console of their own.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Errors returned by authentication, cookie parsing, browser import, and webview sign-in flows.
 #[derive(Debug, thiserror::Error)]
 pub enum AuthError {

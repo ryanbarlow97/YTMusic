@@ -47,7 +47,7 @@ impl Command {
         (
             Self::StartHidden,
             "start-hidden",
-            "Start in the tray, without a window (Linux)",
+            "Start in the tray, without a window (Linux and Windows)",
         ),
     ];
 

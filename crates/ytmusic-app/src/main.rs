@@ -1,3 +1,6 @@
+// Windows would open a console beside the window. Debug builds keep theirs, for the log
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod instance;
 mod message;
@@ -43,6 +46,31 @@ fn init_logging() {
         .try_init();
 }
 
+/// What is printed next goes to the terminal the app was started from, which Windows does not see to itself.
+fn join_terminal() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Storage::FileSystem::{FILE_TYPE_UNKNOWN, GetFileType};
+        use windows::Win32::System::Console::{
+            ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE,
+            STD_OUTPUT_HANDLE, SetStdHandle,
+        };
+        // SAFETY: without such a terminal nothing changes, and only outputs that exist are put back
+        unsafe {
+            let outputs = [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|of| (of, GetStdHandle(of)));
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+            // The terminal takes the place of a file that `cmd` was told to write to
+            for (of, output) in outputs {
+                if let Ok(output) = output
+                    && GetFileType(output) != FILE_TYPE_UNKNOWN
+                {
+                    let _ = SetStdHandle(of, output);
+                }
+            }
+        }
+    }
+}
+
 enum CliOutcome {
     Run(LaunchOptions),
     ExitZero,
@@ -54,11 +82,13 @@ fn parse_cli_args(mut args: impl Iterator<Item = String>) -> CliOutcome {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--version" | "-V" => {
+                join_terminal();
                 // Whoever asked may be gone, and `println!` would panic
                 let _ = writeln!(stdout(), "YTMusic {}", env!("CARGO_PKG_VERSION"));
                 return CliOutcome::ExitZero;
             }
             "--help" | "-h" => {
+                join_terminal();
                 let _ = writeln!(
                     stdout(),
                     "YTMusic {}\n\n\
@@ -113,6 +143,7 @@ fn is_taken_over(data_dir: &Path, opts: &LaunchOptions) -> bool {
     match instance::ask(data_dir, &Call::Do(command)) {
         Answer::Done => true,
         answer if !command.can_start_app() => {
+            join_terminal();
             let _ = writeln!(
                 stderr(),
                 "{}",
