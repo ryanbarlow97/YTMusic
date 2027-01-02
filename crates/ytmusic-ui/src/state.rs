@@ -946,6 +946,7 @@ pub enum UiMessage {
     SetVideoQuality(VideoQuality),
     ToggleContinueWhereLeftOff(bool),
     ToggleContinuePaused(bool),
+    SetCrossfade(u8),
     ToggleHideToTray(bool),
     ToggleStartOnBoot(bool),
     ToggleStartInTray(bool),

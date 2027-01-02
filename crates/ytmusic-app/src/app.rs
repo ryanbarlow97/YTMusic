@@ -2922,6 +2922,12 @@ impl YtMusicApp {
                 Task::none()
             }
 
+            UiMessage::SetCrossfade(secs) => {
+                self.ui.config.playback.crossfade_secs = secs;
+                self.persist_config();
+                Task::none()
+            }
+
             UiMessage::ToggleHideToTray(on) => {
                 self.ui.config.playback.hide_to_tray_on_close = on;
                 self.persist_config();

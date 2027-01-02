@@ -27,7 +27,7 @@
 - **Native GPU-Accelerated UI** — Built with [Iced](https://iced.rs/) and `wgpu` custom WGSL fluid-light shaders, responsive desktop layout, and idle-aware frame scheduling.
 - **OKLCH Artwork-Adaptive Themes** — Perceptually balanced Dark and Light palettes dynamically derived from the active track's album artwork, plus automatic system theme detection. A CSS file of your own can set the colours.
 - **Pure-Rust Audio & DSP Engine** — Decodes streams directly with `symphonia` + `cpal` (no browser runtime or external audio daemon), featuring:
-  - Songs that follow one another without a pause, streamed ones too
+  - Songs that follow one another without a pause, streamed ones too, and an optional crossfade
   - 10-band parametric equaliser with built-in and custom presets
   - Loudness normalization & soft-knee safety limiter
   - WSOLA pitch-locked playback speed control

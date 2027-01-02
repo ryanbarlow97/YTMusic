@@ -143,6 +143,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn settings_from_before_there_was_a_crossfade_are_kept() {
+        let mut config = AppConfig::default();
+        config.playback.continue_paused = false;
+        let now = toml::to_string_pretty(&config).unwrap();
+        let before = now.replace("crossfade_secs = 0\n", "");
+        assert_ne!(now, before);
+        assert_eq!(toml::from_str::<AppConfig>(&before).unwrap(), config);
+    }
+
+    #[test]
     fn only_the_old_default_widths_are_replaced() {
         let widths = |sidebar, panel| {
             let mut config = AppConfig::default();

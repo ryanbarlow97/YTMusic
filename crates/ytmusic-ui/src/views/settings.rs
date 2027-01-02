@@ -305,6 +305,25 @@ fn playback(state: &UiState, p: Palette) -> Rows<'_> {
         ),
         setting(
             p,
+            "Crossfade",
+            "Songs fade into one another, but not within an album.",
+            choice(
+                p,
+                now.crossfade_secs,
+                &[
+                    (0, "Off"),
+                    (2, "2 seconds"),
+                    (4, "4 seconds"),
+                    (6, "6 seconds"),
+                    (8, "8 seconds"),
+                    (10, "10 seconds"),
+                    (12, "12 seconds"),
+                ],
+                UiMessage::SetCrossfade,
+            ),
+        ),
+        setting(
+            p,
             "Pick up where you left off",
             "",
             toggle(
