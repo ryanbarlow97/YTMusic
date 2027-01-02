@@ -4942,7 +4942,7 @@ impl YtMusicApp {
             let has_counterpart = self.counterpart_segments.contains_key(&t.id);
             match self.ui.lyrics.lyrics.as_ref() {
                 None => self.current_lyrics_browse_id.is_some() || has_counterpart,
-                Some(l) => has_counterpart && (l.lines.is_empty() || l.unsure),
+                Some(l) => has_counterpart && l.unsure,
             }
         });
         if needs_lyrics_upgrade

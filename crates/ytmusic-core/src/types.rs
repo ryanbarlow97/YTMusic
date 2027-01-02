@@ -497,7 +497,8 @@ pub struct Lyrics {
     pub source: Option<String>,
     /// True when borrowed from the studio song for a music video.
     pub borrowed: bool,
-    /// True when borrowed without automatic segment/SponsorBlock alignment.
+    /// True when borrowed without automatic segment/SponsorBlock alignment, and for plain text found
+    /// without knowing YouTube's counterpart.
     pub unsure: bool,
 }
 
