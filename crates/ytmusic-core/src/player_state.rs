@@ -282,6 +282,17 @@ impl QueueManager {
         }
     }
 
+    /// Whether the song may fade into the one that auto-advance will play next. Songs that follow one another
+    /// on an album are left as they were made, and nobody wants to miss the end of an episode.
+    pub fn may_fade(&self) -> bool {
+        let (Some(now), Some(next)) = (self.current(), self.next_item()) else {
+            return false;
+        };
+        let (now, next) = (&now.track, &next.track);
+        let on_album = !self.shuffle && now.id != next.id && is_same_album(now, next);
+        !on_album && !is_podcast_track(now) && !is_podcast_track(next)
+    }
+
     /// Advances the queue for automatic track completion, honoring [`RepeatMode`].
     ///
     /// Returns `None` when reaching the end of the queue under [`RepeatMode::None`].
@@ -1177,6 +1188,20 @@ fn is_music_album_browse(target: &BrowseTarget) -> bool {
     target.kind == Some(ItemKind::Album) || target.id.starts_with("MPREb_")
 }
 
+/// Songs of the page of an album do not name it, but are played from its list.
+fn is_same_album(a: &Track, b: &Track) -> bool {
+    let page = |track: &Track| Some(track.album.as_ref()?.browse.as_ref()?.id.clone());
+    let list = |track: &Track| {
+        let list = track.playlist_id.as_deref().map(normalize_playlist_id);
+        let is_album = |list: &&str| list.starts_with("OLAK5uy_") || list.starts_with("MPREb_");
+        list.filter(is_album).map(str::to_owned)
+    };
+    match (page(a), page(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => list(a).is_some() && list(a) == list(b),
+    }
+}
+
 /// Returns `true` when `track` is identified as a podcast episode.
 ///
 /// Checks explicit [`VideoType::PodcastEpisode`], `MPSP`/`MPSPP` playlist or browse IDs, and a
@@ -1526,6 +1551,50 @@ mod tests {
             counterpart_id: None,
             is_automix: automix,
         }
+    }
+
+    #[test]
+    fn only_songs_that_do_not_belong_together_fade() {
+        let song = |id: &str, album: &str, list: &str| {
+            let mut item = make_queue_item(id, false);
+            item.track.album = (!album.is_empty()).then(|| Link {
+                text: "Album".to_owned(),
+                browse: Some(BrowseTarget {
+                    id: album.to_owned(),
+                    params: None,
+                    kind: Some(ItemKind::Album),
+                }),
+            });
+            item.track.playlist_id = Some(list.to_owned());
+            item
+        };
+        let mut episode = song("episode", "", "");
+        episode.track.video_type = VideoType::PodcastEpisode;
+        let songs = [
+            (song("a", "MPREb_1", "PL1"), false),
+            (song("b", "MPREb_1", "PL1"), true),
+            (song("c", "MPREb_2", "OLAK5uy_3"), false),
+            // As on the page of an album, and then in an ordinary list
+            (song("d", "", "OLAK5uy_3"), true),
+            (song("e", "", "PL1"), true),
+            (song("f", "", "PL1"), false),
+            (episode, false),
+        ];
+        let mut queue = QueueManager::new();
+        let items = songs.iter().map(|(item, _)| item.clone());
+        queue.set_queue(items.collect(), None, None);
+        for (place, (item, may_fade)) in songs.iter().enumerate() {
+            queue.current_index = Some(place);
+            assert_eq!(queue.may_fade(), *may_fade, "{}", item.track.id);
+        }
+
+        // In any other order an album is just songs, and a repeated one begins anew
+        queue.current_index = Some(0);
+        queue.shuffle = true;
+        assert!(queue.may_fade());
+        queue.shuffle = false;
+        queue.repeat = RepeatMode::One;
+        assert!(queue.may_fade());
     }
 
     #[test]

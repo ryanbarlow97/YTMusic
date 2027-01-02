@@ -1,5 +1,6 @@
 pub mod dsp;
 pub mod engine;
+mod fade;
 pub mod source;
 pub mod types;
 pub mod video;

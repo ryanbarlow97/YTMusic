@@ -762,6 +762,9 @@ pub struct PlaybackSettings {
     pub start_in_tray: bool,
     pub notify_on_track_change: bool,
     pub show_video_by_default: bool,
+    /// For how many seconds a song fades into the next one.
+    #[serde(default)]
+    pub crossfade_secs: u8,
 }
 
 impl Default for PlaybackSettings {
@@ -775,6 +778,7 @@ impl Default for PlaybackSettings {
             start_in_tray: false,
             notify_on_track_change: false,
             show_video_by_default: true,
+            crossfade_secs: 0,
         }
     }
 }

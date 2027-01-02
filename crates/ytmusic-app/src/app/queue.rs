@@ -43,8 +43,9 @@ pub(super) struct NextUp {
     /// The number it goes by from then on.
     generation: u64,
     video_id: String,
-    /// Whether it is played from its file, and what is known of its stream.
-    source: Option<(bool, Option<ResolvedStream>)>,
+    fade_secs: u8,
+    /// Where it is played from, once that is known.
+    source: Option<(AudioSource, Option<ResolvedStream>)>,
 }
 
 /// So many songs in a row may turn out not to be playable.
@@ -435,7 +436,14 @@ impl YtMusicApp {
     /// Has the player open the next song shortly before this one is over, so that it can go straight into it.
     pub(super) fn prepare_next(&mut self) -> Task<AppMessage> {
         let wanted = self.song_to_prepare();
+        let fade_secs = self.fade_wanted();
         if wanted.as_ref() == self.next_up.as_ref().map(|next| &next.video_id) {
+            if let Some(next) = self.next_up.as_mut()
+                && next.fade_secs != fade_secs
+            {
+                next.fade_secs = fade_secs;
+                self.send_next();
+            }
             return Task::none();
         }
         self.forget_next();
@@ -446,12 +454,38 @@ impl YtMusicApp {
         self.next_up = Some(NextUp {
             generation,
             video_id: video_id.clone(),
+            fade_secs,
             source: None,
         });
         let finder = self.stream_finder();
         Task::perform(async move { finder.sound(video_id).await }, move |result| {
             AppMessage::NextFound { generation, result }
         })
+    }
+
+    /// For how many seconds the song is to fade into the next one. One whose video is watched plays to its end.
+    fn fade_wanted(&self) -> u8 {
+        if self.queue.may_fade() && !self.is_video_seen() {
+            self.ui.config.playback.crossfade_secs
+        } else {
+            0
+        }
+    }
+
+    /// Tells the player of the next song, if it is known where that is played from.
+    fn send_next(&self) {
+        if let Some(next) = self.next_up.as_ref()
+            && let Some((source, _)) = next.source.as_ref()
+        {
+            let song = NextSong {
+                generation: next.generation,
+                source: source.clone(),
+                fade_secs: next.fade_secs,
+            };
+            self.services
+                .audio
+                .send(AudioCommand::PreloadNext(Some(song)));
+        }
     }
 
     /// Has the next song looked up again, when its turn is near.
@@ -463,11 +497,12 @@ impl YtMusicApp {
 
     /// Which song may follow on this one by itself, once that is near.
     fn song_to_prepare(&self) -> Option<String> {
-        /// Even a slow connection has a good part of it by then.
+        /// Even a slow connection has it by then.
         const AHEAD_SECS: f64 = 25.0;
         let player = &self.ui.player;
         let left = player.duration_secs - player.position_secs;
-        let is_near = left <= AHEAD_SECS * f64::from(self.ui.config.sound.speed.max(1.0));
+        let ahead = AHEAD_SECS + f64::from(self.ui.config.playback.crossfade_secs);
+        let is_near = left <= ahead * f64::from(self.ui.config.sound.speed.max(1.0));
         let stays = self.ab_loop.is_active() || self.sleep.mode == SleepMode::EndOfTrack;
         let may_follow = self.sound_found
             && player.duration_secs > 0.0
@@ -489,12 +524,9 @@ impl YtMusicApp {
             return;
         }
         match result {
-            Ok((source, resolved)) => {
-                next.source = Some((source.is_local(), resolved));
-                let song = NextSong { generation, source };
-                self.services
-                    .audio
-                    .send(AudioCommand::PreloadNext(Some(song)));
+            Ok(found) => {
+                next.source = Some(found);
+                self.send_next();
             }
             // It is looked up again when its turn comes, and then it is told what is wrong
             Err(reason) => tracing::debug!("The next song cannot be prepared: {reason}"),
@@ -527,8 +559,9 @@ impl YtMusicApp {
         let list = self.queue.playlist_id.clone();
         let shown = self.show_song(track, list);
 
-        let (is_local, resolved) = next.source.unwrap_or_default();
-        self.show_source(&next.video_id, is_local, resolved);
+        if let Some((source, resolved)) = next.source {
+            self.show_source(&next.video_id, source.is_local(), resolved);
+        }
         let video = self.video_source();
         self.send_video(video);
         let mut tasks = vec![

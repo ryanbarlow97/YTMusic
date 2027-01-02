@@ -13,6 +13,7 @@ use tokio::sync::broadcast;
 use ytmusic_core::PlaybackState;
 
 use crate::dsp::{AudioDsp, StereoHermiteResampler};
+use crate::fade::{Fade, fade_from_here};
 use crate::source::{AudioError, OpenedTrack, StreamWatch, is_hls, open_audio_source};
 use crate::types::{AudioCommand, AudioEvent, AudioSource, LoopBounds, NextSong, VideoSource};
 use crate::video::{PlaybackClock, VideoDecoder, VideoScreen};
@@ -342,13 +343,19 @@ impl Ahead {
     }
 }
 
-/// The song before, while the last of it is still in the ring.
+/// The song before, for as long as some of it is still to be heard.
 struct Leaving {
     track: ActiveTrack,
     /// The song that comes after it, should someone go back.
     ahead: Ahead,
     /// Where in the ring that one begins.
     until: usize,
+    /// How far the song before was by then.
+    at_secs: f64,
+    /// Both are mixed until this is over.
+    fade: Option<Fade>,
+    /// The next one is heard already.
+    has_begun: bool,
     /// What went wrong with that one, which nobody knows of yet.
     trouble: Option<String>,
 }
@@ -362,6 +369,8 @@ struct ActiveTrack {
     seek_discard_frames: usize,
     eof: bool,
     resampler: StereoHermiteResampler,
+    /// What is decoded, at the rate of the output, and not in the mix yet.
+    decoded: Vec<f32>,
     decode_errors: u32,
     /// Where in the ring it went back to the start of a loop, and where it was then.
     loop_wrap: Option<(usize, f64)>,
@@ -387,6 +396,7 @@ impl ActiveTrack {
             opened,
             eof: false,
             resampler: StereoHermiteResampler::new(),
+            decoded: Vec::with_capacity(4096),
             decode_errors: 0,
             loop_wrap: None,
             failed: false,
@@ -396,6 +406,103 @@ impl ActiveTrack {
 
     fn can_go_on(&self) -> bool {
         self.eof || self.opened.watch.as_ref().is_none_or(StreamWatch::is_ready)
+    }
+
+    /// How much of it is in the mix.
+    fn mixed_secs(&self, out_rate: u32) -> f64 {
+        self.decoded_pos_secs - (self.decoded.len() / 2) as f64 / f64::from(out_rate)
+    }
+
+    /// Decodes a single packet, and resamples it to the rate of the output. Stops at `end_secs`, and returns
+    /// whether it got there.
+    fn decode_packet(
+        &mut self,
+        out_rate: u32,
+        end_secs: Option<f64>,
+        scratch: &mut Scratch,
+    ) -> Result<bool, String> {
+        let packet = loop {
+            match self.opened.format.next_packet() {
+                Ok(Some(packet)) if packet.track_id == self.opened.track_id => break packet,
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    self.eof = true;
+                    return Ok(false);
+                }
+                Err(SymphoniaError::ResetRequired) => self.opened.decoder.reset(),
+                Err(SymphoniaError::IoError(err))
+                    if err.kind() == std::io::ErrorKind::UnexpectedEof =>
+                {
+                    self.eof = true;
+                    return Ok(false);
+                }
+                Err(err) => return Err(format!("demux error: {err}")),
+            }
+        };
+
+        let decoded = match self.opened.decoder.decode(&packet) {
+            Ok(decoded) => decoded,
+            Err(SymphoniaError::DecodeError(msg)) => {
+                self.decode_errors += 1;
+                tracing::debug!("skipping corrupt audio packet ({msg})");
+                if self.decode_errors > 32 {
+                    return Err(format!("repeated decode error: {msg}"));
+                }
+                return Ok(false);
+            }
+            Err(SymphoniaError::ResetRequired) => {
+                self.opened.decoder.reset();
+                return Ok(false);
+            }
+            Err(err) => return Err(format!("decode error: {err}")),
+        };
+        self.decode_errors = 0;
+        let src_rate = decoded.spec().rate().max(1);
+        let src_channels = decoded.spec().channels().count().max(1);
+        scratch.raw.clear();
+        decoded.copy_to_vec_interleaved::<f32>(&mut scratch.raw);
+        self.opened.sample_rate = src_rate;
+        self.opened.channels = src_channels;
+        downmix_to_stereo(&scratch.raw, src_channels, &mut scratch.stereo);
+
+        // Discard leading samples after an accurate container seek, and what does not belong to the song.
+        let (before, after) = self.opened.padding(&packet);
+        let mut total_frames = (scratch.stereo.len() / 2).saturating_sub(after);
+        let start_frame = total_frames.min(before.max(self.seek_discard_frames));
+        self.seek_discard_frames = self.seek_discard_frames.saturating_sub(start_frame);
+
+        // Sample-accurate end of a loop: truncate the block exactly there.
+        let mut is_at_end = false;
+        if let Some(end_secs) = end_secs
+            && start_frame < total_frames
+        {
+            let kept_frames = total_frames - start_frame;
+            let block_end = self.decoded_pos_secs + kept_frames as f64 / f64::from(src_rate);
+            if block_end >= end_secs && self.decoded_pos_secs <= end_secs + 0.5 {
+                let left_secs = (end_secs - self.decoded_pos_secs).max(0.0);
+                let cut = (left_secs * f64::from(src_rate)).round() as usize;
+                total_frames = start_frame + cut.min(kept_frames);
+                is_at_end = true;
+            }
+        }
+
+        let kept = &scratch.stereo[start_frame * 2..total_frames * 2];
+        if src_rate == out_rate {
+            self.decoded.extend_from_slice(kept);
+        } else {
+            let ratio = f64::from(src_rate) / f64::from(out_rate);
+            self.resampler.process(kept, ratio, &mut self.decoded);
+        }
+        self.decoded_pos_secs += (kept.len() / 2) as f64 / f64::from(src_rate);
+        // Only adjust tiny container rounding drift on bounded VOD tracks; never invent a
+        // growing fake duration on live streams or unbounded tracks whose duration is 0.
+        if !self.opened.is_live
+            && self.opened.duration_secs > 0.0
+            && self.decoded_pos_secs > self.opened.duration_secs
+        {
+            self.opened.duration_secs = self.decoded_pos_secs;
+        }
+        Ok(is_at_end)
     }
 
     /// The song as it was before anything of it was played, if it can go back there.
@@ -412,6 +519,14 @@ impl ActiveTrack {
         self.opened.decoder.reset();
         Some(self.opened)
     }
+}
+
+/// Room for a packet on its way to the mix.
+#[derive(Default)]
+struct Scratch {
+    raw: Vec<f32>,
+    stereo: Vec<f32>,
+    mixed: Vec<f32>,
 }
 
 fn sources_match(a: &AudioSource, b: &AudioSource) -> bool {
@@ -645,9 +760,7 @@ struct EngineWorker {
     last_progress_emit: Instant,
     last_spectrum_emit: Instant,
 
-    raw_f32_scratch: Vec<f32>,
-    stereo_scratch: Vec<f32>,
-    resampled_scratch: Vec<f32>,
+    scratch: Scratch,
 }
 
 impl EngineWorker {
@@ -694,9 +807,7 @@ impl EngineWorker {
             video_decoder: None,
             last_progress_emit: now,
             last_spectrum_emit: now,
-            raw_f32_scratch: Vec::with_capacity(8192),
-            stereo_scratch: Vec::with_capacity(8192),
-            resampled_scratch: Vec::with_capacity(8192),
+            scratch: Scratch::default(),
         }
     }
 
@@ -976,6 +1087,7 @@ impl EngineWorker {
                 self.loop_bounds = bounds.filter(|b| b.b_secs > b.a_secs + 0.05);
                 if self.loop_bounds.is_some() {
                     self.stay_in_song();
+                    self.drop_leaving();
                 }
             }
 
@@ -1001,8 +1113,7 @@ impl EngineWorker {
                 if generation != self.current_generation {
                     return;
                 }
-                let leaving = self.leaving.as_mut().map(|leaving| &mut leaving.track);
-                if let Some(track) = leaving.or(self.track.as_mut()) {
+                if let Some(track) = self.heard_mut() {
                     track.video = video;
                     self.restart_video_if_active();
                 } else {
@@ -1014,7 +1125,7 @@ impl EngineWorker {
 
     /// Opens the next song, unless that is done already.
     fn open_ahead(&mut self, next: Option<NextSong>) {
-        if let Some(leaving) = &self.leaving {
+        if let Some(leaving) = self.leaving.as_ref().filter(|leaving| !leaving.has_begun) {
             let generation = leaving.ahead.song.generation;
             if next
                 .as_ref()
@@ -1056,16 +1167,33 @@ impl EngineWorker {
             });
     }
 
-    /// Goes straight into the next song once this one is read to its end, if that is there and may follow.
+    /// Begins the next song if it is there and its turn has come: when this one is read to its end, or so much
+    /// earlier that both can be heard together.
     fn go_on(&mut self) -> bool {
-        let is_read = |track: &ActiveTrack| track.eof && !track.failed;
-        if !self.track.as_ref().is_some_and(is_read)
-            || self.leaving.is_some()
-            || self.loop_bounds.is_some()
-        {
+        if self.leaving.is_some() || self.loop_bounds.is_some() {
             return false;
         }
-        let Some(mut ahead) = self.next.take_if(|ahead| ahead.is_ready()) else {
+        let out_rate = self.out_rate();
+        let (Some(track), Some(ahead)) = (self.track.as_ref(), self.next.as_ref()) else {
+            return false;
+        };
+        let Some(next) = ahead.opened.as_ref().filter(|_| ahead.is_ready()) else {
+            return false;
+        };
+        let at_secs = track.mixed_secs(out_rate);
+        let fade = if track.eof {
+            None
+        } else {
+            let lasts = track.opened.duration_secs;
+            let speed = f64::from(self.dsp.sound().speed);
+            let wanted = f64::from(ahead.song.fade_secs) * speed;
+            fade_from_here(wanted, lasts - at_secs, lasts, next.duration_secs)
+        };
+        if track.failed || track.opened.is_live || (fade.is_none() && !track.eof) {
+            return false;
+        }
+
+        let Some(mut ahead) = self.next.take() else {
             return false;
         };
         let (Some(opened), Some(track)) = (ahead.opened.take(), self.track.take()) else {
@@ -1082,6 +1210,9 @@ impl EngineWorker {
             track,
             ahead,
             until: self.write_mark(),
+            at_secs,
+            fade: fade.map(|secs| Fade::new(secs, out_rate)),
+            has_begun: false,
             trouble: None,
         });
         self.note_reading();
@@ -1090,15 +1221,20 @@ impl EngineWorker {
 
     /// Tells that the next song has begun, once its first sound has left the ring.
     fn tell_if_next_began(&mut self) {
-        let ring = &self.ring;
-        let heard = self
-            .leaving
-            .take_if(|leaving| ring.left_until(leaving.until) == 0);
-        let (Some(leaving), Some(track)) = (heard, self.track.as_ref()) else {
+        let Some(leaving) = self.leaving.as_mut().filter(|leaving| !leaving.has_begun) else {
             return;
         };
-        let next = track.generation;
-        self.note_reading();
+        if self.ring.left_until(leaving.until) > 0 {
+            return;
+        }
+        leaving.has_begun = true;
+        let trouble = leaving.trouble.take();
+        if leaving.fade.is_none() {
+            self.drop_leaving();
+        }
+        let Some(next) = self.track.as_ref().map(|track| track.generation) else {
+            return;
+        };
         self.video_decoder = None;
         self.screen.clear();
         self.emit(AudioEvent::NextBegan {
@@ -1107,7 +1243,7 @@ impl EngineWorker {
         });
         self.set_state(next, self.state);
         self.tell_position();
-        if let Some(message) = leaving.trouble {
+        if let Some(message) = trouble {
             self.emit(AudioEvent::Error {
                 generation: next,
                 message,
@@ -1115,9 +1251,16 @@ impl EngineWorker {
         }
     }
 
+    /// Lets the song before end here.
+    fn drop_leaving(&mut self) {
+        if self.leaving.take().is_some() {
+            self.note_reading();
+        }
+    }
+
     /// Makes the song that is heard the one that is read again, if the next one has been begun in the meantime.
     fn take_back(&mut self) {
-        let Some(leaving) = self.leaving.take() else {
+        let Some(leaving) = self.leaving.take_if(|leaving| !leaving.has_begun) else {
             return;
         };
         let begun = self.track.replace(leaving.track);
@@ -1132,11 +1275,17 @@ impl EngineWorker {
 
     /// The next song is not to follow after all, and the last of this one plays on.
     fn stay_in_song(&mut self) {
-        if self.leaving.is_some() {
+        if self.is_between_songs() {
             let position = self.current_playback_position();
             self.take_back();
             self.seek_active_track(position, true);
         }
+    }
+
+    /// Whether the next song is in the ring already, and nobody has heard of it yet.
+    fn is_between_songs(&self) -> bool {
+        let leaving = self.leaving.as_ref();
+        leaving.is_some_and(|leaving| !leaving.has_begun)
     }
 
     /// Notes which songs the engine may have to wait for.
@@ -1337,9 +1486,11 @@ impl EngineWorker {
 
                 track.decoded_pos_secs = target;
 
+                track.decoded.clear();
                 if flush_pipeline {
                     track.resampler.reset();
                     track.loop_wrap = None;
+                    self.drop_leaving();
                     self.flush_sound();
                 }
 
@@ -1352,10 +1503,21 @@ impl EngineWorker {
         }
     }
 
-    /// The song that is heard, which may be over as far as reading goes.
+    /// The song that is heard, which is not always the one that is read. In a fade it is the new one.
     fn heard(&self) -> Option<&ActiveTrack> {
-        let leaving = self.leaving.as_ref().map(|leaving| &leaving.track);
+        let leaving = self.leaving.as_ref().filter(|leaving| !leaving.has_begun);
+        let leaving = leaving.map(|leaving| &leaving.track);
         leaving.or(self.track.as_ref())
+    }
+
+    fn heard_mut(&mut self) -> Option<&mut ActiveTrack> {
+        let leaving = self.leaving.as_mut().filter(|leaving| !leaving.has_begun);
+        let leaving = leaving.map(|leaving| &mut leaving.track);
+        leaving.or(self.track.as_mut())
+    }
+
+    fn out_rate(&self) -> u32 {
+        self.output.sample_rate().max(8_000)
     }
 
     fn current_playback_position(&self) -> f64 {
@@ -1373,11 +1535,16 @@ impl EngineWorker {
             }
         }
 
-        let queued = match &self.leaving {
-            Some(leaving) => self.ring.left_until(leaving.until),
-            None => self.ring.len() + self.pending_samples(),
+        let (mixed_secs, queued) = match &self.leaving {
+            Some(leaving) if !leaving.has_begun => {
+                (leaving.at_secs, self.ring.left_until(leaving.until))
+            }
+            _ => (
+                track.mixed_secs(self.out_rate()),
+                self.ring.len() + self.pending_samples(),
+            ),
         };
-        let pos = (track.decoded_pos_secs - secs(queued)).max(0.0);
+        let pos = (mixed_secs - secs(queued)).max(0.0);
         if !track.opened.is_live && track.opened.duration_secs > 0.0 {
             pos.min(track.opened.duration_secs)
         } else {
@@ -1420,7 +1587,7 @@ impl EngineWorker {
         self.tell_if_next_began();
 
         // Check whether EOF has completely drained through the output ring buffer.
-        let track_finished = self.leaving.is_none()
+        let track_finished = !self.is_between_songs()
             && self.track.as_ref().is_some_and(|track| track.eof)
             && self.pending_samples() == 0
             && self.ring.len() == 0;
@@ -1519,7 +1686,10 @@ impl EngineWorker {
     /// Tells when the sound stops because the rest is not there yet, and when it goes on.
     fn tell_if_starved(&mut self) {
         let is_empty = self.ring.len() == 0 && self.pending_samples() == 0;
-        let Some(track) = self.track.as_mut().filter(|_| self.leaving.is_none()) else {
+        if self.is_between_songs() {
+            return;
+        }
+        let Some(track) = self.track.as_mut() else {
             return;
         };
         let starved = !track.can_go_on() && (track.starved || is_empty);
@@ -1552,8 +1722,8 @@ impl EngineWorker {
             return;
         }
         match self.leaving.as_mut() {
-            Some(leaving) => leaving.trouble = Some(message),
-            None => self.emit(AudioEvent::Error {
+            Some(leaving) if !leaving.has_begun => leaving.trouble = Some(message),
+            _ => self.emit(AudioEvent::Error {
                 generation,
                 message,
             }),
@@ -1570,18 +1740,20 @@ impl EngineWorker {
             if self.push_pending() {
                 continue;
             }
-            let Some(track) = self.track.as_ref() else {
-                break;
-            };
-            if track.eof {
-                if !self.go_on() {
+            if self.leaving.as_ref().is_some_and(|old| old.fade.is_some()) {
+                if !self.fade_on() {
                     break;
                 }
-            } else if track.can_go_on() {
-                self.decode_one_packet();
-            } else {
+                continue;
+            }
+            if self.process_decoded() || self.go_on() {
+                continue;
+            }
+            let can_go_on = |track: &ActiveTrack| !track.eof && track.can_go_on();
+            if !self.track.as_ref().is_some_and(can_go_on) {
                 break;
             }
+            self.decode_one_packet();
         }
     }
 
@@ -1598,150 +1770,21 @@ impl EngineWorker {
         written > 0
     }
 
-    /// Decodes a single packet for the active track, resamples to device rate, runs `AudioDsp`,
-    /// handles sample-accurate A–B loop truncation, and queues output samples.
+    /// Decodes a single packet of the song that is read, and wraps to the start of an A–B loop where that ends.
     fn decode_one_packet(&mut self) {
-        let out_rate = self.output.sample_rate().max(8_000);
-        let loop_bounds = self.loop_bounds;
-
-        let packet = {
-            let Some(track) = self.track.as_mut() else {
-                return;
-            };
-            loop {
-                match track.opened.format.next_packet() {
-                    Ok(Some(pkt)) => {
-                        if pkt.track_id == track.opened.track_id {
-                            break Some(pkt);
-                        }
-                    }
-                    Ok(None) => {
-                        track.eof = true;
-                        break None;
-                    }
-                    Err(SymphoniaError::ResetRequired) => {
-                        track.opened.decoder.reset();
-                    }
-                    Err(SymphoniaError::IoError(err))
-                        if err.kind() == std::io::ErrorKind::UnexpectedEof =>
-                    {
-                        track.eof = true;
-                        break None;
-                    }
-                    Err(err) => {
-                        self.fail_track(format!("demux error: {err}"));
-                        break None;
-                    }
-                }
-            }
-        };
-
-        let Some(packet) = packet else {
+        let out_rate = self.out_rate();
+        let Some(track) = self.track.as_mut() else {
             return;
         };
-
-        let (src_rate, src_channels) = {
-            let Some(track) = self.track.as_mut() else {
-                return;
-            };
-            match track.opened.decoder.decode(&packet) {
-                Ok(decoded) => {
-                    track.decode_errors = 0;
-                    let spec = decoded.spec();
-                    let rate = spec.rate().max(1);
-                    let channels = spec.channels().count().max(1);
-                    track.opened.sample_rate = rate;
-                    track.opened.channels = channels;
-                    self.raw_f32_scratch.clear();
-                    decoded.copy_to_vec_interleaved::<f32>(&mut self.raw_f32_scratch);
-                    (rate, channels)
-                }
-                Err(SymphoniaError::DecodeError(msg)) => {
-                    track.decode_errors += 1;
-                    tracing::debug!("skipping corrupt audio packet ({msg})");
-                    if track.decode_errors > 32 {
-                        self.fail_track(format!("repeated decode error: {msg}"));
-                    }
-                    return;
-                }
-                Err(SymphoniaError::ResetRequired) => {
-                    track.opened.decoder.reset();
-                    return;
-                }
-                Err(err) => {
-                    self.fail_track(format!("decode error: {err}"));
-                    return;
-                }
-            }
+        let bounds = self.loop_bounds.filter(|_| !track.opened.is_live);
+        let end_secs = bounds.map(|bounds| bounds.b_secs);
+        let wraps = match track.decode_packet(out_rate, end_secs, &mut self.scratch) {
+            Ok(is_at_end) => bounds.filter(|_| is_at_end),
+            Err(message) => return self.fail_track(message),
         };
 
-        downmix_to_stereo(
-            &self.raw_f32_scratch,
-            src_channels,
-            &mut self.stereo_scratch,
-        );
-        let mut total_frames = self.stereo_scratch.len() / 2;
-
-        // Discard leading samples after an accurate container seek, and what does not belong to the song.
-        let mut start_frame = 0usize;
-        if let Some(track) = self.track.as_mut() {
-            let (before, after) = track.opened.padding(&packet);
-            total_frames = total_frames.saturating_sub(after);
-            start_frame = total_frames.min(before.max(track.seek_discard_frames));
-            track.seek_discard_frames = track.seek_discard_frames.saturating_sub(start_frame);
-        }
-        if start_frame >= total_frames {
-            return;
-        }
-
-        // Sample-accurate A–B loop check: truncate block exactly at `b_secs` and wrap cleanly to `a_secs`.
-        let mut trigger_loop_wrap: Option<LoopBounds> = None;
-        if let (Some(bounds), Some(track)) = (loop_bounds, self.track.as_mut())
-            && !track.opened.is_live
-        {
-            let block_start = track.decoded_pos_secs;
-            let kept_frames = total_frames - start_frame;
-            let block_end = block_start + kept_frames as f64 / src_rate as f64;
-            if block_end >= bounds.b_secs && block_start <= bounds.b_secs + 0.5 {
-                let cut =
-                    ((bounds.b_secs - block_start).max(0.0) * src_rate as f64).round() as usize;
-                total_frames = start_frame + cut.min(kept_frames);
-                trigger_loop_wrap = Some(bounds);
-            }
-        }
-
-        let stereo_slice = &self.stereo_scratch[start_frame * 2..total_frames * 2];
-        let kept_frames = stereo_slice.len() / 2;
-
-        if kept_frames > 0 {
-            if let Some(track) = self.track.as_mut() {
-                let dsp_input: &[f32] = if src_rate == out_rate {
-                    stereo_slice
-                } else {
-                    self.resampled_scratch.clear();
-                    let ratio = src_rate as f64 / out_rate as f64;
-                    track
-                        .resampler
-                        .process(stereo_slice, ratio, &mut self.resampled_scratch);
-                    &self.resampled_scratch
-                };
-
-                track.decoded_pos_secs += kept_frames as f64 / src_rate as f64;
-                // Only adjust tiny container rounding drift on bounded VOD tracks; never invent a
-                // growing fake duration on live streams or unbounded tracks whose duration is 0.
-                if !track.opened.is_live
-                    && track.opened.duration_secs > 0.0
-                    && track.decoded_pos_secs > track.opened.duration_secs
-                {
-                    track.opened.duration_secs = track.decoded_pos_secs;
-                }
-
-                self.dsp.process(dsp_input, &mut self.pending_out);
-            }
-            self.push_pending();
-        }
-
-        if let Some(bounds) = trigger_loop_wrap {
+        if let Some(bounds) = wraps {
+            self.process_decoded();
             let mark = self.write_mark();
             self.seek_active_track_inner(bounds.a_secs, false);
             if let Some(track) = self.track.as_mut() {
@@ -1749,6 +1792,61 @@ impl EngineWorker {
             }
             self.restart_video_if_active();
         }
+    }
+
+    /// Runs what is decoded through `AudioDsp` and hands it over to the ring. Returns whether that was anything.
+    fn process_decoded(&mut self) -> bool {
+        let Some(track) = self
+            .track
+            .as_mut()
+            .filter(|track| !track.decoded.is_empty())
+        else {
+            return false;
+        };
+        self.dsp.process(&track.decoded, &mut self.pending_out);
+        track.decoded.clear();
+        self.push_pending();
+        true
+    }
+
+    /// Does the next bit of a fade. Returns whether it can go on with that.
+    fn fade_on(&mut self) -> bool {
+        let out_rate = self.out_rate();
+        let (Some(track), Some(leaving)) = (self.track.as_ref(), self.leaving.as_mut()) else {
+            return false;
+        };
+        let Some(fade) = leaving.fade.as_mut() else {
+            return false;
+        };
+        let old = &mut leaving.track;
+        if fade.frames_left() == 0 || (track.eof && track.decoded.is_empty()) {
+            leaving.fade = None;
+            if leaving.has_begun {
+                self.drop_leaving();
+            }
+        } else if track.decoded.is_empty() {
+            if !track.can_go_on() {
+                return false;
+            }
+            self.decode_one_packet();
+        } else if old.decoded.len() < track.decoded.len() && !old.eof {
+            if !old.can_go_on() {
+                return false;
+            }
+            // It is almost over, and nobody would look for the rest of it
+            if let Err(message) = old.decode_packet(out_rate, None, &mut self.scratch) {
+                tracing::debug!("the last of a song is missing: {message}");
+                old.eof = true;
+            }
+        } else if let Some(track) = self.track.as_mut() {
+            let mixed = &mut self.scratch.mixed;
+            mixed.clear();
+            let samples = fade.mix(&old.decoded, &track.decoded, mixed) * 2;
+            track.decoded.drain(..samples);
+            old.decoded.drain(..samples.min(old.decoded.len()));
+            self.dsp.process(mixed, &mut self.pending_out);
+        }
+        true
     }
 }
 
@@ -2142,16 +2240,28 @@ mod tests {
             }
         }
 
-        fn ahead(&mut self, generation: u64, source: &AudioSource) {
+        fn ahead(&mut self, generation: u64, source: &AudioSource, fade_secs: u8) {
             self.send(AudioCommand::PreloadNext(Some(NextSong {
                 generation,
                 source: source.clone(),
+                fade_secs,
             })));
         }
 
         fn ahead_and_open(&mut self, generation: u64, source: &AudioSource) {
-            self.ahead(generation, source);
+            self.ahead(generation, source, 0);
             self.wait_for_loader();
+        }
+
+        /// Two songs of six seconds, the second of which is to fade in for two.
+        fn fading(name: &str) -> (Self, [AudioSource; 2]) {
+            let mut bench = Self::new();
+            let first = bench.song(&format!("{name}-a"), 48_000, 6.0, 300.0);
+            let second = bench.song(&format!("{name}-b"), 44_100, 6.0, 900.0);
+            bench.load(1, &first);
+            bench.ahead(2, &second, 2);
+            bench.wait_for_loader();
+            (bench, [first, second])
         }
 
         fn wait_for_loader(&mut self) {
@@ -2209,6 +2319,19 @@ mod tests {
             let heard = self.left(from_secs, to_secs);
             let rises = heard.windows(2).filter(|two| two[0] < 0.0 && two[1] >= 0.0);
             rises.count() as f64 / (to_secs - from_secs)
+        }
+
+        /// How loud the quietest and the loudest tenth of a second are.
+        fn loudness(&self, from_secs: f64, to_secs: f64) -> (f32, f32) {
+            let heard = self.left(from_secs, to_secs);
+            let tenths = heard.as_chunks::<{ Self::RATE / 10 }>().0.iter();
+            let loud = tenths.map(|tenth| {
+                (tenth.iter().map(|sample| sample * sample).sum::<f32>() / tenth.len() as f32)
+                    .sqrt()
+            });
+            loud.fold((f32::MAX, 0.0), |(least, most), loud| {
+                (least.min(loud), most.max(loud))
+            })
         }
 
         /// The longest stretch without any sound, in frames.
@@ -2281,7 +2404,7 @@ mod tests {
         let second = bench.song("late-b", 48_000, 1.0, 900.0);
         bench.load(1, &first);
         // It opens, but nobody hears of that before the song is over
-        bench.ahead(2, &second);
+        bench.ahead(2, &second, 0);
         bench.play(1.0);
         assert_eq!(bench.ended(), [1]);
         assert!(bench.changes().is_empty());
@@ -2346,7 +2469,7 @@ mod tests {
         bench.load(1, &first);
         bench.ahead_and_open(2, &second);
         bench.play(1.4);
-        bench.ahead(3, &third);
+        bench.ahead(3, &third, 0);
         assert!(bench.worker.leaving.is_none());
         assert!(near(bench.position(), 1.4, 0.03));
         bench.wait_for_loader();
@@ -2426,5 +2549,116 @@ mod tests {
             _ => None,
         });
         assert_eq!(of_next.collect::<Vec<_>>(), ["began", "broke"]);
+    }
+
+    #[test]
+    fn a_song_fades_into_the_next_one() {
+        let (mut bench, [first, _]) = Bench::fading("fade");
+        bench.play(3.9);
+        assert!(bench.changes().is_empty() && near(bench.position(), 3.9, 0.03));
+        bench.play(0.2);
+        assert_eq!(bench.changes(), [(1, 2)]);
+        assert!(near(bench.position(), 0.1, 0.03));
+        bench.play(2.4);
+        assert!(near(bench.position(), 2.5, 0.03));
+        assert!(bench.worker.leaving.is_none());
+        assert!(bench.ended().is_empty());
+
+        // Each alone, and both together in between, as loud as ever
+        assert!(near(bench.pitch(1.0, 3.9), 300.0, 3.0));
+        assert!(near(bench.pitch(6.1, 6.5), 900.0, 10.0));
+        let (least, most) = bench.loudness(0.1, 6.4);
+        let alone = 0.5 / 2.0_f32.sqrt();
+        assert!(
+            least > alone * 0.93 && most < alone * 1.07,
+            "{least} {most}"
+        );
+
+        // The next pair, for which it was switched off after the song had been opened
+        bench.ahead(3, &first, 2);
+        bench.wait_for_loader();
+        bench.ahead(3, &first, 0);
+        bench.play(3.3);
+        assert_eq!(bench.changes(), [(1, 2)]);
+        bench.play(0.4);
+        assert_eq!(bench.changes(), [(1, 2), (2, 3)]);
+        assert!(bench.silence(6.0, 10.2) < 40);
+    }
+
+    #[test]
+    fn a_fade_lasts_as_long_at_any_speed() {
+        let (mut bench, _) = Bench::fading("fast");
+        bench.send(AudioCommand::ApplySound(SoundSettings {
+            speed: 1.5,
+            ..SoundSettings::default()
+        }));
+        // It takes three seconds of the song, but not more than a third of it
+        bench.play((6.0 - 2.0) / 1.5 - 0.1);
+        assert!(bench.changes().is_empty());
+        bench.play(0.2);
+        assert_eq!(bench.changes(), [(1, 2)]);
+        bench.play(1.5);
+        assert!(bench.worker.leaving.is_none());
+        assert!(bench.silence(0.1, 4.2) < 40);
+    }
+
+    #[test]
+    fn jumping_within_a_fade_leaves_the_last_song_behind() {
+        let (mut bench, _) = Bench::fading("jump");
+        // The new one is read by then, but not heard yet
+        bench.play(3.9);
+        assert!(bench.worker.leaving.is_some());
+        bench.seek(1, 1.0);
+        bench.play(1.0);
+        assert!(bench.changes().is_empty() && near(bench.position(), 2.0, 0.03));
+        assert!(near(bench.pitch(4.0, 4.9), 300.0, 3.0));
+
+        // Into the last seconds: a shorter fade
+        bench.seek(1, 4.5);
+        bench.play(0.1);
+        assert_eq!(bench.changes(), [(1, 2)]);
+        bench.play(0.4);
+        bench.seek(2, 3.0);
+        assert!(bench.worker.leaving.is_none());
+        bench.play(1.0);
+        assert!(near(bench.pitch(5.5, 6.4), 900.0, 5.0));
+        assert!(near(bench.position(), 4.0, 0.03));
+    }
+
+    #[test]
+    fn a_fade_waits_while_paused_and_ends_with_a_stop() {
+        let (mut bench, _) = Bench::fading("halt");
+        bench.play(4.5);
+        bench.send(AudioCommand::Pause);
+        bench.play(1.0);
+        assert!(near(bench.position(), 0.5, 0.03));
+        bench.send(AudioCommand::Play);
+        bench.play(0.5);
+        let (least, _) = bench.loudness(5.6, 6.0);
+        assert!(least > 0.3);
+        assert!(bench.worker.leaving.is_some());
+        bench.send(AudioCommand::Stop);
+        bench.play(0.5);
+        assert!(bench.silence(6.0, 6.5) > 20_000);
+    }
+
+    #[test]
+    fn a_late_or_a_short_song_fades_for_less_time() {
+        let (mut bench, [first, second]) = Bench::fading("late-fade");
+        bench.load(1, &first);
+        bench.play(4.4);
+        bench.ahead(2, &second, 2);
+        bench.wait_for_loader();
+        bench.play(0.6);
+        assert_eq!(bench.changes(), [(1, 2)]);
+        assert!(near(bench.position(), 0.25, 0.05));
+
+        let short = bench.song("short", 48_000, 3.6, 600.0);
+        bench.ahead(3, &short, 12);
+        bench.wait_for_loader();
+        bench.play(6.0 - 0.25 - 1.3);
+        assert_eq!(bench.changes(), [(1, 2)]);
+        bench.play(0.2);
+        assert_eq!(bench.changes(), [(1, 2), (2, 3)]);
     }
 }
