@@ -184,6 +184,9 @@ pub struct YtMusicApp {
     in_front: Option<(window::Id, Option<Instant>)>,
     /// How often to look for a tray before the window opens after all.
     tray_looks: u32,
+    /// Whether the open window is where the user wants it. One that had to be moved to be within reach is
+    /// not, until someone drags it.
+    keeps_place: bool,
     closing_app: bool,
 
     // Playback, lyrics, related & integration coordination
@@ -363,6 +366,7 @@ impl YtMusicApp {
             mini_from_tray: false,
             in_front: None,
             tray_looks: 0,
+            keeps_place: false,
             closing_app: false,
             pending_stream_autoplay: true,
             growing_downloads: HashSet::new(),
@@ -630,7 +634,23 @@ impl YtMusicApp {
                 Task::none()
             }
 
-            AppMessage::WindowMoved(id, at) => {
+            AppMessage::WindowPlaced(id, had_to_move) => {
+                self.keeps_place = !had_to_move;
+                let is_known = if Some(id) == self.mini_window {
+                    self.ui.config.window.mini_at.is_some()
+                } else {
+                    self.main_at.is_some()
+                };
+                if had_to_move || is_known {
+                    return Task::none();
+                }
+                whereabouts(id)
+            }
+
+            AppMessage::WindowMoved(id) if self.keeps_place => whereabouts(id),
+            AppMessage::WindowMoved(_) => Task::none(),
+
+            AppMessage::WindowAt(id, at) => {
                 if Some(id) == self.main_window {
                     self.main_at = Some(at);
                 } else if Some(id) == self.mini_window {
@@ -657,6 +677,14 @@ impl YtMusicApp {
                 if self.verify_dir.is_none() && self.ui.config.window.maximized != is_max {
                     self.ui.config.window.maximized = is_max;
                     self.config_dirty = true;
+                    // The place it goes back to may be on a screen that is gone
+                    if !is_max
+                        && self.keeps_place
+                        && let Some(id) = self.main_window
+                    {
+                        self.keeps_place = false;
+                        return bring_back(id);
+                    }
                 }
                 Task::none()
             }
@@ -1531,6 +1559,7 @@ impl YtMusicApp {
 
             UiMessage::WindowDrag => {
                 if let Some(id) = self.main_window {
+                    self.keeps_place = true;
                     return window::drag(id);
                 }
                 Task::none()
@@ -1582,6 +1611,7 @@ impl YtMusicApp {
 
             UiMessage::MiniplayerDrag => {
                 if let Some(id) = self.mini_window {
+                    self.keeps_place = true;
                     return window::drag(id);
                 }
                 Task::none()
@@ -3364,7 +3394,6 @@ impl YtMusicApp {
     // Window Lifecycle, Keyboard Shortcuts, Animation & Periodic Ticks
     // -----------------------------------------------------------------------
 
-    /// At the pointer, unless it has a place of its own.
     fn handle_window_opened(&mut self, id: window::Id) -> Task<AppMessage> {
         // iced closes no window that is not there yet, so one that nobody wants any more goes now
         let is_mini = self.ui.miniplayer_open && Some(id) == self.mini_window;
@@ -3381,8 +3410,7 @@ impl YtMusicApp {
                 return schedule_verify_step(7, 350);
             }
         }
-        let place =
-            window::position(id).and_then(move |at| Task::done(AppMessage::WindowMoved(id, at)));
+        let place = bring_back(id);
         #[cfg(windows)]
         if Some(id) == self.main_window {
             let native = window::run(id, native_window).and_then(Task::done);
@@ -3497,6 +3525,7 @@ impl YtMusicApp {
             ..main_window_settings(size, saved.maximized)
         });
         self.main_window = Some(id);
+        self.keeps_place = false;
         self.sync_audio_spectrum_and_video();
         tasks.push(opened.map(AppMessage::WindowOpened));
         Task::batch(tasks)
@@ -5450,6 +5479,7 @@ impl YtMusicApp {
         let (id, open_task) = window::open(settings);
         self.mini_window = Some(id);
         self.mini_from_tray = self.main_window.is_none();
+        self.keeps_place = false;
         self.ui.miniplayer_open = true;
         let opened = open_task.map(AppMessage::WindowOpened);
         match self.main_window {
@@ -6909,11 +6939,37 @@ fn placed(at: Option<Point>) -> window::Position {
     at.map_or(window::Position::Default, window::Position::Specific)
 }
 
-#[cfg(windows)]
+/// Where the window is. Windows puts minimised ones far outside, which is no place to remember.
+fn whereabouts(id: window::Id) -> Task<AppMessage> {
+    window::position(id).and_then(move |at| {
+        window::is_minimized(id).then(move |is_minimized| match is_minimized {
+            Some(true) => Task::none(),
+            _ => Task::done(AppMessage::WindowAt(id, at)),
+        })
+    })
+}
+
+/// Moves the window if it is where no screen is any more, and says whether it had to.
+#[cfg(any(windows, target_os = "macos"))]
+fn bring_back(id: window::Id) -> Task<AppMessage> {
+    window::run(id, |window| {
+        native_window(window).is_some_and(ytmusic_integrations::screens::bring_back)
+    })
+    .map(move |had_to_move| AppMessage::WindowPlaced(id, had_to_move))
+}
+
+/// The desktop sees to that by itself.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn bring_back(id: window::Id) -> Task<AppMessage> {
+    Task::done(AppMessage::WindowPlaced(id, false))
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 fn native_window(window: &dyn window::Window) -> Option<isize> {
     use window::raw_window_handle::RawWindowHandle;
     match window.window_handle().ok()?.as_raw() {
         RawWindowHandle::Win32(window) => Some(window.hwnd.get()),
+        RawWindowHandle::AppKit(window) => Some(window.ns_view.as_ptr() as isize),
         _ => None,
     }
 }
