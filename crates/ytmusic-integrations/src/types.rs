@@ -54,6 +54,8 @@ pub enum IntegrationEvent {
         code: String,
     },
     CompanionsChanged(Vec<AuthorizedApp>),
+    /// Why Discord cannot be reached, or nothing once it can be or does not have to be.
+    DiscordChanged(Option<String>),
 }
 
 /// Companion server pairing prompt decision.
@@ -67,7 +69,6 @@ pub enum PairingDecision {
 #[derive(Debug, Clone, Default)]
 pub struct IntegrationHealth {
     pub media_controls: Option<String>,
-    pub discord: Option<String>,
     pub tray: Option<String>,
     pub hotkeys: Option<String>,
     pub lastfm: Option<String>,

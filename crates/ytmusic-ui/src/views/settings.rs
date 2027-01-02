@@ -473,6 +473,14 @@ fn connections(state: &UiState, p: Palette) -> Rows<'_> {
             .align_y(Alignment::Center),
     );
     let mut rows = vec![discord];
+    if now.discord_presence {
+        rows.push(setting(
+            p,
+            "Show link button",
+            "Include a button in your Discord status so friends can open the song.",
+            toggle(p, now.discord_show_buttons, UiMessage::ToggleDiscordButtons),
+        ));
+    }
     rows.extend(lastfm(state, p));
     rows.push(setting_with(
         p,
@@ -998,6 +1006,8 @@ mod tests {
             state.viewport_w = 600.0;
             state.config.integrations.companion_server = true;
             state.config.integrations.lastfm_enabled = true;
+            state.config.integrations.discord_presence = true;
+            state.integrations.discord_err = Some("Discord is not running".to_owned());
             state.integrations.companion_apps = vec![(
                 "remote-1".to_owned(),
                 "Desktop Remote".to_owned(),

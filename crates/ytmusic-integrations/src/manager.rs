@@ -43,11 +43,11 @@ impl IntegrationManager {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let (snapshot_tx, _) = watch::channel(PlayerSnapshot::default());
         let mut mgr = Self {
+            discord: DiscordPresence::new(None, event_tx.clone()),
             event_tx,
             snapshot_tx,
             media_controls: None,
             window: None,
-            discord: DiscordPresence::with_default_app_id(),
             tray: None,
             notifier: Notifier::new(),
             hotkeys: None,
@@ -77,6 +77,7 @@ impl IntegrationManager {
         self.discord_enabled = config.integrations.discord_presence;
         self.discord_buttons = config.integrations.discord_show_buttons;
         self.notify_enabled = config.playback.notify_on_track_change;
+        self.show_on_discord();
 
         // 1. OS Media Controls (MPRIS / SMTC / MediaRemote)
         if self.media_enabled {
@@ -245,17 +246,22 @@ impl IntegrationManager {
         }
     }
 
+    fn show_on_discord(&self) {
+        let now = self.snapshot_tx.borrow();
+        self.discord
+            .update(&now, self.discord_enabled, self.discord_buttons);
+    }
+
     /// Push a fresh player snapshot to all active OS integrations.
     pub async fn update_snapshot(&mut self, snapshot: &PlayerSnapshot) {
-        let _ = self.snapshot_tx.send(snapshot.clone());
+        // `send` would drop it while nobody listens
+        self.snapshot_tx.send_replace(snapshot.clone());
 
         if let Some(bridge) = self.media_controls.as_mut() {
             bridge.update(snapshot);
         }
 
-        self.discord
-            .update(snapshot, self.discord_enabled, self.discord_buttons);
-        self.health.discord = self.discord.last_error();
+        self.show_on_discord();
 
         if let Some(tray) = self.tray.as_mut() {
             let playing = snapshot.state == PlaybackState::Playing;
@@ -302,6 +308,7 @@ enum IntegrationCmd {
     ApplyConfig(Box<AppConfig>),
     SystemIsDark(bool),
     UpdateSnapshot(Box<PlayerSnapshot>),
+    TryDiscordAgain,
     RespondPairing {
         code: String,
         decision: PairingDecision,
@@ -382,6 +389,7 @@ impl IntegrationHandle {
                                 mgr.update_snapshot(&snap).await;
                                 sync_shared(&shared_worker, &mgr);
                             }
+                            IntegrationCmd::TryDiscordAgain => mgr.discord.try_again(),
                             IntegrationCmd::RespondPairing { code, decision } => {
                                 mgr.respond_companion_pairing(&code, decision);
                                 sync_shared(&shared_worker, &mgr);
@@ -458,6 +466,10 @@ impl IntegrationHandle {
         let _ = self
             .cmd_tx
             .send(IntegrationCmd::UpdateSnapshot(Box::new(snapshot)));
+    }
+
+    pub fn try_discord_again(&self) {
+        let _ = self.cmd_tx.send(IntegrationCmd::TryDiscordAgain);
     }
 
     pub fn respond_companion_pairing(&self, code: &str, decision: PairingDecision) {
