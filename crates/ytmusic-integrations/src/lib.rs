@@ -12,6 +12,8 @@ pub mod media_controls;
 #[cfg(target_os = "linux")]
 mod mpris;
 pub mod notifications;
+#[cfg(any(windows, target_os = "macos", test))]
+pub mod screens;
 #[cfg(target_os = "windows")]
 mod smtc;
 pub mod taskbar;

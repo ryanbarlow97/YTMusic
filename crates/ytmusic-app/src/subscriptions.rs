@@ -62,7 +62,7 @@ pub fn build_subscriptions(
 fn filter_keyboard_event(event: Event, status: Status, window: window::Id) -> Option<AppMessage> {
     if let Event::Window(event) = event {
         return match event {
-            window::Event::Moved(at) => Some(AppMessage::WindowMoved(window, at)),
+            window::Event::Moved(_) => Some(AppMessage::WindowMoved(window)),
             window::Event::Focused => Some(AppMessage::WindowFocused(window, true)),
             window::Event::Unfocused => Some(AppMessage::WindowFocused(window, false)),
             _ => None,

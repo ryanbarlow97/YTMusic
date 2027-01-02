@@ -39,9 +39,12 @@ pub enum AppMessage {
     #[cfg(windows)]
     NativeWindow(isize),
     WindowResized(window::Id, Size),
-    WindowMoved(window::Id, Point),
     /// Whether it has the keyboard now.
     WindowFocused(window::Id, bool),
+    /// It is open, and whether it had to be moved to be within reach.
+    WindowPlaced(window::Id, bool),
+    WindowMoved(window::Id),
+    WindowAt(window::Id, Point),
     WindowMaximizedChecked(bool),
     WindowCloseRequested(window::Id),
     WindowClosed(window::Id),
