@@ -2863,6 +2863,7 @@ impl YtMusicApp {
 
             UiMessage::SetAudioQuality(q) => {
                 self.ui.config.quality.audio = q;
+                self.forget_next();
                 self.persist_config();
                 Task::none()
             }
