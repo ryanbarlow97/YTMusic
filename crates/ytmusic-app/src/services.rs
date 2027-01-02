@@ -1,10 +1,11 @@
+use crate::output::Output;
 use crate::plays::PlayReports;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, PoisonError};
 use std::time::Duration;
 use tokio::sync::{Mutex, OnceCell, Semaphore, mpsc, watch};
-use ytmusic_audio::{AudioEngine, AudioEvent, AudioSource};
+use ytmusic_audio::{AudioEvent, AudioSource};
 use ytmusic_auth::{AuthCookies, DetectedBrowser};
 use ytmusic_core::{
     Account, AccountInfo, AppConfig, AppPaths, AudioQuality, CoreError, DownloadManager,
@@ -73,7 +74,7 @@ pub struct Services {
     pub plays: PlayReports,
     pub stream_cache: StreamCache,
     pub downloads: DownloadManager,
-    pub audio: AudioEngine,
+    pub audio: Output,
     pub integrations: IntegrationHandle,
     pub http: reqwest::Client,
     pub detected_browsers: Vec<DetectedBrowser>,
@@ -147,7 +148,7 @@ impl Services {
         );
 
         let plays = PlayReports::new(client.clone());
-        let audio = AudioEngine::new();
+        let audio = Output::new();
         let (integrations, integration_rx) = IntegrationHandle::spawn(config);
 
         let streams = Arc::new(LiveStreams {

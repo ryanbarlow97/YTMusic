@@ -90,7 +90,7 @@ struct DockMetrics {
 }
 
 impl DockMetrics {
-    fn for_viewport(raw_viewport_w: f32, speed_modified: bool) -> Self {
+    fn for_viewport(raw_viewport_w: f32, speed_modified: bool, has_devices: bool) -> Self {
         let vw = effective_viewport_w(raw_viewport_w);
         let ultra_compact = vw < ULTRA_COMPACT_BREAKPOINT;
         let inline_volume = vw > NARROW;
@@ -108,12 +108,14 @@ impl DockMetrics {
         };
         let btn_size = tool_button_size(vw);
         let speed_extra = if speed_modified { 16.0 } else { 0.0 };
+        let devices_extra = if has_devices { btn_size + 2.0 } else { 0.0 };
+        let extra = speed_extra + devices_extra;
 
         let dock_w = (vw - 40.0).max(360.0);
         let usable_w = (dock_w - pad_left - pad_right - cluster_gap * 2.0).max(280.0);
 
         if ultra_compact {
-            let right_w = btn_size * 4.0 + 6.0 + speed_extra;
+            let right_w = btn_size * 4.0 + 6.0 + extra;
             let left_slot_w = ((usable_w - right_w) * 0.5).max(110.0);
             return Self {
                 ultra_compact,
@@ -134,7 +136,7 @@ impl DockMetrics {
             // 6 icon buttons (Lyrics, Queue, Now Playing, Sound, Mute, Stage),
             // 5×2px gaps and the volume slider's margins.
             let slider_chrome = VOLUME_MARGIN[0] + VOLUME_MARGIN[1];
-            let fixed_right_w = btn_size * 6.0 + 10.0 + slider_chrome + speed_extra;
+            let fixed_right_w = btn_size * 6.0 + 10.0 + slider_chrome + extra;
             let min_right_w = fixed_right_w + VOLUME_SLIDER_MIN_WIDTH;
 
             let desired_center =
@@ -164,7 +166,7 @@ impl DockMetrics {
         }
 
         // Medium viewport (760..1040): `minmax(0, 1fr) minmax(0, 38vw) minmax(0, 1fr)`
-        let min_right_w = btn_size * 4.0 + 6.0 + speed_extra;
+        let min_right_w = btn_size * 4.0 + 6.0 + extra;
         let desired_center = (vw * 0.38).clamp(MEDIUM_CENTER_MIN_WIDTH, CENTER_CLUSTER_MAX_WIDTH);
         let max_center = (usable_w - min_right_w * 2.0).max(MEDIUM_CENTER_MIN_WIDTH);
         let center_w = desired_center.min(max_center);
@@ -191,7 +193,8 @@ impl DockMetrics {
 pub fn player_dock<'a>(state: &'a UiState) -> Element<'a, UiMessage> {
     let palette = state.shell_palette;
     let speed_modified = is_speed_modified(state);
-    let metrics = DockMetrics::for_viewport(state.viewport_w, speed_modified);
+    let has_devices = state.config.integrations.other_devices;
+    let metrics = DockMetrics::for_viewport(state.viewport_w, speed_modified, has_devices);
 
     let left = build_left_cluster(state, metrics);
     let center = build_center_cluster(state, metrics);
@@ -887,7 +890,26 @@ fn build_right_cluster<'a>(state: &'a UiState, metrics: DockMetrics) -> Element<
     if metrics.show_extra_tools {
         utility_row = utility_row.push(side_panel_btn);
     }
+    let devices_btn = state.config.integrations.other_devices.then(|| {
+        let hint = match &state.cast.on {
+            Some(device) => Cow::Owned(format!("Playing on {}", device.name)),
+            None => Cow::Borrowed("Play on another device"),
+        };
+        tip_at(
+            icon_button(
+                dock_icon(icons::SCREENCAST, icon_size),
+                btn_size,
+                state.cast.open || state.is_away(),
+                palette,
+                Some(UiMessage::ToggleDevices),
+            ),
+            hint,
+            tooltip::Position::Top,
+            palette,
+        )
+    });
     utility_row = utility_row
+        .push(devices_btn)
         .push(sound_btn)
         .push(volume_control)
         .push(stage_btn);
@@ -1320,7 +1342,8 @@ fn sound_hint(state: &UiState) -> Cow<'static, str> {
 }
 
 fn is_speed_modified(state: &UiState) -> bool {
-    state.config.sound.speed.is_finite() && (state.config.sound.speed - 1.0).abs() > 0.01
+    let speed = state.config.sound.speed;
+    speed.is_finite() && (speed - 1.0).abs() > 0.01 && !state.is_away()
 }
 
 fn format_speed_tag(speed: f32) -> String {
@@ -1337,8 +1360,8 @@ fn format_speed_tag(speed: f32) -> String {
 
 fn is_sound_button_active(state: &UiState) -> bool {
     state.sound.open
-        || state.config.sound.equaliser
-        || state.config.sound.even_loudness
+        || (state.config.sound.equaliser && !state.is_away())
+        || (state.config.sound.even_loudness && !state.is_away())
         || is_speed_modified(state)
         || state.sound.sleep_left.is_some()
         || state.sound.sleep_end_of_track
@@ -1501,37 +1524,37 @@ pub(crate) mod tests {
 
     #[test]
     fn dock_metrics_match_electron_grid_and_prevent_clipping() {
-        let wide = DockMetrics::for_viewport(1920.0, false);
+        let wide = DockMetrics::for_viewport(1920.0, false, false);
         assert_eq!(wide.center_w, Some(640.0));
         assert_eq!(wide.cluster_gap, 24.0);
         assert_eq!(wide.pad_left, 10.0);
         assert_eq!(wide.pad_right, 14.0);
         assert_eq!(wide.volume_slider_w, 104.0);
 
-        let default_w = DockMetrics::for_viewport(1380.0, false);
+        let default_w = DockMetrics::for_viewport(1380.0, false, false);
         assert!((default_w.center_w.expect("desktop center") - 1380.0 * 0.44).abs() < 1e-3);
         assert!(default_w.volume_slider_w >= VOLUME_SLIDER_MIN_WIDTH);
         assert!(
             default_w.inline_volume && default_w.show_extra_tools && default_w.show_add_playlist
         );
 
-        // Narrow inline breakpoints must still fit all 6 tools + >=60px slider cleanly.
-        for speed_mod in [false, true] {
+        // Narrow inline breakpoints must still fit all tools + >=60px slider cleanly.
+        for (speed_mod, has_devices) in [(false, false), (true, false), (true, true)] {
             for vw in [1081.0, 1160.0, 1280.0] {
-                let m = DockMetrics::for_viewport(vw, speed_mod);
+                let m = DockMetrics::for_viewport(vw, speed_mod, has_devices);
                 assert!(m.inline_volume);
                 assert!(m.volume_slider_w >= VOLUME_SLIDER_MIN_WIDTH);
                 assert!(m.center_w.expect("inline center") >= CENTER_CLUSTER_MIN_WIDTH);
             }
         }
 
-        let medium = DockMetrics::for_viewport(960.0, false);
+        let medium = DockMetrics::for_viewport(960.0, false, false);
         assert!(!medium.inline_volume);
         assert!(!medium.ultra_compact);
         assert_eq!(medium.cluster_gap, 16.0);
         assert!((medium.center_w.expect("medium center") - 960.0 * 0.38).abs() < 1e-3);
 
-        let compact = DockMetrics::for_viewport(720.0, false);
+        let compact = DockMetrics::for_viewport(720.0, false, false);
         assert!(compact.ultra_compact);
         assert_eq!(compact.center_w, None);
         assert_eq!(compact.cluster_gap, 10.0);

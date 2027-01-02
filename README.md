@@ -42,6 +42,7 @@
 - **Accounts** — Switch between the accounts and channels of your Google session from the avatar menu, or open the YouTube Music page in a window of its own (needs a Chromium-based browser).
 - **Listening History & Analytics** — Track play history, top artists/tracks, listening streaks, and total time with a dedicated podcast filter.
 - **Floating Miniplayer** — Compact always-available miniplayer window with artwork or the music video, transport controls, and quick access back to the main window.
+- **Play on Other Devices** — Send the music to a Chromecast, or to a TV or speaker that works like one, from a button in the player (turn it on under **Settings → Connections**). The device fetches the songs from YouTube itself, so the equaliser, loudness, speed, loop and crossfade do not apply there, and live stations and offline mode only play on the computer.
 - **Native Cross-Platform OS Integrations**:
   - System media controls: MPRIS (Linux), SMTC (Windows), and MediaRemote (macOS), with shuffle and repeat on Linux and Windows
   - Track progress on the taskbar or dock, and playback buttons on the Windows taskbar
@@ -55,13 +56,14 @@
 
 ## Architecture
 
-YTMusic is organized as a six-crate Cargo workspace (`edition = "2024"`):
+YTMusic is organized as a seven-crate Cargo workspace (`edition = "2024"`):
 
 | Crate | Responsibility |
 | --- | --- |
 | [`ytmusic-core`](crates/ytmusic-core) | YouTube Music Innertube API client, response parsers, stream resolution, SQLite storage, offline downloads manager, timed lyrics & SponsorBlock helpers, player/queue state, and configuration/keyring storage. |
 | [`ytmusic-audio`](crates/ytmusic-audio) | Pure-Rust audio decoding (`symphonia`) and playback (`cpal`), 10-band parametric EQ, WSOLA time-stretching, loudness normalization, 48-band FFT analyzer, and music videos through `ffmpeg`. |
 | [`ytmusic-auth`](crates/ytmusic-auth) | Cross-platform Google / YouTube Music session authentication: native browser cookie import, Netscape cookie jar support, and optional one-shot WebView sign-in. |
+| [`ytmusic-cast`](crates/ytmusic-cast) | Finds Chromecasts and devices like them on the network, and plays songs on them. |
 | [`ytmusic-integrations`](crates/ytmusic-integrations) | OS media controls (MPRIS/SMTC/MediaRemote), system tray, desktop notifications, Discord Rich Presence, Last.fm scrobbling, global hotkeys, launch-on-boot, update checks, and the optional Companion HTTP/WebSocket API. |
 | [`ytmusic-ui`](crates/ytmusic-ui) | Iced views, shell navigation, OKLCH theming, WGSL shaders, custom canvas visualizers, lyric card exporter, command palette, overlays, and the floating Miniplayer window. |
 | [`ytmusic-app`](crates/ytmusic-app) | Executable entrypoint (`ytmusic`) wiring UI state, reactive subscriptions, background services, audio engine, and OS integrations together. |

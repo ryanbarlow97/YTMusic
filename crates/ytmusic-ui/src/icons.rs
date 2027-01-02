@@ -127,6 +127,7 @@ pub const QUOTES: Icon = Icon::new("\u{e660}");
 pub const REPEAT: Icon = Icon::new("\u{e3f6}");
 pub const REPEAT_ONCE: Icon = Icon::new("\u{e3f8}");
 pub const SHUFFLE: Icon = Icon::new("\u{e422}");
+pub const SCREENCAST: Icon = Icon::new("\u{e404}");
 pub const SIDEBAR_SIMPLE: Icon = Icon::new("\u{ec24}");
 pub const SIDEBAR_SIMPLE_MIRRORED: Icon = Icon::new("\u{f000}");
 pub const SIGN_IN: Icon = Icon::new("\u{e428}");

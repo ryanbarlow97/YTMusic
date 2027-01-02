@@ -93,6 +93,7 @@ const HANDS_OVER: Duration = Duration::from_millis(500);
 
 mod account;
 mod card;
+mod cast;
 mod menus;
 mod pages;
 mod queue;
@@ -101,6 +102,7 @@ mod upkeep;
 
 pub use account::SiteNews;
 use account::SiteWindow;
+use cast::Cast;
 use pages::is_home_id;
 use pages::{Pages, Tint, Visit};
 use queue::{Growth, NextUp, Upcoming};
@@ -248,6 +250,7 @@ pub struct YtMusicApp {
     awake: Awake,
     taskbar: Taskbar,
     left_popovers: Option<Instant>,
+    cast: Cast,
     looks_for_youtube: bool,
     /// Dropping it stops the download.
     update_on_its_way: Option<iced::task::Handle>,
@@ -419,6 +422,7 @@ impl YtMusicApp {
             awake: Awake::new(),
             taskbar,
             left_popovers: None,
+            cast: Cast::default(),
             looks_for_youtube: false,
             update_on_its_way: None,
             told_of_update: None,
@@ -793,7 +797,14 @@ impl YtMusicApp {
 
             AppMessage::PeriodicTick(now) => self.handle_periodic_tick(now),
 
+            // What it says while another device plays is about a song that it has let go of
+            AppMessage::Audio(_) if self.ui.is_away() => Task::none(),
             AppMessage::Audio(ev) => self.handle_audio_event(ev),
+            AppMessage::Cast(number, event) => self.device_says(number, event),
+            AppMessage::DeviceFound(device) => {
+                self.device_found(device);
+                Task::none()
+            }
 
             AppMessage::Integration(ev) => self.handle_integration_event(ev),
 
@@ -1841,7 +1852,9 @@ impl YtMusicApp {
                     self.ui.player.volume
                 };
                 self.ui.player.volume = clamped;
-                self.ui.config.window.last_volume = clamped;
+                if !self.ui.is_away() {
+                    self.ui.config.window.last_volume = clamped;
+                }
                 if clamped > 0.0 && self.ui.player.muted {
                     self.ui.player.muted = false;
                     self.services.audio.send(AudioCommand::SetMuted(false));
@@ -2347,7 +2360,13 @@ impl YtMusicApp {
             UiMessage::LeavePopovers => {
                 self.ui.sound.open = false;
                 self.ui.volume_popover_open = false;
-                self.left_popovers = Some(Instant::now());
+                let left = Some(Instant::now());
+                if self.ui.cast.open {
+                    self.cast.left = left;
+                    self.close_devices();
+                } else {
+                    self.left_popovers = left;
+                }
                 self.sync_audio_spectrum_and_video();
                 Task::none()
             }
@@ -2835,7 +2854,10 @@ impl YtMusicApp {
                 } else {
                     "Offline mode off"
                 });
-                if !offline && (self.ui.page_error.is_some() || self.ui.current_page.is_none()) {
+                if offline {
+                    return self.leave_devices();
+                }
+                if self.ui.page_error.is_some() || self.ui.current_page.is_none() {
                     return self.refresh_current_route(true);
                 }
                 Task::none()
@@ -3212,6 +3234,10 @@ impl YtMusicApp {
             }
 
             UiMessage::AcceptCompanions(on) => self.accept_companions(on),
+
+            UiMessage::ToggleOtherDevices(on) => self.use_other_devices(on),
+            UiMessage::ToggleDevices => self.toggle_devices(),
+            UiMessage::PlayOn(id) => self.play_on(id.as_deref()),
 
             UiMessage::ToggleCompanionWebPages(on) => {
                 self.ui.config.integrations.companion_web_pages = on;
@@ -3680,7 +3706,12 @@ impl YtMusicApp {
         self.cancel_active_signin();
         self.close_site();
         self.services.integrations.shutdown();
-        tasks.push(leave());
+        // The device has to hear of it first
+        let player = self.services.audio.play_on(None);
+        tasks.push(match player.or(self.cast.starting.take()) {
+            Some(player) => Task::future(player.end()).discard().chain(leave()),
+            None => leave(),
+        });
         batch_tasks(tasks)
     }
 
@@ -3742,6 +3773,8 @@ impl YtMusicApp {
             } else if self.ui.sound.open {
                 self.ui.sound.open = false;
                 self.sync_audio_spectrum_and_video();
+            } else if self.ui.cast.open {
+                self.close_devices();
             } else if self.ui.card.is_some() {
                 self.ui.card = None;
             } else if self.ui.volume_popover_open {
@@ -4098,7 +4131,8 @@ impl YtMusicApp {
                 || (self.ui.stage.choosing && self.ui.stage_watching())
                 || self.ui.card.is_some()
                 || self.ui.menu.is_some()
-                || self.ui.sound.open;
+                || self.ui.sound.open
+                || self.ui.cast.open;
             if busy {
                 self.stage_last_activity = now;
             }
@@ -4149,6 +4183,7 @@ impl YtMusicApp {
                     self.ui.sound.sleep_left = self.sleep.minutes_left(now);
                     if let Some(vol) = fade_volume
                         && !self.ui.player.muted
+                        && !self.ui.is_away()
                     {
                         self.ui.player.volume = vol;
                         self.services.audio.send(AudioCommand::SetVolume(vol));
@@ -4160,6 +4195,7 @@ impl YtMusicApp {
                     let _ = self.pause();
                     if let Some(saved) = self.sleep.take_saved_volume()
                         && !self.ui.player.muted
+                        && !self.ui.is_away()
                     {
                         self.ui.player.volume = saved;
                         self.services.audio.send(AudioCommand::SetVolume(saved));
@@ -4740,13 +4776,16 @@ impl YtMusicApp {
     }
 
     fn stream_finder(&self) -> services::StreamFinder {
+        let mut config = self.ui.config.clone();
+        // Another device cannot reach the files here
+        config.downloads.prefer_downloaded &= !self.ui.is_away();
         services::StreamFinder {
             client: self.services.client.clone(),
             cache: self.services.stream_cache.clone(),
             downloads: self.services.downloads.clone(),
             bin_dir: self.services.paths.bin_dir(),
             temp_dir: self.services.paths.cache_dir.clone(),
-            config: self.ui.config.clone(),
+            config,
         }
     }
 
@@ -4919,6 +4958,16 @@ impl YtMusicApp {
             return Task::none();
         }
         match result {
+            Ok(found) if self.ui.is_away() && self.waits_for_name() => {
+                Task::perform(tokio::time::sleep(Duration::from_millis(200)), move |()| {
+                    AppMessage::StreamResolved {
+                        generation,
+                        video_id: video_id.clone(),
+                        result: Ok(found.clone()),
+                    }
+                })
+            }
+            Ok((_, resolved)) if self.ui.is_away() => self.load_there(&video_id, resolved),
             Ok((source, resolved_opt)) => {
                 self.show_source(&video_id, source.is_local(), resolved_opt);
                 // The player forgets it with each song that it loads
@@ -6504,7 +6553,7 @@ impl YtMusicApp {
 
     fn can_loop(&self) -> bool {
         let track = self.ui.player.track.as_ref();
-        track.is_some_and(|track| !track.is_live)
+        track.is_some_and(|track| !track.is_live) && !self.ui.is_away()
     }
 
     fn sync_ab_loop(&mut self) {
@@ -6520,6 +6569,7 @@ impl YtMusicApp {
     fn restore_sleep_saved_volume(&mut self) {
         if let Some(saved) = self.sleep.cancel()
             && !self.ui.player.muted
+            && !self.ui.is_away()
         {
             self.ui.player.volume = saved;
             self.services.audio.send(AudioCommand::SetVolume(saved));

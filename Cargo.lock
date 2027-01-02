@@ -8618,6 +8618,7 @@ dependencies = [
  "wayland-protocols",
  "ytmusic-audio",
  "ytmusic-auth",
+ "ytmusic-cast",
  "ytmusic-core",
  "ytmusic-integrations",
  "ytmusic-ui",
@@ -8659,6 +8660,20 @@ dependencies = [
  "tracing",
  "url",
  "wry",
+ "ytmusic-core",
+]
+
+[[package]]
+name = "ytmusic-cast"
+version = "0.4.0"
+dependencies = [
+ "mdns-sd",
+ "native-tls",
+ "serde_json",
+ "tokio",
+ "tokio-native-tls",
+ "tracing",
+ "ytmusic-audio",
  "ytmusic-core",
 ]
 
