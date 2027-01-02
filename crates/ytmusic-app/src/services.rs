@@ -764,11 +764,12 @@ pub async fn fetch_lyrics_pipeline(
     // 4. Studio-song synced lyrics borrowing for music videos & tracks without native timings
     //    (runs BEFORE plain-lyrics fallback so music videos with plain YouTube lyrics still get
     //    synced karaoke lyrics aligned via YouTube segmentMap, SponsorBlock, or exact length!).
-    let (song_id_opt, yt_segments) = match counterpart_segments.get(&track.id).or_else(|| {
+    let counterpart = counterpart_segments.get(&track.id).or_else(|| {
         parsed_watch
             .as_ref()
             .and_then(|p| p.counterpart_segments.get(&track.id))
-    }) {
+    });
+    let (song_id_opt, yt_segments) = match counterpart {
         Some((cid, segs)) => (Some(cid.clone()), segs.clone()),
         None => {
             let query = song_search_query(&video_title, &video_author);
@@ -854,8 +855,10 @@ pub async fn fetch_lyrics_pipeline(
     // 5. Fallback to WEB_REMIX plain lyrics only when no synced or borrowed lyrics exist.
     if let Some(bid) = browse_id.as_deref()
         && let Ok(raw) = client.browse_anonymous(bid, None).await
-        && let Some(lyrics) = parse_timed_lyrics(&raw)
+        && let Some(mut lyrics) = parse_timed_lyrics(&raw)
     {
+        // The queue may still name the studio song, whose lyrics could have times.
+        lyrics.unsure = failed || counterpart.is_none();
         if !failed {
             let _ = storage.save_cached_lyrics(&track.id, &lyrics);
         }
@@ -1033,9 +1036,10 @@ mod lyrics_tests {
             local_cover_path: None,
             playlist_id: None,
         };
+        // Known when the lyrics were looked for, or they would be unsure
+        let counterpart = HashMap::from([("a".into(), ("b".into(), Vec::new()))]);
         // Any request would have it wait
-        let found =
-            fetch_lyrics_pipeline(client, storage, track, None, HashMap::new()).now_or_never();
+        let found = fetch_lyrics_pipeline(client, storage, track, None, counterpart).now_or_never();
         assert_eq!(found, Some((Some(words), 0.0)));
     }
 }
