@@ -8699,6 +8699,8 @@ dependencies = [
  "flate2",
  "global-hotkey",
  "hex",
+ "hyper",
+ "hyper-util",
  "image",
  "md-5",
  "mdns-sd",

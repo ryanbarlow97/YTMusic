@@ -17,6 +17,8 @@ use tokio::sync::broadcast::error::RecvError;
 const PLACE: &str = "/api/v1/realtime";
 const PING_EVERY: Duration = Duration::from_secs(25);
 const PONG_WITHIN: Duration = Duration::from_secs(20);
+/// As long as the other side is told to wait for a sign of life.
+const TAKEN_WITHIN: Duration = PING_EVERY.saturating_add(PONG_WITHIN);
 const LONGEST_WORD: usize = 64 * 1024;
 
 #[derive(Debug, Clone)]
@@ -44,14 +46,27 @@ pub(super) async fn socket(
     match upgrade {
         Ok(upgrade) => upgrade
             .max_message_size(LONGEST_WORD)
-            .on_upgrade(|socket| talk(socket, shared)),
+            .max_frame_size(LONGEST_WORD)
+            .on_upgrade(async |socket| {
+                let mut stop = shared.stop.clone();
+                tokio::select! {
+                    () = talk(socket, shared) => {}
+                    _ = stop.wait_for(|stop| *stop) => {}
+                }
+            }),
         Err(why) => why.into_response(),
     }
 }
 
+/// Whether the other side took it. Nothing else is heard or said until then, so at most one message waits. Its
+/// size has no limit, as a long queue makes a long state.
+async fn takes(socket: &mut WebSocket, message: Message) -> bool {
+    let sent = tokio::time::timeout(TAKEN_WITHIN, socket.send(message)).await;
+    matches!(sent, Ok(Ok(())))
+}
+
 async fn talk(mut socket: WebSocket, shared: Arc<Shared>) {
     let mut now = shared.now.clone();
-    let mut stop = shared.stop.clone();
     let mut news = shared.news.subscribe();
     // Whose token it came with, once it has asked to hear what changes
     let mut hears: Option<String> = None;
@@ -68,7 +83,7 @@ async fn talk(mut socket: WebSocket, shared: Arc<Shared>) {
     let mut words = vec![format!("0{hello}")];
     loop {
         for word in words.drain(..) {
-            if socket.send(Message::Text(word.into())).await.is_err() {
+            if !takes(&mut socket, Message::Text(word.into())).await {
                 return;
             }
         }
@@ -76,6 +91,13 @@ async fn talk(mut socket: WebSocket, shared: Arc<Shared>) {
             said = socket.recv() => {
                 let said = match said {
                     Some(Ok(Message::Text(said))) => said,
+                    // The answer would be sent without this too, but nothing would wait for it
+                    Some(Ok(Message::Ping(said))) => {
+                        if !takes(&mut socket, Message::Pong(said)).await {
+                            return;
+                        }
+                        continue;
+                    }
                     Some(Ok(Message::Close(_)) | Err(_)) | None => return,
                     Some(Ok(_)) => continue,
                 };
@@ -125,13 +147,12 @@ async fn talk(mut socket: WebSocket, shared: Arc<Shared>) {
                     words.push(event(name, &about));
                 }
                 Ok(News::Forgotten) if hears.as_ref().is_some_and(|hash| !shared.has(hash)) => {
-                    let _ = socket.send(Message::Text(format!("41{PLACE},").into())).await;
+                    takes(&mut socket, Message::Text(format!("41{PLACE},").into())).await;
                     return;
                 }
                 Ok(_) | Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => return,
             },
-            _ = stop.changed() => return,
         }
     }
 }
